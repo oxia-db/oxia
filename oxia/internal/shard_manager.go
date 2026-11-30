@@ -254,7 +254,6 @@ func (s *shardManagerImpl) receiveWithRecovery() {
 	}
 }
 
-// receive asks the address for the assignments and applies them until the stream breaks.
 func (s *shardManagerImpl) receive(address string, backOff backoff.BackOff) error {
 	request := proto.ShardAssignmentsRequest{Namespace: s.namespace}
 
@@ -300,7 +299,6 @@ func (s *shardManagerImpl) update(updates []Shard) {
 	s.Lock()
 	defer s.Unlock()
 
-	// The listener runs under the lock, before any operation can be routed with the new shard map
 	if replaced := s.assignments.apply(updates); replaced != nil && s.onShardsReplaced != nil {
 		s.onShardsReplaced(replaced)
 	}
