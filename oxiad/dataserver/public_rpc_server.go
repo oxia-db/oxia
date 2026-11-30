@@ -65,7 +65,6 @@ const (
 	maxWriteStreamPendingWrites = 1024
 )
 
-// writeStreamResult is the result of a write of a WriteStream, which its callback hands off to the sender.
 type writeStreamResult = entity.TWithError[*proto.WriteResponse]
 
 type publicRpcServer struct {
@@ -167,8 +166,6 @@ func (s *publicRpcServer) Write(ctx context.Context, write *proto.WriteRequest) 
 	return wr, err
 }
 
-// processWriteStream submits the writes of the stream to the leader. Each write gets a channel for its result, queued
-// on results in the order of the requests, before the write is submitted.
 func processWriteStream(streamCtx context.Context, finished chan<- error, stream proto.OxiaClient_WriteStreamServer,
 	lc lead.LeaderController, pendingWrites chan<- struct{}, results chan<- chan *writeStreamResult) {
 	for {
@@ -197,8 +194,7 @@ func processWriteStream(streamCtx context.Context, finished chan<- error, stream
 			return
 		}
 
-		// The push cannot block (see maxWriteStreamPendingWrites), nor can the ones of the
-		// callback: the channel has room for the one result.
+		// The push cannot block (see maxWriteStreamPendingWrites).
 		result := make(chan *writeStreamResult, 1)
 		results <- result
 		lc.Write(streamCtx, req, concurrent.NewOnce(
@@ -208,18 +204,12 @@ func processWriteStream(streamCtx context.Context, finished chan<- error, stream
 				// stream.Send here, where a slow client would stall the whole shard.
 				result <- &writeStreamResult{T: t}
 			}, func(err error) {
-				// The error ends the stream at once: the earlier writes can wait long for their results, e.g.
-				// behind the apply of an entry that keeps failing. The sender stops at this result.
 				result <- &writeStreamResult{Err: err}
 				channel.PushNoBlock(finished, err)
 			}))
 	}
 }
 
-// sendWriteStreamResponses sends the results of the writes in the order of their requests, in which the client matches
-// them, and stops at the first error, which ended the stream: a later write can succeed after a write failed, e.g. when
-// a quorum commits both just after the first one timed out, and the client would match its response to the failed
-// write.
 func sendWriteStreamResponses(streamCtx context.Context, finished chan<- error, stream proto.OxiaClient_WriteStreamServer,
 	pendingWrites <-chan struct{}, results <-chan chan *writeStreamResult) {
 	for {

@@ -302,9 +302,6 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 	}
 }
 
-// The client matches the responses to its writes in the order of the requests. A write can fail while a later one
-// succeeds, e.g. the first one timed out waiting for its quorum, which commits both just after: the later response
-// must not be sent, or the client matches it to the failed write.
 func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -344,7 +341,7 @@ func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
 	first := receiveWithTimeout(t, writes, "leader did not receive the first write")
 	second := receiveWithTimeout(t, writes, "leader did not receive the second write")
 
-	writeErr := errors.New("no quorum committed the entry")
+	writeErr := errors.New("write rejected")
 	first.OnCompleteError(writeErr)
 	second.OnComplete(&proto.WriteResponse{})
 
@@ -356,8 +353,6 @@ func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
 	}
 }
 
-// A failed write ends the stream at once, while an earlier write still waits for its result, e.g. behind the apply of
-// an entry that keeps failing: the client retries its writes on a new stream.
 func TestWriteStreamEndsAtOnceWhenAWriteFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -397,12 +392,10 @@ func TestWriteStreamEndsAtOnceWhenAWriteFails(t *testing.T) {
 	first := receiveWithTimeout(t, writes, "leader did not receive the first write")
 	second := receiveWithTimeout(t, writes, "leader did not receive the second write")
 
-	// The first write has no result yet
-	writeErr := errors.New("no quorum committed the entry")
+	writeErr := errors.New("write rejected")
 	second.OnCompleteError(writeErr)
 	assert.ErrorIs(t, receiveWithTimeout(t, finished, "the stream did not end"), writeErr)
 
-	// The response of the first write, which comes before the failed one, is sent
 	response := &proto.WriteResponse{}
 	first.OnComplete(response)
 	assert.Same(t, response, receiveWithTimeout(t, sent, "the response of the first write was not sent"))
@@ -780,7 +773,6 @@ func TestSendWriteStreamResponsesStreamDoneWhileWaitingForAResult(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
 	results := make(chan chan *writeStreamResult, 1)
-	// The write is in flight: its result never comes
 	results <- make(chan *writeStreamResult, 1)
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
 		send: func(*proto.WriteResponse) error {
