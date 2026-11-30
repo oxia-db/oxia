@@ -153,7 +153,7 @@ func (s *shardManagerImpl) Leader(shardId int64) string {
 	s.RLock()
 	defer s.RUnlock()
 
-	return s.assignments.leader(shardId)
+	return s.assignments.GetLeader(shardId)
 }
 
 func (s *shardManagerImpl) Exists(shardId int64) bool {

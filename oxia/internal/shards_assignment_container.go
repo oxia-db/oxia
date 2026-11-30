@@ -46,7 +46,7 @@ func (c *shardsAssignmentContainer) apply(updates []Shard) map[int64][]int64 {
 	for _, update := range updates {
 		if _, ok := c.shards[update.Id]; !ok {
 			for shardId, existing := range c.shards {
-				if overlap(update.HashRange, existing.HashRange) {
+				if IsOverlap(update.HashRange, existing.HashRange) {
 					c.logger.Info(
 						"Deleting shard as it overlaps",
 						slog.Any("Existing", existing),
@@ -74,7 +74,7 @@ func (c *shardsAssignmentContainer) recordSuccessors(removed []Shard) map[int64]
 		var successors []Shard
 		var ids []int64
 		for _, shard := range c.shards {
-			if overlap(shard.HashRange, removedShard.HashRange) {
+			if IsOverlap(shard.HashRange, removedShard.HashRange) {
 				successors = append(successors, shard)
 				ids = append(ids, shard.Id)
 			}
@@ -118,7 +118,7 @@ func (c *shardsAssignmentContainer) ids() []int64 {
 	return slices.Collect(maps.Keys(c.shards))
 }
 
-func (c *shardsAssignmentContainer) leader(shardId int64) string {
+func (c *shardsAssignmentContainer) GetLeader(shardId int64) string {
 	if shard, ok := c.shards[shardId]; ok {
 		return shard.Leader
 	}
@@ -135,6 +135,6 @@ func (c *shardsAssignmentContainer) successorsOf(shardId int64) ([]Shard, bool) 
 	return successors, ok
 }
 
-func overlap(a HashRange, b HashRange) bool {
+func IsOverlap(a HashRange, b HashRange) bool {
 	return a.MinInclusive <= b.MaxInclusive && a.MaxInclusive >= b.MinInclusive
 }

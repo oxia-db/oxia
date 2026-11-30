@@ -47,7 +47,7 @@ func TestOverlap(t *testing.T) {
 		{hashRange(5, 8), hashRange(3, 6), true},
 		{hashRange(7, 8), hashRange(3, 6), false},
 	} {
-		assert.Equal(t, overlap(item.a, item.b), item.isOverlap)
+		assert.Equal(t, IsOverlap(item.a, item.b), item.isOverlap)
 	}
 }
 

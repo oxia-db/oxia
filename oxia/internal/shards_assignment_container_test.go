@@ -102,8 +102,8 @@ func TestShardsAssignmentContainerApplyRecordsTheSuccessors(t *testing.T) {
 	_, ok = c.successorsOf(1)
 	assert.False(t, ok)
 
-	assert.Equal(t, "leader-2:6648", c.leader(2))
-	assert.Equal(t, "service:6648", c.leader(0))
+	assert.Equal(t, "leader-2:6648", c.GetLeader(2))
+	assert.Equal(t, "service:6648", c.GetLeader(0))
 	assert.ElementsMatch(t, []string{"leader-1:6648", "leader-2:6648", "leader-3:6648"},
 		nextAssignmentsAddresses(c, 4)[1:])
 }
