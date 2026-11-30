@@ -37,6 +37,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/concurrent"
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/entity"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/proto/compat"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
@@ -251,7 +252,7 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *writeStreamResult, maxWriteStreamPendingWrites)
+	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
 	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
 	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
 
@@ -331,7 +332,7 @@ func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *writeStreamResult, maxWriteStreamPendingWrites)
+	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
 	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
 	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
 
@@ -382,7 +383,7 @@ func TestWriteStreamEndsAtOnceWhenAWriteFails(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *writeStreamResult, maxWriteStreamPendingWrites)
+	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
 	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
 	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
 
@@ -722,7 +723,7 @@ func TestProcessWriteStreamStopsWhenStreamContextDone(t *testing.T) {
 	}
 
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan chan *writeStreamResult, 1))
+		make(chan chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.Empty(t, finished)
 }
 
@@ -733,7 +734,7 @@ func TestProcessWriteStreamNilRequest(t *testing.T) {
 	}
 
 	processWriteStream(context.Background(), finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan chan *writeStreamResult, 1))
+		make(chan chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorContains(t, <-finished, "stream closed")
 }
 
@@ -750,16 +751,16 @@ func TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite(t *testing.T) 
 
 	// No free pending write slot
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}),
-		make(chan chan *writeStreamResult, 1))
+		make(chan chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorIs(t, <-finished, context.Canceled)
 }
 
 func TestSendWriteStreamResponsesSendError(t *testing.T) {
 	sendErr := errors.New("send failure")
 	finished := make(chan error, 1)
-	result := make(chan *writeStreamResult, 1)
-	result <- &writeStreamResult{T: &proto.WriteResponse{}}
-	results := make(chan chan *writeStreamResult, 1)
+	result := make(chan *entity.TWithError[*proto.WriteResponse], 1)
+	result <- &entity.TWithError[*proto.WriteResponse]{T: &proto.WriteResponse{}}
+	results := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
 	results <- result
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
 		send: func(*proto.WriteResponse) error { return sendErr },
@@ -772,8 +773,8 @@ func TestSendWriteStreamResponsesSendError(t *testing.T) {
 func TestSendWriteStreamResponsesStreamDoneWhileWaitingForAResult(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
-	results := make(chan chan *writeStreamResult, 1)
-	results <- make(chan *writeStreamResult, 1)
+	results := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
+	results <- make(chan *entity.TWithError[*proto.WriteResponse], 1)
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
 		send: func(*proto.WriteResponse) error {
 			require.FailNow(t, "unexpected send of a write that has no result")
