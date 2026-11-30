@@ -37,6 +37,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/concurrent"
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/entity"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/proto/compat"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
@@ -708,7 +709,7 @@ func TestProcessWriteStreamStopsWhenStreamContextDone(t *testing.T) {
 	}
 
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.Empty(t, finished)
 }
 
@@ -719,7 +720,7 @@ func TestProcessWriteStreamNilRequest(t *testing.T) {
 	}
 
 	processWriteStream(context.Background(), finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorContains(t, <-finished, "stream closed")
 }
 
@@ -736,7 +737,7 @@ func TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite(t *testing.T) 
 
 	// No free pending write slot
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorIs(t, <-finished, context.Canceled)
 }
 
