@@ -68,11 +68,9 @@ type shardManagerImpl struct {
 	sync.RWMutex
 	updatedWg concurrent.WaitGroup
 
-	shardStrategy ShardStrategy
-	rpcProvider   RpcProvider
-	namespace     string
-	// assignments are the shards of the last assignments, and the addresses to ask for the next ones. Guarded by the
-	// lock.
+	shardStrategy    ShardStrategy
+	rpcProvider      RpcProvider
+	namespace        string
 	assignments      *shardsAssignmentContainer
 	keySorting       proto.KeySorting
 	changed          chan struct{}
