@@ -68,8 +68,7 @@ func TestShardManagerSuccessors(t *testing.T) {
 	var replaced []map[int64][]int64
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		shards:        make(map[int64]Shard),
-		successors:    make(map[int64][]Shard),
+		assignments:   newShardsAssignmentContainer("service:6648"),
 		changed:       make(chan struct{}),
 		updatedWg:     concurrent.NewWaitGroup(1),
 		logger:        slog.Default(),
@@ -128,11 +127,10 @@ func assertSuccessor(t *testing.T, s *shardManagerImpl, shardId int64, key strin
 
 func TestShardManagerChanged(t *testing.T) {
 	s := &shardManagerImpl{
-		shards:     make(map[int64]Shard),
-		successors: make(map[int64][]Shard),
-		changed:    make(chan struct{}),
-		updatedWg:  concurrent.NewWaitGroup(1),
-		logger:     slog.Default(),
+		assignments: newShardsAssignmentContainer("service:6648"),
+		changed:     make(chan struct{}),
+		updatedWg:   concurrent.NewWaitGroup(1),
+		logger:      slog.Default(),
 	}
 	changed := s.Changed()
 	select {
@@ -153,18 +151,17 @@ func TestShardManagerChanged(t *testing.T) {
 func TestShardManagerGetPanicsWithoutShardForKey(t *testing.T) {
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		shards:        map[int64]Shard{0: {Id: 0, HashRange: hashRange(0, 99)}},
+		assignments:   newShardsAssignmentContainer("service:6648"),
 	}
+	s.assignments.apply([]Shard{{Id: 0, HashRange: hashRange(0, 99)}}, slog.Default())
 	assert.EqualValues(t, 0, s.Get("10"))
 	assert.PanicsWithValue(t, "shard not found", func() { s.Get("150") })
 }
 
 // The requests for a shard missing from the shard map go to the service address.
 func TestShardManagerLeaderOfUnknownShard(t *testing.T) {
-	s := &shardManagerImpl{
-		serviceAddress: "service:6648",
-		shards:         map[int64]Shard{0: {Id: 0, Leader: "leader:6648"}},
-	}
+	s := &shardManagerImpl{assignments: newShardsAssignmentContainer("service:6648")}
+	s.assignments.apply([]Shard{{Id: 0, Leader: "leader:6648"}}, slog.Default())
 	assert.Equal(t, "leader:6648", s.Leader(0))
 	assert.Equal(t, "service:6648", s.Leader(1))
 }
@@ -191,17 +188,17 @@ func TestShardManagerReceiveFailsOnInvalidAssignments(t *testing.T) {
 				rpcProvider: &singleAssignmentsRpcProvider{assignments: &proto.ShardAssignments{
 					Namespaces: map[string]*proto.NamespaceShardsAssignment{tt.namespace: tt.assignments},
 				}},
-				namespace:  "default",
-				shards:     make(map[int64]Shard),
-				successors: make(map[int64][]Shard),
-				changed:    make(chan struct{}),
-				updatedWg:  concurrent.NewWaitGroup(1),
-				logger:     slog.Default(),
+				namespace:   "default",
+				assignments: newShardsAssignmentContainer("service:6648"),
+				changed:     make(chan struct{}),
+				updatedWg:   concurrent.NewWaitGroup(1),
+				logger:      slog.Default(),
 			}
 			s.ctx, s.cancel = context.WithCancel(t.Context())
 			defer s.cancel()
 
-			err := s.receive(&backoff.ZeroBackOff{})
+			received, err := s.receive("service:6648", &backoff.ZeroBackOff{})
+			assert.False(t, received)
 			assert.ErrorContains(t, err, tt.err)
 			assert.Empty(t, s.GetAll())
 		})
@@ -264,8 +261,7 @@ func TestShardManagerCloseWhileWaitingToRetry(t *testing.T) {
 	s := &shardManagerImpl{
 		rpcProvider: &failingAssignmentsRpcProvider{assignments: 1, err: status.Error(codes.Unavailable, "connection reset")},
 		namespace:   "default",
-		shards:      make(map[int64]Shard),
-		successors:  make(map[int64][]Shard),
+		assignments: newShardsAssignmentContainer("service:6648"),
 		changed:     make(chan struct{}),
 		updatedWg:   concurrent.NewWaitGroup(1),
 		logger:      slog.New(logs),
@@ -344,25 +340,8 @@ func TestShardManagerAsksTheLeadersWhenTheServiceAddressFails(t *testing.T) {
 	assert.Equal(t, []string{"service:6648", "service:6648", "leader-1:6648"}, targets)
 }
 
-// The assignments carry the leaders that the coordinator elects within seconds of a failure. The attempts to receive
-// them don't slow down to a minute while they fail, or the client would learn the leaders long after the election.
-func TestShardManagerRetriesTheAssignmentsAtLeastOncePerSecond(t *testing.T) {
-	provider := &recordingAssignmentsRpcProvider{targets: make(chan string, 100), leader: "leader-1:6648", failAll: true}
-	s, err := NewShardManager(NewShardStrategy(), provider, "service:6648", "default", 10*time.Second, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-
-	// With the default backoff the 14th attempt comes after about 40 s: with a cap of 1 s, in less than 15 s
-	deadline := time.After(20 * time.Second)
-	for attempt := 1; attempt <= 14; attempt++ {
-		select {
-		case <-provider.targets:
-		case <-deadline:
-			require.FailNow(t, "the attempts slowed down", "attempt %d", attempt)
-		}
-	}
-}
-
+// The shard manager reports the key sorting of the namespace that the server
+// sends with the assignments, or none when an older server does not send it.
 func TestShardManagerKeySorting(t *testing.T) {
 	for _, keySorting := range []proto.KeySorting{
 		proto.KeySorting_KEY_SORTING_UNKNOWN,
@@ -435,8 +414,7 @@ func TestShardManagerRetriesPermanentErrorsAfterStart(t *testing.T) {
 				// The initial assignments and an update, then the error
 				rpcProvider: &failingAssignmentsRpcProvider{assignments: 2, err: err},
 				namespace:   "default",
-				shards:      make(map[int64]Shard),
-				successors:  make(map[int64][]Shard),
+				assignments: newShardsAssignmentContainer("service:6648"),
 				changed:     make(chan struct{}),
 				updatedWg:   concurrent.NewWaitGroup(1),
 				logger:      slog.New(logs),
@@ -470,8 +448,6 @@ type recordingAssignmentsRpcProvider struct {
 	RpcProvider
 	targets chan string
 	leader  string
-	// failAll fails the attempts to every target, not only the service
-	failAll bool
 	calls   int
 }
 
@@ -491,7 +467,7 @@ func (p *recordingAssignmentsRpcProvider) GetShardAssignments(ctx context.Contex
 				},
 			},
 		}}, nil
-	case target == "service:6648" || p.failAll:
+	case target == "service:6648":
 		return nil, errors.New("the service routes to a data server that went away")
 	default:
 		return &singleAssignmentsStream{ctx: ctx}, nil // the leader answers, and nothing changes

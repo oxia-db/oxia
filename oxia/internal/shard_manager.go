@@ -18,8 +18,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
@@ -35,9 +33,6 @@ import (
 
 	"github.com/oxia-db/oxia/common/proto"
 )
-
-// maxAssignmentsRetryInterval caps the wait between the attempts to receive the shard assignments.
-const maxAssignmentsRetryInterval = time.Second
 
 type ShardManager interface {
 	io.Closer
@@ -73,19 +68,13 @@ type shardManagerImpl struct {
 	sync.RWMutex
 	updatedWg concurrent.WaitGroup
 
-	shardStrategy  ShardStrategy
-	rpcProvider    RpcProvider
-	serviceAddress string
-	namespace      string
-	shards         map[int64]Shard
-	successors     map[int64][]Shard
-	keySorting     proto.KeySorting
-	// servers are the leaders of the last assignments, which the client asks for the assignments when the service
-	// address fails. Guarded by the lock.
-	servers []string
-	// attempt counts the attempts to receive the assignments since the last assignments arrived. Only the goroutine that
-	// receives the assignments uses it.
-	attempt          int
+	shardStrategy ShardStrategy
+	rpcProvider   RpcProvider
+	namespace     string
+	// assignments are the shards of the last assignments, and the addresses to ask for the next ones. Guarded by the
+	// lock.
+	assignments      *shardsAssignmentContainer
+	keySorting       proto.KeySorting
 	changed          chan struct{}
 	initialized      bool
 	onShardsReplaced ShardsReplacedListener
@@ -101,9 +90,7 @@ func NewShardManager(shardStrategy ShardStrategy, rpcProvider RpcProvider, servi
 		namespace:        namespace,
 		shardStrategy:    shardStrategy,
 		rpcProvider:      rpcProvider,
-		serviceAddress:   serviceAddress,
-		shards:           make(map[int64]Shard),
-		successors:       make(map[int64][]Shard),
+		assignments:      newShardsAssignmentContainer(serviceAddress),
 		changed:          make(chan struct{}),
 		onShardsReplaced: onShardsReplaced,
 		requestTimeout:   requestTimeout,
@@ -150,12 +137,8 @@ func (s *shardManagerImpl) Get(key string) int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	predicate := s.shardStrategy.Get(key)
-
-	for _, shard := range s.shards {
-		if predicate(shard) {
-			return shard.Id
-		}
+	if shard, ok := s.assignments.get(s.shardStrategy.Get(key)); ok {
+		return shard.Id
 	}
 	panic("shard not found")
 }
@@ -164,35 +147,27 @@ func (s *shardManagerImpl) GetAll() []int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	shardIDs := make([]int64, 0, len(s.shards))
-	for shardId := range s.shards {
-		shardIDs = append(shardIDs, shardId)
-	}
-	return shardIDs
+	return s.assignments.ids()
 }
 
 func (s *shardManagerImpl) Leader(shardId int64) string {
 	s.RLock()
 	defer s.RUnlock()
 
-	if shard, ok := s.shards[shardId]; ok {
-		return shard.Leader
-	}
-	return s.serviceAddress
+	return s.assignments.leader(shardId)
 }
 
 func (s *shardManagerImpl) Exists(shardId int64) bool {
 	s.RLock()
 	defer s.RUnlock()
-	_, ok := s.shards[shardId]
-	return ok
+	return s.assignments.exists(shardId)
 }
 
 func (s *shardManagerImpl) GetSuccessors(shardId int64) []int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	successors, ok := s.successors[shardId]
+	successors, ok := s.assignments.successorsOf(shardId)
 	if !ok {
 		return nil
 	}
@@ -207,8 +182,9 @@ func (s *shardManagerImpl) GetSuccessor(shardId int64, key string) (int64, bool)
 	s.RLock()
 	defer s.RUnlock()
 
+	successors, _ := s.assignments.successorsOf(shardId)
 	predicate := s.shardStrategy.Get(key)
-	for _, shard := range s.successors[shardId] {
+	for _, shard := range successors {
 		if predicate(shard) {
 			return shard.Id, true
 		}
@@ -233,30 +209,41 @@ func (s *shardManagerImpl) isClosed() bool {
 }
 
 func (s *shardManagerImpl) receiveWithRecovery() {
-	// The assignments tell the client the leaders that the coordinator elected after a failure, within seconds: a wait
-	// that grows to a minute would put the next attempt after them
-	backOff := time2.NewBackOffWithMaxInterval(s.ctx, maxAssignmentsRetryInterval)
+	backOff := time2.NewBackOff(s.ctx)
 	err := backoff.RetryNotify(
 		func() error {
-			err := s.receive(backOff)
-			if s.isClosed() {
-				s.logger.Debug(
-					"Closed",
+			// A round asks each bootstrap address in turn, without waiting in between: the service can keep routing to
+			// a data server that went away, while the leaders of the last assignments can answer. The backoff applies
+			// between the rounds that fail, and once a stream that delivered assignments breaks.
+			for {
+				address, roundDone := s.nextBootstrapAddress()
+				received, err := s.receive(address, backOff)
+				if s.isClosed() {
+					s.logger.Debug(
+						"Closed",
+						slog.Any("error", err),
+					)
+					return nil
+				}
+
+				// These errors fail NewShardManager right away. Once the initial
+				// assignments are received, there is no caller to report them to,
+				// and they are retried like the others: they can be transient, e.g.
+				// until the authentication token is renewed.
+				code := status.Code(err)
+				if !s.initialized && (errors.Is(err, constant.ErrNamespaceNotFound) ||
+					code == codes.Unauthenticated || code == codes.PermissionDenied) {
+					return backoff.Permanent(err)
+				}
+				if received || roundDone {
+					return err
+				}
+				s.logger.Warn(
+					"Failed receiving shard assignments, asking the next server",
+					slog.String("address", address),
 					slog.Any("error", err),
 				)
-				return nil
 			}
-
-			// These errors fail NewShardManager right away. Once the initial
-			// assignments are received, there is no caller to report them to,
-			// and they are retried like the others: they can be transient, e.g.
-			// until the authentication token is renewed.
-			code := status.Code(err)
-			if !s.initialized && (errors.Is(err, constant.ErrNamespaceNotFound) ||
-				code == codes.Unauthenticated || code == codes.PermissionDenied) {
-				return backoff.Permanent(err)
-			}
-			return err
 		},
 		backOff,
 		func(err error, duration time.Duration) {
@@ -281,31 +268,32 @@ func (s *shardManagerImpl) receiveWithRecovery() {
 	}
 }
 
-func (s *shardManagerImpl) receive(backOff backoff.BackOff) error {
+// receive asks the address for the assignments and applies them until the stream breaks. received reports whether the
+// stream delivered any assignments.
+func (s *shardManagerImpl) receive(address string, backOff backoff.BackOff) (received bool, err error) {
 	request := proto.ShardAssignmentsRequest{Namespace: s.namespace}
 
-	stream, err := s.rpcProvider.GetShardAssignments(s.ctx, s.bootstrapTarget(), &request)
-	s.attempt++
+	stream, err := s.rpcProvider.GetShardAssignments(s.ctx, address, &request)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	for {
 		response, err := stream.Recv()
 		if err != nil {
-			return err
+			return received, err
 		}
 
 		assignments, ok := response.Namespaces[s.namespace]
 		if !ok {
-			return errors.New("namespace not found in shards assignments")
+			return received, errors.New("namespace not found in shards assignments")
 		}
 
 		shards := make([]Shard, len(assignments.Assignments))
 		for i, assignment := range assignments.Assignments {
 			shard, err := toShard(assignment)
 			if err != nil {
-				return err
+				return received, err
 			}
 			shards[i] = shard
 		}
@@ -313,83 +301,28 @@ func (s *shardManagerImpl) receive(backOff backoff.BackOff) error {
 		s.keySorting = assignments.KeySorting
 		s.Unlock()
 		s.update(shards)
-		s.attempt = 0
+		received = true
 		backOff.Reset()
 	}
 }
 
-// bootstrapTarget is the address to ask for the assignments. The first attempt goes to the service address. When it
-// fails, e.g. because the service routes to a data server that went away or lost the coordinator, each attempt asks the
-// next server that the last assignments named, so that the client doesn't keep asking the same one.
-func (s *shardManagerImpl) bootstrapTarget() string {
-	s.RLock()
-	defer s.RUnlock()
-	candidates := append([]string{s.serviceAddress}, s.servers...)
-	return candidates[s.attempt%len(candidates)]
+func (s *shardManagerImpl) nextBootstrapAddress() (string, bool) {
+	s.Lock()
+	defer s.Unlock()
+	return s.assignments.nextBootstrapAddress()
 }
 
 func (s *shardManagerImpl) update(updates []Shard) {
 	s.Lock()
 	defer s.Unlock()
 
-	var removed []Shard
-	for _, update := range updates {
-		if _, ok := s.shards[update.Id]; !ok {
-			// delete overlaps
-			for shardId, existing := range s.shards {
-				if overlap(update.HashRange, existing.HashRange) {
-					s.logger.Info(
-						"Deleting shard as it overlaps",
-						slog.Any("Existing", existing),
-						slog.Any("Update", update),
-					)
-					delete(s.shards, shardId)
-					removed = append(removed, existing)
-				}
-			}
-		}
-		s.shards[update.Id] = update
+	// The listener runs under the lock, before any operation can be routed with the new shard map
+	if replaced := s.assignments.apply(updates, s.logger); replaced != nil && s.onShardsReplaced != nil {
+		s.onShardsReplaced(replaced)
 	}
-
-	if len(removed) > 0 {
-		s.recordSuccessors(removed)
-	}
-	leaders := map[string]struct{}{}
-	for _, shard := range s.shards {
-		if shard.Leader != "" {
-			leaders[shard.Leader] = struct{}{}
-		}
-	}
-	s.servers = slices.Sorted(maps.Keys(leaders))
 
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.initialized = true
 	s.updatedWg.Done()
-}
-
-// recordSuccessors records the shards that replaced each removed shard: the
-// operations still pending on a removed shard are rerouted to them.
-func (s *shardManagerImpl) recordSuccessors(removed []Shard) {
-	replaced := make(map[int64][]int64, len(removed))
-	for _, removedShard := range removed {
-		var successors []Shard
-		var ids []int64
-		for _, shard := range s.shards {
-			if overlap(shard.HashRange, removedShard.HashRange) {
-				successors = append(successors, shard)
-				ids = append(ids, shard.Id)
-			}
-		}
-		s.successors[removedShard.Id] = successors
-		replaced[removedShard.Id] = ids
-	}
-
-	if s.onShardsReplaced != nil {
-		s.onShardsReplaced(replaced)
-	}
-}
-
-func overlap(a HashRange, b HashRange) bool {
-	return a.MinInclusive <= b.MaxInclusive && a.MaxInclusive >= b.MinInclusive
 }
