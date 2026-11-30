@@ -16,6 +16,8 @@ package internal
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"strconv"
 	"testing"
@@ -45,7 +47,7 @@ func TestOverlap(t *testing.T) {
 		{hashRange(5, 8), hashRange(3, 6), true},
 		{hashRange(7, 8), hashRange(3, 6), false},
 	} {
-		assert.Equal(t, overlap(item.a, item.b), item.isOverlap)
+		assert.Equal(t, IsOverlap(item.a, item.b), item.isOverlap)
 	}
 }
 
@@ -66,8 +68,7 @@ func TestShardManagerSuccessors(t *testing.T) {
 	var replaced []map[int64][]int64
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		shards:        make(map[int64]Shard),
-		successors:    make(map[int64][]Shard),
+		assignments:   newShardsAssignmentContainer(slog.Default(), "service:6648"),
 		changed:       make(chan struct{}),
 		updatedWg:     concurrent.NewWaitGroup(1),
 		logger:        slog.Default(),
@@ -126,11 +127,10 @@ func assertSuccessor(t *testing.T, s *shardManagerImpl, shardId int64, key strin
 
 func TestShardManagerChanged(t *testing.T) {
 	s := &shardManagerImpl{
-		shards:     make(map[int64]Shard),
-		successors: make(map[int64][]Shard),
-		changed:    make(chan struct{}),
-		updatedWg:  concurrent.NewWaitGroup(1),
-		logger:     slog.Default(),
+		assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
+		changed:     make(chan struct{}),
+		updatedWg:   concurrent.NewWaitGroup(1),
+		logger:      slog.Default(),
 	}
 	changed := s.Changed()
 	select {
@@ -151,18 +151,17 @@ func TestShardManagerChanged(t *testing.T) {
 func TestShardManagerGetPanicsWithoutShardForKey(t *testing.T) {
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		shards:        map[int64]Shard{0: {Id: 0, HashRange: hashRange(0, 99)}},
+		assignments:   newShardsAssignmentContainer(slog.Default(), "service:6648"),
 	}
+	s.assignments.apply([]Shard{{Id: 0, HashRange: hashRange(0, 99)}})
 	assert.EqualValues(t, 0, s.Get("10"))
 	assert.PanicsWithValue(t, "shard not found", func() { s.Get("150") })
 }
 
 // The requests for a shard missing from the shard map go to the service address.
 func TestShardManagerLeaderOfUnknownShard(t *testing.T) {
-	s := &shardManagerImpl{
-		serviceAddress: "service:6648",
-		shards:         map[int64]Shard{0: {Id: 0, Leader: "leader:6648"}},
-	}
+	s := &shardManagerImpl{assignments: newShardsAssignmentContainer(slog.Default(), "service:6648")}
+	s.assignments.apply([]Shard{{Id: 0, Leader: "leader:6648"}})
 	assert.Equal(t, "leader:6648", s.Leader(0))
 	assert.Equal(t, "service:6648", s.Leader(1))
 }
@@ -189,17 +188,16 @@ func TestShardManagerReceiveFailsOnInvalidAssignments(t *testing.T) {
 				rpcProvider: &singleAssignmentsRpcProvider{assignments: &proto.ShardAssignments{
 					Namespaces: map[string]*proto.NamespaceShardsAssignment{tt.namespace: tt.assignments},
 				}},
-				namespace:  "default",
-				shards:     make(map[int64]Shard),
-				successors: make(map[int64][]Shard),
-				changed:    make(chan struct{}),
-				updatedWg:  concurrent.NewWaitGroup(1),
-				logger:     slog.Default(),
+				namespace:   "default",
+				assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
+				changed:     make(chan struct{}),
+				updatedWg:   concurrent.NewWaitGroup(1),
+				logger:      slog.Default(),
 			}
 			s.ctx, s.cancel = context.WithCancel(t.Context())
 			defer s.cancel()
 
-			err := s.receive(&backoff.ZeroBackOff{})
+			err := s.receive("service:6648", &backoff.ZeroBackOff{})
 			assert.ErrorContains(t, err, tt.err)
 			assert.Empty(t, s.GetAll())
 		})
@@ -262,8 +260,7 @@ func TestShardManagerCloseWhileWaitingToRetry(t *testing.T) {
 	s := &shardManagerImpl{
 		rpcProvider: &failingAssignmentsRpcProvider{assignments: 1, err: status.Error(codes.Unavailable, "connection reset")},
 		namespace:   "default",
-		shards:      make(map[int64]Shard),
-		successors:  make(map[int64][]Shard),
+		assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 		changed:     make(chan struct{}),
 		updatedWg:   concurrent.NewWaitGroup(1),
 		logger:      slog.New(logs),
@@ -327,6 +324,16 @@ func (p *singleAssignmentsRpcProvider) GetShardAssignments(ctx context.Context, 
 			},
 		},
 	}}, nil
+}
+
+func TestShardManagerAsksTheLeadersWhenTheServiceAddressFails(t *testing.T) {
+	provider := &recordingAssignmentsRpcProvider{targets: make(chan string, 10), leader: "leader-1:6648"}
+	s, err := NewShardManager(NewShardStrategy(), provider, "service:6648", "default", time.Second, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	targets := []string{<-provider.targets, <-provider.targets, <-provider.targets}
+	assert.Equal(t, []string{"service:6648", "service:6648", "leader-1:6648"}, targets)
 }
 
 // The shard manager reports the key sorting of the namespace that the server
@@ -403,8 +410,7 @@ func TestShardManagerRetriesPermanentErrorsAfterStart(t *testing.T) {
 				// The initial assignments and an update, then the error
 				rpcProvider: &failingAssignmentsRpcProvider{assignments: 2, err: err},
 				namespace:   "default",
-				shards:      make(map[int64]Shard),
-				successors:  make(map[int64][]Shard),
+				assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 				changed:     make(chan struct{}),
 				updatedWg:   concurrent.NewWaitGroup(1),
 				logger:      slog.New(logs),
@@ -430,4 +436,47 @@ func TestShardManagerRetriesPermanentErrorsAfterStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+type recordingAssignmentsRpcProvider struct {
+	RpcProvider
+	targets chan string
+	leader  string
+	calls   int
+}
+
+func (p *recordingAssignmentsRpcProvider) GetShardAssignments(ctx context.Context, target string,
+	request *proto.ShardAssignmentsRequest) (proto.OxiaClient_GetShardAssignmentsClient, error) {
+	p.targets <- target
+	p.calls++
+	switch {
+	case p.calls == 1:
+		return &brokenAfterAssignmentsStream{assignments: &proto.ShardAssignments{
+			Namespaces: map[string]*proto.NamespaceShardsAssignment{
+				request.Namespace: {
+					Assignments: []*proto.ShardAssignment{{
+						Leader:          p.leader,
+						ShardBoundaries: &proto.ShardAssignment_Int32HashRange{Int32HashRange: &proto.Int32HashRange{MaxHashInclusive: 1 << 31}},
+					}},
+				},
+			},
+		}}, nil
+	case target == "service:6648":
+		return nil, errors.New("the service routes to a data server that went away")
+	default:
+		return &singleAssignmentsStream{ctx: ctx}, nil // the leader answers, and nothing changes
+	}
+}
+
+type brokenAfterAssignmentsStream struct {
+	grpc.ClientStream
+	assignments *proto.ShardAssignments
+}
+
+func (s *brokenAfterAssignmentsStream) Recv() (*proto.ShardAssignments, error) {
+	if assignments := s.assignments; assignments != nil {
+		s.assignments = nil
+		return assignments, nil
+	}
+	return nil, io.ErrUnexpectedEOF
 }

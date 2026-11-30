@@ -1,0 +1,103 @@
+// Copyright 2023-2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package internal
+
+import (
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func nextAssignmentsAddresses(c *shardsAssignmentContainer, n int) []string {
+	addresses := make([]string, n)
+	for i := range addresses {
+		addresses[i] = c.nextAssignmentsAddress()
+	}
+	return addresses
+}
+
+func TestShardsAssignmentContainerStartsFromTheServiceAddress(t *testing.T) {
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
+	assert.Equal(t, []string{"service:6648", "service:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
+}
+
+func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testing.T) {
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
+	c.apply([]Shard{
+		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 9)},
+		{Id: 1, Leader: "leader-2:6648", HashRange: hashRange(10, 19)},
+		{Id: 2, Leader: "leader-1:6648", HashRange: hashRange(20, 29)},
+		{Id: 3, Leader: "service:6648", HashRange: hashRange(30, 39)},
+		{Id: 4, HashRange: hashRange(40, 49)},
+	})
+
+	addresses := nextAssignmentsAddresses(c, 6)
+	for _, cycle := range [][]string{addresses[:3], addresses[3:]} {
+		assert.Equal(t, "service:6648", cycle[0])
+		assert.ElementsMatch(t, []string{"leader-1:6648", "leader-2:6648"}, cycle[1:])
+	}
+	assert.Equal(t, addresses[:3], addresses[3:])
+}
+
+func TestShardsAssignmentContainerApplyRestartsFromTheServiceAddress(t *testing.T) {
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
+	c.apply([]Shard{{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)}})
+	assert.Equal(t, "service:6648", c.nextAssignmentsAddress())
+
+	c.apply([]Shard{{Id: 0, Leader: "leader-2:6648", HashRange: hashRange(0, 99)}})
+	assert.Equal(t, []string{"service:6648", "leader-2:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
+}
+
+func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
+	shards := []Shard{
+		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 9)},
+		{Id: 1, Leader: "leader-2:6648", HashRange: hashRange(10, 19)},
+		{Id: 2, Leader: "leader-3:6648", HashRange: hashRange(20, 29)},
+	}
+	first := map[string]struct{}{}
+	for range 100 {
+		c := newShardsAssignmentContainer(slog.Default(), "service:6648")
+		c.apply(shards)
+		first[nextAssignmentsAddresses(c, 2)[1]] = struct{}{}
+	}
+	assert.Len(t, first, 3)
+}
+
+func TestShardsAssignmentContainerApplyRecordsTheSuccessors(t *testing.T) {
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
+	assert.Nil(t, c.apply([]Shard{
+		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)},
+		{Id: 1, Leader: "leader-1:6648", HashRange: hashRange(100, 199)},
+	}))
+
+	replaced := c.apply([]Shard{
+		{Id: 2, Leader: "leader-2:6648", HashRange: hashRange(0, 49)},
+		{Id: 3, Leader: "leader-3:6648", HashRange: hashRange(50, 99)},
+	})
+	assert.ElementsMatch(t, []int64{2, 3}, replaced[0])
+	assert.ElementsMatch(t, []int64{1, 2, 3}, c.ids())
+	assert.False(t, c.exists(0))
+	successors, ok := c.successorsOf(0)
+	assert.True(t, ok)
+	assert.Len(t, successors, 2)
+	_, ok = c.successorsOf(1)
+	assert.False(t, ok)
+
+	assert.Equal(t, "leader-2:6648", c.GetLeader(2))
+	assert.Equal(t, "service:6648", c.GetLeader(0))
+	assert.ElementsMatch(t, []string{"leader-1:6648", "leader-2:6648", "leader-3:6648"},
+		nextAssignmentsAddresses(c, 4)[1:])
+}

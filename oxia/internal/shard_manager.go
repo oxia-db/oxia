@@ -70,10 +70,8 @@ type shardManagerImpl struct {
 
 	shardStrategy    ShardStrategy
 	rpcProvider      RpcProvider
-	serviceAddress   string
 	namespace        string
-	shards           map[int64]Shard
-	successors       map[int64][]Shard
+	assignments      *shardsAssignmentContainer
 	keySorting       proto.KeySorting
 	changed          chan struct{}
 	initialized      bool
@@ -86,19 +84,18 @@ type shardManagerImpl struct {
 
 func NewShardManager(shardStrategy ShardStrategy, rpcProvider RpcProvider, serviceAddress string, namespace string,
 	requestTimeout time.Duration, onShardsReplaced ShardsReplacedListener) (ShardManager, error) {
+	logger := slog.With(
+		slog.String("component", "shardManager"),
+	)
 	sm := &shardManagerImpl{
 		namespace:        namespace,
 		shardStrategy:    shardStrategy,
 		rpcProvider:      rpcProvider,
-		serviceAddress:   serviceAddress,
-		shards:           make(map[int64]Shard),
-		successors:       make(map[int64][]Shard),
+		assignments:      newShardsAssignmentContainer(logger, serviceAddress),
 		changed:          make(chan struct{}),
 		onShardsReplaced: onShardsReplaced,
 		requestTimeout:   requestTimeout,
-		logger: slog.With(
-			slog.String("component", "shardManager"),
-		),
+		logger:           logger,
 	}
 
 	sm.updatedWg = concurrent.NewWaitGroup(1)
@@ -139,12 +136,8 @@ func (s *shardManagerImpl) Get(key string) int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	predicate := s.shardStrategy.Get(key)
-
-	for _, shard := range s.shards {
-		if predicate(shard) {
-			return shard.Id
-		}
+	if shard, ok := s.assignments.get(s.shardStrategy.Get(key)); ok {
+		return shard.Id
 	}
 	panic("shard not found")
 }
@@ -153,35 +146,27 @@ func (s *shardManagerImpl) GetAll() []int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	shardIDs := make([]int64, 0, len(s.shards))
-	for shardId := range s.shards {
-		shardIDs = append(shardIDs, shardId)
-	}
-	return shardIDs
+	return s.assignments.ids()
 }
 
 func (s *shardManagerImpl) Leader(shardId int64) string {
 	s.RLock()
 	defer s.RUnlock()
 
-	if shard, ok := s.shards[shardId]; ok {
-		return shard.Leader
-	}
-	return s.serviceAddress
+	return s.assignments.GetLeader(shardId)
 }
 
 func (s *shardManagerImpl) Exists(shardId int64) bool {
 	s.RLock()
 	defer s.RUnlock()
-	_, ok := s.shards[shardId]
-	return ok
+	return s.assignments.exists(shardId)
 }
 
 func (s *shardManagerImpl) GetSuccessors(shardId int64) []int64 {
 	s.RLock()
 	defer s.RUnlock()
 
-	successors, ok := s.successors[shardId]
+	successors, ok := s.assignments.successorsOf(shardId)
 	if !ok {
 		return nil
 	}
@@ -196,8 +181,9 @@ func (s *shardManagerImpl) GetSuccessor(shardId int64, key string) (int64, bool)
 	s.RLock()
 	defer s.RUnlock()
 
+	successors, _ := s.assignments.successorsOf(shardId)
 	predicate := s.shardStrategy.Get(key)
-	for _, shard := range s.successors[shardId] {
+	for _, shard := range successors {
 		if predicate(shard) {
 			return shard.Id, true
 		}
@@ -225,7 +211,7 @@ func (s *shardManagerImpl) receiveWithRecovery() {
 	backOff := time2.NewBackOff(s.ctx)
 	err := backoff.RetryNotify(
 		func() error {
-			err := s.receive(backOff)
+			err := s.receive(s.nextAssignmentsAddress(), backOff)
 			if s.isClosed() {
 				s.logger.Debug(
 					"Closed",
@@ -268,10 +254,10 @@ func (s *shardManagerImpl) receiveWithRecovery() {
 	}
 }
 
-func (s *shardManagerImpl) receive(backOff backoff.BackOff) error {
+func (s *shardManagerImpl) receive(address string, backOff backoff.BackOff) error {
 	request := proto.ShardAssignmentsRequest{Namespace: s.namespace}
 
-	stream, err := s.rpcProvider.GetShardAssignments(s.ctx, s.serviceAddress, &request)
+	stream, err := s.rpcProvider.GetShardAssignments(s.ctx, address, &request)
 	if err != nil {
 		return err
 	}
@@ -303,60 +289,22 @@ func (s *shardManagerImpl) receive(backOff backoff.BackOff) error {
 	}
 }
 
+func (s *shardManagerImpl) nextAssignmentsAddress() string {
+	s.Lock()
+	defer s.Unlock()
+	return s.assignments.nextAssignmentsAddress()
+}
+
 func (s *shardManagerImpl) update(updates []Shard) {
 	s.Lock()
 	defer s.Unlock()
 
-	var removed []Shard
-	for _, update := range updates {
-		if _, ok := s.shards[update.Id]; !ok {
-			// delete overlaps
-			for shardId, existing := range s.shards {
-				if overlap(update.HashRange, existing.HashRange) {
-					s.logger.Info(
-						"Deleting shard as it overlaps",
-						slog.Any("Existing", existing),
-						slog.Any("Update", update),
-					)
-					delete(s.shards, shardId)
-					removed = append(removed, existing)
-				}
-			}
-		}
-		s.shards[update.Id] = update
+	if replaced := s.assignments.apply(updates); replaced != nil && s.onShardsReplaced != nil {
+		s.onShardsReplaced(replaced)
 	}
 
-	if len(removed) > 0 {
-		s.recordSuccessors(removed)
-	}
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.initialized = true
 	s.updatedWg.Done()
-}
-
-// recordSuccessors records the shards that replaced each removed shard: the
-// operations still pending on a removed shard are rerouted to them.
-func (s *shardManagerImpl) recordSuccessors(removed []Shard) {
-	replaced := make(map[int64][]int64, len(removed))
-	for _, removedShard := range removed {
-		var successors []Shard
-		var ids []int64
-		for _, shard := range s.shards {
-			if overlap(shard.HashRange, removedShard.HashRange) {
-				successors = append(successors, shard)
-				ids = append(ids, shard.Id)
-			}
-		}
-		s.successors[removedShard.Id] = successors
-		replaced[removedShard.Id] = ids
-	}
-
-	if s.onShardsReplaced != nil {
-		s.onShardsReplaced(replaced)
-	}
-}
-
-func overlap(a HashRange, b HashRange) bool {
-	return a.MinInclusive <= b.MaxInclusive && a.MaxInclusive >= b.MinInclusive
 }
