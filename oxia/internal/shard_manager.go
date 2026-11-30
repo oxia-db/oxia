@@ -213,7 +213,7 @@ func (s *shardManagerImpl) receiveWithRecovery() {
 	backOff := time2.NewBackOff(s.ctx)
 	err := backoff.RetryNotify(
 		func() error {
-			err := s.receive(s.nextBootstrapAddress(), backOff)
+			err := s.receive(s.nextAssignmentsAddress(), backOff)
 			if s.isClosed() {
 				s.logger.Debug(
 					"Closed",
@@ -292,10 +292,10 @@ func (s *shardManagerImpl) receive(address string, backOff backoff.BackOff) erro
 	}
 }
 
-func (s *shardManagerImpl) nextBootstrapAddress() string {
+func (s *shardManagerImpl) nextAssignmentsAddress() string {
 	s.Lock()
 	defer s.Unlock()
-	return s.assignments.nextBootstrapAddress()
+	return s.assignments.nextAssignmentsAddress()
 }
 
 func (s *shardManagerImpl) update(updates []Shard) {

@@ -27,17 +27,17 @@ type shardsAssignmentContainer struct {
 	shards         map[int64]Shard
 	successors     map[int64][]Shard
 
-	bootstrapAddresses []string
-	nextBootstrap      int
+	assignmentsAddresses []string
+	nextAssignmentsIndex int
 }
 
 func newShardsAssignmentContainer(serviceAddress string, logger *slog.Logger) *shardsAssignmentContainer {
 	return &shardsAssignmentContainer{
-		logger:             logger,
-		serviceAddress:     serviceAddress,
-		shards:             make(map[int64]Shard),
-		successors:         make(map[int64][]Shard),
-		bootstrapAddresses: []string{serviceAddress},
+		logger:               logger,
+		serviceAddress:       serviceAddress,
+		shards:               make(map[int64]Shard),
+		successors:           make(map[int64][]Shard),
+		assignmentsAddresses: []string{serviceAddress},
 	}
 }
 
@@ -60,7 +60,7 @@ func (c *shardsAssignmentContainer) apply(updates []Shard) map[int64][]int64 {
 		c.shards[update.Id] = update
 	}
 
-	c.resetBootstrapAddresses()
+	c.resetAssignmentsAddresses()
 
 	if len(removed) == 0 {
 		return nil
@@ -85,7 +85,7 @@ func (c *shardsAssignmentContainer) recordSuccessors(removed []Shard) map[int64]
 	return replaced
 }
 
-func (c *shardsAssignmentContainer) resetBootstrapAddresses() {
+func (c *shardsAssignmentContainer) resetAssignmentsAddresses() {
 	leaders := map[string]struct{}{}
 	for _, shard := range c.shards {
 		if shard.Leader != "" && shard.Leader != c.serviceAddress {
@@ -95,13 +95,13 @@ func (c *shardsAssignmentContainer) resetBootstrapAddresses() {
 	shuffled := slices.Collect(maps.Keys(leaders))
 	rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] }) //nolint:gosec
 
-	c.bootstrapAddresses = append([]string{c.serviceAddress}, shuffled...)
-	c.nextBootstrap = 0
+	c.assignmentsAddresses = append([]string{c.serviceAddress}, shuffled...)
+	c.nextAssignmentsIndex = 0
 }
 
-func (c *shardsAssignmentContainer) nextBootstrapAddress() string {
-	address := c.bootstrapAddresses[c.nextBootstrap]
-	c.nextBootstrap = (c.nextBootstrap + 1) % len(c.bootstrapAddresses)
+func (c *shardsAssignmentContainer) nextAssignmentsAddress() string {
+	address := c.assignmentsAddresses[c.nextAssignmentsIndex]
+	c.nextAssignmentsIndex = (c.nextAssignmentsIndex + 1) % len(c.assignmentsAddresses)
 	return address
 }
 

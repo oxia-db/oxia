@@ -21,18 +21,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func nextBootstrapAddresses(c *shardsAssignmentContainer, n int) []string {
+func nextAssignmentsAddresses(c *shardsAssignmentContainer, n int) []string {
 	addresses := make([]string, n)
 	for i := range addresses {
-		addresses[i] = c.nextBootstrapAddress()
+		addresses[i] = c.nextAssignmentsAddress()
 	}
 	return addresses
 }
 
 // Before the first assignments, the client knows no other server than the service address.
-func TestShardsAssignmentContainerBootstrapsFromTheServiceAddress(t *testing.T) {
+func TestShardsAssignmentContainerStartsFromTheServiceAddress(t *testing.T) {
 	c := newShardsAssignmentContainer("service:6648", slog.Default())
-	assert.Equal(t, []string{"service:6648", "service:6648", "service:6648"}, nextBootstrapAddresses(c, 3))
+	assert.Equal(t, []string{"service:6648", "service:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
 }
 
 // The addresses cycle through the service address, then each leader of the last assignments once.
@@ -47,7 +47,7 @@ func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testin
 		{Id: 4, HashRange: hashRange(40, 49)},
 	})
 
-	addresses := nextBootstrapAddresses(c, 6)
+	addresses := nextAssignmentsAddresses(c, 6)
 	for _, cycle := range [][]string{addresses[:3], addresses[3:]} {
 		assert.Equal(t, "service:6648", cycle[0])
 		assert.ElementsMatch(t, []string{"leader-1:6648", "leader-2:6648"}, cycle[1:])
@@ -59,10 +59,10 @@ func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testin
 func TestShardsAssignmentContainerApplyRestartsFromTheServiceAddress(t *testing.T) {
 	c := newShardsAssignmentContainer("service:6648", slog.Default())
 	c.apply([]Shard{{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)}})
-	assert.Equal(t, "service:6648", c.nextBootstrapAddress())
+	assert.Equal(t, "service:6648", c.nextAssignmentsAddress())
 
 	c.apply([]Shard{{Id: 0, Leader: "leader-2:6648", HashRange: hashRange(0, 99)}})
-	assert.Equal(t, []string{"service:6648", "leader-2:6648", "service:6648"}, nextBootstrapAddresses(c, 3))
+	assert.Equal(t, []string{"service:6648", "leader-2:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
 }
 
 // The clients don't all ask the same leader first when the service address fails.
@@ -76,7 +76,7 @@ func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
 	for range 100 {
 		c := newShardsAssignmentContainer("service:6648", slog.Default())
 		c.apply(shards)
-		first[nextBootstrapAddresses(c, 2)[1]] = struct{}{}
+		first[nextAssignmentsAddresses(c, 2)[1]] = struct{}{}
 	}
 	assert.Len(t, first, 3)
 }
@@ -105,5 +105,5 @@ func TestShardsAssignmentContainerApplyRecordsTheSuccessors(t *testing.T) {
 	assert.Equal(t, "leader-2:6648", c.leader(2))
 	assert.Equal(t, "service:6648", c.leader(0))
 	assert.ElementsMatch(t, []string{"leader-1:6648", "leader-2:6648", "leader-3:6648"},
-		nextBootstrapAddresses(c, 4)[1:])
+		nextAssignmentsAddresses(c, 4)[1:])
 }
