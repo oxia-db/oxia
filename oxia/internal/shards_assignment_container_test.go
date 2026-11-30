@@ -29,20 +29,17 @@ func nextAssignmentsAddresses(c *shardsAssignmentContainer, n int) []string {
 	return addresses
 }
 
-// Before the first assignments, the client knows no other server than the service address.
 func TestShardsAssignmentContainerStartsFromTheServiceAddress(t *testing.T) {
 	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	assert.Equal(t, []string{"service:6648", "service:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
 }
 
-// The addresses cycle through the service address, then each leader of the last assignments once.
 func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testing.T) {
 	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	c.apply([]Shard{
 		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 9)},
 		{Id: 1, Leader: "leader-2:6648", HashRange: hashRange(10, 19)},
 		{Id: 2, Leader: "leader-1:6648", HashRange: hashRange(20, 29)},
-		// Neither the service address nor a missing leader is asked twice
 		{Id: 3, Leader: "service:6648", HashRange: hashRange(30, 39)},
 		{Id: 4, HashRange: hashRange(40, 49)},
 	})
@@ -55,7 +52,6 @@ func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testin
 	assert.Equal(t, addresses[:3], addresses[3:])
 }
 
-// New assignments restart from the service address, with the leaders they name.
 func TestShardsAssignmentContainerApplyRestartsFromTheServiceAddress(t *testing.T) {
 	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	c.apply([]Shard{{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)}})
@@ -65,7 +61,6 @@ func TestShardsAssignmentContainerApplyRestartsFromTheServiceAddress(t *testing.
 	assert.Equal(t, []string{"service:6648", "leader-2:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
 }
 
-// The clients don't all ask the same leader first when the service address fails.
 func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
 	shards := []Shard{
 		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 9)},
@@ -81,7 +76,6 @@ func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
 	assert.Len(t, first, 3)
 }
 
-// A shard split removes the shard it replaces, records the new shards as its successors, and returns them.
 func TestShardsAssignmentContainerApplyRecordsTheSuccessors(t *testing.T) {
 	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	assert.Nil(t, c.apply([]Shard{

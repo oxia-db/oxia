@@ -326,15 +326,12 @@ func (p *singleAssignmentsRpcProvider) GetShardAssignments(ctx context.Context, 
 	}}, nil
 }
 
-// The service address can keep routing to a data server that went away, or that lost the coordinator. When the
-// assignments stop coming, the client asks the servers that the last assignments named, instead of the same address.
 func TestShardManagerAsksTheLeadersWhenTheServiceAddressFails(t *testing.T) {
 	provider := &recordingAssignmentsRpcProvider{targets: make(chan string, 10), leader: "leader-1:6648"}
 	s, err := NewShardManager(NewShardStrategy(), provider, "service:6648", "default", time.Second, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 
-	// The first attempt asks the service and gets the assignments, the stream breaks, and the next ones fail
 	targets := []string{<-provider.targets, <-provider.targets, <-provider.targets}
 	assert.Equal(t, []string{"service:6648", "service:6648", "leader-1:6648"}, targets)
 }
@@ -441,8 +438,6 @@ func TestShardManagerRetriesPermanentErrorsAfterStart(t *testing.T) {
 	}
 }
 
-// Sends the assignments to the first stream, which then breaks, and fails the next attempts that go to the service.
-// It records the target of every attempt.
 type recordingAssignmentsRpcProvider struct {
 	RpcProvider
 	targets chan string
