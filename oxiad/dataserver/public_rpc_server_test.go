@@ -252,9 +252,9 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
-	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
-	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
+	responses := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
+	go processWriteStream(ctx, finished, stream, lc, pendingWrites, responses)
+	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, responses)
 
 	for i := 0; i < total; i++ {
 		requests <- &proto.WriteRequest{}
@@ -332,9 +332,9 @@ func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
-	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
-	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
+	responses := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
+	go processWriteStream(ctx, finished, stream, lc, pendingWrites, responses)
+	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, responses)
 
 	requests <- &proto.WriteRequest{}
 	requests <- &proto.WriteRequest{}
@@ -383,9 +383,9 @@ func TestWriteStreamEndsAtOnceWhenAWriteFails(t *testing.T) {
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	results := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
-	go processWriteStream(ctx, finished, stream, lc, pendingWrites, results)
-	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, results)
+	responses := make(chan chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
+	go processWriteStream(ctx, finished, stream, lc, pendingWrites, responses)
+	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, responses)
 
 	requests <- &proto.WriteRequest{}
 	requests <- &proto.WriteRequest{}
@@ -760,21 +760,21 @@ func TestSendWriteStreamResponsesSendError(t *testing.T) {
 	finished := make(chan error, 1)
 	result := make(chan *entity.TWithError[*proto.WriteResponse], 1)
 	result <- &entity.TWithError[*proto.WriteResponse]{T: &proto.WriteResponse{}}
-	results := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
-	results <- result
+	responses := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
+	responses <- result
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
 		send: func(*proto.WriteResponse) error { return sendErr },
 	}
 
-	sendWriteStreamResponses(context.Background(), finished, stream, make(chan struct{}, 1), results)
+	sendWriteStreamResponses(context.Background(), finished, stream, make(chan struct{}, 1), responses)
 	assert.ErrorIs(t, <-finished, sendErr)
 }
 
 func TestSendWriteStreamResponsesStreamDoneWhileWaitingForAResult(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
-	results := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
-	results <- make(chan *entity.TWithError[*proto.WriteResponse], 1)
+	responses := make(chan chan *entity.TWithError[*proto.WriteResponse], 1)
+	responses <- make(chan *entity.TWithError[*proto.WriteResponse], 1)
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
 		send: func(*proto.WriteResponse) error {
 			require.FailNow(t, "unexpected send of a write that has no result")
@@ -783,7 +783,7 @@ func TestSendWriteStreamResponsesStreamDoneWhileWaitingForAResult(t *testing.T) 
 	}
 
 	time.AfterFunc(50*time.Millisecond, cancel)
-	sendWriteStreamResponses(ctx, finished, stream, make(chan struct{}, 1), results)
+	sendWriteStreamResponses(ctx, finished, stream, make(chan struct{}, 1), responses)
 	assert.Empty(t, finished)
 }
 
