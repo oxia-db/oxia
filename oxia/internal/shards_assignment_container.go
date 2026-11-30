@@ -21,23 +21,19 @@ import (
 	"slices"
 )
 
-// shardsAssignmentContainer holds the shards of the last assignments that the client received, and the addresses to
-// ask for the next ones. It is not safe for concurrent use: the shard manager guards it with its lock.
 type shardsAssignmentContainer struct {
+	logger         *slog.Logger
 	serviceAddress string
 	shards         map[int64]Shard
-	// successors are the shards that replaced each shard removed from the map
-	successors map[int64][]Shard
+	successors     map[int64][]Shard
 
-	// bootstrapAddresses are the addresses to ask for the assignments, in order: the service address, then the leaders
-	// of the shards, shuffled so that the clients don't all ask the same server first
 	bootstrapAddresses []string
-	// nextBootstrap is the index in bootstrapAddresses of the next address to ask
-	nextBootstrap int
+	nextBootstrap      int
 }
 
-func newShardsAssignmentContainer(serviceAddress string) *shardsAssignmentContainer {
+func newShardsAssignmentContainer(serviceAddress string, logger *slog.Logger) *shardsAssignmentContainer {
 	return &shardsAssignmentContainer{
+		logger:             logger,
 		serviceAddress:     serviceAddress,
 		shards:             make(map[int64]Shard),
 		successors:         make(map[int64][]Shard),
@@ -45,18 +41,13 @@ func newShardsAssignmentContainer(serviceAddress string) *shardsAssignmentContai
 	}
 }
 
-// apply merges the updated shards into the map. A new shard removes the shards whose hash range it overlaps, and the
-// shards that replace each removed one are recorded as its successors. It returns them by removed shard, or nil if no
-// shard was removed.
-//
-// It also restarts the bootstrap addresses from the service address, followed by the leaders of the new map.
-func (c *shardsAssignmentContainer) apply(updates []Shard, logger *slog.Logger) map[int64][]int64 {
+func (c *shardsAssignmentContainer) apply(updates []Shard) map[int64][]int64 {
 	var removed []Shard
 	for _, update := range updates {
 		if _, ok := c.shards[update.Id]; !ok {
 			for shardId, existing := range c.shards {
 				if overlap(update.HashRange, existing.HashRange) {
-					logger.Info(
+					c.logger.Info(
 						"Deleting shard as it overlaps",
 						slog.Any("Existing", existing),
 						slog.Any("Update", update),
@@ -77,8 +68,6 @@ func (c *shardsAssignmentContainer) apply(updates []Shard, logger *slog.Logger) 
 	return c.recordSuccessors(removed)
 }
 
-// recordSuccessors records the shards that replaced each removed shard: the operations still pending on a removed
-// shard are rerouted to them.
 func (c *shardsAssignmentContainer) recordSuccessors(removed []Shard) map[int64][]int64 {
 	replaced := make(map[int64][]int64, len(removed))
 	for _, removedShard := range removed {
@@ -104,30 +93,18 @@ func (c *shardsAssignmentContainer) resetBootstrapAddresses() {
 		}
 	}
 	shuffled := slices.Collect(maps.Keys(leaders))
-	// The order only spreads the load of the clients, it needs no secure randomness
 	rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] }) //nolint:gosec
 
 	c.bootstrapAddresses = append([]string{c.serviceAddress}, shuffled...)
 	c.nextBootstrap = 0
 }
 
-// nextBootstrapAddress returns the next address to ask for the assignments: the service address first, then each
-// leader of the last assignments. When the service routes to a data server that went away, or that lost the
-// coordinator, the leaders that the client already knows can still answer.
-//
-// roundDone is true for the last address of the round: every address has been asked since the last assignments
-// arrived or the last round ended, and the next call starts again from the service address.
-func (c *shardsAssignmentContainer) nextBootstrapAddress() (address string, roundDone bool) {
-	address = c.bootstrapAddresses[c.nextBootstrap]
-	c.nextBootstrap++
-	if c.nextBootstrap == len(c.bootstrapAddresses) {
-		c.nextBootstrap = 0
-		return address, true
-	}
-	return address, false
+func (c *shardsAssignmentContainer) nextBootstrapAddress() string {
+	address := c.bootstrapAddresses[c.nextBootstrap]
+	c.nextBootstrap = (c.nextBootstrap + 1) % len(c.bootstrapAddresses)
+	return address
 }
 
-// get returns the shard that matches the predicate.
 func (c *shardsAssignmentContainer) get(predicate func(Shard) bool) (Shard, bool) {
 	for _, shard := range c.shards {
 		if predicate(shard) {
@@ -141,7 +118,6 @@ func (c *shardsAssignmentContainer) ids() []int64 {
 	return slices.Collect(maps.Keys(c.shards))
 }
 
-// leader returns the leader of the shard, or the service address if the shard is unknown.
 func (c *shardsAssignmentContainer) leader(shardId int64) string {
 	if shard, ok := c.shards[shardId]; ok {
 		return shard.Leader
@@ -154,7 +130,6 @@ func (c *shardsAssignmentContainer) exists(shardId int64) bool {
 	return ok
 }
 
-// successorsOf returns the shards that replaced a removed shard, or nil if it was never removed.
 func (c *shardsAssignmentContainer) successorsOf(shardId int64) ([]Shard, bool) {
 	successors, ok := c.successors[shardId]
 	return successors, ok
