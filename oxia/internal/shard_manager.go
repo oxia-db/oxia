@@ -91,7 +91,7 @@ func NewShardManager(shardStrategy ShardStrategy, rpcProvider RpcProvider, servi
 		namespace:        namespace,
 		shardStrategy:    shardStrategy,
 		rpcProvider:      rpcProvider,
-		assignments:      newShardsAssignmentContainer(serviceAddress, logger),
+		assignments:      newShardsAssignmentContainer(logger, serviceAddress),
 		changed:          make(chan struct{}),
 		onShardsReplaced: onShardsReplaced,
 		requestTimeout:   requestTimeout,

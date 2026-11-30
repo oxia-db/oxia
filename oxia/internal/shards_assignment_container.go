@@ -31,7 +31,7 @@ type shardsAssignmentContainer struct {
 	nextAssignmentsIndex int
 }
 
-func newShardsAssignmentContainer(serviceAddress string, logger *slog.Logger) *shardsAssignmentContainer {
+func newShardsAssignmentContainer(logger *slog.Logger, serviceAddress string) *shardsAssignmentContainer {
 	return &shardsAssignmentContainer{
 		logger:               logger,
 		serviceAddress:       serviceAddress,

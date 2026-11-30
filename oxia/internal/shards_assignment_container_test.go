@@ -31,13 +31,13 @@ func nextAssignmentsAddresses(c *shardsAssignmentContainer, n int) []string {
 
 // Before the first assignments, the client knows no other server than the service address.
 func TestShardsAssignmentContainerStartsFromTheServiceAddress(t *testing.T) {
-	c := newShardsAssignmentContainer("service:6648", slog.Default())
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	assert.Equal(t, []string{"service:6648", "service:6648", "service:6648"}, nextAssignmentsAddresses(c, 3))
 }
 
 // The addresses cycle through the service address, then each leader of the last assignments once.
 func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testing.T) {
-	c := newShardsAssignmentContainer("service:6648", slog.Default())
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	c.apply([]Shard{
 		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 9)},
 		{Id: 1, Leader: "leader-2:6648", HashRange: hashRange(10, 19)},
@@ -57,7 +57,7 @@ func TestShardsAssignmentContainerCyclesThroughTheServiceAndTheLeaders(t *testin
 
 // New assignments restart from the service address, with the leaders they name.
 func TestShardsAssignmentContainerApplyRestartsFromTheServiceAddress(t *testing.T) {
-	c := newShardsAssignmentContainer("service:6648", slog.Default())
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	c.apply([]Shard{{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)}})
 	assert.Equal(t, "service:6648", c.nextAssignmentsAddress())
 
@@ -74,7 +74,7 @@ func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
 	}
 	first := map[string]struct{}{}
 	for range 100 {
-		c := newShardsAssignmentContainer("service:6648", slog.Default())
+		c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 		c.apply(shards)
 		first[nextAssignmentsAddresses(c, 2)[1]] = struct{}{}
 	}
@@ -83,7 +83,7 @@ func TestShardsAssignmentContainerShufflesTheLeaders(t *testing.T) {
 
 // A shard split removes the shard it replaces, records the new shards as its successors, and returns them.
 func TestShardsAssignmentContainerApplyRecordsTheSuccessors(t *testing.T) {
-	c := newShardsAssignmentContainer("service:6648", slog.Default())
+	c := newShardsAssignmentContainer(slog.Default(), "service:6648")
 	assert.Nil(t, c.apply([]Shard{
 		{Id: 0, Leader: "leader-1:6648", HashRange: hashRange(0, 99)},
 		{Id: 1, Leader: "leader-1:6648", HashRange: hashRange(100, 199)},

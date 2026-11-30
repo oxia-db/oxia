@@ -68,7 +68,7 @@ func TestShardManagerSuccessors(t *testing.T) {
 	var replaced []map[int64][]int64
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		assignments:   newShardsAssignmentContainer("service:6648", slog.Default()),
+		assignments:   newShardsAssignmentContainer(slog.Default(), "service:6648"),
 		changed:       make(chan struct{}),
 		updatedWg:     concurrent.NewWaitGroup(1),
 		logger:        slog.Default(),
@@ -127,7 +127,7 @@ func assertSuccessor(t *testing.T, s *shardManagerImpl, shardId int64, key strin
 
 func TestShardManagerChanged(t *testing.T) {
 	s := &shardManagerImpl{
-		assignments: newShardsAssignmentContainer("service:6648", slog.Default()),
+		assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 		changed:     make(chan struct{}),
 		updatedWg:   concurrent.NewWaitGroup(1),
 		logger:      slog.Default(),
@@ -151,7 +151,7 @@ func TestShardManagerChanged(t *testing.T) {
 func TestShardManagerGetPanicsWithoutShardForKey(t *testing.T) {
 	s := &shardManagerImpl{
 		shardStrategy: numericKeyStrategy{},
-		assignments:   newShardsAssignmentContainer("service:6648", slog.Default()),
+		assignments:   newShardsAssignmentContainer(slog.Default(), "service:6648"),
 	}
 	s.assignments.apply([]Shard{{Id: 0, HashRange: hashRange(0, 99)}})
 	assert.EqualValues(t, 0, s.Get("10"))
@@ -160,7 +160,7 @@ func TestShardManagerGetPanicsWithoutShardForKey(t *testing.T) {
 
 // The requests for a shard missing from the shard map go to the service address.
 func TestShardManagerLeaderOfUnknownShard(t *testing.T) {
-	s := &shardManagerImpl{assignments: newShardsAssignmentContainer("service:6648", slog.Default())}
+	s := &shardManagerImpl{assignments: newShardsAssignmentContainer(slog.Default(), "service:6648")}
 	s.assignments.apply([]Shard{{Id: 0, Leader: "leader:6648"}})
 	assert.Equal(t, "leader:6648", s.Leader(0))
 	assert.Equal(t, "service:6648", s.Leader(1))
@@ -189,7 +189,7 @@ func TestShardManagerReceiveFailsOnInvalidAssignments(t *testing.T) {
 					Namespaces: map[string]*proto.NamespaceShardsAssignment{tt.namespace: tt.assignments},
 				}},
 				namespace:   "default",
-				assignments: newShardsAssignmentContainer("service:6648", slog.Default()),
+				assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 				changed:     make(chan struct{}),
 				updatedWg:   concurrent.NewWaitGroup(1),
 				logger:      slog.Default(),
@@ -260,7 +260,7 @@ func TestShardManagerCloseWhileWaitingToRetry(t *testing.T) {
 	s := &shardManagerImpl{
 		rpcProvider: &failingAssignmentsRpcProvider{assignments: 1, err: status.Error(codes.Unavailable, "connection reset")},
 		namespace:   "default",
-		assignments: newShardsAssignmentContainer("service:6648", slog.Default()),
+		assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 		changed:     make(chan struct{}),
 		updatedWg:   concurrent.NewWaitGroup(1),
 		logger:      slog.New(logs),
@@ -413,7 +413,7 @@ func TestShardManagerRetriesPermanentErrorsAfterStart(t *testing.T) {
 				// The initial assignments and an update, then the error
 				rpcProvider: &failingAssignmentsRpcProvider{assignments: 2, err: err},
 				namespace:   "default",
-				assignments: newShardsAssignmentContainer("service:6648", slog.Default()),
+				assignments: newShardsAssignmentContainer(slog.Default(), "service:6648"),
 				changed:     make(chan struct{}),
 				updatedWg:   concurrent.NewWaitGroup(1),
 				logger:      slog.New(logs),
