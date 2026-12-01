@@ -624,6 +624,36 @@ func TestOIDCProviderAuthenticateReturnsVerifiedClaimsError(t *testing.T) {
 	assert.ErrorIs(t, err, injected)
 }
 
+// An issuer can publish a key that go-jose rejects, e.g. an RSA key over 4096
+// bits during a rotation, next to the key that signs the tokens.
+func TestOIDCProviderAuthenticateIgnoresUnsupportedIssuerKey(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	oversizedModulus := new(big.Int).Lsh(big.NewInt(1), 4096)
+	oversizedModulus.SetBit(oversizedModulus, 0, 1)
+	issuer := newJWKSIssuer(t,
+		rsaJWK("oversized", oversizedModulus, 65537),
+		rsaJWK("supported", privateKey.N, privateKey.E))
+	provider, err := NewOIDCProvider(context.Background(), marshalOIDCOptions(t, OIDCOptions{
+		Issuers: map[string]IssuerConfig{issuer: {AllowedAudiences: "audience"}},
+	}))
+	require.NoError(t, err)
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": issuer,
+		"aud": "audience",
+		"sub": "user",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	token.Header["kid"] = "supported"
+	signedToken, err := token.SignedString(privateKey)
+	require.NoError(t, err)
+
+	userName, err := provider.Authenticate(context.Background(), signedToken)
+
+	require.NoError(t, err)
+	assert.Equal(t, "user", userName)
+}
+
 // countingKeySet counts the signature checks of the key set it wraps.
 type countingKeySet struct {
 	oidc.KeySet
@@ -845,6 +875,36 @@ func newNotFoundIssuer(t *testing.T) string {
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// newJWKSIssuer returns the URL of an issuer that publishes the given keys.
+func newJWKSIssuer(t *testing.T, keys ...map[string]string) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeJSON := func(w http.ResponseWriter, value any) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(value))
+	}
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]string{"issuer": server.URL, "jwks_uri": server.URL + "/keys"})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"keys": keys})
+	})
+	return server.URL
+}
+
+func rsaJWK(kid string, modulus *big.Int, exponent int) map[string]string {
+	return map[string]string{
+		"kty": "RSA",
+		"alg": "RS256",
+		"use": "sig",
+		"kid": kid,
+		"n":   base64.RawURLEncoding.EncodeToString(modulus.Bytes()),
+		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(exponent)).Bytes()),
+	}
 }
 
 func marshalOIDCOptions(t *testing.T, options OIDCOptions) string {
