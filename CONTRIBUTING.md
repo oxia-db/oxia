@@ -40,8 +40,7 @@ If you have questions regarding Oxia, feel free to start a new discussion: https
 ### Changes by maintainers
 
 To save review round trips, a maintainer may change a pull request directly instead of asking for each change in
-review comments, as Linux maintainers adjust the patches they merge (see
-[Modifying Patches](https://docs.kernel.org/maintainer/modifying-patches.html)). In that case, the maintainer:
+review comments. In that case, the maintainer:
 
 1. Comments on the pull request first, saying what will change and why.
 1. Pushes the changes as new commits to the branch of the pull request, signed off as usual, so that the original
