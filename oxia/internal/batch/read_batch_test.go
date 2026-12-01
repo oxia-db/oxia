@@ -144,9 +144,6 @@ func TestReadBatchComplete(t *testing.T) {
 }
 
 func TestReadBatchResponseCountMismatch(t *testing.T) {
-	// The server's reply carries no get for the requested key. Before the
-	// length check this indexed past the end of response.Gets and panicked the
-	// client; now the batch fails and the callback sees the error.
 	execute := func(context.Context, *proto.ReadRequest) (*proto.ReadResponse, error) {
 		return &proto.ReadResponse{Gets: nil}, nil
 	}

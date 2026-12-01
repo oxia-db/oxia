@@ -227,10 +227,6 @@ func TestWriteBatchComplete(t *testing.T) {
 }
 
 func TestWriteBatchResponseCountMismatch(t *testing.T) {
-	// The reply is missing the delete response, so its per-type counts no
-	// longer line up with the request. Before the length check the delete loop
-	// indexed past the end of response.Deletes and panicked the client; now the
-	// batch fails and every callback sees the error.
 	execute := func(_ context.Context, _ int64, prepare func() (*proto.WriteRequest, error)) (*proto.WriteResponse, error) {
 		if _, err := prepare(); err != nil {
 			return nil, err
