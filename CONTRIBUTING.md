@@ -37,6 +37,20 @@ If you have questions regarding Oxia, feel free to start a new discussion: https
 1. Since this is golang project, ensure the new code is properly formatted to
    ensure code consistency. Run `make lint`.
 
+### Changes by maintainers
+
+To save review round trips, a maintainer may change a pull request directly instead of asking for each change in
+review comments, as Linux maintainers adjust the patches they merge (see
+[Modifying Patches](https://docs.kernel.org/maintainer/modifying-patches.html)). In that case, the maintainer:
+
+1. Comments on the pull request first, saying what will change and why.
+1. Pushes the changes as new commits to the branch of the pull request, signed off as usual, so that the original
+   commits and their author stay in the history.
+1. Updates the title and the description to match, if needed.
+
+Keep "Allow edits by maintainers" enabled on pull requests from forks. If you disagree with a change, say so on the
+pull request.
+
 ### Quick steps to contribute
 
 1. Fork the project.
