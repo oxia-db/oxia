@@ -199,7 +199,7 @@ func (b *writeBatch) handle(response *proto.WriteResponse) {
 	if len(response.Puts) != len(b.puts) ||
 		len(response.Deletes) != len(b.deletes) ||
 		len(response.DeleteRanges) != len(b.deleteRanges) {
-		b.Fail(fmt.Errorf("oxia: invalid write response: expected %d puts, %d deletes and %d delete ranges, got %d, %d and %d",
+		b.Fail(fmt.Errorf("invalid write response: expected %d puts, %d deletes and %d delete ranges, got %d, %d and %d",
 			len(b.puts), len(b.deletes), len(b.deleteRanges),
 			len(response.Puts), len(response.Deletes), len(response.DeleteRanges)))
 		return

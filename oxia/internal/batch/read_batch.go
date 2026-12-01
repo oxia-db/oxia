@@ -113,7 +113,7 @@ func (b *readBatch) Fail(err error) {
 
 func (b *readBatch) handle(response *proto.ReadResponse) {
 	if len(response.Gets) != len(b.gets) {
-		b.Fail(fmt.Errorf("oxia: invalid read response: expected %d gets, got %d",
+		b.Fail(fmt.Errorf("invalid read response: expected %d gets, got %d",
 			len(b.gets), len(response.Gets)))
 		return
 	}
