@@ -1326,9 +1326,6 @@ func TestDBGetUnsupportedComparisonType(t *testing.T) {
 	}, 0, 0, NoOpCallback)
 	assert.NoError(t, err)
 
-	// The wire format does not bound the enum to its defined values: a get
-	// carrying an out-of-range comparison type must fail, not reach the panic
-	// in Pebble.Get.
 	getRes, err := db.Get(&proto.GetRequest{Key: "a", ComparisonType: proto.KeyComparisonType(99)})
 	assert.Error(t, err)
 	assert.Nil(t, getRes)
