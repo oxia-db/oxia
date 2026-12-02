@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of the crate's modules share.
+//! The system's allocator, counting the allocations of each thread, so that a
+//! test can check that the data path allocates nothing (D39), as Go's tests do
+//! with `testing.AllocsPerRun`.
+//!
+//! A test binary that calls [`allocations`] links this crate, and with it this
+//! allocator as its global one. The crates take it as a dev-dependency, so
+//! nothing that ships links it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-/// The system's allocator, counting the allocations of each thread, so that a
-/// test can check that the data path allocates nothing (D39), as Go's tests do
-/// with `testing.AllocsPerRun`. Each test runs on a thread of its own, so the
-/// tests that run alongside don't change its count.
+/// Each test runs on a thread of its own, so the tests that run alongside
+/// don't change its count.
 struct CountingAllocator;
 
 thread_local! {
@@ -64,8 +68,11 @@ fn count() {
 
 /// Runs `f`, and returns how many times it allocated or grew an allocation,
 /// with what it returned.
-pub(crate) fn allocations<T>(f: impl FnOnce() -> T) -> (usize, T) {
+pub fn allocations<T>(f: impl FnOnce() -> T) -> (usize, T) {
     let before = ALLOCATIONS.with(Cell::get);
     let result = f();
     (ALLOCATIONS.with(Cell::get) - before, result)
 }
+
+#[cfg(test)]
+mod tests;
