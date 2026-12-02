@@ -6,7 +6,9 @@
 When the first release is out, everything is in Rust (D18). So the coordinator and the
 rest of the `oxia` binary are converted before it, by the same approach as the data
 server: the same behaviour, the same stored formats, a switch in place in both
-directions, every test ported, every failure testable.
+directions, every test ported, every failure testable. Its code differs from the data
+server's in one way: it has no data path, so it favours simplicity and readability over
+performance (D40).
 
 This document is preliminary research: what there is, what has to stay the same, and
 what converting it takes. The Go code is `main` at `a804a440`. It is less settled than
