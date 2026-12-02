@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "oxia-alloc-counter"
+version = "0.0.0-dev"
+
+[[package]]
 name = "oxia-common"
 version = "0.0.0-dev"
+dependencies = [
+ "oxia-alloc-counter",
+]

@@ -16,8 +16,9 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 use std::hint::black_box;
 use std::ptr;
 
+use oxia_alloc_counter::allocations;
+
 use super::*;
-use crate::tests::allocations;
 
 const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
 

@@ -14,8 +14,11 @@
 
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
-members = ["crates/oxia-common"]
+members = ["crates/oxia-alloc-counter", "crates/oxia-common"]
 resolver = "3"
+
+[workspace.dependencies]
+oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 
 [workspace.package]
 version = "0.0.0-dev"

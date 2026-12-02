@@ -55,6 +55,7 @@ the Go code is gone:
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+| `oxia-alloc-counter` | The allocator of the tests, which counts the allocations of each thread, for the tests of the data path (D39). A crate of its own, which the others take as a dev-dependency, so that nothing that ships links it. | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
 `oxiad/coordinator`, `cmd`), and inside a crate the modules follow the Go packages, which
