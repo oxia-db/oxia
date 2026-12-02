@@ -19,8 +19,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var Config = flags{}

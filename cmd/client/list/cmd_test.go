@@ -23,9 +23,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func runCmd(cmd *cobra.Command, args string, stdin string) (string, error) {

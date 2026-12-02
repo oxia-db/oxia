@@ -23,9 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
+	clientproto "github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
@@ -82,16 +83,16 @@ func TestCoordinator_RestartWithDataServerDown(t *testing.T) {
 	// The shard leader enables the features. If the first election did not
 	// know the features of every data server yet, a new election enables them,
 	// and it can move the leader.
-	requireLeaderElected := func(adminClient oxia.AdminClient, minTerm int64) *proto.ShardMetadata {
+	requireLeaderElected := func(adminClient oxia.AdminClient, minTerm int64) *clientproto.ShardMetadata {
 		t.Helper()
-		var shard *proto.ShardMetadata
+		var shard *clientproto.ShardMetadata
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			ns, err := adminClient.GetNamespace(t.Context(), constant.DefaultNamespace)
 			if !assert.NoError(c, err) {
 				return
 			}
 			shard = ns.GetNamespaceStatus().GetShards()[0]
-			assert.Equal(c, proto.ShardStatusSteadyState, shard.GetStatusOrDefault())
+			assert.Equal(c, clientproto.ShardStatusSteadyState, shard.GetStatusOrDefault())
 			assert.GreaterOrEqual(c, shard.GetTerm(), minTerm)
 			if assert.NotNil(c, shard.GetLeader()) {
 				lead, err := servers[shard.GetLeader().GetNameOrDefault()].GetShardDirector().GetLeader(0)
@@ -180,7 +181,7 @@ func TestCoordinator_RestartKeepsTermPinningAllFeatures(t *testing.T) {
 		require.NoError(t, err)
 		return coordinatorServer, adminClient
 	}
-	getShard := func(adminClient oxia.AdminClient) *proto.ShardMetadata {
+	getShard := func(adminClient oxia.AdminClient) *clientproto.ShardMetadata {
 		t.Helper()
 		ns, err := adminClient.GetNamespace(t.Context(), constant.DefaultNamespace)
 		require.NoError(t, err)
@@ -190,10 +191,10 @@ func TestCoordinator_RestartKeepsTermPinningAllFeatures(t *testing.T) {
 	// The leader enables every feature. The restarted coordinator starts a
 	// new election unless every follower already follows the term.
 	coordinatorServer, adminClient := startCoordinator()
-	var shard *proto.ShardMetadata
+	var shard *clientproto.ShardMetadata
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		shard = getShard(adminClient)
-		assert.Equal(c, proto.ShardStatusSteadyState, shard.GetStatusOrDefault())
+		assert.Equal(c, clientproto.ShardStatusSteadyState, shard.GetStatusOrDefault())
 		if !assert.NotNil(c, shard.GetLeader()) {
 			return
 		}
@@ -228,7 +229,7 @@ func TestCoordinator_RestartKeepsTermPinningAllFeatures(t *testing.T) {
 		}
 		assert.Len(c, dataServers, len(servers))
 		for _, dataServer := range dataServers {
-			assert.Equal(c, proto.DataServerState_DATA_SERVER_STATE_RUNNING, dataServer.GetDataServerStatus().GetState())
+			assert.Equal(c, clientproto.DataServerState_DATA_SERVER_STATE_RUNNING, dataServer.GetDataServerStatus().GetState())
 			assert.NotEmpty(c, dataServer.GetDataServerStatus().GetSupportedFeatures())
 		}
 	}, 30*time.Second, 50*time.Millisecond)
@@ -237,7 +238,7 @@ func TestCoordinator_RestartKeepsTermPinningAllFeatures(t *testing.T) {
 	// the handshakes
 	time.Sleep(time.Second)
 	restarted := getShard(adminClient)
-	assert.Equal(t, proto.ShardStatusSteadyState, restarted.GetStatusOrDefault())
+	assert.Equal(t, clientproto.ShardStatusSteadyState, restarted.GetStatusOrDefault())
 	assert.Equal(t, shard.GetTerm(), restarted.GetTerm())
 	assert.Equal(t, shard.GetLeader().GetNameOrDefault(), restarted.GetLeader().GetNameOrDefault())
 }
@@ -282,7 +283,7 @@ func TestNewRejectsDeletedConfiguration(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			ns, err := adminClient.GetNamespace(t.Context(), constant.DefaultNamespace)
 			if assert.NoError(c, err) {
-				assert.Equal(c, proto.ShardStatusSteadyState, ns.GetNamespaceStatus().GetShards()[0].GetStatusOrDefault())
+				assert.Equal(c, clientproto.ShardStatusSteadyState, ns.GetNamespaceStatus().GetShards()[0].GetStatusOrDefault())
 			}
 		}, 30*time.Second, 50*time.Millisecond)
 	}

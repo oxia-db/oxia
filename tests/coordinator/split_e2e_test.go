@@ -45,12 +45,12 @@ import (
 
 	"github.com/oxia-db/oxia/common/proto"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/hash"
 	"github.com/oxia-db/oxia/common/rpc"
 	time2 "github.com/oxia-db/oxia/common/time"
-	"github.com/oxia-db/oxia/oxia"
 	commonoption "github.com/oxia-db/oxia/oxiad/common/option"
 	commonrpc "github.com/oxia-db/oxia/oxiad/common/rpc"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
