@@ -116,3 +116,10 @@ func TestWaitGroup_Timeout(t *testing.T) {
 		assert.Fail(t, "shouldn't have timed out")
 	}
 }
+
+func TestWaitGroup_ExtraDoneIsIgnored(t *testing.T) {
+	wg := NewWaitGroup(1)
+	wg.Done()
+	wg.Done()
+	assert.NoError(t, wg.Wait(t.Context()))
+}
