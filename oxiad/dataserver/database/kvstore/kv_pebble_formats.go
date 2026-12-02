@@ -105,20 +105,24 @@ func (p *pebbleDbConversion) configForNewerFormat() *pebble.Options {
 	}
 }
 
+// restoreBackup puts the backup of the database back in its place when the
+// database is missing, which is how a crash in the middle of convertDb leaves
+// it. It runs before getKeyEncoder, which reads the marker of the database.
+func (p *pebbleDbConversion) restoreBackup() error {
+	dbBackPath := makeDbBackupPath(p.dbPath)
+	if pathExists(p.dbPath) || !pathExists(dbBackPath) {
+		return nil
+	}
+	p.log.Info("Database backup found without primary database, indicating crash during conversion")
+	return os.Rename(dbBackPath, p.dbPath)
+}
+
 func (p *pebbleDbConversion) checkConvertDB(desiredEncoding compare.Encoder) error {
 	dbBackPath := makeDbBackupPath(p.dbPath)
 
 	if !pathExists(p.dbPath) {
-		// No db, check if we need to recover from backup
-		if !pathExists(dbBackPath) {
-			// no backup, no need to convert DB
-			return nil
-		}
-		p.log.Info("Database backup found without primary database, indicating crash during conversion")
-		// recover backup and keep going
-		if err := os.Rename(dbBackPath, p.dbPath); err != nil {
-			return err
-		}
+		// No db, no need to convert DB
+		return nil
 	}
 
 	// DB already exists
