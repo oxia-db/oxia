@@ -116,9 +116,6 @@ func (s *streamReader[T, U]) close(err error) {
 		)
 	}
 
-	// Run may have returned on its context already, leaving nobody to receive
-	// the report: the channel keeps a slot for it, so that the report never
-	// parks the reader
 	s.closeCh <- err
 	close(s.closeCh)
 }

@@ -72,9 +72,6 @@ func TestStreamReaderRunReturnsHandlerError(t *testing.T) {
 	assert.Equal(t, []string{"a"}, handled)
 }
 
-// Run returns once its context is done, and the reader fails its Recv after
-// it: the report of that failure, with nobody left to receive it, must not
-// park the reader goroutine for the life of the process.
 func TestStreamReaderRunLeavesNoReaderBehindOnContextDone(t *testing.T) {
 	runReturned := make(chan struct{})
 	recvErr := status.Error(codes.Canceled, "server closing")
