@@ -30,9 +30,9 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	coordinatorrpc "github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
 	"github.com/oxia-db/oxia/oxiad/dataserver"

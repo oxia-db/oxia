@@ -12,22 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package oxia
+package rpc
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc"
+
+	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/proto"
 )
 
-func TestWrapAdminErrorWithoutCause(t *testing.T) {
-	assert.Same(t, ErrUnauthorized, wrapAdminError(ErrUnauthorized, nil))
+func TestOxiaErrorServerStreamingClientRecvConvertsTheError(t *testing.T) {
+	client := OxiaErrorServerStreamingClient[proto.ReadResponse]{&failingStream{
+		err: constant.IntoGrpcStatusError(constant.ErrNamespaceNotFound),
+	}}
+	_, err := client.Recv()
+	assert.ErrorIs(t, err, constant.ErrNamespaceNotFound)
 }
 
-func TestAdminErrorWithoutCause(t *testing.T) {
-	err := &adminError{kind: ErrUnauthenticated}
-	assert.Equal(t, "unauthenticated", err.Error())
-	assert.ErrorIs(t, err, ErrUnauthenticated)
-	assert.NoError(t, errors.Unwrap(err))
+type failingStream struct {
+	grpc.ServerStreamingClient[proto.ReadResponse]
+	err error
 }
+
+func (s *failingStream) Recv() (*proto.ReadResponse, error) { return nil, s.err }

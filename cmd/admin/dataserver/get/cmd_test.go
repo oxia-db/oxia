@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
-	"github.com/oxia-db/oxia/common/proto"
 )
 
 func runCmd(cmd *cobra.Command, args ...string) (string, error) {

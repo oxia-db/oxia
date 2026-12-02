@@ -19,10 +19,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
 	cmdparse "github.com/oxia-db/oxia/cmd/common/parse"
-	"github.com/oxia-db/oxia/common/proto"
 )
 
 func (e Executor) dataServer(args []string) error {
