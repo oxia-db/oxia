@@ -34,3 +34,10 @@ TestPrefixRanges = { ported = "oxia_common::compare::tests::test_prefix_ranges" 
 TestEncoderNaturalDecodeDoesNotMutateInput = { not_applicable = "Decode takes the key as a shared slice, which it can't modify. Its decoded values are checked by test_encode_internal_keys and test_encode_golden." }
 TestGetEncoder = { ported = "oxia_common::compare::tests::test_get_encoder" }
 TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" }
+
+["oxiad/common/crc"]
+TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
+TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
+TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
+TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
+TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
