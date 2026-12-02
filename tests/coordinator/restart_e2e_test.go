@@ -189,12 +189,14 @@ func TestCoordinator_RestartKeepsTermPinningAllFeatures(t *testing.T) {
 	}
 
 	// The leader enables every feature. The restarted coordinator starts a
-	// new election unless every follower already follows the term.
+	// new election unless the catch-up of the ensemble is stored and every
+	// follower already follows the term.
 	coordinatorServer, adminClient := startCoordinator()
 	var shard *clientproto.ShardMetadata
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		shard = getShard(adminClient)
 		assert.Equal(c, clientproto.ShardStatusSteadyState, shard.GetStatusOrDefault())
+		assert.True(c, shard.GetEnsembleCaughtUp())
 		if !assert.NotNil(c, shard.GetLeader()) {
 			return
 		}
