@@ -30,6 +30,11 @@ the [README](README.md) §2.
 - **Seams before code** (§3). Every failure scenario has to be testable
   deterministically (D12). A whole cluster on one thread, in virtual time, works only
   if every source of nondeterminism goes through an interface from the first line.
+- **The data path doesn't allocate** (D39). What a shard does for every request, key
+  and log entry allocates nothing unless it has to: it writes into buffers that it
+  reuses, and borrows bytes that already exist rather than copy them. Tests count the
+  allocations, as the Go tests do with `testing.AllocsPerRun`. The coordinator is off
+  the data path, and is written to be simple and readable first (D40).
 - **Follow `main`** (D8). The port records the commit of `main` it matches, and every
   later change to the Go code being converted is ported or marked as not applying
   ([compatibility](4-compatibility.md) §6).
@@ -116,6 +121,7 @@ Every milestone that adds code, once done:
 
 - has ported the tests of the Go files it replaces, and they pass;
 - tests its failure paths, with the failpoints and the simulated disk;
+- on the data path, has tests that count its allocations (D39);
 - adds the metrics of what it builds, under the Go server's names;
 - leaves the documents describing the code.
 
@@ -184,7 +190,7 @@ with no error that a version upgrade wouldn't give.
 - The hop: batching, wakes, and what the measurements of phase 0 asked for.
 - The cache's budget moving between cores, in place of the even split of the first
   version ([architecture](2-architecture.md) §5).
-- Memory per shard, and allocations on the write and read paths.
+- Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
   Rust data servers ([routing](3-routing.md) §12).
 

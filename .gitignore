@@ -10,3 +10,6 @@ pkg/generated/
 bin/
 mise.toml
 coverage.out
+
+# Rust
+/target
