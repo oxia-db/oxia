@@ -1,0 +1,378 @@
+# 4. Compatibility
+
+> Part of the [Oxia in Rust design](README.md).
+> Previous: [3. Routing](3-routing.md). Next: [5. Testing](5-testing.md).
+
+The Rust data server is compatible with the Go one in behaviour and in disk and
+metadata formats, and a node upgrades and downgrades in place (D4). This document says
+what that covers: the wire (§1), every file on disk (§2), the bytes that two nodes must
+agree on (§3), behaviour (§4), the switch of a node from one implementation to the other
+(§5), and how the port follows `main` (§6, D8). It is about the data server. The
+coordinator is held to the same bar (D18), and what it stores and how one is switched
+are in [the coordinator and the rest](6-coordinator.md) §3.
+
+The Go side is described as it is in `main` at `a804a440`. The facts come from reading
+the code, and each is to be pinned by a test against the Go code before the Rust code
+depends on it ([testing](5-testing.md) §3).
+
+## 1. The wire
+
+**Services.** Unchanged, from `common/proto`:
+
+| Port | Services |
+|---|---|
+| Public, 6648 | `io.oxia.proto.v1.OxiaClient`; the same handlers under the older name `io.streamnative.oxia.proto.OxiaClient`; `grpc.health.v1.Health`. |
+| Internal, 6649 | `replication.OxiaCoordination`, `replication.OxiaLogReplication`, `grpc.health.v1.Health`. |
+
+There is no reflection service.
+
+**What a peer can observe of the transport**, and so has to match:
+
+| | Go server |
+|---|---|
+| Largest message received | 256 MiB (`MaxGrpcFrameSize`). |
+| Keep-alive | Pings accepted no more often than every 5 s, and without an open stream. The clients ping every 10 s, with a timeout of 3 s. |
+| Size of a response | `Read` and `List`: up to 2 MiB each. `RangeScan`: 1,000 records or 2 MiB. |
+| Writes in flight on a `WriteStream` | 1,024. |
+| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
+| TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
+| Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
+| Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
+
+**Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
+`oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
+part of the protocol:
+
+| Error | Code | Reason |
+|---|---|---|
+| `ErrNodeIsNotLeader`, `ErrNodeIsNotMember` | `ABORTED` | `NODE_IS_NOT_LEADER`, `NODE_IS_NOT_MEMBER` |
+| `ErrAborted` | `ABORTED` | `ABORTED` |
+| `ErrInvalidSessionTimeout` | `INVALID_ARGUMENT` | `INVALID_SESSION_TIMEOUT` |
+| `ErrSessionNotFound`, `ErrNamespaceNotFound`, `ErrShardNotFound` | `NOT_FOUND` | `SESSION_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `SHARD_NOT_FOUND` |
+| `ErrInvalidTerm`, `ErrInvalidStatus`, `ErrNotificationsNotEnabled`, `ErrResourceConflict`, `ErrUnsupportedFeatures` | `FAILED_PRECONDITION` | `INVALID_TERM`, `INVALID_STATUS`, `NOTIFICATIONS_NOT_ENABLED`, `RESOURCE_CONFLICT`, `UNSUPPORTED_FEATURES` |
+| `ErrNotInitialized`, `ErrResourceUnavailable` | `UNAVAILABLE` | `NOT_INITIALIZED`, `RESOURCE_UNAVAILABLE` |
+| Anything else | `UNKNOWN` | none |
+
+The leader hint is the metadata `shard` and `leader` on `NODE_IS_NOT_LEADER`, set when
+the assignments name a leader ([routing](3-routing.md) §7).
+
+**Fields a server doesn't know.** The Go messages keep the fields they don't recognize
+and write them back when encoded again. A data server passes on messages it didn't
+build: the assignments, from the coordinator to every client, and the writes inside a
+log entry. The Rust server has to pass those fields on too, which is also what lets a
+later optional field of the assignments (D10) go through a server that predates it. The
+simplest way is to forward such a message as the bytes it arrived in.
+
+## 2. The disk
+
+Everything a Go data server keeps, under its two directories:
+
+| Path | What | Written |
+|---|---|---|
+| `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
+| `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
+| `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. | §2.1. |
+| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The whole of `snapshots` is removed at start. |
+| `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
+| `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
+
+`<db>` is `storage.database.dir` and `<wal>` is `storage.wal.dir`, which must differ.
+`MANIFEST` and `snapshots` are not valid namespace names.
+
+**The Rust server keeps these files and no others** (D4). Nothing of the design needs a
+file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
+where it does better than the Go server, it does it with the names above (§2.3).
+
+### 2.1 The database
+
+A roble store in place of a Pebble one, in the same directory (D1). roble's design fixes
+its target as what Oxia asks of Pebble, and its tests hold both directions to Go Pebble
+itself. What Oxia asks, in `newKVPebble`:
+
+| Option | Value |
+|---|---|
+| Format | `FormatVirtualSSTables`, the comparer left at Pebble's default. |
+| Pebble's own log | Off. A commit doesn't sync. The store is durable at a flush, and Oxia's log replays what came after. |
+| Flushes | When the store closes, before the log is trimmed, when the term changes, and before a checkpoint. |
+| Memtable | 4 MiB. |
+| Blocks | 16 KiB, with a bloom filter of 10 bits per key, on every level. |
+| Compression | None in L0, Snappy below. |
+| Cache | One for the whole process: `storage.database.readCacheSizeMB`, 100 by default, plus room for the memtables. |
+
+The cache is where the two differ: roble's caches belong to a thread
+([architecture](2-architecture.md) §5).
+
+**Keys.** A record's key is encoded so that bytewise order is the order Oxia wants
+(`common/compare`):
+
+- `hierarchical`: two bytes, big-endian, then the key with every `/` replaced by `0xff`.
+  The two bytes count the `/` of the key, less one when it ends in `//`, capped at
+  32,767, with the top bit set for an internal key, one that starts with `__oxia/`.
+- `natural`: the key as it is, except that an internal key has its first two bytes
+  replaced by `0xff 0xff`.
+
+The file `oxia-key-encoding-format`, in the shard's directory, holds the encoding's name
+with no newline. A store whose encoding isn't the one its namespace asks for is
+converted when it opens: copied into `shard-<id>-tmp-<encoding>`, swapped in through
+`shard-<id>-backup` by two renames, with the interrupted states repaired at the next
+start. The Rust server does the same conversion, through the same directory names, so
+that either implementation finishes what the other left.
+
+A directory with no marker is in a third, older encoding: raw keys under a comparer of
+Oxia's own (`oxia-slash-spans`), which the Go server only opens to convert. roble
+refuses any comparer but Pebble's default, so the Rust server can't read such a store,
+and doesn't have to: the Go server has converted on opening since 0.15.0, and an upgrade
+to the Rust server starts from 0.15 or later (D20, §5). A store it still finds in that
+encoding, one that no server opened since, is refused with an error that says so.
+
+### 2.2 The log
+
+Oxia's own write-ahead log, which roble has no part in.
+
+**A segment** is a file of 64 MiB plus one byte, sparse, named after the offset of its
+first entry, in decimal. Entries follow each other from the start of the file, and a
+length of zero marks the end, so the bytes after the last entry must be zero. All
+integers are 32 bits, big-endian.
+
+| | Entry | Index |
+|---|---|---|
+| `.txnx`, `.idxx` (written today) | Length, the previous entry's CRC, this entry's CRC, payload. | The CRC of what follows, then the position in the file of each entry. |
+| `.txn`, `.idx` (older) | Length, payload. | The position of each entry. |
+
+- **The CRC** is CRC-32C over the payload, seeded with the previous entry's stored
+  value, then rotated and offset by a constant (`crc.Checksum.Value`). The chain runs
+  across segments, and starts at zero in a new log.
+- **The payload** is a `LogEntry` (term, offset, value, timestamp), encoded by the node
+  that appends it. A follower encodes the entry again, it doesn't copy the leader's
+  bytes (§3).
+- **Which format.** A new segment is written in the newer format. A segment that exists
+  in the older one is still appended to in the older one. The Rust log reads and writes
+  both.
+- **The index** is written when a segment is closed, without a sync, and is rebuilt
+  from the segment when it is missing or doesn't match.
+- **A segment is full** when the next entry wouldn't fit in 64 MiB. The next segment
+  starts at the next offset.
+
+**What the Rust log must leave on disk** is what the Go log leaves, after each of its
+operations:
+
+| Operation | On disk |
+|---|---|
+| Opening an empty directory | A segment `0.txnx`. |
+| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. A last segment with no entry is deleted, and recovery goes on from the one before. |
+| Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
+| Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
+| Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
+
+**Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it
+is synced, and readers of the log see only what is synced. The Go log maps its segments
+in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
+would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
+the entries its readers need in memory. **Unmeasured**: this is a spike of phase 0
+([implementation plan](implementation-plan.md) §5).
+
+The Go log never syncs its directory, so a segment it has just created or deleted may
+not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
+changes no file, only when one is certain to be there.
+
+### 2.3 Snapshots
+
+A follower too far behind receives the whole database (`SendSnapshot`).
+
+- **Taken** by flushing the store and checkpointing it into
+  `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
+- **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
+  `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
+  the content. The namespace, shard and term are request headers.
+- **Installed** by clearing the log, closing the store, removing the shard's directory,
+  writing each file straight into it, syncing the files, the directory and its parent,
+  and opening it. The answer is the commit offset read from the installed store.
+
+**The installation is made safe against a crash** (D22). The Go server removes the old
+store before it writes the first file of the new one, so a crash in between leaves the
+shard with neither. The Rust server writes and syncs the new files first, under
+`snapshots`, renames the old store to `shard-<id>-backup`, renames the new one into
+place, and removes the backup. It uses no name the Go server doesn't know: either server
+removes `snapshots` when it starts, and either, when it opens a shard, puts a backup
+back if the store is missing and removes it if the store is there, which the Go server
+already does for an interrupted conversion (`checkConvertDB`). So after a crash at any
+point, whichever implementation starts next finds the old store or the new one, whole.
+
+The files are Pebble's, moved as they are from one node to another. So a snapshot from
+a Go leader is what a Rust follower opens, and the reverse, which is why roble's
+compatibility with Pebble's files is a matter of correctness in a mixed cluster and not
+of convenience.
+
+## 3. Bytes that two nodes must agree on
+
+Reading each other's files isn't enough. Each replica keeps a checksum of what it
+wrote, so for the same input the two implementations must write the same bytes.
+
+**The checksum.** A write becomes one batch of the store per `WriteRequest`, and the
+database's checksum is CRC-32C chained over the bytes of each such batch, in Pebble's
+representation (`PebbleBatch.Checksum`), once `FEATURE_DB_CHECKSUM` is enabled or a
+checksum is already stored. The leader proposes a `RecordChecksumRequest` every
+`scheduler.checksum.interval`, 5 minutes by default, and each replica that applies it
+publishes its checksum as `oxia_dataserver_db_checksum`. Neither the data server nor
+the coordinator compares the replicas: the metric is what shows that one of them
+diverged, and the tests of `tests/control` compare them directly. A Rust replica that
+builds a batch one byte differently reports a corruption that isn't one, in every shard
+it shares with a Go node.
+
+**What is in a batch**, in order (`db.processWrite`):
+
+1. The operations of the request: all the puts, then the deletes, then the range
+   deletes. With `FEATURE_ORDERED_WRITES`, by their `op_index`.
+2. `__oxia/commit-offset`.
+3. `__oxia/last-version-id`.
+4. `__oxia/notifications/<offset>`, when notifications are enabled, even when empty.
+5. `__oxia/checksum`, which is the checksum of 1 to 4 and is not covered itself.
+
+A put is itself several records, in a fixed order: the shadow key of an ephemeral
+record, its secondary index entries, then the record. A delete or a range delete
+removes them in a fixed order too, and a range becomes one range deletion above 100
+keys and one deletion per key below ([architecture](2-architecture.md) §5).
+
+**What decides the bytes:**
+
+| | Rule |
+|---|---|
+| A record's value | A `StorageEntry` as the Go generated code encodes it: fields in ascending number, zero scalars and an empty value left out, an optional field written whenever it is set, even to zero, and the unknown fields of the entry it replaces written again after the known ones. |
+| An internal value | A number in decimal ASCII, or JSON, wrapped in a `StorageEntry` with a version id of -1. |
+| Keys | The encodings of §2.1. Index keys and the shadow keys of ephemeral records escape the record's key with Go's `url.PathEscape`. Sequence keys append `-%020d`. Notification keys are `%016x` of the offset. |
+| Notifications | One batch per write, sorted by key, the last operation of each key kept. |
+| Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
+| Ids | A version id is the last one plus one. A session id is the offset of the entry that created it. Nothing is random. |
+| Features | Features 1 to 9 each change the bytes of a write's batch, and 10 does on the child of a split. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
+
+**Batches outside the checksum** are not chained: control requests, rejected writes, the
+term and its options, the split filters, and the trimming of old notifications. Those
+are also the ones that use the replica's own clock, and the trimming happens at each
+replica's own pace.
+
+**A log entry** is encoded again by each node that appends it, from four fields in
+order (term, offset, value, timestamp), and the log's CRC chain runs over those bytes.
+The value inside it is the leader's encoding of the requests, carried as it is. Each
+replica publishes the chain as `oxia_dataserver_wal_checksum`, so these bytes must match
+too.
+
+The rule that follows: nothing a replica writes into a write's batch may come from the
+replica itself. Not its clock, not a random number, not the order of a hash map, not its
+encoder's choices. Everything comes from the log entry, from the database as it was
+before the entry, and from the term's options.
+
+The comparison test of phase 0 applies the same entries with both implementations and
+compares the batches byte for byte, under every set of features
+([testing](5-testing.md) §3).
+
+## 4. Behaviour
+
+What the ported tests define (D5). The parts that no file or message shows:
+
+- **Features.** The twelve features of `main` gate behaviour per term. A data server
+  lists the ones it supports in `Handshake`, the coordinator picks a set for each term,
+  and a node reports the ones already enabled in its database, which a new term must
+  cover. A Rust data server lists a feature only once it implements it, and a shard
+  whose database has a feature the Rust server lacks can't be placed on it. So a Rust
+  data server belongs in a real cluster once it has all twelve
+  ([implementation plan](implementation-plan.md) §4, phase 3).
+- **Health.** The default service serves from the start. `oxia-readiness` is unknown
+  until the first assignments arrive, then serving. A shutdown turns both off. The
+  coordinator probes the default service.
+- **The instance id.** `Handshake` binds a data server to a cluster by writing the id
+  to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
+  port refuses calls with another id.
+- **Standalone.** One namespace, `default`, whose shards the server leads itself, with
+  a replication factor of one. Its assignments name as leader the authority the client
+  connected to. It enables nine of the twelve features: not the checksum, the deferred
+  split filter or the commit advertisement. It has no internal port and no `MANIFEST`.
+- **Periods and limits.** Log retention and notification retention, 1 hour each. The
+  trimmer runs every 10 minutes. A session's timeout is the client's, refused with
+  `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
+- **Configuration.** The same YAML keys and the same flags, with the same defaults
+  (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
+  server accepts is one the Rust server accepts.
+- **Metrics.** What Oxia itself measures keeps its names, units and labels on
+  `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
+  and `oxia_dataserver_`, and the gRPC counters. Three things change, with the first
+  release:
+  - **The store's metrics are roble's own** (D21), each tagged with its namespace and
+    shard, and as coming from Oxia. The twenty or so named after Pebble
+    (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
+    Three dashboards of `deploy/dashboards` read them and change with it:
+    `oxia-nodes`, `oxia-shards` and `oxia-overview`.
+  - **The Go runtime's metrics are gone**, and the `oxia-golang` dashboard with them.
+  - **`oxia_build_info`** keeps `version` and `commit`. Its third label, `go_version`,
+    becomes `rust_version`: no dashboard here, nor the Helm chart, reads it.
+- **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
+  lines are not kept word for word (D23). The version, the commit and the Rust version
+  are logged at start, as the Go server's banner and `oxia version` give them today.
+  Tests that start a server in a container wait for a line of the log today, and get a
+  better way to know that it is ready (D32,
+  [the coordinator and the rest](6-coordinator.md) §6.2).
+
+## 5. Switching a node
+
+An upgrade is a version upgrade. The first release with the Rust data server ships it
+as the `oxia` binary (D14), so a node goes from the last Go release to that one as it
+goes between any two releases: stop one process and start the other, with the same
+configuration and the same directories. A downgrade is the reverse. For that to hold at
+any moment, including after a crash:
+
+- **A clean stop or a crash, either way.** The next process recovers the log by the
+  rules of §2.2, opens the store as of its last flush, and replays the log from the
+  store's commit offset. Both implementations do exactly this, so neither needs the
+  other to have stopped cleanly.
+- **Never a format the other can't open** (D4). The Rust server writes the store at
+  the format the Go server sets, the log in the formats of §2.2, and nothing else. If
+  the Go code raises Pebble's version or format, roble moves first.
+- **Never both at once.** Pebble locks the file `LOCK` of a store with `fcntl`
+  (`F_SETLK`). roble used `flock`, which Linux keeps apart from `fcntl` locks, so the
+  two could have opened one shard together. roble now takes a lock that Pebble's
+  conflicts with: on Linux an open file description lock over the same range, which
+  still belongs to the open and not to the process, and elsewhere `flock`, which those
+  systems already check against `fcntl`. Its tests run each engine against the other's
+  lock, in both directions. The Rust server needs the roble release that has it.
+- **From 0.15 or later** (D20). The Go server has converted a store's key encoding on
+  opening since 0.15.0, and roble can't read the encoding before it (§2.1). So a node
+  goes to the Rust server from a Go release of 0.15 or later, on which its shards have
+  been opened.
+- **An interrupted conversion or snapshot.** What one implementation left half done,
+  the other finishes or discards as the first would (§2.1, §2.3).
+- **A feature in the database.** A node only goes to an implementation that has every
+  feature its databases have enabled (§4).
+
+In a cluster with both, a leader of one implementation and followers of the other
+exchange log entries, snapshots and checksums. Nothing in the protocol says which
+implementation a node is, and nothing should need to.
+
+## 6. Following `main`
+
+The port tracks `main` (D8), and `main` moves: 14 commits since `v0.18.1-rc3`, six of
+them in the data server or the code it shares.
+
+- **A baseline.** The Rust workspace records the commit of `main` that the Rust code
+  matches.
+- **What is owed.** Every commit after the baseline that touches the code being
+  converted is owed: ported, with its tests, or marked as not applying, with the reason.
+  With everything in Rust at the first release (D18), that is `oxiad`, `common`, `cmd`
+  and `tests`: the coordinator and the commands as well as the data server, and the
+  backups, which are still being written in Go (D34). When nothing is owed up to a
+  commit, the baseline moves to it.
+- **The tests' ledger** is the other half: a Go test added after the baseline is a
+  line with no Rust counterpart ([testing](5-testing.md) §2).
+- **The protocol comes for free.** The Rust messages are generated from the same
+  `common/proto` files, so a new field exists in Rust as soon as it is merged. A new
+  feature number doesn't: the Rust server doesn't list it until it implements it (§4).
+- **Formats change in Go first.** A change to a file format, to the bytes of a write
+  or to the protocol is made in the Go code, behind a feature, and then ported. The
+  Rust server never leads.
+- **A release.** A Rust data server is released against a Go release: the one whose
+  commit is its baseline.
+
+## 7. Open questions
+
+None is open in this document. The ones it had were answered in review: the oldest key
+encoding (§2.1, D20), the store's metrics and the build's labels (§4, D21), the
+durability the Go server lacks (§2.2, §2.3, D22), the logs (§4, D23), and the lock of a
+store (§5).

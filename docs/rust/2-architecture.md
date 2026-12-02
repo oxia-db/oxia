@@ -1,0 +1,313 @@
+# 2. Architecture
+
+> Part of the [Oxia in Rust design](README.md).
+> Previous: [1. Goals](1-goals.md). Next: [3. Routing](3-routing.md).
+
+What a Rust data server is made of, which thread runs what, and how a shard that the Go
+server guards with locks becomes a shard owned by one event loop. Everything here is a
+proposal except what D1, D2, D3, D9, D11, D15 and D16 fix. The Go code is described as
+it is in `main` at `a804a440`.
+
+## 1. Components
+
+| Component | What it does | Crate, module |
+|---|---|---|
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-common`, `rpc` |
+| Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver` |
+| Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
+| Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3). | `oxia-dataserver` |
+| Log | The shard's write-ahead log (§4). | `oxia-dataserver`, `wal` |
+| Database | The shard's records, on roble (§5). | `oxia-dataserver`, `db` |
+| Runtime | Clock, random numbers and tasks of a core, real or simulated. | A crate of its own, shared with the Rust client (D36) |
+
+The crates are in the [implementation plan](implementation-plan.md) §2.
+
+## 2. Threads
+
+A data server runs one compio runtime per core, and one more for control. State is
+`!Send` and owned by one thread, and threads talk only through the queues of
+[routing](3-routing.md) §5.
+
+- **Cores.** Each accepts connections and runs the shards placed on it. A core runs
+  many shards: a data server holds hundreds, and each belongs to exactly one core (D2)
+  for as long as the process runs (D11).
+- **How many cores.** By default, what the process may use: its cgroup's CPU limit when
+  it has one, rounded up when it isn't a whole number, so that 2.5 CPUs give three
+  cores, else the number of CPUs. An option of the configuration file, `server.cores`,
+  and a command-line flag, `--cores`, override it (D15). The Go server reads its file
+  with a YAML decoder that ignores keys it doesn't know (`TryReadAndInitConf`), so one
+  file with the new option serves both implementations. A flag doesn't: the Go binary
+  refuses one it doesn't know, so a node that may be downgraded sets the option in the
+  file.
+- **The control thread** owns what the Go server keeps for the whole process:
+
+  | | In the Go server |
+  |---|---|
+  | The table of shards and their cores | The shards director's maps, behind its lock. |
+  | The latest assignments | The assignment dispatcher. |
+  | The instance id and the `MANIFEST` | `manifest.Manifest`. |
+  | The health status | The health server. |
+  | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
+  | The watch of the configuration file | The goroutine that applies a new log level. |
+
+  It reaches the cores through the queues, so nothing it does delays a request.
+- **Nothing blocks a core.** File I/O and syncs go through compio. roble compacts in
+  slices and hands the thread back between them. A scan, a snapshot or a replay of the
+  log yields as it goes. What takes long takes long for its own stream, not for the
+  core.
+
+What the Go server shares across shards, and what becomes of it:
+
+| Shared in Go | Here |
+|---|---|
+| One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10). |
+| One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
+| One snapshot counter, for the names under `snapshots`. | One per shard: the path already has the shard's id. |
+| One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
+| One meter provider, set when the process starts. | One per server, passed in (§6). |
+
+## 3. A shard on one core
+
+### 3.1 What the Go server does
+
+A shard is a leader controller or a follower controller, replaced by the other when the
+role changes. Each is guarded by a read-write lock, and its work is spread over
+goroutines that hand entries to each other:
+
+| Work | In Go |
+|---|---|
+| Taking a write | The stream's goroutine, under the controller's read lock and `proposeMu`, which orders the offsets and the appends. |
+| Syncing the log | One goroutine per log, `runSync`: it syncs once for all the entries appended meanwhile, then runs their callbacks in order. |
+| Replicating | A goroutine per follower, the cursor, and another that reads its acknowledgments. A cursor reads the log only up to what is synced. |
+| Counting acknowledgments | The quorum tracker, behind a mutex, with a condition that cursors wait on. |
+| Applying, and answering | One goroutine, `runCallbacks`: committed entries in offset order, each applied to the database, then answered. |
+| Sending responses | A goroutine per write stream. |
+| Reads and scans | The handler's goroutine, with no lock once it has checked that the node leads. |
+| Notifications | A goroutine per subscription, waiting on a condition that the apply signals. |
+| Sessions | One goroutine for all the expiries of a shard, and a lock on the session map. |
+| Following | Three goroutines: one appends what the leader sends, one syncs and acknowledges, one applies up to the commit offset. |
+| Trimming | A goroutine for the log and one for old notifications. |
+| Changing role or term | The controller's write lock, held through flushes, syncs, RPCs to followers and the replay of the log. |
+
+The database itself has no lock: it relies on there being one applier.
+
+### 3.2 What it becomes
+
+One `Shard`, owned by its core. The goroutines become tasks on that core's event loop,
+and the mutexes go, because between two points where a task waits nothing else runs.
+
+| In Go | Here |
+|---|---|
+| `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
+| The sync goroutine and its queue | One task that syncs while entries wait, then advances the synced offset and wakes who waits for it. One sync covers every entry appended before it started. |
+| The tracker's mutex and condition | Plain fields, and a list of who waits. |
+| The goroutine that applies and answers | One task, the only one that writes to the database. |
+| A goroutine per stream, per follower, per subscription | A task each. |
+| The session lock | Nothing. |
+| The three goroutines of a follower | Three tasks. |
+
+**What is kept is the order, not the locks.** These are the orders the Go server
+guarantees, each now by construction or by a single task:
+
+1. Offsets are given, and entries appended, in the order writes are taken.
+2. A follower is sent an entry only once the leader has synced it.
+3. An entry is committed when a majority holds it, and entries are applied in offset
+   order, by one applier.
+4. A write is answered after it is applied, and a read sees only applied entries.
+5. On one write stream, writes are applied and answered in the order they arrived, and
+   the first error ends the stream.
+6. A follower acknowledges an entry only after syncing it, and applies only up to the
+   commit offset the leader advertised.
+
+**One gate is kept, for the role.** In Go, a change of term or role holds the
+controller's write lock for as long as it takes, and every request checks the role
+under the read lock, so a request that arrives during the change waits and then sees
+the result. A single thread doesn't give that for free, because the change waits on
+flushes, syncs and RPCs, and requests would run in between. So a shard has one gate
+that requests pass and that a change of role closes: a queue of tasks on one thread,
+not a lock between threads. It is the only thing in a shard that plays the part of a
+lock. The queue is first come, first served, which is also what Go's lock gives, where
+a waiting writer makes new readers wait: a change of role waits for the requests
+already past the gate, and every request that arrives after it waits for it. On one
+thread that order is the order of arrival, with nothing left to chance.
+
+**What runs while an entry is applied.** An apply waits when it reads from disk, and a
+long one, such as a range delete over many records, also yields as it goes, so that the
+core's other shards keep running. In the shard itself, what may run at those points is
+what already runs beside an apply in Go, and nothing more (D16):
+
+- **Reads**, which take no lock in Go either.
+- **Taking new writes** into the log and replicating them. Go does this while it
+  applies: proposing an entry is not applying it.
+- **Not another apply.** Entries are applied one at a time, in offset order, by the one
+  task that applies.
+
+**A wait is where the care goes.** Without threads there are no data races, but a task
+that waits can find the shard changed when it resumes: a trim that waited for a flush
+while the log was cleared, a read that began before a snapshot was installed. The Go
+code already guards these with generation counters (`wal.generation`, the follower's
+`snapshotGeneration`), and they are ported as they are. The simulation exists to find
+the ones nobody has guarded ([testing](5-testing.md) §5).
+
+### 3.3 Changing role
+
+The Go server closes the controller of the old role and builds the other, which closes
+and reopens the log and the database: the store is flushed, the log is recovered, the
+sessions and the waiters of the old role end. Here the shard stays on its core (D11),
+and it does the same close and reopen.
+
+Clients don't necessarily depend on it. It is kept because a clean close and open makes
+the change simple where it is intricate, from follower to leader above all: every
+structure of the new role is built from the log and the database as they are on disk,
+and nothing of the old role, a task still running or a piece of its state, is carried
+into the new one. Changing role in place would have to prove that for each of them, and
+is left for later (D16).
+
+What a role change ends, and with which error, is the Go server's
+([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1).
+
+### 3.4 What gets better without changing behaviour
+
+In the Go server, opening, closing or deleting any shard holds the director's lock, and
+no request for any other shard of the server finds its controller meanwhile. Here only
+the shard concerned waits.
+
+## 4. The log
+
+The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
+What changes is how the log reaches its files.
+
+- **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
+  it in memory and writes it to the segment at its position, through the disk seam.
+- **Syncing.** One sync at a time, for everything written before it began. With
+  `storage.wal.sync` off, an entry counts as synced as soon as it is appended, as today.
+- **Reading.** Cursors and the follower's applier read what was just appended. The Go
+  log gives it to a leader's cursors from the mapping, and the Go follower keeps its
+  last entries in a buffer for its applier (`appendedEntries`: 1,024 entries or 4 MiB
+  of values). The Rust log keeps the recent entries in memory with that same bound, on
+  a leader as on a follower, and reads older ones from the segment files. Readers see
+  only what is synced.
+- **Segments, indexes, recovery, truncation, clearing, trimming**: as the Go log, file
+  for file.
+- **Its locks** (the log's mutex, its truncation lock, the segments' locks) go with the
+  threads. Its generation counter stays (§3.2).
+- **One log per shard, as today.** Every shard syncs its own segment file, so many
+  shards on a core mean many small syncs. A log shared by the shards of a core would
+  group them, and would be a new format: no change of that kind belongs to this
+  project. It can be revisited later, apart from it.
+
+**Unmeasured**: whether writes and syncs on compio match what the mapping gives, in
+throughput and in the latency of a sync shared by many shards on one core
+([implementation plan](implementation-plan.md) §5).
+
+## 5. The database
+
+A shard's database is a roble store (D1), with Pebble's own log off. The `db` module is
+what the Go `database` package is, with roble under it where `kvstore` had Pebble.
+
+**The Go `kvstore` interface, on roble:**
+
+| `kvstore` | roble |
+|---|---|
+| `NewWriteBatch`; `Put`, `PutMarshalable`, `Delete`, `DeleteRange`; `Commit` | `indexed_batch`; `put`, `put_with`, `delete`, `delete_range`; `commit` |
+| The batch's `Get`, `FindLower`, `RangeScan`, `KeyRangeScan` | `get` and `range` on the batch, which read through what it holds |
+| The batch's `Count`, `Size`, `Checksum` | `count`, `len`, and `as_bytes` for the checksum |
+| `Get` with a comparison | `get` with `Comparison` |
+| `KeyRangeScan`, `RangeScan`, `KeyRangeScanReverse`, `Seek`, `Scan` | `range`, stepped with `first`, `next`, `last`, `prev`, `seek_ge`, `seek_lt` |
+| `KeyPrefixIterator`, with `Lookup` | A `snapshot`, with `range` and `get` on it |
+| `Snapshot`, `SnapshotLoader` | `checkpoint`; the chunks and the installation are the `db` module's |
+| `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `destroy`, `disk_usage` |
+| The filesystem given to the factory | roble's `Fs` |
+
+Key encoding, the hiding of internal keys from scans, `RangeOverlaps` and
+`CompareKeys` are above roble, in the `db` module.
+
+**Applying a write** builds the batch that the Go code builds
+([compatibility](4-compatibility.md) §3). The order inside a put, a delete and a range
+delete, from `db.applyPut`, `applyDelete` and `applyDeleteRange`:
+
+| Operation | Records, in order |
+|---|---|
+| Put | The old shadow key deleted, when the record it replaces was ephemeral. The new shadow key, when this one is. The index entries: the old ones deleted, the new ones put. The record. |
+| Delete | The record's shadow key. For a session's own key: every shadow key of the session, with the index entries and the record each stands for. The record's index entries. The record. |
+| Range delete | For each record in the range, in scan order, what a delete removes beside the record. Then one range deletion when the range holds more than 100 records or is internal, else one deletion per record. |
+
+A put that fails its checks writes nothing and takes no version id.
+
+**Reads** take no lock, in Go or here. A scan sees the store as it was when it started,
+which a roble scan does by recording the sequence number it began at. The gets of one
+`Read` each see the store as it is when they run, as in Go.
+
+**Caches.** The Go server has one block cache for all its shards, so a shard that needs
+more of it takes it from those that need less. That has to stay true here, without a
+structure that every core locks.
+
+- **Inside a core** it already holds: roble's caches belong to a thread, and the stores
+  of a thread share one budget, so the shards of a core take from each other with no
+  lock at all.
+- **Between cores**, the blocks stay apart and only the budget moves. Each core's cache
+  has a quota, a share of `readCacheSizeMB`. A cache that leaves part of its quota
+  unused gives it up, and a cache that is evicting takes what others gave up. A cache
+  that is asked to shrink evicts down to its new quota, and a quota grows only by what
+  another gave up, so the total never passes the configured size. When every cache
+  wants more, the quotas go back to equal shares.
+- **Nothing shared on a read.** A lookup touches only its own core's cache. What the
+  cores share is the account of the quotas: a few numbers, updated a few times a second
+  at most, never a block, and never a lock on the path of a read.
+- **In roble.** The caches are roble's, and so are the figures that say a cache is
+  under pressure, so the mechanism belongs there. Either whole, as one budget that the
+  caches of several threads share, which Oxia creates with the configured size and
+  hands to each core. Or as the support for it, a quota that can change while stores
+  are open and the figures to decide by, with the decision left to Oxia's control
+  thread. The first serves anyone who runs roble on several threads (§7).
+
+The first version divides `readCacheSizeMB` evenly among the cores. The sharing between
+cores is built in phase 4, once the even split has been measured against the Go server's
+one cache ([implementation plan](implementation-plan.md) §4). roble's caches are sized
+when they are created today, so this is something roble has to add by then.
+
+**Compaction and flushes** run on the shard's own core, in slices. A large compaction
+takes time from every shard of its core, a slice at a time. roble's design calls this a
+bet on small shards.
+
+**What roble owes before a real node switches:**
+
+- The release with the lock that Pebble's conflicts with, which roble already has
+  ([compatibility](4-compatibility.md) §5).
+- The sharing of a cache budget between the caches of several threads, or the support
+  for it, as above. This one is owed by phase 4, not by the first switch.
+- The tests of the Go `kvstore` package, ported and passing
+  ([implementation plan](implementation-plan.md) §5).
+- Its write-stall metrics, which its own list of metrics still owes, now that the
+  store's metrics are roble's ([compatibility](4-compatibility.md) §4).
+
+## 6. Embedding
+
+The data server is a library, `oxia-dataserver`, and the `oxia-rs` binary (D14) is one
+user of it (D3).
+
+- **Oxia owns its threads** (D9). Starting a server starts its cores and its control
+  thread, and returns a handle that is `Send`. Dropping or closing the handle stops
+  them.
+- **The host talks through the handle.** It opens streams to shards through the
+  router, with the frames the transport uses ([routing](3-routing.md) §11). It never
+  touches a shard's state, which it couldn't: that state is `!Send`.
+- **Several in one process.** Nothing is a process global: not the metrics, which take
+  a meter provider as roble's do; not the failpoints; not the log output, which goes to
+  whatever subscriber the host installed. Two servers in one process share nothing but
+  the allocator. The Go tests that start three data servers in one process become Rust
+  tests the same way, and so does the simulation.
+- **The network is optional.** A server can be started with no listener, for a host
+  that only calls it directly.
+- **Standalone** is the same library with the shards it leads opened at start
+  ([compatibility](4-compatibility.md) §4).
+
+The coordinator joins the library in phase 5, and with it a whole cluster in one
+process ([the coordinator and the rest](6-coordinator.md)).
+
+## 7. Open questions
+
+1. **The cache's sharing between cores** (§5). Whether roble does all of it, or gives
+   the support and Oxia decides. And what tells that a cache needs more: its evictions
+   alone, or the hits it would have had with more. To settle in phase 4, with
+   measurements.
