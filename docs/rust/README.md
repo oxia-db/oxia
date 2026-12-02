@@ -1,0 +1,106 @@
+# Oxia in Rust — design
+
+Status: first proposal, for review. Nothing described here is built.
+
+This is the design for reimplementing Oxia in Rust, starting with the data server. The
+Rust data server stores its shards in [roble](https://github.com/merlimat/roble), whose
+files are Pebble's, and runs thread-per-core on
+[compio](https://github.com/compio-rs/compio), with each shard owned by one event loop.
+It replaces a Go data server in a running cluster, one node at a time, on the same data
+directory, and a Go data server can replace it back.
+
+The Go code these documents describe is `main` at `a804a440`, 14 commits past
+`v0.18.1-rc3`. Function and type names are given without line numbers, since `main`
+moves ([compatibility](4-compatibility.md) §6).
+
+## 1. Documents
+
+Meant to be read in order:
+
+| | Document | What it covers |
+|---|---|---|
+| 1 | [Goals](1-goals.md) | What the conversion is for, the compatibility bar, what changes from the Go server and what doesn't, scope and order, non-goals. |
+| 2 | [Architecture](2-architecture.md) | Crates, threads, a shard on one core and how the Go server's goroutines and locks map to it, storage under a shard, embedding. |
+| 3 | [Routing](3-routing.md) | How a gRPC request reaches the event loop that owns its shard, and how the answer gets back. |
+| 4 | [Compatibility](4-compatibility.md) | The wire, every file on disk, the bytes of a write, behaviour, upgrade and downgrade, and how the port follows `main`. |
+| 5 | [Testing](5-testing.md) | Porting every existing test, tests that hold the two implementations to each other, failpoints, simulation. |
+| 6 | [The coordinator and the rest](6-coordinator.md) | Preliminary research: what it takes to convert the coordinator and the rest of the `oxia` binary, by the same approach. |
+| | [Implementation plan](implementation-plan.md) | Workspace, seams, phases with their checkpoints, the spikes of phase 0, risks. |
+
+Each document ends with its open questions.
+
+## 2. Decisions
+
+Made by Matteo Merli on 2026-12-01. The other documents refer to them as D1 to D38.
+D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
+proposal, and are recorded with the words used: they are the direction, and still open
+to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
+and D16 from the review of the [architecture](2-architecture.md), D19 and D29 to D34
+from the review of [the coordinator and the rest](6-coordinator.md), D20 to D23 from
+the review of the [compatibility](4-compatibility.md), D24 to D28 from the review of
+the [testing](5-testing.md), and D35 to D38 from the review of the
+[implementation plan](implementation-plan.md).
+
+| | Decision | As said |
+|---|---|---|
+| D1 | The storage engine is roble. | |
+| D2 | One shard is sticky to one event loop, on compio. | |
+| D3 | The data server is converted first, and eventually everything, with the goal of making Oxia embeddable into another Rust process. | |
+| D4 | Full compatibility with the current Oxia release, in behaviour and in disk and metadata formats. A node upgrades and downgrades in place, like a normal version upgrade. The Rust server never writes anything the Go binary of that release can't open. | |
+| D5 | All the existing tests are converted, so that the behaviour is the same and the bugs they guard against stay guarded. | Of tests that don't apply: "There can be 'non applicable' tests, for various reason. In general, most tests were added either to assert the expected behavior when a particular feature was implemented, or they were added when a bug was found fixed. These are the tests that need to be converted." |
+| D6 | A request reaches its shard's event loop by a hop between cores, which is measured before anything more is built. Later, new clients and servers can be aware of where a shard runs, and fall back to the hop when the other side isn't. | |
+| D7 | The Rust code lives in this repository, beside the Go code. | |
+| D8 | The port tracks `main`. Every change that goes into the Go code meanwhile is checked ([compatibility](4-compatibility.md) §6). | First: "at this point we target 0.18.1-rc3, though by the time this work is completed `main` will have moved". Then, asked which of the two the working branch should follow: "probably we can track main directly". |
+| D9 | When Oxia is embedded, it owns its core threads, and the host process talks to it through handles that are `Send`. | "This looks like the easiest/cleanest option". |
+| D10 | Where a shard runs is told to clients in the shard assignments, in optional protobuf fields. The change to the Go coordinator that this needs can come later. | "This could be added to the assignment map, in optional protobuf fields, without breaking the compatibility". Of the coordinator change: "It's ok to do it later". |
+| D11 | A shard does not move between cores in a running process, in the first version. | "This is probably not going to be needed in first version". |
+| D12 | Every failure scenario can be tested deterministically. | "It should be possible to deterministically test every failure scenario. Given that code for a shard is single-threaded, everything is executed sequentially." |
+| D13 | At the end, the Rust data server has higher throughput and lower latency than the Go one, on [oxia-db/benchmark](https://github.com/oxia-db/benchmark). | "At the end of exercise, we will run bench again to confirm throughput > before and latency < before." Asked which benchmark: "https://github.com/oxia-db/benchmark". Asked which runs: "Same tests as reported https://oxia-db.github.io/docs/benchmarks". |
+| D14 | The Rust binary is named `oxia-rs` while the project is ongoing, and is not shipped. The first release switches the `oxia` binary to the Rust one. | "Let's name it `oxia-rs` while the project is ongoing". Then: "Let's not ship it for now. We'll switch the binary in first release". |
+| D15 | A data server runs as many cores as its cgroup's CPU limit, rounded up, or the number of CPUs, by default. An option, `server.cores`, and a command-line flag, `--cores`, override it. | "Use cgroup limit or number of CPUs by default. Add option/cli to override it". Of a limit that isn't a whole number: "Let's round it up". Of the two names: "LGTM". |
+| D16 | The first target is not to improve on the Go architecture. It is improved where that makes sense, and left for later where it is too complex. | "The initial target is not to necessarily improve the Go architecture. We can improve where it makes sense, and leave for later when it's too complex". |
+| D17 | Go applications that start an Oxia server inside their own tests move to testcontainers. | "It should move to using testcontainers instead of embedding." |
+| D18 | When the first release is out, everything is in Rust: the data server, the coordinator and the rest of the `oxia` binary. | "When first release is out, I'd like to have everything in rust. Reason for which I want to include preliminary research to what it takes to convert the coordinator as well, with same exact approach." |
+| D19 | The coordinator's raft provider is built on tikv's `raft` library. It keeps the Go node's written state and log, and breaks compatibility on the wire, with a gRPC-based protocol between coordinators. | "This could be the only place where breaking compatibility *might* make sense." "If the written state and log can stay the same, it might be viable option". "tikv raft. perhaps we can define gRPC based protocol for the transport". |
+| D20 | A node goes to the Rust server from a Go release of 0.15 or later, which converts a store's key encoding when it opens it. | "That's ok. This was already changed several version ago. (in 0.15?). An upgrade would have to start from 0.15". |
+| D21 | The store's metrics are roble's own, tagged with their namespace and shard, and as coming from Oxia. The ones named after Pebble are not kept. | "We'll just use roble metrics there. We'll be tagging that these are from a specific namespace/shard and that these are coming from Oxia." |
+| D22 | Where the Go server's durability falls short, the Rust server fixes it: the log's directory is synced, and the installation of a snapshot survives a crash. | "Yes, fix the durability here." |
+| D23 | Logs are structured, as text or JSON, through `tracing`. Their lines are not kept word for word. | "Not directly 100% the same, though we should retain similar structured logging, with text/json format, using `tracing`". |
+| D24 | The Go tests are eventually dropped. | "No, eventually they are dropped". |
+| D25 | Beside the converted tests, the Rust code is covered above 99%. | "Apart from converting the tests, we should achieve >99% code coverage of rust code." Of the measure: "either of lines/regions/branches". |
+| D26 | Tests always use the virtual clock. | "Always use the virtual clock for tests". |
+| D27 | The TLA+ model is not checked in CI on each change. | "No need to test each time in CI". |
+| D28 | The end-to-end tests are converted to Rust tests that run the Rust client and the servers in one process. Integration tests in containers cover the Go client against a Rust server, with several of the existing end-to-end tests kept in Go for it, and the reverse. | "These tests needs to be using the Rust client & server in one process". "We can then also add integration tests, using container to test go-client -> rust-server and vice versa". Of the Go client against a Rust server: "This could port several of the e2e existing tests, to ensure no drifting in behavior". |
+| D29 | The coordinator talks to Kubernetes through plain HTTP calls of its own, with no Kubernetes client library, to start with. | "Let's start with simple HTTP client". |
+| D30 | The Rust reader of the stored documents may accept more YAML than the Go one does. What the Rust coordinator writes can still be read by Go. | Asked whether accepting a little more than Go is acceptable: "Yes, as long as what we write can still be read by go". |
+| D31 | The `oxia pebble` command is removed. roble's own command-line tool is included in the Docker image. | "Let's remove. `roble` has its own CLI tool which will be included in the Docker image". |
+| D32 | No test waits for a line of the log to know that a server is ready. There is to be a better way, and the testcontainers providers use it too. | "We can find a better way and include that in testcontainer providers too". |
+| D33 | The admin client lives in this repository. | "It should live in this repo." |
+| D34 | Backups are converted as well. Their Go implementation is still in progress. | "Backup implementation is still in progress, though it will have to be converted as well." |
+| D35 | The Cargo workspace is at the root of the repository, with its crates in `crates`. | Of "At the root with `crates`, as proposed": "yes". |
+| D36 | The runtime is one crate, shared with the Rust client, and published on its own. | Asked whether the runtime should be one shared crate, published on its own, with the Rust client as a user: "ok". |
+| D37 | The Python and Node clients are, or will be, built on the Rust client, so they don't gate phase 1 on their own. The Go, Java and Rust clients' suites do. | Asked which clients gate phase 1: "python/node are or will be based on rust". |
+| D38 | Not too many things are done in parallel. The coordinator's conversion doesn't start early, beside the data server's. | Asked how much of phase 5 can start early: "let's not do too many things in parallel". |
+
+D4 and D8 together: "the current release" is the Go release at the commit the port
+matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
+Rust data server is always released against one Go release
+([compatibility](4-compatibility.md) §6).
+
+D4 and D19 together: the wire between raft coordinators is the one place where
+compatibility is broken. What those coordinators write stays the same
+([the coordinator and the rest](6-coordinator.md) §4).
+
+## 3. Decided, proposed, unmeasured
+
+Three kinds of statements appear in these documents, and they shouldn't be read alike:
+
+- **Decided.** A statement followed by one of D1 to D38.
+- **Proposed.** Everything else. It is a proposal for review, however plainly it is
+  written: who owns the table of shards, the queues between cores, where a request is
+  decoded, the crates, the phases.
+- **Unmeasured.** A proposal that rests on something nobody has run yet, and says so. A
+  gRPC server on compio, the cost of a hop between cores, and the cost of waking another
+  core are the three that matter. Each is a spike of phase 0
+  ([implementation plan](implementation-plan.md) §5), and no number is given for any of
+  them.

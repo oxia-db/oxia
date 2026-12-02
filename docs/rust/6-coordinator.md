@@ -1,0 +1,428 @@
+# 6. The coordinator and the rest
+
+> Part of the [Oxia in Rust design](README.md).
+> Previous: [5. Testing](5-testing.md). Next: [Implementation plan](implementation-plan.md).
+
+When the first release is out, everything is in Rust (D18). So the coordinator and the
+rest of the `oxia` binary are converted before it, by the same approach as the data
+server: the same behaviour, the same stored formats, a switch in place in both
+directions, every test ported, every failure testable.
+
+This document is preliminary research: what there is, what has to stay the same, and
+what converting it takes. The Go code is `main` at `a804a440`. It is less settled than
+the other documents: everything that is neither a description of the Go code nor a
+decision of the [README](README.md) is a proposal, and §8 holds the questions still
+open.
+
+## 1. What there is
+
+| | Source lines | Test lines | Tests |
+|---|---|---|---|
+| `oxiad/coordinator` | 14,900 | 24,936 | 653 |
+| of which the shard and data server controllers | 4,369 | 11,063 | 218 |
+| the metadata and its providers | 2,993 | 3,948 | 135 |
+| the scheduler | 2,605 | 2,911 | 111 |
+| the RPC provider and its scripted fake | 1,513 | 403 | 15 |
+| the runtime, the reconciler, actions, options | 2,427 | 4,462 | 109 |
+| the coordinator itself and the management server | 993 | 2,149 | 65 |
+| `cmd`, the whole `oxia` binary | 6,822 | 8,986 | 342 |
+| `tests/coordinator`, `control`, `assignments`, `scheduler` | | | 62 |
+
+The coordinator is three quarters of the data server's size, and of another kind: it
+has no data path and no storage engine. What it has instead is a protocol it drives
+against the data servers, two documents it keeps, and three ways to keep them.
+
+## 2. What the coordinator does
+
+One coordinator is active at a time, and the others stand by.
+
+| Component | What it does |
+|---|---|
+| Metadata | Two versioned documents, the cluster configuration and the cluster status, each read and written whole through a provider, with a compare-and-swap on the version. |
+| Runtime | Owns the controllers, computes the shard assignments, runs the actions the scheduler asks for. |
+| Shard controller, one per shard | An event loop with mailboxes. It runs the election of the shard's leader, changes of its ensemble, its deletion. |
+| Election | Fences a quorum with `NewTerm`, picks the member with the highest head entry, records it, sends `BecomeLeader`, then brings in the members that missed the fence with `AddFollower`, and reports when the ensemble has caught up. |
+| Split controller, one per split | Bootstrap, catch-up, cutover, finalize, with a point of no return, and an abort before it. |
+| Data server controller, one per data server | Health by a watch and a periodic check, the handshake that binds a data server to the cluster, the stream that pushes the assignments, and the drain of a server that leaves. |
+| Scheduler | Rounds that plan one kind of move at a time: replace a replica, transfer a leader, split a shard. The planner is a pure function of what the collector gathered. |
+| Reconciler | Applies a change of the configuration: data servers added and drained, namespaces created and deleted. |
+| Management server | The `OxiaAdmin` API. Its writes change the configuration, and the reconciler applies them. |
+
+It serves `OxiaAdmin` and health on the public port, 6651, health on the internal port,
+6649, and metrics on 8080. A standby serves the same, and answers every admin call with
+a redirect to the leader.
+
+## 3. What has to stay the same
+
+A Rust coordinator takes over what a Go one left, and a Go one takes it back (D4).
+
+### 3.1 The two documents
+
+`ClusterStatus` and `ClusterConfiguration`, of `common/proto/metadata.proto`. The
+status is written by the active coordinator only. The configuration is written by
+operators, and by the coordinator on behalf of the admin API.
+
+**They are not written and read the same way**, and the encoding depends on the
+provider (`oxiad/common/metadata/codec`):
+
+| | Written as | Read as |
+|---|---|---|
+| File, ConfigMap | YAML, by `yaml.v3` over the generated Go structs: lowerCamel keys, four spaces of indent, enums as integers, 64-bit integers as numbers. | YAML converted to JSON by a YAML 1.1 library, then protobuf's JSON reader, ignoring unknown fields. So it accepts YAML or JSON, either naming of the fields, enums by number or name. |
+| Raft | protobuf's JSON: lowerCamel keys, enums as names, 64-bit integers as strings. | The same JSON reader. |
+
+What follows for the Rust coordinator:
+
+- **It reads everything the Go reader reads, as the same values.** That is more than
+  what the Go coordinator writes: an operator's configuration can be any YAML that the
+  Go reader accepts. The reader follows YAML 1.1, where an unquoted `yes`, `no`, `on`
+  or `off` is a boolean and `012` is ten, so the Rust reader follows it too.
+- **It may read more** (D30). In a field that is a string, such a value is an error in
+  Go, and the Go coordinator stops on a document it can't decode. The Rust reader
+  doesn't have to reject exactly what Go rejects. One consequence: a hand-written
+  configuration that only the Rust reader accepts stops a Go coordinator after a
+  downgrade, until it is corrected.
+- **It writes what the Go reader reads back as the same document** (D30). A string that
+  YAML 1.1 would take for something else has to be quoted, as `yaml.v3` quotes it.
+- **Bytes need not match.** Nothing compares the documents byte for byte, and
+  protobuf's JSON writer already varies its spacing from one build to another.
+- **A field one side doesn't know is lost.** The reader drops unknown fields, and the
+  next write of the document is without them. This is true between two Go versions
+  today, and it is why where a shard runs (D10) is better kept out of the stored
+  status ([routing](3-routing.md) §12).
+- **An enum value one side doesn't know** is kept by the file and ConfigMap encodings,
+  which store its number, and becomes zero through raft's, which stores its name.
+
+### 3.2 The three providers
+
+| | Where | Version | Who is active |
+|---|---|---|---|
+| File | `cluster.yaml` and `cluster-status.json` in a directory. The second holds YAML, despite its name. | A counter in memory. A write is a plain overwrite of the file, with no temporary file, rename or sync. | Whoever holds an exclusive `flock` on the status file. |
+| ConfigMap | The ConfigMaps `oxia-cluster-config`, key `config.yaml`, and `oxia-cluster-status`, key `status`. | The object's `resourceVersion`. A write is a create, or a server-side apply with the field manager `oxia-coordinator`. | Whoever holds a Lease named after the status ConfigMap, by client-go's leader election: 15 s lease, 10 s renew deadline, 2 s retry. |
+| Raft | A hashicorp/raft node per coordinator, under `<dataDir>/<address>/`. | A counter in the replicated state. | The raft leader. |
+
+A fourth, in memory, is for tests and Maelstrom.
+
+- **File.** Simple to match, and the lock is the same kind on both sides, an `flock`,
+  so a Go and a Rust coordinator exclude each other on one directory.
+- **ConfigMap.** The calls are few: get, create, apply and watch one ConfigMap, and get,
+  create and update one Lease. The Rust coordinator makes them as plain HTTP calls, to
+  start with (D29, §6.1). The Lease has to be taken and renewed by client-go's rules,
+  so that a Go standby and a Rust coordinator, or the reverse, never both think they
+  are active during an upgrade.
+- **Raft.** This is the hard one, and §4 is about it.
+
+A coordinator that loses its Lease or its raft leadership exits, so that it can't act
+on stale state. The Rust one does the same.
+
+### 3.3 The wire
+
+- **To the data servers**: the client side of `OxiaCoordination`, with the `instance-id`
+  header on every call, and gRPC health with its watch.
+- **To admins**: `OxiaAdmin`, with the redirect of a standby: `ABORTED`,
+  `NODE_IS_NOT_LEADER`, and the leader's address under `coordinator-leader`.
+- **The configuration of the process**: the same YAML keys and flags, including the
+  deprecated ones that still work (`--conf`, `--cconfig`, `--admin-addr`,
+  `server.admin`, `cluster.configPath`, `kubernetes.configMapName`). They are in use:
+  the Helm chart starts the coordinator with `--cconfig=configmap:…` and sets
+  `configMapName`, and the Rust client's own tests start one with `--conf`.
+- **Metrics**: the same names, `oxia_coordinator_is_leader` among them.
+
+### 3.4 Behaviour
+
+What the ported tests define (D5). Three things worth knowing beforehand:
+
+- **The protocol is the one the data server tests already exercise** from the other
+  side, and the one `tlaplus/OxiaReplication.tla` models: the election, the fencing of
+  both ensembles in a change, late followers.
+- **Some choices are left to chance in Go**: the leader among members with equal heads,
+  and the order of the assignments within a namespace, follow the iteration order of a
+  Go map. The Rust coordinator can't reproduce a random order and doesn't need to: any
+  order was already possible. It picks a fixed one, which is what makes its runs
+  replay (D12).
+- **Its periods are part of how a cluster behaves**: health every 2 s with three
+  failures to declare a server down, 30 s for an RPC, a 100 ms grace after a quorum is
+  fenced, a scheduler round every 30 s, 5 minutes for a split.
+
+## 4. Raft
+
+The raft provider is hashicorp/raft v1.7.3, used as a library:
+
+| | |
+|---|---|
+| Between coordinators | hashicorp's TCP transport: a type byte, then a msgpack structure for each of append entries, request vote, pre-vote, install snapshot and timeout now. Protocol version 3. |
+| Log and votes | A Pebble store, opened through the data server's `kvstore` package, under `store/raft/shard-0`. A log entry is the key `log-%020d` and the JSON of hashicorp's `Log` structure. |
+| Snapshots | hashicorp's file store: a directory per snapshot, with `meta.json` and `state.bin`. |
+| What is replicated | A JSON command: the document's key, its new content, the version expected. |
+| Membership | Set once at bootstrap, from `bootstrapNodes`. Nothing adds or removes a member afterwards. |
+
+### 4.1 The same files, another wire
+
+The Rust provider keeps the files and changes the wire (D19):
+
+- **The files stay.** A Rust raft library runs on a store that reads and writes the Go
+  node's log, votes and snapshots as they are (§4.3). A node keeps its identity and its
+  state when it changes implementation.
+- **The wire is new.** The Rust coordinators speak a protocol of their own to each
+  other (§4.4), not hashicorp's. This is the one place where compatibility is broken
+  (D4), and it is broken on the wire only.
+- **A Go and a Rust coordinator never form one group.** The coordinators are still
+  replaced one at a time, by reasoning that a test has yet to confirm (§4.3).
+
+The Helm chart configures the ConfigMap provider, so raft is for clusters outside
+Kubernetes.
+
+### 4.2 The library
+
+The provider is built on tikv's `raft` (D19):
+
+| | |
+|---|---|
+| What it is | The consensus core alone, ported from etcd's, and the one TiKV runs on. The caller supplies the storage, the transport and the loop that drives it. |
+| Runtime | None. It has no thread, timer or I/O: the caller calls `tick` and `step`. So time is the simulation's ticks, and a run replays (D12). |
+| What it wants stored | Entries, and a hard state of term, vote and commit index. Node ids are 64-bit integers. The storage is the caller's to write, so its format stays the Go node's. |
+
+To check there: whether its randomized election timeout can be seeded.
+
+### 4.3 Keeping the files
+
+What a Go node keeps, and what a Rust store over the same files does with it:
+
+| On disk | A Rust store |
+|---|---|
+| The log: `log-%020d`, the JSON of hashicorp's `Log`, of the types command, no-op, barrier and configuration. | Writes commands and no-ops, in that JSON. Reads a barrier as a no-op: the Go coordinator writes one when it becomes active, and the Rust one doesn't need to. |
+| The configuration entry that the bootstrap writes, in msgpack. | Reads it for the members, and writes the same entry when it bootstraps a new group. Membership never changes afterwards, in Go or here, so no other is written. |
+| Three keys: `CurrentTerm`, `LastVoteTerm`, `LastVoteCand`. | The term and the vote of the hard state. The candidate is an address in Go and an integer id in the library. A node's id is the rank of its address among the sorted addresses of the stored membership, counted from one, since the library keeps zero for no node. It comes from what is stored and not from `bootstrapNodes`, which Go reads only when a node has no state: a restart with a reordered list, or with none, must not change who a node is. A vote is written back as the address. |
+| No commit index: hashicorp keeps it in memory. | Starts from the last snapshot's index, as a Go node does. |
+| Snapshots: `meta.json` with its checksum, and `state.bin`, the two documents. | The same. |
+
+**Replacing the coordinators one at a time still works**, by this reasoning, which a
+test has to confirm before anything relies on it:
+
+1. The first node restarts as Rust. It can't talk to the two Go nodes, which still have
+   a majority and go on.
+2. The second node restarts as Rust. The Go side has one node left and no majority. The
+   Rust side has two, and elects a leader by raft's own rule: a node votes only for a
+   candidate whose log is at least as up to date as its own. Every committed entry is
+   on two of the three nodes, so on at least one of these two, and the one whose log is
+   behind doesn't get the other's vote. So the winner holds everything committed,
+   whichever of the two it is. It need not be the second node: an entry committed on
+   the first and third nodes just before step 1, which the second had not received,
+   is kept because the first one wins.
+3. The third node restarts and catches up.
+
+That is raft's argument for any new leader, and it carries across the switch because
+the log, the term and the vote are the ones the Go node left (the table above). At any
+moment at most one implementation has a majority, because a node is one or the other.
+The coordinators are without a leader between the stop of step 2 and the Rust election,
+which is what a failover of the leader costs today. A downgrade is the same steps in
+reverse. It rests on three things: a node keeps its address and its directory across
+the switch; the two never run on one directory together, which is the lock of
+[compatibility](4-compatibility.md) §5 again, for the log's store; and a node of one
+implementation refuses the other's connections cleanly (§4.4).
+
+### 4.4 The transport
+
+The wire between coordinators is new, since no Go coordinator ever speaks it, and it is
+a gRPC service (D19):
+
+- **What it carries.** The library's messages are protobuf already. A stream between
+  two coordinators carries them in order, each in an envelope with the cluster's
+  instance id and the two nodes, so that a coordinator of another cluster, or one
+  that took a node's address, is refused.
+- **On the shared `rpc` module**, like every other service: the same TLS and
+  authentication options as the coordinator's other ports, which hashicorp's transport,
+  plain TCP, doesn't have, and the same network seam, so the simulation delays and cuts
+  it like any connection.
+- **On the node's own address**, `metadata.raft.address`, which is also its identity.
+  A Go node that receives an HTTP/2 preface there closes the connection, and a Rust
+  node that receives hashicorp's bytes does too, which is the clean refusal that §4.3
+  needs.
+- **Snapshots** go as one message: the state is two small documents.
+- **In `common/proto`**, as a new service. It is an addition, so the breaking-change
+  check has nothing to say about it.
+
+## 5. How it fits the Rust design
+
+- **One thread.** The coordinator is not a data path, and thread-per-core gives it
+  nothing. It runs on one compio runtime, as tasks. The Go shard controller is already
+  an event loop with mailboxes, so it carries over almost as it is, and the locks around
+  it (the runtime's, the status lock) go.
+- **The same seams** as the data server ([implementation plan](implementation-plan.md)
+  §3): time, randomness, the network, and one more, the metadata provider, which the
+  Go code already has as an interface with a conformance test over all its
+  implementations.
+- **Every failure testable** (D12). On the virtual clock, the coordinator's periods
+  cost nothing to wait for. Its tests today wait in real time: about 90 `Eventually`
+  and 19 sleeps in `oxiad/coordinator` alone, through retries of 1 s and health checks
+  of 2 s that the code fixes.
+- **In the simulation**, the scripted coordinator of [testing](5-testing.md) §5 is
+  replaced by the real one, and a whole cluster, coordinators and data servers, runs
+  from one seed.
+- **Embedded** (D3), the coordinator is part of the library, so a host process can run
+  a whole cluster ([architecture](2-architecture.md) §6).
+
+## 6. What converting it takes
+
+### 6.1 The coordinator
+
+| Part | What it takes |
+|---|---|
+| The documents | A YAML reader with YAML 1.1's rules, which gives Go's values for every document Go accepts and may accept more (D30). protobuf's JSON mapping for the messages of `metadata.proto`. A writer whose output the Go reader takes back unchanged. Golden documents written by Go, and read by Go after Rust wrote them, from phase 0. |
+| The file provider | Small. The same `flock`, the same plain overwrite. |
+| The ConfigMap provider | Plain HTTP calls to the API server, on compio, with no Kubernetes client library, to start with (D29). What they have to cover is below the table. |
+| The raft provider | §4. |
+| The RPC client to data servers | The `rpc` module's client side, which the data server already needs for replication. |
+| The controllers, the election, splits | A port, file by file, with their tests. The scripted fake of the data servers (`rpctest`) is ported first, since six test files, with about 270 of the tests, are written against it. |
+| The scheduler | The most self-contained part: a pure planner, with unit tests that touch neither files nor the network, and a simulation that already runs from a seed. It can be ported at any time. |
+| The management server | `OxiaAdmin` on the `rpc` module's server transport. |
+
+**What the plain HTTP calls cover** (D29). It stays one runtime, and the simulation
+stays whole: the API server a test talks to is a fake behind the network seam (§6.3).
+
+- **Who it is and where the API server is.** In a pod, the service account's token and
+  the cluster's CA, from the files Kubernetes mounts, and the address from the pod's
+  environment. The token is rotated, so it is read again, not once.
+- **The ConfigMap.** Get, create, a watch, and the write the Go provider makes: a
+  server-side apply, forced, as the field manager `oxia-coordinator`, with the
+  `resourceVersion` it expects. The watch is a response that stays open, with one JSON
+  event per line.
+- **The Lease.** Get, create and update, by client-go's rules for leader election, with
+  its times (§3.2). This part has to be exact, since a Go coordinator is on the other
+  side of it during an upgrade.
+- **Not at first: a kubeconfig file.** The Go coordinator finds the API server by
+  client-go's default rules, which try a kubeconfig file before the pod's service
+  account, so it also runs outside a cluster. Whether the Rust one has to is in §8.
+
+### 6.2 The rest of the binary
+
+`oxia` is one binary with these commands, all converted for the first release (D18),
+but for `pebble`, which is removed (D31):
+
+| Commands | Lines | What it takes |
+|---|---|---|
+| `server`, `standalone`, `coordinator` | 435 | The options and flags, on the libraries above. |
+| `client` and its sub-commands, `shell` | 3,000 | The Rust client. The shell needs a line editor in place of go-prompt. |
+| `admin` | 1,567 | An admin client: twelve calls of `OxiaAdmin`, with the redirect. It lives in this repository (D33), where the Go one is, in `oxia`. Proposed: as a module of `oxia-common`, beside `rpc`, so that the commands, the tests and a host get it without the coordinator's code. |
+| `perf` | 328 | Exists beside the Rust client as `oxia-perf`, without two of the flags. |
+| `wal scan`, `truncate`, `perf` | 564 | On the data server's `wal` module. |
+| `health` | 124 | A gRPC health check, on the `rpc` module. |
+| `config create-schema`, `validate` | 206 | A JSON schema generated from the Rust option types, to compare with `conf/schema`. |
+| `pebble` | 36 | Every command of Pebble's own tool, linked in. Removed (D31): roble has a tool of its own, `roble`, and the image carries it. |
+| `version`, `completion` | | Small. Completion scripts come from the argument parser, and differ. |
+
+**What the Rust client lacks** for these, from reading its public API, not from an
+audit: a scan that leaves the values out, which `client list` now is; and a linger time
+for batches, which `perf` sets. A blocking client isn't needed, and the admin client is
+not the Rust client's to have (D33).
+
+**Packaging.** The image has no entry point and runs whatever command it is given, so
+the Helm chart, which lives in `oxia-db/helm-charts`, decides the command lines. As of
+July 2026, it runs three:
+
+- `oxia server --sconfig=…`, for the data server;
+- `oxia coordinator --sconfig=… --cconfig=configmap:<namespace>/<name>`, in a second
+  container of the same pod, with the ConfigMap provider;
+- `oxia health --port=…` as the liveness and startup probes, and with
+  `--service=oxia-readiness` as the readiness probe.
+
+So those three commands, with those flags, are what a deployed cluster depends on.
+
+The image gains one binary: `roble`, roble's own command-line tool, which takes the
+place of `oxia pebble` for looking into a shard's store (D31).
+
+The release publishes archives for Linux and macOS, and one for Windows on amd64, which
+the Rust release doesn't have while Windows is out of scope ([goals](1-goals.md) §5).
+
+**Knowing that a server is ready.** Tests that start a server in a container wait for a
+line of its log today, and two lines are waited for:
+
+- `Started Grpc server`, by the Rust client's integration tests, in six files;
+- `Serving Prometheus metrics`, by the container helpers of the Python and Node
+  clients, in versions that may no longer be current.
+
+The Java client's tests that start containers wait for something else, an answer from
+`/metrics`. Log lines are not kept word for word (D23), so no test should wait for one.
+There is to be a better way to know that a server is ready, and the testcontainers
+providers use it too (D32). Proposed: the gRPC health check, which a standalone server
+answers on its public port, and a data server and a coordinator on their internal one.
+`oxia health` calls it from inside the image, and the chart's probes already rely on
+it. It is needed from phase 1, when the clients' suites first run against a Rust server
+([implementation plan](implementation-plan.md) §4).
+
+### 6.3 Tests
+
+All converted (D5), as in [testing](5-testing.md) §2:
+
+| In Go | In Rust |
+|---|---|
+| Controllers against the scripted fake data servers | The same script, over the network seam. |
+| The metadata on the file provider in a temporary directory | The same, or the simulated filesystem. |
+| One suite run over every provider | The conformance suite of the provider seam. |
+| A fake Kubernetes client, with a reactor that checks resource versions | A fake API server that speaks HTTP, since no client library is being faked any more. |
+| A single raft node, on a real port or an in-memory transport | The same, and what the Go tests don't have: groups of several nodes, and groups whose nodes are switched between Go and Rust on the same directories, one at a time, in both directions, including with a node that lags behind when the switch starts (§4.3). |
+| The scheduler's simulation, from a seed | The same. |
+| End to end, in `tests/coordinator` and three other directories | Converted to Rust tests, with the Rust client, the coordinator and the data servers in one process (D28). The combinations with a Go coordinator or Go data servers start the Go ones in containers. |
+
+`tlaplus/OxiaReplication.tla` models the coordinator's side of the election and of a
+one-for-one change of ensemble. It is not checked against the code today. Its
+invariants become checks of the simulation ([testing](5-testing.md) §5), which is the
+first time they are held against an implementation.
+
+### 6.4 Backups
+
+The backup implementation is still in progress in Go, and it is converted as well
+(D34). On `main` at the baseline it is `oxiad/backup`, a library that nothing calls
+yet: the layout of a backup, its manifest, retention, and blob stores in memory and on
+S3, in 1,292 lines with 992 of tests. `docs/backups.md` documents admin commands that
+don't exist yet.
+
+- **It is owed like the rest.** What lands in Go before the first release is ported
+  with its tests ([compatibility](4-compatibility.md) §6).
+- **Its formats are kept** (D4). A backup that a Go server wrote is restored by a Rust
+  one, and the reverse, so the layout and the manifest enter the list of formats, with
+  golden files of their own.
+- **The S3 store needs a client that runs on compio.** The Go store is on the AWS SDK.
+  Which client the Rust one is on is open (§8).
+
+## 7. Order
+
+A proposal, inside phase 5 of the [implementation plan](implementation-plan.md) §4:
+
+1. The documents and the file provider, against Go's.
+2. The scripted fake, the data server controller, the shard controller and the
+   election: a coordinator that elects leaders of Go data servers.
+3. The runtime, the reconciler, the assignments, the management server: a coordinator
+   the Go end-to-end suites can run against.
+4. The scheduler and splits.
+5. The ConfigMap provider, then the raft provider.
+6. The commands.
+7. Backups, as far as the Go implementation has come (§6.4).
+
+It comes after phases 1 to 4, and not beside them (D38): not too many things are done
+in parallel. None of it needs the Rust data server, only the protocol, so the order is
+a choice and not a dependency. The coordinator is also where `main` moves fastest: of
+the 92 commits since `v0.18.0-rc1`, 49 touch `oxiad/coordinator` and 22 the data
+server. What is ported early is ported again as it changes
+([compatibility](4-compatibility.md) §6).
+
+## 8. Open questions
+
+1. **Raft** (§4). The library and the direction are set (D19). To settle: whether the
+   reasoning of §4.3 holds, which needs a group switched node by node between Go and
+   Rust, under writes and with a lagging node, before the provider is built on it.
+   Whether the library's
+   messages cross as opaque bytes, or its protobuf definitions are imported into
+   `common/proto`. And who runs the raft provider today: the Helm chart uses the
+   ConfigMap one.
+2. **A kubeconfig file** (§6.1). The plain HTTP calls start from the pod's service
+   account, which is how the chart runs the coordinator. The Go coordinator also takes
+   a kubeconfig file, from `KUBECONFIG` or the home directory, so it runs outside a
+   cluster against one. Does the Rust coordinator have to?
+3. **The Windows archive.** The release has one today.
+4. **The S3 client for backups** (§6.4). Requests signed and sent by code of our own on
+   compio, or the AWS SDK for Rust, which runs on tokio, behind the blob store's seam.
+   It can wait for the Go implementation to settle.
+
+The others were answered in review: the Kubernetes client (D29), how exactly YAML has
+to match (D30), `oxia pebble` (D31), waiting for a log line (D32), where the admin
+client lives (D33), and backups (D34).

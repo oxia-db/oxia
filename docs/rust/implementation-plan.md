@@ -1,0 +1,283 @@
+# Implementation plan
+
+> Part of the [Oxia in Rust design](README.md).
+>
+> §9 lists the open questions.
+
+How the Rust data server gets built. The work is split into seven phases. Each one ends
+with something that runs, and with a checkpoint: the tests and measurements that must
+pass before the next phase builds on it. All of it is a proposal, on the decisions of
+the [README](README.md) §2.
+
+## 1. Approach
+
+- **The Go code is the specification.** A question about behaviour is answered by
+  reading the Go code at the baseline commit, and its tests, not these documents. The
+  documents say how the Rust server is built, and where it must not differ.
+- **Compatibility risk first.** The files, the bytes of a write and a gRPC server on
+  compio are settled in phase 0, before a server exists, as roble settled Pebble's
+  formats in a crate of their own before it had an engine. If one of them is a problem,
+  it is a problem there, cheaply.
+- **End to end first, then deeper.** Phase 1 runs the whole path, from a client's write
+  through the transport and the hop to the log and the database and back, in a
+  standalone server. Every later phase widens a path that already runs.
+- **A source file comes with its tests** (D5). A Go source file is ported together with
+  its `_test.go`, in one change, and the change isn't done until those tests pass
+  ([testing](5-testing.md) §2).
+- **The two implementations hold each other.** At every phase, something compares the
+  Rust server with the Go one: files written by one and read by the other, the same
+  writes giving the same checksum, a cluster with both ([testing](5-testing.md) §3).
+- **Seams before code** (§3). Every failure scenario has to be testable
+  deterministically (D12). A whole cluster on one thread, in virtual time, works only
+  if every source of nondeterminism goes through an interface from the first line.
+- **Follow `main`** (D8). The port records the commit of `main` it matches, and every
+  later change to the Go code being converted is ported or marked as not applying
+  ([compatibility](4-compatibility.md) §6).
+- **Checkpoints change the documents.** When a result disagrees with a document, the
+  document changes before the next phase relies on it.
+
+## 2. Workspace
+
+One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
+crates in `crates`, where no Go directory is. It is where the workspace ends up once
+the Go code is gone:
+
+| Crate | Contents | Shipped |
+|---|---|---|
+| `oxia-proto` | The messages of `common/proto`, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
+| `oxia-common` | What both servers use, as `common` and `oxiad/common` are in Go. The `rpc` module: gRPC over HTTP/2 on compio, both sides, with TLS, authentication, keep-alive and the frames of [routing](3-routing.md) §4. Metrics, failpoints, options. The admin client, which lives in this repository (D33); this crate is proposed for it ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
+| `oxia-dataserver` | The data server. The `wal` module, a shard's log ([architecture](2-architecture.md) §4). The `db` module, a shard's database on roble ([architecture](2-architecture.md) §5). Shards with their leader and follower roles, sessions, the cores and their queues, the router, the control thread, the assignments, health, and the standalone server. A library that a host process embeds (D3). | Yes |
+| `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
+| `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
+| `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+
+The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
+`oxiad/coordinator`, `cmd`), and inside a crate the modules follow the Go packages, which
+keeps the port and the tests' ledger simple. The data server and the coordinator are
+apart because neither needs the other's code, only the protocol, and their dependencies
+differ: roble on one side, raft and the calls to Kubernetes on the other. A module
+becomes a crate of its own only when something asks for it: a user outside its crate,
+build times, or a decision to publish it alone.
+
+**The runtime is a crate of its own, shared** (D36). Each core's clock, random numbers
+and tasks (§3), on compio in production and simulated on one thread in tests, depend on
+nothing but compio, and Oxia's servers are not their only user. The Rust client lives
+in another repository and needs the same seam for the end-to-end tests
+([testing](5-testing.md) §3), and any other project built this way on compio can use
+it. So the runtime is one crate, published on its own. Until it is published it is a
+pinned commit, as roble is. Which repository holds it, and its name, are open (§9).
+
+From roble it takes its edition (2024) and minimum Rust version, its compio
+version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
+pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. The
+license header is the repository's, "The Oxia Authors". roble is a dependency like any
+other, patched to a local path when both change together, which needs it published, or
+a pinned commit until it is.
+
+CI gains a Rust job beside the Go ones: tests on Linux, where io_uring runs, and on
+macOS for development, and coverage on every pull request. The Go jobs don't change. A
+job that needs both, such as a cluster with Go and Rust nodes, builds both.
+
+## 3. Seams
+
+Everything that a test replaces goes through an interface, from the start:
+
+| Seam | In production | In tests |
+|---|---|---|
+| Time | compio's timers, and the system's wall clock. | A virtual clock, which jumps to the next timer when every task waits. |
+| Randomness | Seeded from the OS. | One seed per run. |
+| Network | HTTP/2 over TCP, and direct calls in process, both carrying the frames of [routing](3-routing.md) §4. | Connections in memory that carry the same frames, and that a test can delay, break and cut. |
+| Disk | Files on compio. roble takes its disk through its `Fs` trait, and the log through the same one. | roble's simulated filesystem, which fails or crashes at any single operation. |
+| Cores | One runtime per core. | Every core of every server, as tasks on one thread. |
+| Failpoints | Compiled out. | The named points of the Go code, with the same names ([testing](5-testing.md) §4). |
+
+Two rules follow. No code reads the clock, sleeps, spawns a task
+or draws a random number except through its core's runtime. And no core keeps its state
+in thread-locals: its state is passed to it, so that many cores share one thread in a
+simulation, and two servers share one process when embedded (D3).
+
+The clock matters for more than tests. Session expiry and the timestamps of records
+depend on it, and what the database writes must not depend on which node applied it
+([compatibility](4-compatibility.md) §3).
+
+## 4. Phases
+
+| Phase | Ends with | Checkpoint |
+|---|---|---|
+| 0. Groundwork | The workspace and its seams, the generated messages, the log's codec, and the spikes of §5. | Every spike answered; files and batch bytes checked against Go. |
+| 1. Standalone | A standalone Rust server that every existing client works with. | The clients' own test suites pass against it; Go opens its directories, and it opens Go's. |
+| 2. Replication | A Rust data server in a Go cluster, as follower and as leader. | Mixed clusters in both directions; Maelstrom; the checksums agree. |
+| 3. A shard's whole life | Snapshots, splits, deletion, every feature. | Every ported data server test passes; a rolling upgrade and a rolling downgrade. |
+| 4. Performance | A tuned hop, caches and data path. | The benchmark run again: higher throughput and lower latency than the Go server (D13). |
+| 5. The coordinator and the rest | The coordinator, the command-line tools, the embedding API (D3). | Their tests ported and passing; a cluster with no Go process. |
+| 6. Production and the first release | Security, operations, packaging: `oxia` becomes the Rust binary (D14, D18). | A soak with failures, on a real cluster upgraded from the last Go release and downgraded back. The Go server code is removed. |
+
+Every milestone that adds code, once done:
+
+- has ported the tests of the Go files it replaces, and they pass;
+- tests its failure paths, with the failpoints and the simulated disk;
+- adds the metrics of what it builds, under the Go server's names;
+- leaves the documents describing the code.
+
+### Phase 0: groundwork
+
+- The workspace, CI, and the shared runtime crate with its simulation (D36).
+- `oxia-proto`: the messages generated from `common/proto`, checked against messages
+  that the Go code encoded.
+- The log's codec, in the `wal` module, against segment files that the Go server wrote.
+- The key encoding of `common/compare`, against the Go encoder.
+- A corpus of golden files, written by the Go server, for every file a data server
+  keeps ([compatibility](4-compatibility.md) §2), with the harness that regenerates it.
+- The spikes of §5.
+
+**Checkpoint.** Each spike has an answer, and the documents say it. A Go-written log
+segment and a Go-written database are read whole. For one sequence of writes, the Rust
+code builds the same batch bytes as Go, for every feature set.
+
+### Phase 1: standalone
+
+- The `rpc` module's server transport, and the router with one core, then several.
+- The `wal` module whole, and the `db` module on roble, with the tests of the Go
+  packages they replace.
+- The leader role with no followers: writes, reads, scans, sessions, notifications,
+  sequences, secondary indexes.
+- The standalone server, `oxia-rs standalone`, with the options that `oxia standalone`
+  takes.
+- A way to know that a server in a container is ready that isn't a line of its log,
+  for the clients' suites and the testcontainers providers (D32).
+
+**Checkpoint.** The test suites of the Go, Java and Rust clients pass against the Rust
+standalone server. Those three gate the phase: the Python and Node clients are, or will
+be, built on the Rust client (D37), so they don't gate it on their own. The Go
+standalone server opens the directories that the Rust one
+leaves, and the reverse, with writes in between. The converted suites of `tests/` that
+need only a standalone server pass, with the Rust client and the server in one process
+([testing](5-testing.md) §3).
+
+### Phase 2: replication
+
+- The internal services: `OxiaCoordination` and `OxiaLogReplication`.
+- The follower role, the leader's replication to its followers, the quorum, terms and
+  fencing, truncation.
+- The connections a shard opens, per core ([routing](3-routing.md) §10).
+- The simulation and the Maelstrom node, in `oxia-testing`.
+
+**Checkpoint.** A cluster with a Go leader and Rust followers, and one with a Rust
+leader and Go followers, pass the cluster tests, and their checksums agree. Maelstrom's
+linearizability workload passes with Rust nodes, under the faults CI runs today. The
+replication properties of `tlaplus/OxiaReplication.tla` hold in simulation.
+
+### Phase 3: a shard's whole life
+
+- Snapshots sent and installed, in both directions between Go and Rust.
+- Splits, with their filters and notifications; deletion; freezing.
+- Feature negotiation, and every feature of `main`.
+- Everything else the data server tests cover.
+
+**Checkpoint.** Every test of `oxiad/dataserver` and the shared packages has a ported
+counterpart that passes, and so does every converted suite of `tests/`. A
+cluster is upgraded from Go to Rust and downgraded back, one node at a time, under load,
+with no error that a version upgrade wouldn't give.
+
+### Phase 4: performance
+
+- The hop: batching, wakes, and what the measurements of phase 0 asked for.
+- The cache's budget moving between cores, in place of the even split of the first
+  version ([architecture](2-architecture.md) §5).
+- Memory per shard, and allocations on the write and read paths.
+- If the hop's cost calls for it: connections aware of the shard's core, first between
+  Rust data servers ([routing](3-routing.md) §12).
+
+**Checkpoint.** The benchmark is run again, on the same hardware as the Go server:
+throughput higher, and latency lower (D13). The benchmark is oxia-db/benchmark, and
+the runs are those of its published report ([goals](1-goals.md) §2).
+
+### Phase 5: the coordinator and the rest
+
+Everything is in Rust when the first release is out (D18), so this comes before it.
+It comes after phases 1 to 4, and not beside them (D38). What it takes is in
+[the coordinator and the rest](6-coordinator.md).
+
+- The coordinator, with its metadata providers. The raft one is built on tikv's `raft`
+  library, over the Go node's files, with a gRPC protocol between coordinators (D19).
+  The ConfigMap one makes plain HTTP calls to Kubernetes, to start with (D29).
+- The command-line tools, on the Rust client and on an admin client that lives in this
+  repository (D33). `oxia pebble` is removed (D31).
+- Backups, as far as the Go implementation has come by then (D34).
+- The embedding API, on the entry that the transport already uses
+  ([architecture](2-architecture.md) §6).
+
+**Checkpoint.** The tests of the coordinator and of the commands are ported and pass. A
+cluster runs with no Go process. A Rust coordinator takes over the metadata a Go one
+left, and the reverse.
+
+### Phase 6: production and the first release
+
+- TLS, authentication, the health command, metrics and dashboards, logs.
+- The first release, in which the `oxia` binary becomes the Rust one (D14): the image,
+  which also carries roble's tool (D31), the Helm chart, the release process. Nothing
+  is shipped before it.
+- Faults on a real cluster.
+
+**Checkpoint.** A soak of a week with node failures, on a cluster that is upgraded from
+the last Go release during it, data servers and coordinator, and downgraded back. The Go
+server code is removed.
+
+## 5. The spikes of phase 0
+
+Each tests an assumption the design rests on, before a phase depends on it.
+
+| Spike | Question | Decides |
+|---|---|---|
+| A gRPC server on compio | Does HTTP/2 serve unary calls and streams in both directions on compio, with TLS, keep-alive and flow control that the router can drive, for the Java, Go and Rust clients? | hyper or `h2` directly; whether [routing](3-routing.md) stands as written. |
+| The hop | What does a request cost when it crosses cores, with idle cores and with loaded ones, against the same request served on the accepting core? First with two cores, as the benchmark's data servers have ([goals](1-goals.md) §2), then with more. | The queues of [routing](3-routing.md) §5; whether every core accepts; how soon §12 is wanted. |
+| The bytes of a write | For the same replicated writes, does Rust build the batch that Go builds, byte for byte, and the same stored values? | The protobuf encoder; how the `db` module builds a batch. |
+| roble under Oxia's tests | Do the tests of the Go `kvstore` package, ported, pass on roble? | What roble still owes ([architecture](2-architecture.md) §5). |
+| The protobuf library | Which one decodes a request in place from the buffer it arrived in, and encodes a stored value exactly as the Go code does? | `oxia-proto`. |
+| The log without `mmap` | Do explicit writes and syncs on compio give what the Go log gets from a mapped file: the same files, the same durability, readers that see appended entries? | The `wal` module. |
+
+## 6. What can go in parallel
+
+What doesn't have to wait for something else, inside a phase. It is not a plan to do it
+all at once: not too many things are done in parallel (D38).
+
+- The `wal` and `db` modules need only the seams, not each other.
+- The `rpc` module and the router need neither.
+- The golden corpus and the comparison tests can be written against the Go server alone,
+  before the Rust code they will judge.
+- Porting tests can run ahead of the code they test, file by file: a ported test that
+  doesn't compile yet names what is owed.
+
+## 7. Risks
+
+| Risk | What limits it |
+|---|---|
+| HTTP/2 on compio is slower or less complete than expected. | The first spike. The transport is one crate behind the frames, so it can be replaced. |
+| The hop costs more than the Go server's own handoffs. | The second spike; the one-in-N local path; connections aware of the core, later. |
+| A hot shard has one core, and can't move (D11). | Splits. Placement at restart. Measured in phase 4. |
+| A difference in batch bytes shows up only in a mixed cluster. | The third spike, and a comparison test for every feature set, in CI from phase 0. |
+| roble has not run in production. | Go Pebble opens what roble writes, so a node can go back to Go (D4). roble's own tests against Pebble. |
+| `main` moves faster than the port. | The owed list of [compatibility](4-compatibility.md) §6, kept short by porting in the order `main` changes. |
+| Porting about 100,000 lines of tests takes longer than the code. | It is the schedule, and the plan says so: tests are ported with their source file, not at the end. |
+| A cache per core wastes memory when shards are uneven. | An even split in the first version, measured in phase 4, where the quotas start to move between cores, which roble has to support ([architecture](2-architecture.md) §5). |
+
+## 8. Left for later
+
+- Connections aware of the shard's core (D6, D10).
+- Moving a shard between cores (D11).
+- The change to the coordinator for clients aware of a shard's core (D10). By then the
+  coordinator is the Rust one.
+- The Go client SDK in a repository of its own, which could make sense in the long term
+  ([goals](1-goals.md) §4).
+
+## 9. Open questions
+
+1. **Where the shared runtime crate lives** (§2). It is one crate, published on its own
+   (D36), which Oxia's servers and the Rust client both depend on. Which repository
+   holds it, and under what name?
+2. **Who ports what.** Agents can port a source file with its tests, checked by the
+   comparison tests. Which parts need a design review before any code: the router, the
+   shard's roles, the log?
+
+The others were answered in review: where the workspace sits (D35), sharing the runtime
+(D36), which clients gate phase 1 (D37), and whether phase 5 starts early (D38).
