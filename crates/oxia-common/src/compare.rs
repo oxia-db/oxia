@@ -19,8 +19,15 @@
 //!
 //! A key is bytes, not a string: the Go server stores the bytes a client sent
 //! without checking that they are UTF-8, and the Rust server has to read them.
+//!
+//! Every key that a shard reads or writes goes through here, so nothing
+//! allocates once its buffers have room (D39). A call that makes new bytes
+//! writes them into a buffer of the caller's, which it reuses from one key to
+//! the next, and a call whose result is the key it was given returns that key,
+//! without copying it.
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::constant::INTERNAL_KEY_PREFIX;
 
@@ -85,42 +92,44 @@ impl Encoder {
         }
     }
 
-    /// Encodes a key.
-    pub fn encode(self, key: &[u8]) -> Vec<u8> {
-        let mut encoded = Vec::with_capacity(key.len() + 2);
-        self.append_encode(&mut encoded, key);
-        encoded
-    }
-
-    /// Appends the bytes of [`encode`](Self::encode) to `dst`, so that a
-    /// caller can encode its keys into one buffer instead of allocating one
-    /// per key.
-    pub fn append_encode(self, dst: &mut Vec<u8>, key: &[u8]) {
-        match self {
-            Self::Hierarchical => append_hierarchical(dst, key),
-            Self::Natural => append_natural(dst, key),
+    /// Encodes a key: `key` itself when the encoding leaves it unchanged, as
+    /// the natural one does a user key, or else the bytes it writes into
+    /// `buf`, after clearing it.
+    pub fn encode<'a>(self, key: &'a [u8], buf: &'a mut Vec<u8>) -> &'a [u8] {
+        if self == Self::Natural && !key.starts_with(INTERNAL_KEY_PREFIX) {
+            return key;
         }
+        buf.clear();
+        self.append_encoded(buf, key);
+        buf
     }
 
-    /// Decodes an encoded key.
-    pub fn decode(self, encoded: &[u8]) -> Vec<u8> {
+    /// Decodes an encoded key: the key in `encoded` when the encoding left it
+    /// unchanged, or else the bytes it writes into `buf`, after clearing it.
+    pub fn decode<'a>(self, encoded: &'a [u8], buf: &'a mut Vec<u8>) -> &'a [u8] {
         match self {
             Self::Hierarchical => {
                 let (level, key) = split_level(encoded);
                 if level == 0 {
                     // A key without separators
-                    return key.to_vec();
+                    return key;
                 }
-                key.iter()
-                    .map(|&b| if b == ENCODED_SEPARATOR { b'/' } else { b })
-                    .collect()
+                buf.clear();
+                buf.extend_from_slice(key);
+                for b in buf.iter_mut() {
+                    // Without a branch, so that the loop is vectorized
+                    *b = if *b == ENCODED_SEPARATOR { b'/' } else { *b };
+                }
+                buf
             }
             Self::Natural => {
-                if encoded.starts_with(ENCODED_INTERNAL_KEY_PREFIX) {
-                    [b"__", &encoded[2..]].concat()
-                } else {
-                    encoded.to_vec()
+                if !encoded.starts_with(ENCODED_INTERNAL_KEY_PREFIX) {
+                    return encoded;
                 }
+                buf.clear();
+                buf.extend_from_slice(encoded);
+                buf[..2].copy_from_slice(&INTERNAL_KEY_PREFIX[..2]);
+                buf
             }
         }
     }
@@ -151,24 +160,40 @@ impl Encoder {
     }
 
     /// Where the keys that start with `prefix` are among the encoded keys.
+    ///
+    /// A scan builds them once: they allocate once, for their bounds, and
+    /// nothing after.
     pub fn prefix_ranges(self, prefix: &[u8]) -> PrefixRanges {
-        let encoded = self.encode(prefix);
-        PrefixRanges(match self {
-            // One range per level, from the level of the prefix itself, below
-            // which no key with the prefix is, to the deepest one
+        // Room for both bounds, neither of which is longer than the encoded
+        // prefix, so that the buffer never grows
+        let mut bounds = Vec::with_capacity(2 * (prefix.len() + 2));
+        self.append_encoded(&mut bounds, prefix);
+        let lower_len = bounds.len();
+        let upper = match self {
             Self::Hierarchical => {
-                let (min_level, prefix) = split_level(&encoded);
-                Ranges::Hierarchical(HierarchicalPrefixRanges {
-                    min_level,
-                    prefix: prefix.to_vec(),
-                    prefix_end: key_region_successor(prefix),
-                })
+                // The end of the range in the deepest level
+                bounds.extend_from_slice(&u16::MAX.to_be_bytes());
+                if append_successor(&mut bounds, 2..lower_len) {
+                    Some(lower_len)
+                } else {
+                    bounds.truncate(lower_len);
+                    None
+                }
             }
-            Self::Natural => Ranges::Natural(NaturalPrefixRange {
-                end: key_region_successor(&encoded),
-                start: encoded,
-            }),
-        })
+            Self::Natural => append_successor(&mut bounds, 0..lower_len).then_some(lower_len),
+        };
+        PrefixRanges {
+            encoder: self,
+            bounds,
+            upper,
+        }
+    }
+
+    fn append_encoded(self, dst: &mut Vec<u8>, key: &[u8]) {
+        match self {
+            Self::Hierarchical => append_hierarchical(dst, key),
+            Self::Natural => append_natural(dst, key),
+        }
     }
 }
 
@@ -189,17 +214,17 @@ fn append_hierarchical(dst: &mut Vec<u8>, key: &[u8]) {
     dst.extend_from_slice(&[0, 0]);
     dst.extend_from_slice(key);
 
-    let mut separators = key.iter().filter(|&&b| b == b'/').count();
-    if separators != 0 {
-        for b in &mut dst[start + 2..] {
-            if *b == b'/' {
-                *b = ENCODED_SEPARATOR;
-            }
-        }
-        if key.ends_with(b"//") {
-            // The trailing separator doesn't make a new level
-            separators -= 1;
-        }
+    // Replaces the separators and counts them in one pass, without a branch,
+    // so that the loop is vectorized
+    let mut separators = 0;
+    for b in &mut dst[start + 2..] {
+        let is_separator = *b == b'/';
+        separators += usize::from(is_separator);
+        *b = if is_separator { ENCODED_SEPARATOR } else { *b };
+    }
+    if key.ends_with(b"//") {
+        // The trailing separator doesn't make a new level
+        separators -= 1;
     }
 
     // A key deeper than the level can count shares the deepest level, rather
@@ -219,13 +244,17 @@ fn append_natural(dst: &mut Vec<u8>, key: &[u8]) {
     }
 }
 
-/// The smallest key that sorts after every key with the prefix, or `None` when
-/// there is none: for a prefix made only of `0xff`, or an empty one.
-fn key_region_successor(prefix: &[u8]) -> Option<Vec<u8>> {
-    let last = prefix.iter().rposition(|&b| b != u8::MAX)?;
-    let mut end = prefix[..=last].to_vec();
-    end[last] += 1;
-    Some(end)
+/// Appends to `buf` the smallest key that sorts after every key that starts
+/// with `buf[prefix]`, and returns whether there is one: there is none for a
+/// prefix made only of `0xff`, or an empty one.
+fn append_successor(buf: &mut Vec<u8>, prefix: Range<usize>) -> bool {
+    let Some(last) = buf[prefix.clone()].iter().rposition(|&b| b != u8::MAX) else {
+        return false;
+    };
+    buf.extend_from_within(prefix.start..=prefix.start + last);
+    let end = buf.len() - 1;
+    buf[end] += 1;
+    true
 }
 
 /// Splits a key of the hierarchical encoder into its level and the rest. A key
@@ -237,11 +266,12 @@ fn split_level(encoded: &[u8]) -> (u16, &[u8]) {
     (u16::from_be_bytes(level), &encoded[n..])
 }
 
-fn level_key(level: u16, rest: &[u8]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(2 + rest.len());
-    key.extend_from_slice(&level.to_be_bytes());
-    key.extend_from_slice(rest);
-    key
+/// Writes into `buf`, after clearing it, the key of a level followed by `rest`.
+fn level_key<'a>(buf: &'a mut Vec<u8>, level: u16, rest: &[u8]) -> &'a [u8] {
+    buf.clear();
+    buf.extend_from_slice(&level.to_be_bytes());
+    buf.extend_from_slice(rest);
+    buf
 }
 
 /// The ranges of encoded keys that hold the keys with a prefix, from
@@ -250,145 +280,96 @@ fn level_key(level: u16, rest: &[u8]) -> Vec<u8> {
 /// in one range per level, and other keys can sort between two of these
 /// ranges: to visit only the keys with the prefix, an iterator has to seek from
 /// one range to the next.
+///
+/// With the hierarchical encoder, the lower bound is the encoded prefix, its
+/// level then its bytes, and the upper bound is the deepest level followed by
+/// the successor of those bytes: the methods read the prefix and its successor
+/// from the bounds, rather than keep copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrefixRanges(Ranges);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Ranges {
-    Natural(NaturalPrefixRange),
-    Hierarchical(HierarchicalPrefixRanges),
+pub struct PrefixRanges {
+    encoder: Encoder,
+    /// The lower bound, then the upper bound when there is one.
+    bounds: Vec<u8>,
+    /// Where the upper bound starts in `bounds`, when there is one.
+    upper: Option<usize>,
 }
 
 impl PrefixRanges {
     /// `[lower, upper)`, from the start of the first range to the end of the
     /// last one. `upper` is `None` when the last range runs to the end of the
     /// keyspace.
-    pub fn bounds(&self) -> (Vec<u8>, Option<Vec<u8>>) {
-        match &self.0 {
-            Ranges::Natural(r) => r.bounds(),
-            Ranges::Hierarchical(r) => r.bounds(),
+    pub fn bounds(&self) -> (&[u8], Option<&[u8]>) {
+        match self.upper {
+            Some(at) => (&self.bounds[..at], Some(&self.bounds[at..])),
+            None => (&self.bounds, None),
         }
     }
 
     /// Whether an encoded key within the [bounds](Self::bounds) is in one of
     /// the ranges, which means that it starts with the prefix.
     pub fn contains(&self, encoded: &[u8]) -> bool {
-        match &self.0 {
-            Ranges::Natural(r) => r.contains(encoded),
-            Ranges::Hierarchical(r) => r.contains(encoded),
+        let (lower, _) = self.bounds();
+        match self.encoder {
+            Encoder::Hierarchical => split_level(encoded).1.starts_with(&lower[2..]),
+            Encoder::Natural => encoded.starts_with(lower),
         }
     }
 
     /// The start of the first range after an encoded key that is in none of
-    /// them, or `None` when there is no such range.
-    pub fn next_start(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        match &self.0 {
-            Ranges::Natural(r) => r.next_start(encoded),
-            Ranges::Hierarchical(r) => r.next_start(encoded),
+    /// them, or `None` when there is no such range. It is written into `buf`,
+    /// after clearing it, unless it is the lower bound.
+    pub fn next_start<'a>(&'a self, encoded: &[u8], buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+        let (lower, _) = self.bounds();
+        match self.encoder {
+            Encoder::Natural => (encoded < lower).then_some(lower),
+            // Takes the level of the key to skip the levels without keys: the
+            // next range is in the same level when the key sorts before its
+            // range, and in the next level otherwise
+            Encoder::Hierarchical => {
+                let (min_level, prefix) = split_level(lower);
+                let (level, rest) = split_level(encoded);
+                if level < min_level {
+                    Some(lower)
+                } else if rest < prefix {
+                    Some(level_key(buf, level, prefix))
+                } else if level < u16::MAX {
+                    Some(level_key(buf, level + 1, prefix))
+                } else {
+                    None
+                }
+            }
         }
     }
 
     /// The end of the last range before an encoded key that is in none of
-    /// them, or `None` when there is no such range.
-    pub fn prev_end(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        match &self.0 {
-            Ranges::Natural(r) => r.prev_end(encoded),
-            Ranges::Hierarchical(r) => r.prev_end(encoded),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct NaturalPrefixRange {
-    start: Vec<u8>,
-    end: Option<Vec<u8>>,
-}
-
-impl NaturalPrefixRange {
-    fn bounds(&self) -> (Vec<u8>, Option<Vec<u8>>) {
-        (self.start.clone(), self.end.clone())
-    }
-
-    fn contains(&self, encoded: &[u8]) -> bool {
-        encoded.starts_with(&self.start)
-    }
-
-    fn next_start(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        (encoded < self.start.as_slice()).then(|| self.start.clone())
-    }
-
-    fn prev_end(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        self.end
-            .as_ref()
-            .filter(|end| encoded >= end.as_slice())
-            .cloned()
-    }
-}
-
-/// The keys with the prefix are those whose bytes after the level start with
-/// the encoded prefix: one range per level, from `min_level` to the deepest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct HierarchicalPrefixRanges {
-    min_level: u16,
-    prefix: Vec<u8>,
-    prefix_end: Option<Vec<u8>>,
-}
-
-impl HierarchicalPrefixRanges {
-    fn bounds(&self) -> (Vec<u8>, Option<Vec<u8>>) {
-        (self.start(self.min_level), self.end(u16::MAX))
-    }
-
-    fn contains(&self, encoded: &[u8]) -> bool {
-        let (_, rest) = split_level(encoded);
-        rest.starts_with(&self.prefix)
-    }
-
-    /// Takes the level of the key to skip the levels without keys: the next
-    /// range is in the same level when the key sorts before its range, and in
-    /// the next level otherwise.
-    fn next_start(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        let (level, rest) = split_level(encoded);
-        if level < self.min_level {
-            Some(self.start(self.min_level))
-        } else if rest < self.prefix.as_slice() {
-            Some(self.start(level))
-        } else if level < u16::MAX {
-            Some(self.start(level + 1))
-        } else {
-            None
-        }
-    }
-
-    /// Mirrors `next_start`: the previous range is in the same level when the
-    /// key sorts after its range, and in the previous level otherwise.
-    fn prev_end(&self, encoded: &[u8]) -> Option<Vec<u8>> {
-        let (level, rest) = split_level(encoded);
-        if level < self.min_level {
-            None
-        } else if self
-            .prefix_end
-            .as_ref()
-            .is_some_and(|end| rest >= end.as_slice())
-        {
-            self.end(level)
-        } else if level > self.min_level {
-            self.end(level - 1)
-        } else {
-            None
-        }
-    }
-
-    fn start(&self, level: u16) -> Vec<u8> {
-        level_key(level, &self.prefix)
-    }
-
-    /// The end of the range in a level. A prefix without a successor, made
-    /// only of separators, has its range run to the end of the level.
-    fn end(&self, level: u16) -> Option<Vec<u8>> {
-        match &self.prefix_end {
-            Some(end) => Some(level_key(level, end)),
-            None => (level < u16::MAX).then(|| level_key(level + 1, &[])),
+    /// them, or `None` when there is no such range. It is written into `buf`,
+    /// after clearing it, unless it is the upper bound.
+    pub fn prev_end<'a>(&'a self, encoded: &[u8], buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+        let (lower, upper) = self.bounds();
+        match self.encoder {
+            Encoder::Natural => upper.filter(|&upper| encoded >= upper),
+            // Mirrors `next_start`: the previous range is in the same level
+            // when the key sorts after its range, and in the previous level
+            // otherwise
+            Encoder::Hierarchical => {
+                let (min_level, _) = split_level(lower);
+                let (level, rest) = split_level(encoded);
+                if level < min_level {
+                    return None;
+                }
+                match upper.map(|upper| &upper[2..]) {
+                    Some(prefix_end) if rest >= prefix_end => {
+                        Some(level_key(buf, level, prefix_end))
+                    }
+                    Some(prefix_end) if level > min_level => {
+                        Some(level_key(buf, level - 1, prefix_end))
+                    }
+                    // A prefix without a successor, made only of separators,
+                    // has its range run to the end of the level
+                    None if level > min_level => Some(level_key(buf, level, &[])),
+                    _ => None,
+                }
+            }
         }
     }
 }

@@ -13,8 +13,11 @@
 // limitations under the License.
 
 use std::cmp::Ordering::{Equal, Greater, Less};
+use std::hint::black_box;
+use std::ptr;
 
 use super::*;
+use crate::tests::allocations;
 
 const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
 
@@ -35,9 +38,9 @@ fn test_encode_decode() {
         "/a/b/a/a/a",
         "/a/b/a/b",
     ] {
-        let encoded = Encoder::Hierarchical.encode(key.as_bytes());
+        let encoded = encoded(Encoder::Hierarchical, key.as_bytes());
         assert_eq!(
-            Encoder::Hierarchical.decode(&encoded),
+            decoded(Encoder::Hierarchical, &encoded),
             key.as_bytes(),
             "{key}"
         );
@@ -46,7 +49,7 @@ fn test_encode_decode() {
 
 #[test]
 fn test_encode_compare() {
-    let enc = |key: &str| Encoder::Hierarchical.encode(key.as_bytes());
+    let enc = |key: &str| encoded(Encoder::Hierarchical, key.as_bytes());
 
     assert_eq!(enc("aaaaa").cmp(&enc("aaaaa")), Equal);
     assert_eq!(enc("aaaaa").cmp(&enc("zzzzz")), Less);
@@ -88,7 +91,7 @@ fn test_encode_compare() {
 #[test]
 fn test_encode_internal_keys() {
     for encoder in ENCODERS {
-        let enc = |key: &str| encoder.encode(key.as_bytes());
+        let enc = |key: &str| encoded(encoder, key.as_bytes());
         assert!(!encoder.is_internal_key(&enc("my-key")));
         assert!(!encoder.is_internal_key(&enc("/my-key")));
 
@@ -100,7 +103,7 @@ fn test_encode_internal_keys() {
         assert_eq!(enc("/my-key").cmp(&enc("__oxia/xyz")), Less);
 
         let k = b"__oxia/xyz";
-        assert_eq!(encoder.decode(&encoder.encode(k)), k, "{encoder:?}");
+        assert_eq!(decoded(encoder, &encoded(encoder, k)), k, "{encoder:?}");
     }
 }
 
@@ -111,10 +114,10 @@ fn test_encoder_is_internal_key_empty() {
     }
 }
 
-/// A key carries its own separator count in the 2-byte prefix, and that
-/// count shares the prefix with the internal-key marker. Keys with more
-/// separators than the prefix can hold must not reach into the marker, nor
-/// wrap around and come back as a different key.
+/// A key carries its own separator count in the 2-byte prefix, and that count
+/// shares the prefix with the internal-key marker. Keys with more separators
+/// than the prefix can hold must not reach into the marker, nor wrap around and
+/// come back as a different key.
 #[test]
 fn test_encode_deeply_nested_keys() {
     let enc = Encoder::Hierarchical;
@@ -129,12 +132,16 @@ fn test_encode_deeply_nested_keys() {
         // which would otherwise drop the count by one
         let key = [b"/".repeat(separators), b"a".to_vec()].concat();
 
-        let encoded = enc.encode(&key);
-        assert!(!enc.is_internal_key(&encoded), "{name}");
-        assert_eq!(enc.decode(&encoded), key, "{name}");
+        let encoded_key = encoded(enc, &key);
+        assert!(!enc.is_internal_key(&encoded_key), "{name}");
+        assert_eq!(decoded(enc, &encoded_key), key, "{name}");
 
         // and it still sorts before the internal keys
-        assert_eq!(encoded.cmp(&enc.encode(b"__oxia/xyz")), Less, "{name}");
+        assert_eq!(
+            encoded_key.cmp(&encoded(enc, b"__oxia/xyz")),
+            Less,
+            "{name}"
+        );
     }
 }
 
@@ -143,12 +150,14 @@ fn test_encode_deeply_nested_internal_keys() {
     let enc = Encoder::Hierarchical;
 
     let key = [INTERNAL_KEY_PREFIX, &b"/".repeat(1 << 16), b"a"].concat();
-    let encoded = enc.encode(&key);
+    let encoded_key = encoded(enc, &key);
 
-    assert!(enc.is_internal_key(&encoded));
-    assert_eq!(enc.decode(&encoded), key);
+    assert!(enc.is_internal_key(&encoded_key));
+    assert_eq!(decoded(enc, &encoded_key), key);
 }
 
+/// Go's `AppendEncode` lets a caller encode its keys into one buffer instead of
+/// allocating one per key, which `encode` does with the buffer it is given.
 #[test]
 fn test_encoder_append_encode_matches_encode() {
     let mut keys: Vec<Vec<u8>> = [
@@ -171,33 +180,68 @@ fn test_encoder_append_encode_matches_encode() {
     }
 
     for encoder in ENCODERS {
-        // One buffer for all the keys, as a caller reuses it, after bytes
-        // that the encoding must leave as they are
-        let mut buf = b"prefix".to_vec();
+        // One buffer for all the keys, as a caller reuses it, with the bytes
+        // of the longer keys before it left in it
+        let mut buf = Vec::new();
         for key in &keys {
-            let expected = [&b"prefix"[..], &encoder.encode(key)].concat();
-            buf.truncate(b"prefix".len());
-            encoder.append_encode(&mut buf, key);
-            assert_eq!(buf, expected, "{encoder:?} {}", show(key));
+            let expected = encoded(encoder, key);
+            assert_eq!(
+                encoder.encode(key, &mut buf),
+                expected,
+                "{encoder:?} {}",
+                show(key)
+            );
         }
 
         // A buffer with room for the key takes no allocation
-        buf.clear();
-        let before = (buf.as_ptr(), buf.capacity());
-        encoder.append_encode(&mut buf, b"__oxia/a/b//");
-        assert_eq!((buf.as_ptr(), buf.capacity()), before, "{encoder:?}");
+        let (n, _) = allocations(|| black_box(encoder.encode(b"__oxia/a/b//", &mut buf).len()));
+        assert_eq!(n, 0, "{encoder:?}");
     }
 }
 
-/// The keys with a prefix are in a single range with the natural encoder,
-/// and in one range per level with the hierarchical one. From a key without
-/// the prefix, `next_start` and `prev_end` have to move past the key,
-/// towards the nearest keys with the prefix, without skipping any.
+/// The data path encodes and decodes every key it reads and writes (D39):
+/// with buffers that have room, neither allocates, and neither copies a key
+/// that the encoding leaves unchanged.
+#[test]
+fn test_encoder_encode_decode_do_not_allocate() {
+    for encoder in ENCODERS {
+        let (mut encode_buf, mut decode_buf) = (Vec::with_capacity(64), Vec::with_capacity(64));
+        for key in [&b""[..], b"a", b"/a/b//", b"a\xffb", b"__oxia/a/b//"] {
+            let (n, decoded_key) = allocations(|| {
+                let encoded_key = encoder.encode(key, &mut encode_buf);
+                encoder.decode(encoded_key, &mut decode_buf).to_owned()
+            });
+            // The copy that the closure returns is the one allocation
+            assert_eq!(n, usize::from(!key.is_empty()), "{encoder:?} {}", show(key));
+            assert_eq!(decoded_key, key, "{encoder:?} {}", show(key));
+        }
+    }
+
+    let mut buf = Vec::new();
+    let user_key = &b"/a/b"[..];
+    assert!(ptr::eq(
+        Encoder::Natural.encode(user_key, &mut buf),
+        user_key
+    ));
+    assert!(ptr::eq(
+        Encoder::Natural.decode(user_key, &mut buf),
+        user_key
+    ));
+    let without_separators = encoded(Encoder::Hierarchical, b"abc");
+    assert!(ptr::eq(
+        Encoder::Hierarchical.decode(&without_separators, &mut buf),
+        &without_separators[2..]
+    ));
+}
+
+/// The keys with a prefix are in a single range with the natural encoder, and
+/// in one range per level with the hierarchical one. From a key without the
+/// prefix, `next_start` and `prev_end` have to move past the key, towards the
+/// nearest keys with the prefix, without skipping any.
 #[test]
 fn test_prefix_ranges() {
-    // Every key of up to 4 bytes made of 'a', 'b' and the separator, and
-    // keys deeper than the level can count, each as a regular and an
-    // internal key
+    // Every key of up to 4 bytes made of 'a', 'b' and the separator, and keys
+    // deeper than the level can count, each as a regular and an internal key
     fn add(keys: &mut Vec<Vec<u8>>, key: Vec<u8>) {
         keys.push([INTERNAL_KEY_PREFIX, &key].concat());
         if key.len() < 4 {
@@ -221,10 +265,11 @@ fn test_prefix_ranges() {
         // The keys and their encodings, in the order of the encodings
         let mut sorted: Vec<(&[u8], Vec<u8>)> = keys
             .iter()
-            .map(|key| (&key[..], encoder.encode(key)))
+            .map(|key| (&key[..], encoded(encoder, key)))
             .collect();
         sorted.sort_by(|a, b| a.1.cmp(&b.1));
 
+        let mut buf = Vec::new();
         for prefix in ["", "a", "a/", "a//", "/", "//", "b/a", "ba/"] {
             for prefix in [
                 prefix.as_bytes().to_vec(),
@@ -236,47 +281,72 @@ fn test_prefix_ranges() {
 
                 // The positions of the keys with the prefix
                 let mut with_prefix = Vec::new();
-                for (i, (key, encoded)) in sorted.iter().enumerate() {
+                for (i, (key, encoded_key)) in sorted.iter().enumerate() {
                     let has_prefix = key.starts_with(&prefix);
-                    assert_eq!(has_prefix, ranges.contains(encoded), "{}", at(key));
+                    assert_eq!(has_prefix, ranges.contains(encoded_key), "{}", at(key));
                     if has_prefix {
                         with_prefix.push(i);
-                        assert!(lower <= *encoded, "{}", at(key));
+                        assert!(lower <= &encoded_key[..], "{}", at(key));
                         assert!(
-                            upper.as_ref().is_none_or(|upper| encoded < upper),
+                            upper.is_none_or(|upper| &encoded_key[..] < upper),
                             "{}",
                             at(key)
                         );
                     }
                 }
 
-                for (i, (key, encoded)) in sorted.iter().enumerate() {
+                for (i, (key, encoded_key)) in sorted.iter().enumerate() {
                     if key.starts_with(&prefix) {
                         continue;
                     }
                     let n = with_prefix.partition_point(|&p| p < i);
                     let (before, after) = with_prefix.split_at(n);
 
-                    match ranges.next_start(encoded) {
+                    match ranges.next_start(encoded_key, &mut buf) {
                         None => assert!(after.is_empty(), "{}", at(key)),
                         Some(next) => {
-                            assert!(next > *encoded, "{}", at(key));
+                            assert!(next > &encoded_key[..], "{}", at(key));
                             if let Some(&first) = after.first() {
-                                assert!(sorted[first].1 >= next, "{}", at(key));
+                                assert!(&sorted[first].1[..] >= next, "{}", at(key));
                             }
                         }
                     }
 
-                    match ranges.prev_end(encoded) {
+                    match ranges.prev_end(encoded_key, &mut buf) {
                         None => assert!(before.is_empty(), "{}", at(key)),
                         Some(prev) => {
-                            assert!(prev <= *encoded, "{}", at(key));
+                            assert!(prev <= &encoded_key[..], "{}", at(key));
                             if let Some(&last) = before.last() {
-                                assert!(sorted[last].1 < prev, "{}", at(key));
+                                assert!(&sorted[last].1[..] < prev, "{}", at(key));
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A scan builds its prefix ranges once, and seeks from one range to the next
+/// for the keys it skips (D39): building them allocates once, and nothing after
+/// does, with a buffer that has room.
+#[test]
+fn test_prefix_ranges_do_not_allocate() {
+    for encoder in ENCODERS {
+        for prefix in [&b"a/"[..], b"__oxia/a/"] {
+            let (n, ranges) = allocations(|| encoder.prefix_ranges(prefix));
+            assert_eq!(n, 1, "{encoder:?} {}", show(prefix));
+
+            let mut buf = Vec::with_capacity(64);
+            for key in [&b""[..], b"a", b"a/b", b"a/b/c", b"b", b"__oxia/z"] {
+                let encoded_key = encoded(encoder, key);
+                let (n, _) = allocations(|| {
+                    black_box(ranges.bounds());
+                    black_box(ranges.contains(&encoded_key));
+                    black_box(ranges.next_start(&encoded_key, &mut buf));
+                    black_box(ranges.prev_end(&encoded_key, &mut buf));
+                });
+                assert_eq!(n, 0, "{encoder:?} {} {}", show(prefix), show(key));
             }
         }
     }
@@ -295,8 +365,8 @@ fn test_get_encoder() {
 }
 
 /// The encodings that the Go encoders give to the keys of
-/// `common/compare/testdata/encode.golden`, which `TestEncodeGolden`
-/// writes and checks on the Go side.
+/// `common/compare/testdata/encode.golden`, which `TestEncodeGolden` writes and
+/// checks on the Go side.
 #[test]
 fn test_encode_golden() {
     let golden = include_str!("../../../../common/compare/testdata/encode.golden");
@@ -318,14 +388,14 @@ fn test_encode_golden() {
         };
 
         let at = show(key);
-        assert_eq!(&Encoder::Hierarchical.encode(key), hierarchical, "{at}");
-        assert_eq!(&Encoder::Natural.encode(key), natural, "{at}");
+        assert_eq!(&encoded(Encoder::Hierarchical, key), hierarchical, "{at}");
+        assert_eq!(&encoded(Encoder::Natural, key), natural, "{at}");
         assert_eq!(
-            &Encoder::Hierarchical.decode(hierarchical),
+            &decoded(Encoder::Hierarchical, hierarchical),
             decoded_hierarchical,
             "{at}"
         );
-        assert_eq!(&Encoder::Natural.decode(natural), decoded_natural, "{at}");
+        assert_eq!(&decoded(Encoder::Natural, natural), decoded_natural, "{at}");
         lines += 1;
     }
     assert!(lines > 0);
@@ -338,20 +408,35 @@ fn test_internal_key_range() {
         ENCODED_INTERNAL_KEY_PREFIX,
         [&[ENCODED_INTERNAL_PREFIX; 2][..], &INTERNAL_KEY_PREFIX[2..]].concat()
     );
+    let mut successor = ENCODED_INTERNAL_KEY_PREFIX.to_vec();
+    assert!(append_successor(
+        &mut successor,
+        0..ENCODED_INTERNAL_KEY_PREFIX.len()
+    ));
     assert_eq!(
-        key_region_successor(ENCODED_INTERNAL_KEY_PREFIX).as_deref(),
-        Some(ENCODED_INTERNAL_KEY_PREFIX_SUCCESSOR)
+        &successor[ENCODED_INTERNAL_KEY_PREFIX.len()..],
+        ENCODED_INTERNAL_KEY_PREFIX_SUCCESSOR
     );
 
     for encoder in ENCODERS {
         let (start, end) = encoder.internal_key_range();
-        let internal = encoder.encode(b"__oxia/xyz");
-        let deepest = encoder.encode(&[b"/".repeat(1 << 16), b"a".to_vec()].concat());
+        let internal = encoded(encoder, b"__oxia/xyz");
+        let deepest = encoded(encoder, &[b"/".repeat(1 << 16), b"a".to_vec()].concat());
         assert!(start <= &internal[..], "{encoder:?}");
         assert!(end.is_none_or(|end| &internal[..] < end), "{encoder:?}");
         assert!(&deepest[..] < start, "{encoder:?}");
     }
     assert_eq!(Encoder::Hierarchical.internal_key_range().1, None);
+}
+
+/// Encodes a key into a buffer of its own.
+fn encoded(encoder: Encoder, key: &[u8]) -> Vec<u8> {
+    encoder.encode(key, &mut Vec::new()).to_vec()
+}
+
+/// Decodes a key into a buffer of its own.
+fn decoded(encoder: Encoder, encoded_key: &[u8]) -> Vec<u8> {
+    encoder.decode(encoded_key, &mut Vec::new()).to_vec()
 }
 
 /// Reads a column of the golden file: hex, with a run of a byte written as

@@ -17,3 +17,6 @@
 
 pub mod compare;
 pub mod constant;
+
+#[cfg(test)]
+mod tests;
