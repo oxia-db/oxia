@@ -23,7 +23,7 @@ require (
 	github.com/invopop/jsonschema v0.13.0
 	github.com/johannesboyne/gofakes3 v1.2.0
 	github.com/oauth2-proxy/mockoidc v0.0.0-20261103160011-e06ed0b7cb7f
-	github.com/oxia-db/oxia-client-go v0.19.0-rc1
+	github.com/oxia-db/oxia-client-go v0.20.0
 	github.com/oxia-db/oxia/cmd v0.0.0-20251121170122-7c84f6e6bbc3
 	github.com/oxia-db/oxia/common v0.18.0
 	github.com/pkg/errors v0.9.1

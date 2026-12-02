@@ -269,8 +269,8 @@ github.com/onsi/ginkgo/v2 v2.21.0 h1:7rg/4f3rB88pb5obDgNZrNHrQ4e6WpjonchcpuBRnZM
 github.com/onsi/ginkgo/v2 v2.21.0/go.mod h1:7Du3c42kxCUegi0IImZ1wUQzMBVecgIHjR1C+NkhLQo=
 github.com/onsi/gomega v1.35.1 h1:Cwbd75ZBPxFSuZ6T+rN/WCb/gOc6YgFBXLlZLhC7Ds4=
 github.com/onsi/gomega v1.35.1/go.mod h1:PvZbdDc8J6XJEpDK4HCuRBm8a6Fzp9/DmhC9C7yFlog=
-github.com/oxia-db/oxia-client-go v0.19.0-rc1 h1:7x2biP30DgzLPfYatMpQFPjBHBfMUTFeZ91OGEjNqxw=
-github.com/oxia-db/oxia-client-go v0.19.0-rc1/go.mod h1:i+4lTH/URiLh0sRYoF4t5IK8wg+Mrs0HWuWox6zgWWM=
+github.com/oxia-db/oxia-client-go v0.20.0 h1:bhXeHjbnqnx9ied1Wa1+SrvnQ+1By8I/7Q4CbQxYfJo=
+github.com/oxia-db/oxia-client-go v0.20.0/go.mod h1:uJMkzWaIChmTwSvTOc8WxeZ4I+eNRzZzSfW664waKT0=
 github.com/oxia-db/oxia/cmd v0.0.0-20251121170122-7c84f6e6bbc3 h1:J+QzKIPi3lE9R7ExZ6AWNbHVOSKnkE2wYYLhXEv+u7U=
 github.com/oxia-db/oxia/cmd v0.0.0-20251121170122-7c84f6e6bbc3/go.mod h1:tuuOJRoLA4X7HQS0oEUjNVUjwn9MOmJ2uGeozskZVj0=
 github.com/oxia-db/oxia/oxia v0.18.0 h1:C5OtS8pjEs11kJLPbKv/DCVvJE0APlgTQZCHmkvUXm4=
