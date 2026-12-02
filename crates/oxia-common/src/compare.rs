@@ -95,6 +95,7 @@ impl Encoder {
     /// Encodes a key: `key` itself when the encoding leaves it unchanged, as
     /// the natural one does a user key, or else the bytes it writes into
     /// `buf`, after clearing it.
+    #[must_use = "the encoding may be the key itself, and not in `buf`"]
     pub fn encode<'a>(self, key: &'a [u8], buf: &'a mut Vec<u8>) -> &'a [u8] {
         if self == Self::Natural && !key.starts_with(INTERNAL_KEY_PREFIX) {
             return key;
@@ -106,6 +107,7 @@ impl Encoder {
 
     /// Decodes an encoded key: the key in `encoded` when the encoding left it
     /// unchanged, or else the bytes it writes into `buf`, after clearing it.
+    #[must_use = "the key may be in `encoded`, and not in `buf`"]
     pub fn decode<'a>(self, encoded: &'a [u8], buf: &'a mut Vec<u8>) -> &'a [u8] {
         match self {
             Self::Hierarchical => {
@@ -318,6 +320,7 @@ impl PrefixRanges {
     /// The start of the first range after an encoded key that is in none of
     /// them, or `None` when there is no such range. It is written into `buf`,
     /// after clearing it, unless it is the lower bound.
+    #[must_use = "the start may be the lower bound, and not in `buf`"]
     pub fn next_start<'a>(&'a self, encoded: &[u8], buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
         let (lower, _) = self.bounds();
         match self.encoder {
@@ -344,6 +347,7 @@ impl PrefixRanges {
     /// The end of the last range before an encoded key that is in none of
     /// them, or `None` when there is no such range. It is written into `buf`,
     /// after clearing it, unless it is the upper bound.
+    #[must_use = "the end may be the upper bound, and not in `buf`"]
     pub fn prev_end<'a>(&'a self, encoded: &[u8], buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
         let (lower, upper) = self.bounds();
         match self.encoder {
