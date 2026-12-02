@@ -191,7 +191,7 @@ What a Go node keeps, and what a Rust store over the same files does with it:
 |---|---|
 | The log: `log-%020d`, the JSON of hashicorp's `Log`, of the types command, no-op, barrier and configuration. | Writes commands and no-ops, in that JSON. Reads a barrier as a no-op: the Go coordinator writes one when it becomes active, and the Rust one doesn't need to. |
 | The configuration entry that the bootstrap writes, in msgpack. | Reads it for the members, and writes the same entry when it bootstraps a new group. Membership never changes afterwards, in Go or here, so no other is written. |
-| Three keys: `CurrentTerm`, `LastVoteTerm`, `LastVoteCand`. | The term and the vote of the hard state. The candidate is an address in Go and an integer id in the library, mapped by the node's place in `bootstrapNodes`. |
+| Three keys: `CurrentTerm`, `LastVoteTerm`, `LastVoteCand`. | The term and the vote of the hard state. The candidate is an address in Go and an integer id in the library. A node's id is the rank of its address among the sorted addresses of the stored membership, counted from one, since the library keeps zero for no node. It comes from what is stored and not from `bootstrapNodes`, which Go reads only when a node has no state: a restart with a reordered list, or with none, must not change who a node is. A vote is written back as the address. |
 | No commit index: hashicorp keeps it in memory. | Starts from the last snapshot's index, as a Go node does. |
 | Snapshots: `meta.json` with its checksum, and `state.bin`, the two documents. | The same. |
 
@@ -201,16 +201,22 @@ test has to confirm before anything relies on it:
 1. The first node restarts as Rust. It can't talk to the two Go nodes, which still have
    a majority and go on.
 2. The second node restarts as Rust. The Go side has one node left and no majority. The
-   Rust side has two. The second one carries everything the Go majority had committed,
-   since it was part of that majority, so only it can win the election, and nothing
-   committed is lost.
+   Rust side has two, and elects a leader by raft's own rule: a node votes only for a
+   candidate whose log is at least as up to date as its own. Every committed entry is
+   on two of the three nodes, so on at least one of these two, and the one whose log is
+   behind doesn't get the other's vote. So the winner holds everything committed,
+   whichever of the two it is. It need not be the second node: an entry committed on
+   the first and third nodes just before step 1, which the second had not received,
+   is kept because the first one wins.
 3. The third node restarts and catches up.
 
-At any moment at most one implementation has a majority, because a node is one or the
-other. The coordinators are without a leader between the stop of step 2 and the Rust
-election, which is what a failover of the leader costs today. A downgrade is the same
-steps in reverse. It rests on three things: a node keeps its address and its directory
-across the switch; the two never run on one directory together, which is the lock of
+That is raft's argument for any new leader, and it carries across the switch because
+the log, the term and the vote are the ones the Go node left (the table above). At any
+moment at most one implementation has a majority, because a node is one or the other.
+The coordinators are without a leader between the stop of step 2 and the Rust election,
+which is what a failover of the leader costs today. A downgrade is the same steps in
+reverse. It rests on three things: a node keeps its address and its directory across
+the switch; the two never run on one directory together, which is the lock of
 [compatibility](4-compatibility.md) §5 again, for the log's store; and a node of one
 implementation refuses the other's connections cleanly (§4.4).
 
@@ -353,7 +359,7 @@ All converted (D5), as in [testing](5-testing.md) §2:
 | The metadata on the file provider in a temporary directory | The same, or the simulated filesystem. |
 | One suite run over every provider | The conformance suite of the provider seam. |
 | A fake Kubernetes client, with a reactor that checks resource versions | A fake API server that speaks HTTP, since no client library is being faked any more. |
-| A single raft node, on a real port or an in-memory transport | The same, and what the Go tests don't have: groups of several nodes, and groups whose nodes are switched between Go and Rust on the same directories, one at a time, in both directions (§4.3). |
+| A single raft node, on a real port or an in-memory transport | The same, and what the Go tests don't have: groups of several nodes, and groups whose nodes are switched between Go and Rust on the same directories, one at a time, in both directions, including with a node that lags behind when the switch starts (§4.3). |
 | The scheduler's simulation, from a seed | The same. |
 | End to end, in `tests/coordinator` and three other directories | Converted to Rust tests, with the Rust client, the coordinator and the data servers in one process (D28). The combinations with a Go coordinator or Go data servers start the Go ones in containers. |
 
@@ -403,7 +409,8 @@ server. What is ported early is ported again as it changes
 
 1. **Raft** (§4). The library and the direction are set (D19). To settle: whether the
    reasoning of §4.3 holds, which needs a group switched node by node between Go and
-   Rust, under writes, before the provider is built on it. Whether the library's
+   Rust, under writes and with a lagging node, before the provider is built on it.
+   Whether the library's
    messages cross as opaque bytes, or its protobuf definitions are imported into
    `common/proto`. And who runs the raft provider today: the Helm chart uses the
    ConfigMap one.

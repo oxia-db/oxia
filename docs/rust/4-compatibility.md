@@ -190,13 +190,39 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 
 **The installation is made safe against a crash** (D22). The Go server removes the old
 store before it writes the first file of the new one, so a crash in between leaves the
-shard with neither. The Rust server writes and syncs the new files first, under
-`snapshots`, renames the old store to `shard-<id>-backup`, renames the new one into
-place, and removes the backup. It uses no name the Go server doesn't know: either server
-removes `snapshots` when it starts, and either, when it opens a shard, puts a backup
-back if the store is missing and removes it if the store is there, which the Go server
-already does for an interrupted conversion (`checkConvertDB`). So after a crash at any
-point, whichever implementation starts next finds the old store or the new one, whole.
+shard with neither. The Rust server keeps one whole store on disk at every step, and
+makes each step durable before the next one relies on it:
+
+1. It writes the new files under `snapshots`, and syncs them and their directory.
+2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
+   directory.
+3. It renames the new store into place, and syncs the directories on both sides of
+   the rename.
+4. Only then it removes the backup.
+
+A rename is durable only once its directory is synced. Without the syncs of steps 2
+and 3, a machine crash could keep the removal of the backup and lose the rename that
+replaced it, which leaves no store at all. The tests crash the installation after each
+of these operations, on the simulated disk
+([implementation plan](implementation-plan.md) §3), and check that the shard opens
+with the old store or the new one.
+
+It uses no name the Go server doesn't know: either server removes `snapshots` when it
+starts, and either, when it opens a shard, puts a backup back if the store is missing
+and removes it if the store is there, which the Go server already does for an
+interrupted conversion (`checkConvertDB`). So after a crash at any point, whichever
+implementation starts next finds the old store or the new one, whole.
+
+**The backup is put back before the key encoding is read.** A shard opened without a
+key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the
+store's marker file (§2.1). The Rust server restores a backup first, so the marker it
+reads is the restored store's. The Go server does it in the other order today
+(`newKVPebble`): with the store missing it finds no marker and takes the hierarchical
+encoding, then restores the backup and converts it, which is wrong for a namespace
+sorted naturally. That is a bug of the Go server on its own, in the window of an
+interrupted conversion, and the installation above would open the same window at every
+snapshot. So the scheme depends on a fix of that order in the Go release a node
+downgrades to (§5), with a test of this crash followed by a downgrade.
 
 The files are Pebble's, moved as they are from one node to another. So a snapshot from
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
@@ -242,7 +268,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | Keys | The encodings of §2.1. Index keys and the shadow keys of ephemeral records escape the record's key with Go's `url.PathEscape`. Sequence keys append `-%020d`. Notification keys are `%016x` of the offset. |
 | Notifications | One batch per write, sorted by key, the last operation of each key kept. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
-| Ids | A version id is the last one plus one. A session id is the offset of the entry that created it. Nothing is random. |
+| Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
 | Features | Features 1 to 9 each change the bytes of a write's batch, and 10 does on the child of a split. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
 
 **Batches outside the checksum** are not chained: control requests, rejected writes, the
@@ -338,7 +364,9 @@ any moment, including after a crash:
   goes to the Rust server from a Go release of 0.15 or later, on which its shards have
   been opened.
 - **An interrupted conversion or snapshot.** What one implementation left half done,
-  the other finishes or discards as the first would (§2.1, §2.3).
+  the other finishes or discards as the first would (§2.1, §2.3). For a snapshot left
+  between its two renames, that needs the Go server to put a backup back before it
+  reads the key encoding, which it doesn't do yet (§2.3).
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 
