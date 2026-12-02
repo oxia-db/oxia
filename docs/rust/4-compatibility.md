@@ -218,11 +218,14 @@ key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding f
 store's marker file (§2.1). The Rust server restores a backup first, so the marker it
 reads is the restored store's. The Go server does it in the other order today
 (`newKVPebble`): with the store missing it finds no marker and takes the hierarchical
-encoding, then restores the backup and converts it, which is wrong for a namespace
-sorted naturally. That is a bug of the Go server on its own, in the window of an
-interrupted conversion, and the installation above would open the same window at every
-snapshot. So the scheme depends on a fix of that order in the Go release a node
-downgrades to (§5), with a test of this crash followed by a downgrade.
+encoding, then restores the backup and converts it. In Go alone that does no harm: the
+only thing that leaves a backup there is an interrupted conversion, and a natural store
+is only ever being converted to the hierarchical encoding, which is what the fallback
+picks. The installation above is what makes it wrong: it leaves a natural store under
+the backup name with no conversion under way, and a Go server that opened it this way
+would convert a namespace sorted naturally to the hierarchical encoding. So the scheme
+depends on a fix of that order in the Go release a node downgrades to (§5), with a
+test of this crash followed by a downgrade.
 
 The files are Pebble's, moved as they are from one node to another. So a snapshot from
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
