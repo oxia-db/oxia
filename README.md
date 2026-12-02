@@ -30,15 +30,6 @@ With Oxia, you get a scalable, robust, and flexible solution for managing metada
 
 <br>
 
-### Go client
-
-The Go client is [oxia-client-go](https://github.com/oxia-db/oxia-client-go).
-
-> [!WARNING]
-> The module `github.com/oxia-db/oxia/oxia` is deprecated, and gets no more fixes after v0.18. See the [migration note](https://github.com/oxia-db/oxia-client-go/blob/main/MIGRATION.md).
-
-<br>
-
 ### Contributing to Oxia
 
 Please 🌟 star the project if you like it. 
