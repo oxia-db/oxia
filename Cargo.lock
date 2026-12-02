@@ -54,6 +54,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-dataserver"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-alloc-counter",
+ "oxia-common",
+]
+
+[[package]]
 name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

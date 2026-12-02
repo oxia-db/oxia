@@ -41,3 +41,35 @@ TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
 TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
 TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
 TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
+
+["oxiad/dataserver/wal/codec"]
+TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }
+TestCodecGolden = { ported = "oxia_dataserver::wal::codec::tests::test_codec_golden" }
+TestV1_GetHeaderSize = { ported = "oxia_dataserver::wal::codec::tests::test_v1_get_header_size" }
+TestV1_Codec = { ported = "oxia_dataserver::wal::codec::tests::test_v1_codec" }
+TestV1_BreakingPoint_SizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v1_breaking_point_size_overflow" }
+TestV1_BreakingPoint_PartialHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v1_breaking_point_partial_header" }
+TestV1_RecoverIndexWithSizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v1_recover_index_with_size_overflow" }
+TestV1_WriteReadIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_write_read_index" }
+TestV1_ReadEmptyIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_read_empty_index" }
+TestV1_RecoverIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_recover_index" }
+TestV1ReadRecordWithValidationRejectsTruncatedHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v1_read_record_with_validation_rejects_truncated_header" }
+TestV2_GetHeaderSize = { ported = "oxia_dataserver::wal::codec::tests::test_v2_get_header_size" }
+TestV2_Codec = { ported = "oxia_dataserver::wal::codec::tests::test_v2_codec" }
+TestV2_Crc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_crc" }
+TestV2_CrcConsistency = { ported = "oxia_dataserver::wal::codec::tests::test_v2_crc_consistency" }
+TestV2_DeviatingCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_deviating_crc" }
+TestV2_BreakingPoint_Size = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_size" }
+TestV2_BreakingPoint_SizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_size_overflow" }
+TestV2_BreakingPoint_PartialHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_partial_header" }
+TestV2_BreakingPoint_PreviousCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_previous_crc" }
+TestV2_BreakingPoint_PayloadCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_payload_crc" }
+TestV2_BreakingPoint_Payload = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_payload" }
+TestV2_WriteReadIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_write_read_index" }
+TestV2_RecoverIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recover_index" }
+TestV2_IndexBroken = { ported = "oxia_dataserver::wal::codec::tests::test_v2_index_broken" }
+TestV2_ReadEmptyIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_empty_index" }
+TestV2_ReadEmptyIndexFile = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_empty_index_file" }
+TestV2_ReadShortIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_short_index" }
+TestV2_ReadWithValidation = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_with_validation" }
+TestV2_RecoveryWithNotEnoughBuf = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recovery_with_not_enough_buf" }
