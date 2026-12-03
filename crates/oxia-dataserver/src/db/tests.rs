@@ -35,7 +35,7 @@ const GO_DATABASES: [Encoder; 2] = [Encoder::Hierarchical, Encoder::Natural];
 /// storage entries.
 const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
 
-/// roble reads every record of the databases that the Go server writes, as
+/// roble reads every record of the databases that the Go database writes, as
 /// Pebble reads them. Each has a table in L6, which Pebble compressed, and one
 /// in L0 that shadows some of its records: an overwrite, a deletion and a range
 /// deletion. The keys decode under the encoding that the database's marker

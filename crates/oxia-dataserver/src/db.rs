@@ -16,7 +16,7 @@
 //! store where the Go server has Pebble (`docs/rust/2-architecture.md` §5).
 //!
 //! It has no code yet. Its tests already hold roble to the databases that the
-//! Go server writes, which this module is to open.
+//! Go database writes, which this module is to open.
 
 #[cfg(test)]
 mod tests;
