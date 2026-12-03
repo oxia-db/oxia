@@ -33,7 +33,7 @@ Each document ends with its open questions.
 ## 2. Decisions
 
 Made by Matteo Merli on 2026-12-01 and 2026-12-02. The other documents refer to them as
-D1 to D40.
+D1 to D41.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -41,7 +41,7 @@ and D16 from the review of the [architecture](2-architecture.md), D19 and D29 to
 from the review of [the coordinator and the rest](6-coordinator.md), D20 to D23 from
 the review of the [compatibility](4-compatibility.md), D24 to D28 from the review of
 the [testing](5-testing.md), D35 to D38 from the review of the
-[implementation plan](implementation-plan.md), and D39 and D40 from the start of the
+[implementation plan](implementation-plan.md), and D39 to D41 from the start of the
 implementation.
 
 | | Decision | As said |
@@ -86,6 +86,7 @@ implementation.
 | D38 | Not too many things are done in parallel. The coordinator's conversion doesn't start early, beside the data server's. | Asked how much of phase 5 can start early: "let's not do too many things in parallel". |
 | D39 | The code of the data path is written for performance: nothing on it allocates unless it has to. | "Let's make sure all the code is high-performance oriented (in the data path). Like, make sure no allocations, unless strictly needed." |
 | D40 | The coordinator's code favours simplicity and readability over performance. | "For coordinator, we want to favour simplicity, readability instead". |
+| D41 | The messages are generated with buffa, for now. Its views allocate when they decode a repeated field, a message field, a oneof's message or unknown fields, short of D39: the choice is to be revisited. | Asked which protobuf library `oxia-proto` should use, after the spike: "buffa", then "we can revisit later on". |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -100,7 +101,7 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D40.
+- **Decided.** A statement followed by one of D1 to D41.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.
