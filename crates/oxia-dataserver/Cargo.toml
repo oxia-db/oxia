@@ -27,8 +27,10 @@ oxia-common.workspace = true
 
 [dev-dependencies]
 buffa.workspace = true
+compio.workspace = true
 oxia-alloc-counter.workspace = true
 oxia-proto.workspace = true
+roble.workspace = true
 
 [lints]
 workspace = true
