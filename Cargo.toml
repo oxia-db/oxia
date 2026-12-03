@@ -19,6 +19,7 @@ members = [
     "crates/oxia-common",
     "crates/oxia-dataserver",
     "crates/oxia-proto",
+    "crates/oxia-runtime",
 ]
 resolver = "3"
 
@@ -27,6 +28,9 @@ resolver = "3"
 # which the data path doesn't do: its strings are bytes (oxia-proto).
 buffa = { version = "0.9", default-features = false, features = ["std"] }
 buffa-build = "0.9"
+# roble's version (docs/rust/implementation-plan.md §2). Its default features
+# are its runtime and, on Linux, io_uring.
+compio = "0.19.2"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
