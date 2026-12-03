@@ -55,6 +55,10 @@ struct Shared {
     woken: Arc<Mutex<Vec<TaskId>>>,
     /// Tells apart the futures of successive calls to `block_on`.
     blocks: Cell<u64>,
+    /// Whether `block_on` runs. A nested call would take the outer one's wakes from
+    /// `woken`, and the future or the task that they were for would never be polled
+    /// again.
+    blocking: Cell<bool>,
 }
 
 impl Simulation {
@@ -68,6 +72,7 @@ impl Simulation {
                 timers: RefCell::default(),
                 woken: Arc::default(),
                 blocks: Cell::default(),
+                blocking: Cell::default(),
             })),
         }
     }
@@ -91,9 +96,15 @@ impl Simulation {
     /// # Panics
     ///
     /// With the panic of any task that panics. Also if no task can run and no timer
-    /// is pending before `future` finishes: then the simulation is stuck.
+    /// is pending before `future` finishes: then the simulation is stuck. And if it is
+    /// called from a future or a task that `block_on` runs.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         let shared = &self.sim.0;
+        assert!(
+            !shared.blocking.replace(true),
+            "block_on can't be called from a future or a task that block_on runs"
+        );
+        let _blocking = Blocking(&shared.blocking);
         shared.blocks.set(shared.blocks.get() + 1);
         let main = TaskId {
             index: MAIN,
@@ -135,6 +146,16 @@ impl Drop for Simulation {
         // they and the simulation would keep each other alive.
         let tasks = mem::take(&mut *self.sim.0.tasks.borrow_mut());
         drop(tasks);
+    }
+}
+
+/// Clears `blocking` when `block_on` returns or unwinds, so that a test that catches
+/// its panic can run the simulation again.
+struct Blocking<'a>(&'a Cell<bool>);
+
+impl Drop for Blocking<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 

@@ -93,6 +93,21 @@ fn test_simulation_block_on_resumes_a_task_panic() {
 }
 
 #[test]
+#[should_panic(expected = "can't be called from a future or a task that block_on runs")]
+fn test_simulation_block_on_rejects_a_nested_call() {
+    let sim = Simulation::new(1);
+    sim.block_on(async { sim.block_on(future::ready(())) });
+}
+
+#[test]
+fn test_simulation_block_on_runs_again_after_a_panic() {
+    let sim = Simulation::new(1);
+    let stuck = panic::catch_unwind(AssertUnwindSafe(|| sim.block_on(future::pending::<()>())));
+    assert!(stuck.is_err());
+    assert_eq!(sim.block_on(future::ready(7)), 7);
+}
+
+#[test]
 fn test_simulation_debug() {
     let sim = Simulation::new(1);
     sim.block_on(sim.runtime().sleep(SECOND));
