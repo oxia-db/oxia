@@ -296,10 +296,9 @@ const goldenTimestamp uint64 = 1_767_225_600_000
 // TestWalGolden checks the logs that the wal writes against the committed
 // ones that the Rust port is tested with (crates/oxia-dataserver), so that
 // they can't drift from what the Go code does. Shard 0's log starts empty,
-// and its segments are in the format written today. Shard 1's starts with an
-// empty segment in the older format, as a server of that format left it: the
-// wal goes on appending in that format, then rolls over to today's.
-// Regenerate them with:
+// and its segments are in the format written today. Shard 1's starts from an
+// empty file named as a segment of the older format: the wal appends to it in
+// that format, then rolls over to today's. Regenerate them with:
 //
 //	go test ./oxiad/dataserver/wal -run TestWalGolden -update
 func TestWalGolden(t *testing.T) {
