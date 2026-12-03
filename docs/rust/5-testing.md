@@ -77,7 +77,7 @@ How each thing a Go test relies on converts:
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
 | Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the transport, the router and a shard. |
-| `MockedClock`, and waits in real time | The runtime's virtual clock, always (D26, [implementation plan](implementation-plan.md) §3). A test that waits for an expiry moves the clock, so it neither sleeps nor times out on a slow machine. No Rust test reads the real clock. What runs in real time is what needs a real process beside it: the tests in containers, Maelstrom, the chaos job (§3). |
+| `MockedClock`, and waits in real time | The runtime's virtual clock, always (D26, [implementation plan](implementation-plan.md) §3). A test that waits for an expiry moves the clock, so it neither sleeps nor times out on a slow machine. No Rust test reads the real clock, except the runtime's own tests of its side on compio, which is the real clock. What runs in real time is what needs a real process beside it: the tests in containers, Maelstrom, the chaos job (§3). |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. |
 | Failpoints | The same names (§4). |

@@ -18,7 +18,7 @@ it is in `main` at `a804a440`.
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3). | `oxia-dataserver` |
 | Log | The shard's write-ahead log (§4). | `oxia-dataserver`, `wal` |
 | Database | The shard's records, on roble (§5). | `oxia-dataserver`, `db` |
-| Runtime | Clock, random numbers and tasks of a core, real or simulated. | A crate of its own, shared with the Rust client (D36) |
+| Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-runtime`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The crates are in the [implementation plan](implementation-plan.md) §2.
 
