@@ -292,8 +292,10 @@ dependencies = [
 name = "oxia-dataserver"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
  "oxia-alloc-counter",
  "oxia-common",
+ "oxia-proto",
 ]
 
 [[package]]

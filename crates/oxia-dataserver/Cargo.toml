@@ -26,7 +26,9 @@ publish.workspace = true
 oxia-common.workspace = true
 
 [dev-dependencies]
+buffa.workspace = true
 oxia-alloc-counter.workspace = true
+oxia-proto.workspace = true
 
 [lints]
 workspace = true

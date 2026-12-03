@@ -16,6 +16,7 @@ package wal
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -280,6 +281,60 @@ func TestRollover(t *testing.T) {
 	assert.NoError(t, err)
 	err = f.Close()
 	assert.NoError(t, err)
+}
+
+var updateGolden = flag.Bool("update", false, "write the logs of testdata from the wal")
+
+// The size of the segments of the golden logs: a few entries each, so that
+// the logs roll over.
+const goldenSegmentSize = 512
+
+// The time of the first entry of the golden logs, in milliseconds:
+// 2026-01-01T00:00:00Z.
+const goldenTimestamp uint64 = 1_767_225_600_000
+
+// TestWalGolden checks the logs that the wal writes against the committed
+// ones that the Rust port is tested with (crates/oxia-dataserver), so that
+// they can't drift from what the Go code does. Shard 0's log starts empty,
+// and its segments are in the format written today. Shard 1's starts from an
+// empty file named as a segment of the older format: the wal appends to it in
+// that format, then rolls over to today's. Regenerate them with:
+//
+//	go test ./oxiad/dataserver/wal -run TestWalGolden -update
+func TestWalGolden(t *testing.T) {
+	baseDir := t.TempDir()
+	// At the time of the first entry, no entry is past the retention: the
+	// trimming deletes nothing
+	clock := &time2.MockedClock{}
+	clock.Set(int64(goldenTimestamp))
+	f := NewWalFactory(&FactoryOptions{
+		BaseWalDir:  baseDir,
+		SegmentSize: goldenSegmentSize,
+		SyncData:    true,
+		Clock:       clock,
+	})
+
+	olderFormatPath := walPath(baseDir, constant.DefaultNamespace, 1)
+	require.NoError(t, os.MkdirAll(olderFormatPath, 0o755))
+	// SupportedCodecs[1] is the older format
+	olderFormatSegment := segmentPath(olderFormatPath, 0) + codec.SupportedCodecs[1].GetTxnExtension()
+	require.NoError(t, os.WriteFile(olderFormatSegment, nil, 0o600))
+
+	// The entries of each shard's log: three segments of today's format in
+	// shard 0, and in shard 1 one of the older format, then one of today's
+	entryCounts := []int64{20, 12}
+	for shardID, count := range entryCounts {
+		w, err := f.NewWal(constant.DefaultNamespace, int64(shardID),
+			ConfigurableCommitOffsetProvider{commitOffset: InvalidOffset})
+		require.NoError(t, err)
+		for offset := range count {
+			require.NoError(t, w.Append(goldenEntry(t, offset)))
+		}
+		require.NoError(t, w.Close())
+	}
+	require.NoError(t, f.Close())
+
+	checkGoldenLogs(t, filepath.Join(baseDir, constant.DefaultNamespace))
 }
 
 func TestTruncate(t *testing.T) {
@@ -2512,11 +2567,11 @@ func (fs *faultFS) MkdirAll(path string, perm os.FileMode) error {
 	return fs.OSFS.MkdirAll(path, perm)
 }
 
-func (fs *faultFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+func (fs *faultFS) OpenFile(name string, flags int, perm os.FileMode) (afero.File, error) {
 	if err := fs.check(opOpenFile, name); err != nil {
 		return nil, err
 	}
-	f, err := fs.OSFS.OpenFile(name, flag, perm)
+	f, err := fs.OSFS.OpenFile(name, flags, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -2680,4 +2735,52 @@ func failSegmentCreationOnRollover(t *testing.T) (Wal, *FactoryOptions, int64) {
 // txnPath returns the path of the txn file of the segment at baseOffset in dir.
 func txnPath(dir string, baseOffset int64) string {
 	return segmentPath(dir, baseOffset) + codec.SupportedCodecs[0].GetTxnExtension()
+}
+
+// goldenEntry is the entry at offset of a golden log, as a leader appends a
+// write with one put. The term changes at offset 10.
+func goldenEntry(t *testing.T, offset int64) *proto.LogEntry {
+	t.Helper()
+	value, err := (&proto.LogEntryValue{Value: &proto.LogEntryValue_Requests{Requests: &proto.WriteRequests{
+		Writes: []*proto.WriteRequest{{Puts: []*proto.PutRequest{{
+			Key:   fmt.Sprintf("/key-%03d", offset),
+			Value: fmt.Appendf(nil, "value-%03d", offset),
+		}}}},
+	}}}).MarshalVT()
+	require.NoError(t, err)
+	term := int64(1)
+	if offset >= 10 {
+		term = 2
+	}
+	return &proto.LogEntry{Term: term, Offset: offset, Value: value, Timestamp: goldenTimestamp + uint64(offset)}
+}
+
+// checkGoldenLogs checks the logs under dir against the ones of testdata,
+// after writing them there with -update: the same files, with the same bytes.
+func checkGoldenLogs(t *testing.T, dir string) {
+	t.Helper()
+	golden := filepath.Join("testdata", constant.DefaultNamespace)
+	if *updateGolden {
+		require.NoError(t, os.RemoveAll(golden))
+		require.NoError(t, os.CopyFS(golden, os.DirFS(dir)))
+	}
+	assert.Equal(t, readFiles(t, golden), readFiles(t, dir), "regenerate with -update")
+}
+
+// readFiles reads the files under dir, by their path in it.
+func readFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[name], err = os.ReadFile(path)
+		return err
+	}))
+	return files
 }
