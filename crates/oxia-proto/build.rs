@@ -1,0 +1,93 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Generates the messages of `common/proto` with buffa, compiled by protox, so
+//! that building needs no `protoc`.
+
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+use protox::prost::Message;
+use protox::prost_reflect::prost_types::DescriptorProto;
+use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
+
+/// The files of `common/proto`.
+const FILES: [&str; 6] = [
+    "admin.proto",
+    "client.proto",
+    "compat/client_grpc_sn.proto",
+    "metadata.proto",
+    "replication.proto",
+    "storage.proto",
+];
+
+/// The files of the data path, whose string fields are generated as bytes: the
+/// same wire type, without the check that they are UTF-8, which Go doesn't do
+/// either, so that a key can be any bytes. The coordinator's files keep their
+/// strings, which its documents store with protobuf's JSON mapping.
+const STRINGS_AS_BYTES: [&str; 4] = [
+    "client.proto",
+    "compat/client_grpc_sn.proto",
+    "replication.proto",
+    "storage.proto",
+];
+
+fn main() {
+    let proto_dir = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../common/proto");
+    // buffa watches only the descriptor set that it reads
+    println!("cargo:rerun-if-changed={}", proto_dir.display());
+    let mut descriptors =
+        protox::compile(FILES, [&proto_dir]).expect("protox compiles common/proto");
+    for file in &mut descriptors.file {
+        if STRINGS_AS_BYTES.contains(&file.name()) {
+            file.message_type.iter_mut().for_each(strings_as_bytes);
+        }
+    }
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("common_proto.binpb");
+    write_if_changed(&path, &descriptors.encode_to_vec());
+    buffa_build::Config::new()
+        .descriptor_set(&path)
+        .files(&FILES)
+        .generate_views(true)
+        // As Go does: a field that this version doesn't know is kept, and
+        // written back
+        .preserve_unknown_fields(true)
+        // An owned oneof holds its message inline rather than in a box, which
+        // is one allocation fewer to build or decode it. Views keep the box.
+        .unbox_oneof()
+        .include_file("protos.rs")
+        .compile()
+        .expect("buffa generates common/proto");
+}
+
+fn strings_as_bytes(message: &mut DescriptorProto) {
+    // A map's key can't be bytes
+    let is_map_entry = message.options.as_ref().is_some_and(|o| o.map_entry());
+    if !is_map_entry {
+        for field in &mut message.field {
+            if field.r#type() == Type::String {
+                field.set_type(Type::Bytes);
+            }
+        }
+    }
+    message.nested_type.iter_mut().for_each(strings_as_bytes);
+}
+
+/// Cargo runs this script again when the descriptor set is newer than its last
+/// run: one written on every run would run it on every build.
+fn write_if_changed(path: &Path, contents: &[u8]) {
+    if fs::read(path).ok().as_deref() != Some(contents) {
+        fs::write(path, contents).unwrap();
+    }
+}

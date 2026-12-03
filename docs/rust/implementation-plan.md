@@ -243,6 +243,19 @@ Each tests an assumption the design rests on, before a phase depends on it.
 | The protobuf library | Which one decodes a request in place from the buffer it arrived in, and encodes a stored value exactly as the Go code does? | `oxia-proto`. |
 | The log without `mmap` | Do explicit writes and syncs on compio give what the Go log gets from a mapped file: the same files, the same durability, readers that see appended entries? | The `wal` module. |
 
+**The protobuf library: buffa (D41).** `oxia-proto` generates the messages at build
+time, from `common/proto` compiled by protox, so that no `protoc` is needed. The string
+fields of the data path's files are generated as bytes, the same wire type without the
+UTF-8 check, which Go doesn't do either: a key can be any bytes. The coordinator's
+files keep their strings, which its documents store with protobuf's JSON mapping. Both
+the owned messages and the views encode the messages that a data server stores to the
+bytes that Go writes, unknown fields included, without allocating. A view decodes in
+place, but allocates once for each repeated field that has elements, and again as it
+grows, once for each message field and each message of a oneof that is set, and twice
+for unknown fields. Of the two other libraries tried, prost drops unknown fields, and
+femtopb, which decodes without allocating, loses whether an optional field is set when
+its value is zero, and has no maps.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it

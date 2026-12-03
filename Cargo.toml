@@ -14,14 +14,25 @@
 
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
-members = ["crates/oxia-alloc-counter", "crates/oxia-common", "crates/oxia-dataserver"]
+members = [
+    "crates/oxia-alloc-counter",
+    "crates/oxia-common",
+    "crates/oxia-dataserver",
+    "crates/oxia-proto",
+]
 resolver = "3"
 
 [workspace.dependencies]
+# The protobuf library (D41). Its default features add a faster UTF-8 check,
+# which the data path doesn't do: its strings are bytes (oxia-proto).
+buffa = { version = "0.9", default-features = false, features = ["std"] }
+buffa-build = "0.9"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
+# A protobuf compiler in Rust, so that building needs no protoc.
+protox = "0.10"
 
 [workspace.package]
 version = "0.0.0-dev"

@@ -35,6 +35,9 @@ TestEncoderNaturalDecodeDoesNotMutateInput = { not_applicable = "Decode takes th
 TestGetEncoder = { ported = "oxia_common::compare::tests::test_get_encoder" }
 TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" }
 
+["common/proto"]
+TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
+
 ["oxiad/common/crc"]
 TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
 TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
