@@ -50,6 +50,7 @@ the Go code is gone:
 | Crate | Contents | Shipped |
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto`, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
+| `oxia-runtime` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-common` | What both servers use, as `common` and `oxiad/common` are in Go. The `rpc` module: gRPC over HTTP/2 on compio, both sides, with TLS, authentication, keep-alive and the frames of [routing](3-routing.md) §4. Metrics, failpoints, options. The admin client, which lives in this repository (D33); this crate is proposed for it ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
 | `oxia-dataserver` | The data server. The `wal` module, a shard's log ([architecture](2-architecture.md) §4). The `db` module, a shard's database on roble ([architecture](2-architecture.md) §5). Shards with their leader and follower roles, sessions, the cores and their queues, the router, the control thread, the assignments, health, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
@@ -70,8 +71,9 @@ and tasks (§3), on compio in production and simulated on one thread in tests, d
 nothing but compio, and Oxia's servers are not their only user. The Rust client lives
 in another repository and needs the same seam for the end-to-end tests
 ([testing](5-testing.md) §3), and any other project built this way on compio can use
-it. So the runtime is one crate, published on its own. Until it is published it is a
-pinned commit, as roble is. Which repository holds it, and its name, are open (§9).
+it. So the runtime is one crate, published on its own. It lives in this repository for
+now (D42), as `oxia-runtime`, named as the other crates are. Until it is published, the
+Rust client takes it as a pinned commit of this repository, as Oxia takes roble.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
@@ -293,12 +295,10 @@ all at once: not too many things are done in parallel (D38).
 
 ## 9. Open questions
 
-1. **Where the shared runtime crate lives** (§2). It is one crate, published on its own
-   (D36), which Oxia's servers and the Rust client both depend on. Which repository
-   holds it, and under what name?
-2. **Who ports what.** Agents can port a source file with its tests, checked by the
+1. **Who ports what.** Agents can port a source file with its tests, checked by the
    comparison tests. Which parts need a design review before any code: the router, the
    shard's roles, the log?
 
 The others were answered in review: where the workspace sits (D35), sharing the runtime
-(D36), which clients gate phase 1 (D37), and whether phase 5 starts early (D38).
+(D36), which clients gate phase 1 (D37), and whether phase 5 starts early (D38). Where
+the runtime crate lives was answered when its code was added (D42).
