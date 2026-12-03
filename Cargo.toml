@@ -38,6 +38,9 @@ oxia-common = { path = "crates/oxia-common" }
 oxia-proto = { path = "crates/oxia-proto" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
+# The store of a shard's database (D1). Its default feature adds metrics through
+# OpenTelemetry, which nothing reads yet.
+roble = { version = "0.2.0", default-features = false }
 
 [workspace.package]
 version = "0.0.0-dev"

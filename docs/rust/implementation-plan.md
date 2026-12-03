@@ -73,14 +73,13 @@ in another repository and needs the same seam for the end-to-end tests
 ([testing](5-testing.md) §3), and any other project built this way on compio can use
 it. So the runtime is one crate, published on its own. It lives in this repository for
 now (D42), as `oxia-runtime`, named as the other crates are. Until it is published, the
-Rust client takes it as a pinned commit of this repository, as Oxia takes roble.
+Rust client takes it as a pinned commit of this repository.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
 pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. The
 license header is the repository's, "The Oxia Authors". roble is a dependency like any
-other, patched to a local path when both change together, which needs it published, or
-a pinned commit until it is.
+other, from crates.io, and patched to a local path when both change together.
 
 CI gains a Rust job beside the Go ones: tests on Linux, where io_uring runs, and on
 macOS for development, and coverage on every pull request. The Go jobs don't change. A
