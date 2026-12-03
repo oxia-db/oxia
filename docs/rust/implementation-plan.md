@@ -247,14 +247,15 @@ Each tests an assumption the design rests on, before a phase depends on it.
 time, from `common/proto` compiled by protox, so that no `protoc` is needed. The string
 fields of the data path's files are generated as bytes, the same wire type without the
 UTF-8 check, which Go doesn't do either: a key can be any bytes. The coordinator's
-files keep their strings, which its documents store with protobuf's JSON mapping. Both
+files keep their strings: `metadata.proto`, whose documents are stored with protobuf's
+JSON mapping, in which bytes are base64, and `admin.proto`, its service. Both
 the owned messages and the views encode the messages that a data server stores to the
 bytes that Go writes, unknown fields included, without allocating. A view decodes in
 place, but allocates once for each repeated field that has elements, and again as it
 grows, once for each message field and each message of a oneof that is set, and twice
 for unknown fields. Of the two other libraries tried, prost drops unknown fields, and
 femtopb, which decodes without allocating, loses whether an optional field is set when
-its value is zero, and has no maps.
+its value is zero, and its generator didn't compile the map fields.
 
 ## 6. What can go in parallel
 

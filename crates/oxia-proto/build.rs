@@ -35,7 +35,8 @@ const FILES: [&str; 6] = [
 /// The files of the data path, whose string fields are generated as bytes: the
 /// same wire type, without the check that they are UTF-8, which Go doesn't do
 /// either, so that a key can be any bytes. The coordinator's files keep their
-/// strings, which its documents store with protobuf's JSON mapping.
+/// strings: `metadata.proto`, whose documents are stored with protobuf's JSON
+/// mapping, in which bytes are base64, and `admin.proto`, its service.
 const STRINGS_AS_BYTES: [&str; 4] = [
     "client.proto",
     "compat/client_grpc_sn.proto",
