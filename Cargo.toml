@@ -31,6 +31,7 @@ buffa-build = "0.9"
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
+oxia-proto = { path = "crates/oxia-proto" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
 

@@ -12,11 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::hint::black_box;
+use std::path::Path;
 use std::ptr;
 
+use buffa::Message;
 use oxia_alloc_counter::allocations;
 use oxia_common::crc::Checksum;
+use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
+use oxia_proto::proto::__buffa::oneof::log_entry_value;
+use oxia_proto::proto::{LogEntryValue, WriteRequests};
+use oxia_proto::replication::LogEntry;
 
 use super::*;
 
@@ -42,6 +50,26 @@ const GOLDEN_PAYLOAD_SIZES: [usize; 17] = [
 
 /// As `goldenPreviousCrc` in the Go test.
 const GOLDEN_PREVIOUS_CRC: u32 = 0x0a1b_2c3d;
+
+/// The logs that the Go log writes, from `TestWalGolden` in `wal_test.go`, in
+/// a directory per shard.
+const GO_LOGS_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../oxiad/dataserver/wal/testdata/default"
+);
+
+/// As the logs of `TestWalGolden`, by shard: the format of each segment, and
+/// the number of entries.
+const GO_LOGS: [(&[Codec], i64); 2] = [
+    (&[Codec::V2, Codec::V2, Codec::V2], 20),
+    (&[Codec::V1, Codec::V2], 12),
+];
+
+/// As `goldenSegmentSize` in the Go test.
+const GO_LOG_SEGMENT_SIZE: usize = 512;
+
+/// As `goldenTimestamp` in the Go test.
+const GO_LOG_TIMESTAMP: u64 = 1_767_225_600_000;
 
 /// The Rust codec writes the bytes that the Go one writes, and reads them back.
 #[test]
@@ -88,6 +116,81 @@ fn test_codec_golden() {
         let full = &segment[..segment.len() - 1];
         let recovery = codec.recover_index(full, 0, 0, None, &mut Vec::new());
         assert_eq!(recovery, Ok(expected), "{codec:?}");
+    }
+}
+
+/// The Rust codec reads whole the logs that the Go log writes, and writes the
+/// same entries to the same files: in each segment, the records, chained across
+/// segments, then zeros to its size, and its index.
+#[test]
+fn test_codec_go_logs() {
+    let shards: BTreeSet<String> = (0..GO_LOGS.len())
+        .map(|shard| format!("shard-{shard}"))
+        .collect();
+    assert_eq!(file_names(Path::new(GO_LOGS_DIR)), shards);
+    for (shard, (formats, entries)) in GO_LOGS.into_iter().enumerate() {
+        let dir = Path::new(GO_LOGS_DIR).join(format!("shard-{shard}"));
+        let segments = log_segments(&dir);
+        let segment_formats: Vec<Codec> = segments.iter().map(|&(_, codec)| codec).collect();
+        assert_eq!(segment_formats, formats, "shard {shard}");
+
+        // The chain starts at zero in a new log
+        let mut previous_crc = 0;
+        let mut next_entry = 0;
+        for (i, &(base, codec)) in segments.iter().enumerate() {
+            let context = format!("shard {shard}, segment {base}");
+            let read = |extension| fs::read(dir.join(format!("{base}{extension}"))).unwrap();
+            let segment = read(codec.txn_extension());
+            let index_file = read(codec.idx_extension());
+            // A segment is named after its first entry, the one after the last
+            // entry of the segment before
+            assert_eq!(base, next_entry, "{context}");
+            assert_eq!(segment.len(), GO_LOG_SEGMENT_SIZE + 1, "{context}");
+
+            // Its index is the one that the recovery rebuilds, which keeps
+            // every record
+            let mut index = Vec::new();
+            let recovery = codec.recover_index(&segment, 0, base, None, &mut index);
+            let recovery = recovery.unwrap();
+            assert_eq!(recovery.discarded, None, "{context}");
+            assert_eq!(codec.decode_index(&index_file), Ok(&index[..]), "{context}");
+
+            // Each record holds the entry that Rust encodes to the same bytes,
+            // chained after the record before it
+            let mut written = Vec::new();
+            let mut written_index = Vec::new();
+            for entry_offset in base..=recovery.last_entry_offset {
+                let entry = go_log_entry(entry_offset);
+                let payload = entry.encode_to_vec();
+                written_index.extend_from_slice(&position(&written).to_be_bytes());
+                let record = codec.read_record(&segment, position(&written)).unwrap();
+                assert_eq!(
+                    LogEntry::decode_from_slice(record.payload).as_ref(),
+                    Ok(&entry),
+                    "{context}"
+                );
+                assert_eq!(record.payload, payload, "{context}");
+                assert_eq!(record.previous_crc, previous_crc, "{context}");
+                previous_crc = codec.append_record(&mut written, previous_crc, &payload);
+                assert_eq!(record.payload_crc, previous_crc, "{context}");
+            }
+            assert_eq!(recovery.end, position(&written), "{context}");
+            next_entry = recovery.last_entry_offset + 1;
+
+            // A segment is full when the next entry doesn't fit in it
+            if i + 1 < segments.len() {
+                let next = go_log_entry(next_entry).encode_to_vec();
+                let end = written.len() + codec.header_size() as usize + next.len();
+                assert!(end > GO_LOG_SEGMENT_SIZE, "{context}");
+            }
+
+            written.resize(segment.len(), 0);
+            assert_eq!(written, segment, "{context}");
+            let mut written_index_file = Vec::new();
+            codec.encode_index(&written_index, &mut written_index_file);
+            assert_eq!(written_index_file, index_file, "{context}");
+        }
+        assert_eq!(next_entry, entries, "shard {shard}");
     }
 }
 
@@ -496,6 +599,67 @@ fn test_v2_recovery_with_not_enough_buf() {
         .unwrap();
     assert_eq!(recovery.last_crc, written_crc);
     assert_eq!(recovery.last_entry_offset, 0);
+}
+
+/// The names of the files in `dir`.
+fn file_names(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// The segments of the log in `dir`, by their first entry, from the names of
+/// its files, after checking that each has its index, in the same format, and
+/// that the directory holds nothing else.
+fn log_segments(dir: &Path) -> Vec<(i64, Codec)> {
+    let names = file_names(dir);
+    let mut segments: Vec<(i64, Codec)> = names
+        .iter()
+        .filter_map(|name| {
+            let (base, extension) = name.split_at(name.find('.')?);
+            let codec = Codec::SUPPORTED
+                .into_iter()
+                .find(|codec| codec.txn_extension() == extension)?;
+            Some((base.parse().unwrap(), codec))
+        })
+        .collect();
+    segments.sort_unstable_by_key(|&(base, _)| base);
+    let files: BTreeSet<String> = segments
+        .iter()
+        .flat_map(|&(base, codec)| {
+            [codec.txn_extension(), codec.idx_extension()].map(|ext| format!("{base}{ext}"))
+        })
+        .collect();
+    assert_eq!(names, files, "{}", dir.display());
+    segments
+}
+
+/// As `goldenEntry` in the Go test: the entry at `offset` of a Go log, a
+/// write with one put. The term changes at offset 10.
+fn go_log_entry(offset: i64) -> LogEntry {
+    let put = PutRequest {
+        key: format!("/key-{offset:03}").into_bytes(),
+        value: format!("value-{offset:03}").into_bytes(),
+        ..Default::default()
+    };
+    let value = LogEntryValue {
+        value: Some(log_entry_value::Value::Requests(WriteRequests {
+            writes: vec![WriteRequest {
+                puts: vec![put],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    LogEntry {
+        term: if offset < 10 { 1 } else { 2 },
+        offset,
+        value: value.encode_to_vec(),
+        timestamp: GO_LOG_TIMESTAMP + offset as u64,
+        ..Default::default()
+    }
 }
 
 /// As `goldenPayload` in the Go test.

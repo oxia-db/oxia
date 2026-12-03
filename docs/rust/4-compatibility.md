@@ -141,7 +141,8 @@ integers are 32 bits, big-endian.
 
 - **The CRC** is CRC-32C over the payload, seeded with the previous entry's stored
   value, then rotated and offset by a constant (`crc.Checksum.Value`). The chain runs
-  across segments, and starts at zero in a new log.
+  across segments. It starts at zero in a new log, and again after a segment in the
+  older format, which has no CRC.
 - **The payload** is a `LogEntry` (term, offset, value, timestamp), encoded by the node
   that appends it. A follower encodes the entry again, it doesn't copy the leader's
   bytes (§3).
