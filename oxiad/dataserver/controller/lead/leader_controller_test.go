@@ -5065,6 +5065,10 @@ type hookKVFactory struct {
 	snapshot func(kv kvstore.KV) (kvstore.Snapshot, error)
 	// commit fails the commit of a write batch when it returns an error
 	commit func() error
+	// committed sees the writes of each write batch that commits, in their
+	// order, before the batch commits them, which fails when it returns an
+	// error
+	committed func(batch kvstore.WriteBatch, writes []batchWrite) error
 }
 
 func (f *hookKVFactory) NewKV(namespace string, shardId int64, keySorting proto.KeySortingType) (kvstore.KV, error) {
@@ -5124,11 +5128,67 @@ func (kv *hookKV) NewWriteBatch() kvstore.WriteBatch {
 type hookWriteBatch struct {
 	kvstore.WriteBatch
 	factory *hookKVFactory
+	// writes are the writes of the batch, which the committed hook sees
+	writes []batchWrite
+}
+
+// batchWrite is a write of a write batch: the put of value at key, the delete
+// of key, or the delete of the keys from key to end.
+type batchWrite struct {
+	op    batchOp
+	key   string
+	value []byte
+	end   string
+}
+
+type batchOp int
+
+const (
+	batchPut batchOp = iota
+	batchDelete
+	batchDeleteRange
+)
+
+func (b *hookWriteBatch) Put(key string, value []byte) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchPut, key: key, value: bytes.Clone(value)})
+	}
+	return b.WriteBatch.Put(key, value)
+}
+
+func (b *hookWriteBatch) PutMarshalable(key string, m kvstore.ProtoMarshalable) error {
+	if b.factory.committed != nil {
+		value := make([]byte, m.SizeVT())
+		if _, err := m.MarshalToSizedBufferVT(value); err != nil {
+			return err
+		}
+		b.writes = append(b.writes, batchWrite{op: batchPut, key: key, value: value})
+	}
+	return b.WriteBatch.PutMarshalable(key, m)
+}
+
+func (b *hookWriteBatch) Delete(key string) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchDelete, key: key})
+	}
+	return b.WriteBatch.Delete(key)
+}
+
+func (b *hookWriteBatch) DeleteRange(lowerBound, upperBound string) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchDeleteRange, key: lowerBound, end: upperBound})
+	}
+	return b.WriteBatch.DeleteRange(lowerBound, upperBound)
 }
 
 func (b *hookWriteBatch) Commit() error {
 	if b.factory.commit != nil {
 		if err := b.factory.commit(); err != nil {
+			return err
+		}
+	}
+	if b.factory.committed != nil {
+		if err := b.factory.committed(b.WriteBatch, b.writes); err != nil {
 			return err
 		}
 	}
