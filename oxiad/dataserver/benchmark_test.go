@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/perf"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
 	"github.com/oxia-db/oxia/oxiad/dataserver/option"
 )
@@ -83,7 +83,11 @@ func BenchmarkServer(b *testing.B) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(5*time.Minute))
 	defer cancel()
 
-	perf.New(perfConf).Run(ctx)
+	p, err := perf.New(perfConf)
+	if err != nil {
+		b.Fatal(err)
+	}
+	p.Run(ctx)
 
 	pprof.StopCPUProfile()
 

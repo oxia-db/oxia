@@ -23,10 +23,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/cmd/common/clientauth"
 )
 
 func runCmd(cmd *cobra.Command, args ...string) (string, error) {
@@ -95,4 +97,63 @@ func Test_cmd_deleteDataServer_RejectsEmptyName(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "data server name must not be empty")
 	assert.Contains(t, out, "data server name must not be empty")
+}
+
+func TestExecRejectsMissingOutputFlag(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	cmd := newDeleteCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"server-1"})
+	err := cmd.Execute()
+
+	require.ErrorContains(t, err, "flag accessed but not defined: output")
+	commons.MockedAdminClient.AssertNotCalled(t, "DeleteDataServer", mock.Anything)
+}
+
+func TestExecRejectsUnsupportedOutput(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newDeleteCmd(), "server-1", "-o", "xml")
+
+	require.ErrorContains(t, err, `unsupported output format "xml"`)
+	commons.MockedAdminClient.AssertNotCalled(t, "DeleteDataServer", mock.Anything)
+}
+
+func TestExecReturnsAdminClientError(t *testing.T) {
+	commons.MockedAdminClient = nil
+	commons.AdminConfig.Auth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(func() { commons.AdminConfig.Auth = clientauth.Config{} })
+
+	_, err := runCmd(newDeleteCmd(), "server-1")
+
+	require.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
+func TestExecReturnsDeleteError(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+	commons.MockedAdminClient.On("Close").Return(nil)
+	// Without a data server to return, the mock fails the call
+	commons.MockedAdminClient.On("DeleteDataServer", "server-1").Return(nil, nil)
+
+	out, err := runCmd(newDeleteCmd(), "server-1")
+
+	require.EqualError(t, err, "failed to delete data server")
+	assert.Contains(t, out, "failed to delete data server")
+	commons.MockedAdminClient.AssertExpectations(t)
+}
+
+func newDeleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:          Cmd.Use,
+		Short:        Cmd.Short,
+		Long:         Cmd.Long,
+		Args:         Cmd.Args,
+		RunE:         Cmd.RunE,
+		SilenceUsage: Cmd.SilenceUsage,
+	}
 }

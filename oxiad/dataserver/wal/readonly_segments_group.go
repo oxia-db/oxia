@@ -15,14 +15,17 @@
 package wal
 
 import (
+	"fmt"
 	"io"
 	"sync"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/emirpasic/gods/v2/trees/redblacktree"
 	"go.uber.org/multierr"
 
-	"github.com/oxia-db/oxia/oxiad/dataserver/wal/codec"
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 
 	"github.com/oxia-db/oxia/common/object"
 )
@@ -33,9 +36,11 @@ type ReadOnlySegmentsGroup interface {
 	Get(offset int64) (object.RefCount[ReadOnlySegment], error)
 
 	// TrimSegments deletes the segments that end before the one holding offset.
-	// When there are any, it calls beforeDelete first, and deletes none if it
-	// fails.
-	TrimSegments(offset int64, beforeDelete func() error) error
+	// currentSegment is the base offset of the read-write segment: once offset
+	// reaches it, all the segments before it get deleted, and the ones that a
+	// rollover adds after the caller read it are kept. When there are any to
+	// delete, it calls beforeDelete first, and deletes none if it fails.
+	TrimSegments(offset int64, currentSegment int64, beforeDelete func() error) error
 
 	GetLastCrc(baseOffset int64) (uint32, error)
 
@@ -47,19 +52,21 @@ type ReadOnlySegmentsGroup interface {
 type readOnlySegmentsGroup struct {
 	sync.Mutex
 
+	fs           vfs.FS
 	basePath     string
 	allSegments  *redblacktree.Tree[int64, bool]
 	openSegments *redblacktree.Tree[int64, object.RefCount[ReadOnlySegment]]
 }
 
-func newReadOnlySegmentsGroup(basePath string) (ReadOnlySegmentsGroup, error) {
+func newReadOnlySegmentsGroup(fs vfs.FS, basePath string) (ReadOnlySegmentsGroup, error) {
 	g := &readOnlySegmentsGroup{
+		fs:           fs,
 		basePath:     basePath,
 		allSegments:  redblacktree.New[int64, bool](),
 		openSegments: redblacktree.New[int64, object.RefCount[ReadOnlySegment]](),
 	}
 
-	segments, err := listAllSegments(basePath)
+	segments, err := listAllSegments(fs, basePath)
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +126,10 @@ func (r *readOnlySegmentsGroup) Get(offset int64) (object.RefCount[ReadOnlySegme
 	// Check if we have a segment file on disk
 	baseOffset, found := r.allSegments.Floor(offset)
 	if !found {
-		return nil, codec.ErrOffsetOutOfBounds
+		return nil, fmt.Errorf("%w: offset %d", errs.ErrOffsetOverflow, offset)
 	}
 
-	rosegment, err := newReadOnlySegment(r.basePath, baseOffset.Key)
+	rosegment, err := newReadOnlySegment(r.fs, r.basePath, baseOffset.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -132,13 +139,13 @@ func (r *readOnlySegmentsGroup) Get(offset int64) (object.RefCount[ReadOnlySegme
 
 	r.openSegments.Put(rosegment.BaseOffset(), rc)
 	if err := r.cleanSegmentsCache(); err != nil {
-		return nil, err
+		return nil, multierr.Append(err, res.Close())
 	}
 	return res, nil
 }
 
-func (r *readOnlySegmentsGroup) TrimSegments(offset int64, beforeDelete func() error) error {
-	cutoffSegment, found := r.cutoffSegment(offset)
+func (r *readOnlySegmentsGroup) TrimSegments(offset int64, currentSegment int64, beforeDelete func() error) error {
+	cutoffSegment, found := r.cutoffSegment(offset, currentSegment)
 	if !found {
 		return nil
 	}
@@ -167,15 +174,15 @@ func (r *readOnlySegmentsGroup) TrimSegments(offset int64, beforeDelete func() e
 			r.openSegments.Remove(s)
 		}
 
-		c, err2 := newSegmentConfig(r.basePath, s)
+		c, err2 := newSegmentConfig(r.fs, r.basePath, s)
 		if err2 != nil {
 			err = multierr.Append(err, err2)
 			continue
 		}
 
 		err2 = multierr.Combine(
-			codec.RemoveFileIfExists(c.idxPath),
-			codec.RemoveFileIfExists(c.txnPath),
+			vfs.RemoveFileIfExists(r.fs, c.idxPath),
+			vfs.RemoveFileIfExists(r.fs, c.txnPath),
 		)
 		if err2 != nil {
 			err = multierr.Append(err, err2)
@@ -187,13 +194,15 @@ func (r *readOnlySegmentsGroup) TrimSegments(offset int64, beforeDelete func() e
 
 // cutoffSegment returns the base offset of the last segment that ends before
 // the one holding offset.
-func (r *readOnlySegmentsGroup) cutoffSegment(offset int64) (int64, bool) {
+func (r *readOnlySegmentsGroup) cutoffSegment(offset int64, currentSegment int64) (int64, bool) {
 	r.Lock()
 	defer r.Unlock()
 
 	// Find the segment that ends before the trim offset
 	segmentToKeep := offset
-	if node, found := r.allSegments.Floor(offset); found {
+	if offset >= currentSegment {
+		segmentToKeep = currentSegment
+	} else if node, found := r.allSegments.Floor(offset); found {
 		segmentToKeep = node.Key
 	}
 
@@ -224,7 +233,7 @@ func (r *readOnlySegmentsGroup) PollHighestSegment() (object.RefCount[ReadOnlySe
 		return segment, nil
 	}
 
-	roSegment, err := newReadOnlySegment(r.basePath, offset)
+	roSegment, err := newReadOnlySegment(r.fs, r.basePath, offset)
 	if err != nil {
 		return nil, err
 	}

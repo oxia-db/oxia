@@ -20,10 +20,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -57,7 +57,7 @@ func TestOrderedWrites(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 

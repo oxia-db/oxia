@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
@@ -30,9 +30,9 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	coordinatorrpc "github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
@@ -84,7 +84,7 @@ func newCoordinatorCluster(t *testing.T, prefix string, serverCount int) *testCl
 		Version: metadatacommon.NotExists,
 	})
 	require.NoError(t, err)
-	cluster.coordinator = newCoordinatorInstance(t, metadataProvider, configProvider, coordinatorrpc.NewRpcProviderFactory(nil))
+	cluster.coordinator = newCoordinatorInstance(t, metadataProvider, configProvider, coordinatorrpc.NewControllerRPCProviderFactory(nil))
 
 	require.Eventually(t, func() bool {
 		shard := mock.StatusSnapshot(t, cluster.coordinator.Metadata()).Namespaces[constant.DefaultNamespace].Shards[0]

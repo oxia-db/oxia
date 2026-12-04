@@ -20,11 +20,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
 	cmdparse "github.com/oxia-db/oxia/cmd/common/parse"
-	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var fields dataservercli.DataServerFields
@@ -40,8 +40,8 @@ var Cmd = &cobra.Command{
 
 func init() {
 	fields.AddFlags(Cmd.Flags())
-	_ = Cmd.MarkFlagRequired(dataservercli.PublicFlagName)
-	_ = Cmd.MarkFlagRequired(dataservercli.InternalFlagName)
+	cobra.CheckErr(Cmd.MarkFlagRequired(dataservercli.PublicFlagName))
+	cobra.CheckErr(Cmd.MarkFlagRequired(dataservercli.InternalFlagName))
 }
 
 func exec(cmd *cobra.Command, args []string) error {

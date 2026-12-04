@@ -23,7 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"go.uber.org/multierr"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/common/constant"
@@ -89,16 +89,18 @@ func (ls *LogSynchronizer) Sync() error {
 }
 
 func (ls *LogSynchronizer) SyncAndClose() error {
-	return multierr.Combine(ls.Sync(), ls.Close())
+	err := ls.Sync()
+	ls.Close()
+	return err
 }
 
 func (ls *LogSynchronizer) IsValid() bool {
 	return ls != nil && !ls.closed.Load()
 }
 
-func (ls *LogSynchronizer) Close() error {
+func (ls *LogSynchronizer) Close() {
 	if !ls.closed.CompareAndSwap(false, true) {
-		return nil
+		return
 	}
 	ls.cancel()
 	channel.PushNoBlock(ls.finish, context.Canceled)
@@ -107,7 +109,6 @@ func (ls *LogSynchronizer) Close() error {
 	// Free the entries the state applier didn't take: it reads them from the
 	// wal once the stream is closed
 	ls.appended.clear()
-	return nil
 }
 
 func (ls *LogSynchronizer) bgAppender(stream proto.OxiaLogReplication_ReplicateServer, syncCond chan struct{}, onAppend func()) error {
@@ -202,7 +203,7 @@ func (ls *LogSynchronizer) append0(syncCond chan struct{}, onAppend func(), req 
 	// not have.
 	if req.Entry.Offset != lastAppendedOffset+1 {
 		return fmt.Errorf("entry %d can not immediately follow %d: %w",
-			req.Entry.Offset, lastAppendedOffset, wal.ErrInvalidNextOffset)
+			req.Entry.Offset, lastAppendedOffset, fmt.Errorf("%w: invalid next offset in wal", errs.ErrInvalidArgument))
 	}
 
 	// Append the entry asynchronously, passing the previous CRC from the leader.

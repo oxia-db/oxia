@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gproto "google.golang.org/protobuf/proto"
@@ -39,8 +41,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/file"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/kubernetes"
@@ -72,9 +74,7 @@ var (
 		"configmap": func(t *testing.T) provider.Provider[*proto.ClusterStatus] {
 			t.Helper()
 
-			p, err := kubernetes.NewProvider(t.Context(), newFake(), "ns", "n", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "coordinator-test")
-			assert.NoError(t, err)
-			return p
+			return kubernetes.NewProvider(t.Context(), newFake(), "ns", "n", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "coordinator-test")
 		},
 		"raft": func(t *testing.T) provider.Provider[*proto.ClusterStatus] {
 			t.Helper()
@@ -110,7 +110,7 @@ func TestProvider(t *testing.T) {
 				Value:   status,
 				Version: "",
 			})
-			assert.ErrorIs(t, err, metadatacommon.ErrBadVersion)
+			assert.ErrorIs(t, err, errs.ErrMetaBadVersion)
 
 			newVersion, err := m.Store(provider.Versioned[*proto.ClusterStatus]{
 				Value:   status,
@@ -180,9 +180,7 @@ func TestProviderConfigResource(t *testing.T) {
 		"configmap": func(t *testing.T) provider.Provider[*proto.ClusterConfiguration] {
 			t.Helper()
 
-			p, err := kubernetes.NewProvider(t.Context(), newFake(), "ns", "config", metadatacodec.ClusterConfigCodec, metadatacommon.WatchDisabled, "coordinator-test")
-			assert.NoError(t, err)
-			return p
+			return kubernetes.NewProvider(t.Context(), newFake(), "ns", "config", metadatacodec.ClusterConfigCodec, metadatacommon.WatchDisabled, "coordinator-test")
 		},
 		"raft": func(t *testing.T) provider.Provider[*proto.ClusterConfiguration] {
 			t.Helper()
@@ -342,7 +340,7 @@ func incrementVersion(metaObj metav1.Object) {
 
 // A write the API server applies, but whose request then fails, must not
 // leave the provider with the snapshot from before the write: the next write
-// would then use a stale version and fail with ErrBadVersion.
+// would then use a stale version and fail with ErrMetaBadVersion.
 func TestConfigMapProviderReloadsAfterAppliedWriteFails(t *testing.T) {
 	kc := newFake()
 	var failNextPatch atomic.Bool
@@ -355,8 +353,7 @@ func TestConfigMapProviderReloadsAfterAppliedWriteFails(t *testing.T) {
 		}
 		return true, nil, errors.New("request timed out after the patch was applied")
 	})
-	p, err := kubernetes.NewProvider(t.Context(), kc, "ns", "status", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, testCoordinatorName)
-	require.NoError(t, err)
+	p := kubernetes.NewProvider(t.Context(), kc, "ns", "status", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, testCoordinatorName)
 	defer func() { assert.NoError(t, p.Close()) }()
 
 	setInstanceID := func(id string) error {
@@ -382,7 +379,7 @@ func TestConfigMapProviderReloadsAfterAppliedWriteFails(t *testing.T) {
 
 	// A write with the version from before the failed one is rejected.
 	_, err = p.Store(provider.Versioned[*proto.ClusterStatus]{Value: &proto.ClusterStatus{InstanceId: "stale"}, Version: before})
-	require.ErrorIs(t, err, metadatacommon.ErrBadVersion)
+	require.ErrorIs(t, err, errs.ErrMetaBadVersion)
 
 	require.NoError(t, setInstanceID("next"))
 	require.Equal(t, "next", loaded(t, p).Value.GetInstanceId())
@@ -419,7 +416,7 @@ func TestProviderConcurrentStores(t *testing.T) {
 							Value:   snapshot.Value,
 							Version: snapshot.Version,
 						})
-						if errors.Is(err, metadatacommon.ErrBadVersion) {
+						if errors.Is(err, errs.ErrMetaBadVersion) {
 							// Lost the race: reload and retry
 							continue
 						}

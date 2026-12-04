@@ -16,6 +16,7 @@ package wal
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -27,17 +28,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
+	"github.com/edsrzf/mmap-go"
 	"github.com/pkg/errors"
+	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/multierr"
 
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal/codec"
 
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/metric"
+	"github.com/oxia-db/oxia/common/object"
+	time2 "github.com/oxia-db/oxia/common/time"
 
 	"github.com/oxia-db/oxia/common/proto"
 )
@@ -172,7 +181,7 @@ func TestAppend(t *testing.T) {
 		Offset: int64(88),
 		Value:  []byte("E"),
 	})
-	assert.ErrorIs(t, err, ErrInvalidNextOffset)
+	assert.ErrorIs(t, err, errs.ErrInvalidArgument)
 
 	err = w.Close()
 	assert.NoError(t, err)
@@ -272,6 +281,60 @@ func TestRollover(t *testing.T) {
 	assert.NoError(t, err)
 	err = f.Close()
 	assert.NoError(t, err)
+}
+
+var updateGolden = flag.Bool("update", false, "write the logs of testdata from the wal")
+
+// The size of the segments of the golden logs: a few entries each, so that
+// the logs roll over.
+const goldenSegmentSize = 512
+
+// The time of the first entry of the golden logs, in milliseconds:
+// 2026-01-01T00:00:00Z.
+const goldenTimestamp uint64 = 1_767_225_600_000
+
+// TestWalGolden checks the logs that the wal writes against the committed
+// ones that the Rust port is tested with (crates/oxia-dataserver), so that
+// they can't drift from what the Go code does. Shard 0's log starts empty,
+// and its segments are in the format written today. Shard 1's starts from an
+// empty file named as a segment of the older format: the wal appends to it in
+// that format, then rolls over to today's. Regenerate them with:
+//
+//	go test ./oxiad/dataserver/wal -run TestWalGolden -update
+func TestWalGolden(t *testing.T) {
+	baseDir := t.TempDir()
+	// At the time of the first entry, no entry is past the retention: the
+	// trimming deletes nothing
+	clock := &time2.MockedClock{}
+	clock.Set(int64(goldenTimestamp))
+	f := NewWalFactory(&FactoryOptions{
+		BaseWalDir:  baseDir,
+		SegmentSize: goldenSegmentSize,
+		SyncData:    true,
+		Clock:       clock,
+	})
+
+	olderFormatPath := walPath(baseDir, constant.DefaultNamespace, 1)
+	require.NoError(t, os.MkdirAll(olderFormatPath, 0o755))
+	// SupportedCodecs[1] is the older format
+	olderFormatSegment := segmentPath(olderFormatPath, 0) + codec.SupportedCodecs[1].GetTxnExtension()
+	require.NoError(t, os.WriteFile(olderFormatSegment, nil, 0o600))
+
+	// The entries of each shard's log: three segments of today's format in
+	// shard 0, and in shard 1 one of the older format, then one of today's
+	entryCounts := []int64{20, 12}
+	for shardID, count := range entryCounts {
+		w, err := f.NewWal(constant.DefaultNamespace, int64(shardID),
+			ConfigurableCommitOffsetProvider{commitOffset: InvalidOffset})
+		require.NoError(t, err)
+		for offset := range count {
+			require.NoError(t, w.Append(goldenEntry(t, offset)))
+		}
+		require.NoError(t, w.Close())
+	}
+	require.NoError(t, f.Close())
+
+	checkGoldenLogs(t, filepath.Join(baseDir, constant.DefaultNamespace))
 }
 
 func TestTruncate(t *testing.T) {
@@ -497,11 +560,60 @@ func TestTrim(t *testing.T) {
 
 	// Test reading a trimmed offset
 	r, err = w.NewReader(48)
-	assert.ErrorIs(t, err, ErrEntryNotFound)
+	assert.ErrorIs(t, err, errs.ErrNotFound)
 	assert.Nil(t, r)
 
 	assert.NoError(t, w.Close())
 	assert.NoError(t, f.Close())
+}
+
+// Once the trim offset reaches the current segment, every read-only segment
+// ends before it: the trimming deletes them all, the last one included.
+func TestWalTrimInCurrentSegmentDeletesAllReadOnlySegments(t *testing.T) {
+	options := &FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 128, SyncData: true}
+	w, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+	appendEntries(t, w, 1, 0, 19, "entry")
+	impl := w.(*wal)
+	segments, err := listAllSegments(vfs.OSFS{}, impl.walPath)
+	require.NoError(t, err)
+	require.Greater(t, len(segments), 2)
+	current := segments[len(segments)-1]
+	require.Less(t, current, w.LastOffset())
+
+	trimOffset := current + 1
+	require.NoError(t, impl.trim(trimOffset, impl.generation.Load(), func() error { return nil }))
+	assert.EqualValues(t, trimOffset, w.FirstOffset())
+	for _, s := range segments[:len(segments)-1] {
+		c, err := newSegmentConfig(vfs.OSFS{}, impl.walPath, s)
+		require.NoError(t, err)
+		assert.NoFileExists(t, c.txnPath)
+		assert.NoFileExists(t, c.idxPath)
+	}
+
+	assertReadsFrom := func(w Wal, firstOffset int64) {
+		t.Helper()
+		r, err := w.NewReader(firstOffset - 1)
+		require.NoError(t, err)
+		for offset := firstOffset; offset <= 19; offset++ {
+			require.True(t, r.HasNext())
+			entry, _, _, err := r.ReadNext()
+			require.NoError(t, err)
+			assert.Equal(t, fmt.Sprintf("entry-%d", offset), string(entry.Value))
+		}
+		assert.False(t, r.HasNext())
+		assert.NoError(t, r.Close())
+	}
+	assertReadsFrom(w, trimOffset)
+	require.NoError(t, w.Close())
+
+	// After a restart, the wal starts from the current segment
+	w, err = newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, current, w.FirstOffset())
+	assert.EqualValues(t, 19, w.LastOffset())
+	assertReadsFrom(w, current)
+	assert.NoError(t, w.Close())
 }
 
 func TestDelete(t *testing.T) {
@@ -552,7 +664,7 @@ func TestReaderReadNext(t *testing.T) {
 		Value:  []byte("entry-99"),
 	}, entry)
 	entry2, _, _, err := reader.ReadNext()
-	assert.ErrorIs(t, err, codec.ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 	assert.Nil(t, entry2)
 
 	assert.NoError(t, reader.Close())
@@ -997,20 +1109,20 @@ func TestWal_RecoverAfterLostRolledOverSegment(t *testing.T) {
 	assert.NoError(t, w.Close())
 
 	basePath := walPath(dir, constant.DefaultNamespace, shard)
-	segments, err := listAllSegments(basePath)
+	segments, err := listAllSegments(vfs.OSFS{}, basePath)
 	assert.NoError(t, err)
 	assert.GreaterOrEqual(t, len(segments), 3)
 
 	// Simulate the power loss: the second-to-last segment never reached the
 	// disk (all zeroes, no index), while the last segment kept its content
 	lost := segments[len(segments)-2]
-	lostConfig, err := newSegmentConfig(basePath, lost)
+	lostConfig, err := newSegmentConfig(vfs.OSFS{}, basePath, lost)
 	assert.NoError(t, err)
 	info, err := os.Stat(lostConfig.txnPath)
 	assert.NoError(t, err)
 	assert.NoError(t, os.WriteFile(lostConfig.txnPath, make([]byte, info.Size()), 0644))
 	assert.NoError(t, os.Remove(lostConfig.idxPath))
-	lastConfig, err := newSegmentConfig(basePath, segments[len(segments)-1])
+	lastConfig, err := newSegmentConfig(vfs.OSFS{}, basePath, segments[len(segments)-1])
 	assert.NoError(t, err)
 	assert.NoError(t, os.Remove(lastConfig.idxPath))
 
@@ -1071,16 +1183,16 @@ func TestWal_RecoverAfterAllSegmentsContentLost(t *testing.T) {
 	assert.NoError(t, w.Close())
 
 	basePath := walPath(dir, constant.DefaultNamespace, shard)
-	segments, err := listAllSegments(basePath)
+	segments, err := listAllSegments(vfs.OSFS{}, basePath)
 	assert.NoError(t, err)
 	assert.GreaterOrEqual(t, len(segments), 3)
 	for _, segment := range segments {
-		c, err := newSegmentConfig(basePath, segment)
+		c, err := newSegmentConfig(vfs.OSFS{}, basePath, segment)
 		assert.NoError(t, err)
 		info, err := os.Stat(c.txnPath)
 		assert.NoError(t, err)
 		assert.NoError(t, os.WriteFile(c.txnPath, make([]byte, info.Size()), 0644))
-		assert.NoError(t, codec.RemoveFileIfExists(c.idxPath))
+		assert.NoError(t, vfs.RemoveFileIfExists(vfs.OSFS{}, c.idxPath))
 	}
 
 	w, err = f.NewWal(constant.DefaultNamespace, shard, nil)
@@ -1090,7 +1202,7 @@ func TestWal_RecoverAfterAllSegmentsContentLost(t *testing.T) {
 
 	// Only the first segment file survives, and the wal is appendable from
 	// scratch
-	remaining, err := listAllSegments(basePath)
+	remaining, err := listAllSegments(vfs.OSFS{}, basePath)
 	assert.NoError(t, err)
 	assert.Equal(t, []int64{0}, remaining)
 
@@ -1176,12 +1288,12 @@ func TestWal_RecoveryFailureUnregistersGauge(t *testing.T) {
 	// crc: the last segment is reopened for writes, and its stale index
 	// cannot be removed
 	basePath := walPath(dir, constant.DefaultNamespace, shard)
-	segments, err := listAllSegments(basePath)
+	segments, err := listAllSegments(vfs.OSFS{}, basePath)
 	assert.NoError(t, err)
 	assert.GreaterOrEqual(t, len(segments), 2)
-	lastConfig, err := newSegmentConfig(basePath, segments[len(segments)-1])
+	lastConfig, err := newSegmentConfig(vfs.OSFS{}, basePath, segments[len(segments)-1])
 	assert.NoError(t, err)
-	assert.NoError(t, codec.RemoveFileIfExists(lastConfig.idxPath))
+	assert.NoError(t, vfs.RemoveFileIfExists(vfs.OSFS{}, lastConfig.idxPath))
 	assert.NoError(t, os.MkdirAll(filepath.Join(lastConfig.idxPath, "not-empty"), 0755))
 
 	w, err = f.NewWal(constant.DefaultNamespace, shard, nil)
@@ -1467,7 +1579,7 @@ func TestWalReadAtIndexRetriesSegmentClosedByRollover(t *testing.T) {
 			// The sync round closes the rolled-over segment
 			require.NoError(t, w.Sync(context.Background()))
 			_, _, _, err := segment.Read(50)
-			require.ErrorIs(t, err, ErrSegmentClosed)
+			require.ErrorIs(t, err, errs.ErrAlreadyClosed)
 
 			release()
 			if entry := <-readDone; assert.NotNil(t, entry) {
@@ -1583,6 +1695,695 @@ func TestWalTruncateLogWaitsForReads(t *testing.T) {
 	assert.NoError(t, f.Close())
 }
 
+func TestFactoryNewWalRejectsInvalidNamespace(t *testing.T) {
+	f := NewTestWalFactory(t)
+
+	_, err := f.NewWal("../escape", shard, nil)
+	assert.ErrorContains(t, err, "path traversal")
+}
+
+func TestFactoryNewWalFailsWhenWalPathIsFile(t *testing.T) {
+	dir := t.TempDir()
+	p := walPath(dir, constant.DefaultNamespace, shard)
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	require.NoError(t, os.WriteFile(p, nil, 0o644))
+	f := NewWalFactory(&FactoryOptions{BaseWalDir: dir})
+
+	_, err := f.NewWal(constant.DefaultNamespace, shard, nil)
+	assert.ErrorContains(t, err, "failed to list files in wal directory")
+}
+
+func TestFactoryNewWalFailsOnMalformedSegmentFileName(t *testing.T) {
+	dir := t.TempDir()
+	p := walPath(dir, constant.DefaultNamespace, shard)
+	require.NoError(t, os.MkdirAll(p, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(p, "segment"+codec.SupportedCodecs[0].GetTxnExtension()), nil, 0o644))
+	f := NewWalFactory(&FactoryOptions{BaseWalDir: dir})
+
+	_, err := f.NewWal(constant.DefaultNamespace, shard, nil)
+	assert.Error(t, err)
+}
+
+func TestFactoryNewWalFailsWhenPrecedingSegmentIsCorrupted(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 19, "v")
+	require.NoError(t, w.Close())
+	segments, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 2)
+
+	// Corrupt the last record of the segment preceding the read-write one,
+	// whose crc the recovery chains the next appends from
+	preceding := segments[len(segments)-2]
+	c, err := newSegmentConfig(vfs.OSFS{}, w.walPath, preceding)
+	require.NoError(t, err)
+	idx, err := c.codec.ReadIndex(vfs.OSFS{}, c.idxPath)
+	require.NoError(t, err)
+	corruptPayload(t, c, codec.ReadInt(idx, uint32(len(idx)-4)))
+
+	_, err = f.NewWal(constant.DefaultNamespace, shard, nil)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
+}
+
+func TestFactoryNewWalFailsWhenTrailingSegmentCannotBeDiscarded(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 19, "v")
+	require.NoError(t, w.Close())
+	segments, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 2)
+
+	// The segment preceding the read-write one lost its content, which makes
+	// the recovery discard the read-write one
+	preceding, err := newSegmentConfig(vfs.OSFS{}, w.walPath, segments[len(segments)-2])
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(preceding.idxPath))
+	info, err := os.Stat(preceding.txnPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(preceding.txnPath, make([]byte, info.Size()), 0o644))
+	// A non-empty directory in place of its index file cannot be removed
+	trailing, err := newSegmentConfig(vfs.OSFS{}, w.walPath, segments[len(segments)-1])
+	require.NoError(t, err)
+	require.NoError(t, vfs.RemoveFileIfExists(vfs.OSFS{}, trailing.idxPath))
+	require.NoError(t, os.MkdirAll(filepath.Join(trailing.idxPath, "child"), 0o755))
+
+	_, err = f.NewWal(constant.DefaultNamespace, shard, nil)
+	assert.ErrorContains(t, err, "failed to recover wal")
+	assert.DirExists(t, trailing.idxPath)
+}
+
+func TestWalRecoverWalFailsWhenReadOnlySegmentsCannotBeClosed(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 29, "v")
+	require.NoError(t, w.Close())
+	require.NoError(t, f.Close())
+	segments, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 3)
+
+	// The segment preceding the read-write one lost its content, which makes
+	// the recovery discard the read-write one
+	preceding, err := newSegmentConfig(vfs.OSFS{}, w.walPath, segments[len(segments)-2])
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(preceding.idxPath))
+	info, err := os.Stat(preceding.txnPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(preceding.txnPath, make([]byte, info.Size()), 0o644))
+	// The first segment is open, and fails to close
+	group, err := newReadOnlySegmentsGroup(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	rc, err := group.Get(segments[0])
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	closeErr := errors.New("close failure")
+	group.(*readOnlySegmentsGroup).openSegments.Put(segments[0], object.NewRefCount[ReadOnlySegment](
+		&failingCloseSegment{ReadOnlySegment: rc.Get(), closeErr: closeErr}))
+
+	recovering := &wal{fs: vfs.OSFS{}, walPath: w.walPath, readOnlySegments: group}
+	assert.ErrorIs(t, recovering.recoverWal(), closeErr)
+	assert.NoFileExists(t, txnPath(w.walPath, segments[len(segments)-1]))
+}
+
+func TestWalAppendRejectsNegativeOffset(t *testing.T) {
+	f, w := createWal(t)
+
+	err := w.AppendAsync(&proto.LogEntry{Term: 1, Offset: -1, Value: []byte("v")})
+	assert.ErrorContains(t, err, "invalid next offset")
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+// A log entry with all its fields at their zero value serializes to no bytes,
+// which a segment cannot hold.
+func TestWalAppendRejectsEmptyEntry(t *testing.T) {
+	f, w := createWal(t)
+
+	assert.ErrorIs(t, w.AppendAsync(&proto.LogEntry{}), errs.ErrWALEmptyPayload)
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendFailsToSerializeEntry(t *testing.T) {
+	if !failpoint.Enabled {
+		t.Skip("needs failpoints: disabled by the disable_trap tag")
+	}
+	failpointErr := errors.New("failpoint")
+	options := &FactoryOptions{BaseWalDir: t.TempDir(), Failpoints: failpoint.New(map[string]func() error{
+		"appendAsync.marshal": func() error { return failpointErr },
+	})}
+	w, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}), failpointErr)
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalAppendRejectsEntryLargerThanSegment(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 0, "v")
+
+	err := w.Append(&proto.LogEntry{Term: 1, Offset: 1, Value: make([]byte, 256)})
+	assert.ErrorIs(t, err, errs.ErrWALSegmentFull)
+	assert.EqualValues(t, 0, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendFailsWhenClearedSegmentCannotBeDeleted(t *testing.T) {
+	f, w := newSmallWal(t)
+	require.NoError(t, w.Clear())
+	require.NoError(t, os.Chmod(w.walPath, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(w.walPath, 0o700)) })
+
+	err := w.Append(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")})
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendAndSyncReportsAppendFailure(t *testing.T) {
+	f, w := createWal(t)
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+
+	done := make(chan error, 1)
+	w.AppendAndSync(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")}, func(_ uint32, err error) {
+		done <- err
+	})
+	assert.ErrorIs(t, <-done, errs.ErrInvalidArgument)
+	assert.EqualValues(t, 0, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendAsyncWithPreviousCrcRejectsWrongOffset(t *testing.T) {
+	f, w := createWal(t)
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+	previousCrc := uint32(1)
+
+	crc, err := w.AppendAsyncWithPreviousCrc(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")}, &previousCrc)
+	assert.ErrorIs(t, err, errs.ErrInvalidArgument)
+	assert.Zero(t, crc)
+	assert.EqualValues(t, 0, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendAsyncWithPreviousCrcFailsWhenClosed(t *testing.T) {
+	f, w := createWal(t)
+	require.NoError(t, w.Close())
+	previousCrc := uint32(1)
+
+	crc, err := w.AppendAsyncWithPreviousCrc(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}, &previousCrc)
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.Zero(t, crc)
+
+	assert.NoError(t, f.Close())
+}
+
+func TestWalReadAtIndexFailsOnUndecodableEntry(t *testing.T) {
+	options := &FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 1024}
+	f := NewWalFactory(options)
+	w, err := f.NewWal(constant.DefaultNamespace, shard, nil)
+	require.NoError(t, err)
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+	require.NoError(t, w.Close())
+
+	// Append a record that is not a log entry: a truncated varint
+	segment, err := newReadWriteSegment(vfs.OSFS{}, w.(*wal).walPath, 0, 1024, 0, nil)
+	require.NoError(t, err)
+	require.NoError(t, segment.Append(1, []byte{0xff}))
+	require.NoError(t, segment.Close())
+
+	w, err = f.NewWal(constant.DefaultNamespace, shard, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, w.LastOffset())
+
+	entry, err := readEntry(w, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "v", string(entry.Value))
+	_, err = readEntry(w, 1)
+	assert.Error(t, err)
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalReadAtIndexFailsWhenSegmentFileIsMissing(t *testing.T) {
+	f := NewWalFactory(&FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 128})
+	w, err := f.NewWal(constant.DefaultNamespace, shard, nil)
+	require.NoError(t, err)
+	for i := int64(0); i < 20; i++ {
+		require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: i, Value: fmt.Appendf(nil, "v-%d", i)}))
+	}
+	c, err := newSegmentConfig(vfs.OSFS{}, w.(*wal).walPath, 0)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(c.txnPath))
+
+	_, err = readEntry(w, 0)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	entry, err := readEntry(w, 19)
+	require.NoError(t, err)
+	assert.Equal(t, "v-19", string(entry.Value))
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogRejectsOffsetPastLastEntry(t *testing.T) {
+	f, w := createWal(t)
+	appendEntries(t, w, 1, 0, 9, "v")
+
+	_, err := w.TruncateLog(20)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
+	assert.EqualValues(t, 9, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogFailsWhenWalDirectoryCannotBeRemoved(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 2, "v")
+	parent := filepath.Dir(w.walPath)
+	require.NoError(t, os.Chmod(parent, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(parent, 0o700)) })
+
+	_, err := w.TruncateLog(InvalidOffset)
+	assert.ErrorContains(t, err, "failed to clear wal")
+	assert.DirExists(t, w.walPath)
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogFailsWhenClearingBelowAllSegmentsFails(t *testing.T) {
+	f, w := newSmallWal(t)
+	require.NoError(t, w.Clear())
+	appendEntries(t, w, 1, 100, 119, "v")
+	parent := filepath.Dir(w.walPath)
+	require.NoError(t, os.Chmod(parent, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(parent, 0o700)) })
+
+	_, err := w.TruncateLog(50)
+	assert.ErrorContains(t, err, "failed to clear wal")
+	assert.DirExists(t, w.walPath)
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogFailsWhenCurrentSegmentCannotBeDeleted(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 19, "v")
+	current, err := newSegmentConfig(vfs.OSFS{}, w.walPath, w.currentSegment.BaseOffset())
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(w.walPath, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(w.walPath, 0o700)) })
+
+	_, err = w.TruncateLog(0)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.FileExists(t, current.txnPath)
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogFailsWhenSegmentFileIsMissing(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 19, "v")
+	segments, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 2)
+	highestReadOnly := segments[len(segments)-2]
+	c, err := newSegmentConfig(vfs.OSFS{}, w.walPath, highestReadOnly)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(c.txnPath))
+
+	_, err = w.TruncateLog(highestReadOnly)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestReaderReadNextFailsWhenClosed(t *testing.T) {
+	f, w := createWal(t)
+	appendEntries(t, w, 1, 0, 2, "v")
+
+	forward, err := w.NewReader(InvalidOffset)
+	require.NoError(t, err)
+	reverse, err := w.NewReverseReader()
+	require.NoError(t, err)
+	for _, r := range []Reader{forward, reverse} {
+		require.True(t, r.HasNext())
+		require.NoError(t, r.Close())
+
+		assert.False(t, r.HasNext())
+		_, _, _, err = r.ReadNext()
+		assert.ErrorIs(t, err, errs.ErrAlreadyClosed)
+	}
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestReverseReaderReadNextFailsOnEmptyWal(t *testing.T) {
+	f, w := createWal(t)
+
+	r, err := w.NewReverseReader()
+	require.NoError(t, err)
+	_, _, _, err = r.ReadNext()
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
+	assert.NoError(t, r.Close())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalAppendRetriesSegmentAfterClearThatCannotBeOpened(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, false)
+	fs.failNth(opOpenFile, txnPath(w.walPath, 5), 1)
+
+	err := w.AppendAsync(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")})
+	assert.ErrorIs(t, err, errInjected)
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+	require.NoError(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")}))
+	entry, err := readEntry(w, 5)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, entry.Offset)
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalAppendFailsWhenRolledSegmentCannotBeClosed(t *testing.T) {
+	for _, op := range []fsOp{opSync, opClose} {
+		t.Run(string(op), func(t *testing.T) {
+			fs := newFaultFS()
+			// Without sync rounds, the rollover closes the rolled segment itself
+			w := newFaultWal(t, fs, false)
+			fs.failNth(op, txnPath(w.walPath, 0), 1)
+
+			var err error
+			offset := int64(0)
+			for ; offset < 100; offset++ {
+				if err = w.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}); err != nil {
+					break
+				}
+			}
+			assert.ErrorIs(t, err, errInjected)
+			assert.ErrorContains(t, err, "failed to rollover segment")
+
+			require.NoError(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}))
+			for o := int64(0); o <= offset; o++ {
+				entry, err := readEntry(w, o)
+				require.NoError(t, err)
+				assert.EqualValues(t, o, entry.Offset)
+			}
+
+			assert.NoError(t, w.Close())
+		})
+	}
+}
+
+func TestWalAppendRetriesRolloverAfterSegmentCreationFailure(t *testing.T) {
+	w, _, offset := failSegmentCreationOnRollover(t)
+
+	require.NoError(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}))
+	for o := int64(0); o <= offset; o++ {
+		entry, err := readEntry(w, o)
+		require.NoError(t, err)
+		assert.EqualValues(t, o, entry.Offset)
+	}
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalRecoversSegmentThatFailedToBeCreated(t *testing.T) {
+	w, options, offset := failSegmentCreationOnRollover(t)
+	require.NoError(t, w.Close())
+
+	reopened, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+	assert.EqualValues(t, offset-1, reopened.LastOffset())
+
+	require.NoError(t, reopened.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}))
+	for o := int64(0); o <= offset; o++ {
+		entry, err := readEntry(reopened, o)
+		require.NoError(t, err)
+		assert.EqualValues(t, o, entry.Offset)
+	}
+
+	assert.NoError(t, reopened.Close())
+}
+
+func TestWalSyncReportsRolledSegmentFailure(t *testing.T) {
+	for _, op := range []fsOp{opSync, opFlush} {
+		t.Run(string(op), func(t *testing.T) {
+			fs := newFaultFS()
+			w := newFaultWal(t, fs, true)
+			appendAsyncUntilRolledOver(t, w)
+			fs.failNth(op, txnPath(w.walPath, 0), 1)
+
+			assert.ErrorIs(t, w.Sync(context.Background()), errInjected)
+			assert.EqualValues(t, InvalidOffset, w.LastOffset())
+
+			// The next round makes the rolled segment durable
+			assert.NoError(t, w.Sync(context.Background()))
+			assert.EqualValues(t, w.lastAppendedOffset.Load(), w.LastOffset())
+			assert.NoError(t, w.Close())
+		})
+	}
+}
+
+// A cold path draining the rolled segment while the sync round flushes it
+// closes it: the round leaves it alone.
+func TestWalSyncSkipsRolledSegmentDrainedByClose(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, true)
+	appendAsyncUntilRolledOver(t, w)
+
+	rolled := txnPath(w.walPath, 0)
+	flushing := make(chan struct{})
+	draining := make(chan struct{})
+	release := make(chan struct{})
+	var flushes atomic.Int32
+	fs.setHook(func(op fsOp, name string) error {
+		if op == opFlush && name == rolled {
+			switch flushes.Add(1) {
+			case 1:
+				// The sync round
+				close(flushing)
+				<-release
+			case 2:
+				// Close, which holds the wal lock from now on
+				close(draining)
+			default:
+			}
+		}
+		return nil
+	})
+
+	syncErr := make(chan error, 1)
+	go func() { syncErr <- w.Sync(context.Background()) }()
+	<-flushing
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- w.Close() }()
+	<-draining
+	close(release)
+
+	assert.NoError(t, <-closeErr)
+	assert.NoError(t, <-syncErr)
+	assert.EqualValues(t, 2, flushes.Load())
+}
+
+func TestWalSyncDoesNotUndoConcurrentTruncateLog(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, true)
+	appendEntries(t, w, 1, 0, 1, "v")
+	require.NoError(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: 2, Value: []byte("v")}))
+
+	current := txnPath(w.walPath, 0)
+	flushing := make(chan struct{})
+	release := make(chan struct{})
+	var flushes atomic.Int32
+	fs.setHook(func(op fsOp, name string) error {
+		if op == opFlush && name == current && flushes.Add(1) == 1 {
+			close(flushing)
+			<-release
+		}
+		return nil
+	})
+
+	syncErr := make(chan error, 1)
+	go func() { syncErr <- w.Sync(context.Background()) }()
+	<-flushing
+	lastOffset, err := w.TruncateLog(1)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, lastOffset)
+	close(release)
+
+	assert.NoError(t, <-syncErr)
+	assert.EqualValues(t, 1, w.LastOffset())
+	assert.NoError(t, w.Close())
+}
+
+func TestWalClearFailsWhenSegmentCannotBeReopened(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, false)
+	appendEntries(t, w, 1, 0, 2, "v")
+	fs.failNth(opOpenFile, txnPath(w.walPath, 0), 1)
+
+	assert.ErrorIs(t, w.Clear(), errInjected)
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalClearFailsWhenWalDirectoryCannotBeListed(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, false)
+	appendEntries(t, w, 1, 0, 2, "v")
+	fs.failNth(opReadDir, w.walPath, 1)
+
+	assert.ErrorIs(t, w.Clear(), errInjected)
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalDeleteFailsWhenSegmentCannotBeClosed(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, false)
+	appendEntries(t, w, 1, 0, 2, "v")
+	fs.failNth(opClose, txnPath(w.walPath, 0), 1)
+
+	assert.ErrorIs(t, w.Delete(), errInjected)
+	assert.DirExists(t, w.walPath)
+}
+
+func TestWalTruncateLogFailsWhenRolledSegmentCannotBeSynced(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, true)
+	appendAsyncUntilRolledOver(t, w)
+	fs.failNth(opSync, txnPath(w.walPath, 0), 1)
+
+	_, err := w.TruncateLog(0)
+	assert.ErrorIs(t, err, errInjected)
+
+	entry, err := readEntry(w, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, entry.Offset)
+
+	assert.NoError(t, w.Close())
+}
+
+func TestWalTruncateLogFailsOnFilesystemErrors(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		op   fsOp
+		// The truncation goes into the segment truncateFromEnd segments from
+		// the end of the wal (the current one being 1), and the operation
+		// fails on the one failFromEnd segments from the end
+		truncateFromEnd int
+		failFromEnd     int
+	}{
+		{"close-truncated-segment", opClose, 2, 2},
+		{"truncate-reopened-segment", opFlush, 2, 2},
+		{"delete-discarded-segment", opRemove, 3, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fs := newFaultFS()
+			w := newFaultWal(t, fs, false)
+			appendEntries(t, w, 1, 0, 29, "v")
+			segments, err := listAllSegments(fs, w.walPath)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, len(segments), 3)
+			fs.failNth(test.op, txnPath(w.walPath, segments[len(segments)-test.failFromEnd]), 1)
+
+			_, err = w.TruncateLog(segments[len(segments)-test.truncateFromEnd])
+			assert.ErrorIs(t, err, errInjected)
+
+			assert.NoError(t, w.Close())
+		})
+	}
+}
+
+func TestWalTruncateLogFailsWhenDiscardedSegmentCannotBeClosed(t *testing.T) {
+	f, w := newSmallWal(t)
+	appendEntries(t, w, 1, 0, 29, "v")
+	segments, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 3)
+	closeErr := errors.New("close failure")
+	var polls atomic.Int32
+	w.Lock()
+	w.readOnlySegments = &hookedSegmentsGroup{
+		ReadOnlySegmentsGroup: w.readOnlySegments,
+		pollHook: func(segment object.RefCount[ReadOnlySegment]) object.RefCount[ReadOnlySegment] {
+			if polls.Add(1) > 1 {
+				return segment
+			}
+			return object.NewRefCount[ReadOnlySegment](
+				&failingCloseSegment{ReadOnlySegment: segment.Get(), closeErr: closeErr})
+		},
+	}
+	w.Unlock()
+
+	_, err = w.TruncateLog(0)
+	assert.ErrorIs(t, err, closeErr)
+	assert.NoFileExists(t, txnPath(w.walPath, segments[len(segments)-2]))
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestFactoryNewWalFailsWhenWalDirectoryCannotBeListed(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(walPath(dir, constant.DefaultNamespace, shard), 0755))
+	fs := newFaultFS()
+	// The second listing, by the recovery, after the one of the read-only group
+	fs.failNth(opReadDir, walPath(dir, constant.DefaultNamespace, shard), 2)
+
+	options := &FactoryOptions{BaseWalDir: dir, SegmentSize: 128, fs: fs}
+	_, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	assert.ErrorIs(t, err, errInjected)
+}
+
+func TestFactoryNewWalFailsWhenTrailingSegmentCannotBeStatted(t *testing.T) {
+	fs := newFaultFS()
+	w := newFaultWal(t, fs, false)
+	appendEntries(t, w, 1, 0, 19, "v")
+	require.NoError(t, w.Close())
+	segments, err := listAllSegments(fs, w.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 2)
+
+	// The segment preceding the read-write one lost its content, which makes
+	// the recovery discard the read-write one
+	preceding, err := newSegmentConfig(fs, w.walPath, segments[len(segments)-2])
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(preceding.idxPath))
+	require.NoError(t, os.Truncate(preceding.txnPath, 0))
+	require.NoError(t, os.Truncate(preceding.txnPath, 128))
+	fs.failNth(opStat, txnPath(w.walPath, segments[len(segments)-1]), 1)
+
+	options := &FactoryOptions{BaseWalDir: filepath.Dir(filepath.Dir(w.walPath)), SegmentSize: 128, fs: fs}
+	_, err = newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	assert.ErrorIs(t, err, errInjected)
+	assert.FileExists(t, txnPath(w.walPath, segments[len(segments)-1]))
+}
+
 // hookedReadWriteSegment runs a hook before each read of the segment.
 type hookedReadWriteSegment struct {
 	ReadWriteSegment
@@ -1612,6 +2413,16 @@ func appendRolledOver(t *testing.T, w Wal) {
 	require.Len(t, impl.pendingCloseSegments, 1)
 }
 
+// newSmallWal returns a wal with segments of 128 bytes, and without sync
+// rounds.
+func newSmallWal(t *testing.T) (Factory, *wal) {
+	t.Helper()
+	f := NewWalFactory(&FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 128})
+	w, err := f.NewWal(constant.DefaultNamespace, shard, nil)
+	require.NoError(t, err)
+	return f, w.(*wal)
+}
+
 func readEntry(w Wal, offset int64) (*proto.LogEntry, error) {
 	r, err := w.NewReader(offset - 1)
 	if err != nil {
@@ -1619,4 +2430,378 @@ func readEntry(w Wal, offset int64) (*proto.LogEntry, error) {
 	}
 	entry, _, _, err := r.ReadNext()
 	return entry, multierr.Append(err, r.Close())
+}
+
+func TestWalRolloverFailureKeepsWalUsable(t *testing.T) {
+	f, w := createWal(t)
+	walImpl := w.(*wal)
+
+	// Fill the current segment (128KiB) with the wal directory read-only,
+	// so that the rollover fails to create the next segment
+	require.NoError(t, os.Chmod(walImpl.walPath, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(walImpl.walPath, 0o700) })
+	payload := []byte(strings.Repeat("x", 1024))
+	var offset int64
+	var err error
+	for ; offset < 1_000; offset++ {
+		if err = w.Append(&proto.LogEntry{Term: 1, Offset: offset, Value: payload}); err != nil {
+			break
+		}
+	}
+	assert.ErrorContains(t, err, "failed to rollover segment")
+
+	// The full segment stays current, and the next append rolls over again
+	require.NoError(t, os.Chmod(walImpl.walPath, 0o700))
+	assert.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: offset, Value: payload}))
+	assert.EqualValues(t, offset, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
+
+func TestWalTruncateLogReopenFailureKeepsWalClosable(t *testing.T) {
+	f, w := createWal(t)
+	walImpl := w.(*wal)
+
+	payload := []byte(strings.Repeat("x", 1024))
+	for i := int64(0); i < 300; i++ {
+		require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: i, Value: payload}))
+	}
+	segments, err := listAllSegments(vfs.OSFS{}, walImpl.walPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(segments), 2)
+
+	// Truncating into the read-only segment reopens it for writing, which
+	// fails on a read-only file
+	target := segments[len(segments)-2]
+	c, err := newSegmentConfig(vfs.OSFS{}, walImpl.walPath, target)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(c.txnPath, 0o400))
+	t.Cleanup(func() { _ = os.Chmod(c.txnPath, 0o600) })
+
+	_, err = w.TruncateLog(target)
+	assert.Error(t, err)
+
+	assert.NotPanics(t, func() { _ = w.Close() })
+	assert.NoError(t, f.Close())
+}
+
+// fsOp is an operation of faultFS, or of a file it opened.
+type fsOp string
+
+const (
+	opStat      fsOp = "stat"
+	opReadDir   fsOp = "readDir"
+	opMkdirAll  fsOp = "mkdirAll"
+	opOpenFile  fsOp = "openFile"
+	opRemove    fsOp = "remove"
+	opRemoveAll fsOp = "removeAll"
+	opMap       fsOp = "map"
+	opFlush     fsOp = "flush"
+	opUnmap     fsOp = "unmap"
+	opRead      fsOp = "read"
+	opWrite     fsOp = "write"
+	opSeek      fsOp = "seek"
+	opSync      fsOp = "sync"
+	opClose     fsOp = "close"
+)
+
+var errInjected = errors.New("injected filesystem failure")
+
+// faultFS runs the operations on the operating system, after passing them to
+// the hook along with the path of their file (of the mapped file, for a
+// mapping): an error of the hook fails the operation. Close and Unmap release
+// the resource before failing, as close(2) does. The wal goroutines call it
+// concurrently with the test that sets the hook: mu guards the hook and the
+// mappings.
+type faultFS struct {
+	vfs.OSFS
+
+	mu       sync.Mutex
+	hook     func(op fsOp, name string) error
+	mappings map[*byte]string
+}
+
+func newFaultFS() *faultFS {
+	return &faultFS{mappings: map[*byte]string{}}
+}
+
+func (fs *faultFS) setHook(hook func(op fsOp, name string) error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.hook = hook
+}
+
+// failNth fails the nth next call of op on the file at name with errInjected.
+func (fs *faultFS) failNth(op fsOp, name string, n int32) {
+	var calls atomic.Int32
+	fs.setHook(func(o fsOp, oName string) error {
+		if o == op && oName == name && calls.Add(1) == n {
+			return errInjected
+		}
+		return nil
+	})
+}
+
+func (fs *faultFS) check(op fsOp, name string) error {
+	fs.mu.Lock()
+	hook := fs.hook
+	fs.mu.Unlock()
+	if hook == nil {
+		return nil
+	}
+	return hook(op, name)
+}
+
+func (fs *faultFS) Stat(name string) (os.FileInfo, error) {
+	if err := fs.check(opStat, name); err != nil {
+		return nil, err
+	}
+	return fs.OSFS.Stat(name)
+}
+
+func (fs *faultFS) MkdirAll(path string, perm os.FileMode) error {
+	if err := fs.check(opMkdirAll, path); err != nil {
+		return err
+	}
+	return fs.OSFS.MkdirAll(path, perm)
+}
+
+func (fs *faultFS) OpenFile(name string, flags int, perm os.FileMode) (afero.File, error) {
+	if err := fs.check(opOpenFile, name); err != nil {
+		return nil, err
+	}
+	f, err := fs.OSFS.OpenFile(name, flags, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &faultFile{File: f, fs: fs, name: name}, nil
+}
+
+func (fs *faultFS) Open(name string) (afero.File, error) {
+	return fs.OpenFile(name, os.O_RDONLY, 0)
+}
+
+func (fs *faultFS) Remove(name string) error {
+	if err := fs.check(opRemove, name); err != nil {
+		return err
+	}
+	return fs.OSFS.Remove(name)
+}
+
+func (fs *faultFS) RemoveAll(path string) error {
+	if err := fs.check(opRemoveAll, path); err != nil {
+		return err
+	}
+	return fs.OSFS.RemoveAll(path)
+}
+
+func (fs *faultFS) Map(f vfs.File, length int, prot int) (mmap.MMap, error) {
+	file := f.(*faultFile)
+	if err := fs.check(opMap, file.name); err != nil {
+		return nil, err
+	}
+	m, err := fs.OSFS.Map(file.File, length, prot)
+	if err == nil && len(m) > 0 {
+		fs.mu.Lock()
+		fs.mappings[&m[0]] = file.name
+		fs.mu.Unlock()
+	}
+	return m, err
+}
+
+func (fs *faultFS) Flush(m mmap.MMap) error {
+	if err := fs.check(opFlush, fs.mappedFile(m)); err != nil {
+		return err
+	}
+	return fs.OSFS.Flush(m)
+}
+
+func (fs *faultFS) Unmap(m *mmap.MMap) error {
+	name := fs.mappedFile(*m)
+	if len(*m) > 0 {
+		fs.mu.Lock()
+		delete(fs.mappings, &(*m)[0])
+		fs.mu.Unlock()
+	}
+	return multierr.Append(fs.OSFS.Unmap(m), fs.check(opUnmap, name))
+}
+
+func (fs *faultFS) mappedFile(m mmap.MMap) string {
+	if len(m) == 0 {
+		return ""
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.mappings[&m[0]]
+}
+
+// faultFile is a file opened by faultFS.
+type faultFile struct {
+	vfs.File
+	fs   *faultFS
+	name string
+}
+
+func (f *faultFile) Read(p []byte) (int, error) {
+	if err := f.fs.check(opRead, f.name); err != nil {
+		return 0, err
+	}
+	return f.File.Read(p)
+}
+
+func (f *faultFile) Readdir(count int) ([]os.FileInfo, error) {
+	if err := f.fs.check(opReadDir, f.name); err != nil {
+		return nil, err
+	}
+	return f.File.Readdir(count)
+}
+
+func (f *faultFile) Write(p []byte) (int, error) {
+	if err := f.fs.check(opWrite, f.name); err != nil {
+		return 0, err
+	}
+	return f.File.Write(p)
+}
+
+func (f *faultFile) Seek(offset int64, whence int) (int64, error) {
+	if err := f.fs.check(opSeek, f.name); err != nil {
+		return 0, err
+	}
+	return f.File.Seek(offset, whence)
+}
+
+func (f *faultFile) Sync() error {
+	if err := f.fs.check(opSync, f.name); err != nil {
+		return err
+	}
+	return f.File.Sync()
+}
+
+func (f *faultFile) Close() error {
+	return multierr.Append(f.File.Close(), f.fs.check(opClose, f.name))
+}
+
+// newFaultWal returns a wal on fs, with segments of 128 bytes.
+func newFaultWal(t *testing.T, fs *faultFS, syncData bool) *wal {
+	t.Helper()
+	options := &FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 128, SyncData: syncData, fs: fs}
+	w, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+	return w.(*wal)
+}
+
+// appendAsyncUntilRolledOver appends entries to the wal without syncing them,
+// up to the first rollover.
+func appendAsyncUntilRolledOver(t *testing.T, w *wal) {
+	t.Helper()
+	for offset := w.lastAppendedOffset.Load() + 1; w.currentSegment.BaseOffset() == 0; offset++ {
+		require.NoError(t, w.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}))
+	}
+}
+
+// failSegmentCreationOnRollover appends entries to a wal with segments of 128
+// bytes, failing the extension of the next segment file to its size, and
+// returns the wal, its options and the offset of the append that failed.
+func failSegmentCreationOnRollover(t *testing.T) (Wal, *FactoryOptions, int64) {
+	t.Helper()
+	fs := newFaultFS()
+	options := &FactoryOptions{BaseWalDir: t.TempDir(), SegmentSize: 128, fs: fs}
+	w, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+	require.NoError(t, err)
+	walPath := w.(*wal).walPath
+	firstSegment := txnPath(walPath, 0)
+	var writes atomic.Int32
+	fs.setHook(func(op fsOp, name string) error {
+		if op == opWrite && name != firstSegment && strings.HasSuffix(name, codec.SupportedCodecs[0].GetTxnExtension()) &&
+			writes.Add(1) == 1 {
+			return errInjected
+		}
+		return nil
+	})
+
+	offset := int64(0)
+	for ; offset < 100; offset++ {
+		if err = w.AppendAsync(&proto.LogEntry{Term: 1, Offset: offset, Value: []byte("v")}); err != nil {
+			break
+		}
+	}
+	require.ErrorIs(t, err, errInjected)
+	require.ErrorContains(t, err, "failed to rollover segment")
+	require.FileExists(t, txnPath(walPath, offset))
+	return w, options, offset
+}
+
+// txnPath returns the path of the txn file of the segment at baseOffset in dir.
+func txnPath(dir string, baseOffset int64) string {
+	return segmentPath(dir, baseOffset) + codec.SupportedCodecs[0].GetTxnExtension()
+}
+
+// goldenEntry is the entry at offset of a golden log, as a leader appends a
+// write with one put. The term changes at offset 10.
+func goldenEntry(t *testing.T, offset int64) *proto.LogEntry {
+	t.Helper()
+	value, err := (&proto.LogEntryValue{Value: &proto.LogEntryValue_Requests{Requests: &proto.WriteRequests{
+		Writes: []*proto.WriteRequest{{Puts: []*proto.PutRequest{{
+			Key:   fmt.Sprintf("/key-%03d", offset),
+			Value: fmt.Appendf(nil, "value-%03d", offset),
+		}}}},
+	}}}).MarshalVT()
+	require.NoError(t, err)
+	term := int64(1)
+	if offset >= 10 {
+		term = 2
+	}
+	return &proto.LogEntry{Term: term, Offset: offset, Value: value, Timestamp: goldenTimestamp + uint64(offset)}
+}
+
+// checkGoldenLogs checks the logs under dir against the ones of testdata,
+// after writing them there with -update: the same files, with the same bytes.
+func checkGoldenLogs(t *testing.T, dir string) {
+	t.Helper()
+	golden := filepath.Join("testdata", constant.DefaultNamespace)
+	if *updateGolden {
+		require.NoError(t, os.RemoveAll(golden))
+		require.NoError(t, os.CopyFS(golden, os.DirFS(dir)))
+	}
+	assert.Equal(t, readFiles(t, golden), readFiles(t, dir), "regenerate with -update")
+}
+
+// readFiles reads the files under dir, by their path in it.
+func readFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[name], err = os.ReadFile(path)
+		return err
+	}))
+	return files
+}
+
+func TestWalMaxEntrySize(t *testing.T) {
+	f, w := newSmallWal(t)
+	entryOfSize := func(offset int64, size int) *proto.LogEntry {
+		entry := &proto.LogEntry{Term: 1, Offset: offset}
+		for entry.SizeVT() < size {
+			entry.Value = append(entry.Value, 'v')
+		}
+		require.Equal(t, size, entry.SizeVT())
+		return entry
+	}
+
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+	require.NoError(t, w.Append(entryOfSize(1, w.MaxEntrySize())))
+	require.NoError(t, w.Append(entryOfSize(2, w.MaxEntrySize())))
+	assert.ErrorIs(t, w.Append(entryOfSize(3, w.MaxEntrySize()+1)), errs.ErrWALSegmentFull)
+	assert.EqualValues(t, 2, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
 }

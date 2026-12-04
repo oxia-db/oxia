@@ -1,0 +1,35 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Each core's clock, random numbers and tasks, behind one handle, [`Runtime`], so
+//! that tests can replace them. No code built on it reads the clock, sleeps, spawns
+//! a task or draws a random number except through its core's runtime, and none
+//! keeps a core's state in thread-locals.
+//!
+//! - **In production**, [`Runtime::compio`] serves a thread that compio runs: it
+//!   reads the monotonic clock, sleeps on compio's timers, spawns on compio's
+//!   executor, and seeds its random numbers from the OS.
+//! - **In tests**, every core's runtime comes from one [`Simulation`], which runs
+//!   all their tasks on the current thread, in virtual time. Among the tasks that
+//!   can run, it polls the one that its seed picks, and when none can, it moves time
+//!   to the next timer. A run replays exactly from its seed.
+
+mod rng;
+mod runtime;
+mod sim;
+mod time;
+
+pub use runtime::{JoinHandle, Runtime};
+pub use sim::Simulation;
+pub use time::{Elapsed, Instant};

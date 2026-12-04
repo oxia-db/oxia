@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/cenkalti/backoff/v4"
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
@@ -58,6 +60,16 @@ type FollowerController interface {
 	CommitOffset() int64
 	Status() proto.ServingStatus
 	GetStatus(request *proto.GetStatusRequest) (*proto.GetStatusResponse, error)
+	// Checkpoint takes a checkpoint of the database, for a backup. It holds
+	// the controller's read lock during the flush: a snapshot install waits
+	// for it, and it fails while one replaces the database.
+	Checkpoint() (*database.Checkpoint, error)
+	// WithDatabase runs fn with the directory of the database, under the
+	// controller's read lock, while the database is still the one a
+	// checkpoint of the given generation was taken from; it returns
+	// errs.ErrUnavailable otherwise. A file fn writes next to the
+	// database thus never lands in a database that replaced it.
+	WithDatabase(generation uint64, fn func(dir string) error) error
 	// NewTerm
 	//
 	// Node handles a new term request
@@ -81,7 +93,9 @@ type FollowerController interface {
 	// to a Follower.
 	Truncate(req *proto.TruncateRequest) (*proto.TruncateResponse, error)
 	Delete(request *proto.DeleteShardRequest) (*proto.DeleteShardResponse, error)
-	AppendEntries(stream proto.OxiaLogReplication_ReplicateServer) error
+	// AppendEntries serves the replication stream of the leader of term, or of a leader that doesn't send its term
+	// when term is -1.
+	AppendEntries(stream proto.OxiaLogReplication_ReplicateServer, term int64) error
 	InstallSnapshot(stream proto.OxiaLogReplication_SendSnapshotServer) error
 
 	IsFeatureEnabled(f proto.Feature) bool
@@ -276,13 +290,13 @@ func (fc *followerController) Close() error {
 	fc.rwMutex.Lock()
 	defer fc.rwMutex.Unlock()
 	if fc.logSynchronizer.IsValid() {
-		err = multierr.Append(err, fc.logSynchronizer.Close())
+		fc.logSynchronizer.Close()
 	}
-	return multierr.Combine(
-		err,
+	err = multierr.Combine(
 		fc.wal.Close(),
 		fc.db.Close(),
 	)
+	return err
 }
 
 func (fc *followerController) Status() proto.ServingStatus {
@@ -309,7 +323,7 @@ func (fc *followerController) FlushDatabase() error {
 	return fc.db.Flush()
 }
 
-func (fc *followerController) AppendEntries(stream proto.OxiaLogReplication_ReplicateServer) error {
+func (fc *followerController) AppendEntries(stream proto.OxiaLogReplication_ReplicateServer, term int64) error {
 	if fc.closed.Load() {
 		return constant.ErrResourceConflict
 	}
@@ -323,14 +337,24 @@ func (fc *followerController) AppendEntries(stream proto.OxiaLogReplication_Repl
 			return nil, constant.ErrResourceConflict
 		}
 
-		if s := proto.ServingStatus(fc.status.Load()); s != proto.ServingStatus_FENCED && s != proto.ServingStatus_FOLLOWER {
-			if s == proto.ServingStatus_NOT_MEMBER {
-				return nil, constant.ErrNodeIsNotMember
-			}
-			return nil, constant.ErrInvalidStatus
+		if proto.ServingStatus(fc.status.Load()) == proto.ServingStatus_NOT_MEMBER {
+			return nil, constant.ErrNodeIsNotMember
+		}
+		// A deposed leader that still reaches the follower keeps reconnecting in its old term
+		if term != constant.I64NegativeOne && term != fc.term.Load() {
+			return nil, constant.ErrInvalidTerm
 		}
 		if fc.logSynchronizer.IsValid() {
-			return nil, constant.ErrResourceConflict
+			if term == constant.I64NegativeOne {
+				// Nothing tells a leader that doesn't send its term from a deposed one
+				return nil, constant.ErrResourceConflict
+			}
+			// Only the leader of the term opens a stream, so a second one is that leader reconnecting. The old
+			// stream can be dead without the follower knowing it, e.g. after a partition that dropped the packets
+			// closing it, and nothing tells it from a live one: rejecting the new stream would keep the leader out
+			// until TCP gives up on the old one, so the new stream replaces it.
+			fc.log.Warn("Replacing the replication stream of the leader", slog.Int64("term", term))
+			fc.logSynchronizer.Close()
 		}
 		fc.logSynchronizer = NewLogSynchronizer(LogSynchronizerParams{
 			Log:                    fc.log,
@@ -384,9 +408,7 @@ func (fc *followerController) NewTerm(req *proto.NewTermRequest) (*proto.NewTerm
 	}
 
 	if fc.logSynchronizer.IsValid() {
-		if err := fc.logSynchronizer.Close(); err != nil {
-			return nil, errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "failed to close log synchronizer")
-		}
+		fc.logSynchronizer.Close()
 		fc.logSynchronizer = nil
 	}
 
@@ -412,16 +434,18 @@ func (fc *followerController) NewTerm(req *proto.NewTermRequest) (*proto.NewTerm
 	if err = fc.wal.Sync(fc.ctx); err != nil {
 		return nil, errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "wal sync failed")
 	}
-	headEntryId, err := lead.HeadEntryId(fc.wal, fc.db)
+	headEntryId, dbCommitOffset, err := lead.GetLogState(fc.wal, fc.db)
 	if err != nil {
 		fc.log.Warn("Failed to get the head entry", slog.Any("error", err), slog.Int64("new-term", req.Term))
 		return nil, errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "get head entry failed")
 	}
+	commitOffset := max(fc.advertisedCommitOffset.Load(), dbCommitOffset)
 	fc.log.Info("Follower successfully initialized in new term", slog.Int64("term", fc.term.Load()),
-		slog.Any("last-entry", headEntryId))
+		slog.Any("last-entry", headEntryId), slog.Int64("commit-offset", commitOffset))
 	return &proto.NewTermResponse{
 		HeadEntryId:     headEntryId,
 		FeaturesEnabled: fc.db.EnabledFeatures(),
+		CommitOffset:    &commitOffset,
 	}, nil
 }
 
@@ -448,6 +472,13 @@ func (fc *followerController) Truncate(req *proto.TruncateRequest) (*proto.Trunc
 	if newTerm != fc.term.Load() {
 		return nil, constant.ErrInvalidTerm
 	}
+	// The entries up to the commit offset are applied in the database, and the
+	// follower doesn't apply the entries that replace them: it would diverge
+	if commitOffset := fc.commitOffset.Load(); req.HeadEntryId.Offset < commitOffset {
+		return nil, errors.Wrapf(constant.ErrResourceConflict,
+			"truncating below the commit offset. truncate-offset: %d - commit-offset: %d",
+			req.HeadEntryId.Offset, commitOffset)
+	}
 	fc.status.Store(int32(proto.ServingStatus_FOLLOWER))
 	headOffset, err := fc.wal.TruncateLog(req.HeadEntryId.Offset)
 	if err != nil {
@@ -467,17 +498,17 @@ func (fc *followerController) stateApplier() {
 	bo := commontime.NewBackOff(fc.ctx)
 	_ = backoff.RetryNotify(func() error {
 		for {
-			select {
-			case <-fc.ctx.Done():
-				return nil
-			case <-fc.stateApplierCond:
-			}
-
 			maxInclusive := fc.advertisedCommitOffset.Load()
 			if err := fc.applyCommittedEntries(maxInclusive); err != nil {
 				return err
 			}
 			bo.Reset()
+
+			select {
+			case <-fc.ctx.Done():
+				return nil
+			case <-fc.stateApplierCond:
+			}
 		}
 	}, bo, func(err error, d time.Duration) {
 		fc.log.Error("State applier failed, retrying",
@@ -493,7 +524,7 @@ func (fc *followerController) processCommittedEntriesLoop(reader wal.Reader, sna
 	for reader.HasNext() {
 		entry, _, entryCrc, err := reader.ReadNext()
 
-		if errors.Is(err, wal.ErrReaderClosed) {
+		if errors.Is(err, errs.ErrAlreadyClosed) {
 			fc.log.Info("Stopped reading committed entries")
 			return err
 		} else if err != nil {
@@ -899,6 +930,32 @@ func (fc *followerController) loadSnapshotChunks(loader kvstore.SnapshotLoader, 
 		}
 		totalSize += int64(len(snapChunk.Content))
 	}
+}
+
+func (fc *followerController) Checkpoint() (*database.Checkpoint, error) {
+	fc.rwMutex.RLock()
+	defer fc.rwMutex.RUnlock()
+	if fc.closed.Load() || fc.db == nil {
+		return nil, constant.ErrResourceUnavailable
+	}
+	snapshot, err := fc.db.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return &database.Checkpoint{Snapshot: snapshot,
+		Generation: fc.kvFactory.DatabaseGeneration(fc.namespace, fc.shardId)}, nil
+}
+
+func (fc *followerController) WithDatabase(generation uint64, fn func(dir string) error) error {
+	fc.rwMutex.RLock()
+	defer fc.rwMutex.RUnlock()
+	if fc.closed.Load() || fc.db == nil {
+		return constant.ErrResourceUnavailable
+	}
+	if fc.kvFactory.DatabaseGeneration(fc.namespace, fc.shardId) != generation {
+		return errors.Wrap(errs.ErrUnavailable, "the database of the shard was replaced")
+	}
+	return fn(fc.kvFactory.DatabaseDir(fc.namespace, fc.shardId))
 }
 
 func (fc *followerController) GetStatus(_ *proto.GetStatusRequest) (*proto.GetStatusResponse, error) {

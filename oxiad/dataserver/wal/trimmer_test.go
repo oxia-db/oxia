@@ -19,9 +19,13 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +34,7 @@ import (
 	"github.com/oxia-db/oxia/common/object"
 	time2 "github.com/oxia-db/oxia/common/time"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 
 	"github.com/oxia-db/oxia/common/proto"
 )
@@ -76,7 +81,7 @@ func TestWalTrimmerFlushesDatabaseBeforeDeletingSegments(t *testing.T) {
 	failFlush := atomic.Bool{}
 	commitOffsetProvider.flush = func() error {
 		flushes.Add(1)
-		segments, err := listAllSegments(segmentsPath)
+		segments, err := listAllSegments(vfs.OSFS{}, segmentsPath)
 		assert.NoError(t, err)
 		assert.Contains(t, segments, int64(0))
 		if failFlush.Load() {
@@ -96,7 +101,7 @@ func TestWalTrimmerFlushesDatabaseBeforeDeletingSegments(t *testing.T) {
 			Timestamp: uint64(i),
 		}))
 	}
-	segments, err := listAllSegments(segmentsPath)
+	segments, err := listAllSegments(vfs.OSFS{}, segmentsPath)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(segments), 3)
 	secondSegment := segments[1]
@@ -115,7 +120,7 @@ func TestWalTrimmerFlushesDatabaseBeforeDeletingSegments(t *testing.T) {
 		return flushes.Load() > 1
 	}, 10*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, secondSegment-1, w.FirstOffset())
-	segments, err = listAllSegments(segmentsPath)
+	segments, err = listAllSegments(vfs.OSFS{}, segmentsPath)
 	require.NoError(t, err)
 	assert.Contains(t, segments, int64(0))
 
@@ -123,7 +128,7 @@ func TestWalTrimmerFlushesDatabaseBeforeDeletingSegments(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return w.FirstOffset() == secondSegment
 	}, 10*time.Second, 10*time.Millisecond)
-	segments, err = listAllSegments(segmentsPath)
+	segments, err = listAllSegments(vfs.OSFS{}, segmentsPath)
 	require.NoError(t, err)
 	assert.NotContains(t, segments, int64(0))
 
@@ -145,11 +150,21 @@ func (p *hookedCommitOffsetProvider) CommitOffset() int64 {
 }
 
 // hookedSegmentsGroup runs hook when the trimming deletes its segments, and
-// getHook when a read looks a segment up.
+// getHook when a read looks a segment up. A truncation gets the segments it
+// polls through pollHook.
 type hookedSegmentsGroup struct {
 	ReadOnlySegmentsGroup
-	hook    func()
-	getHook func()
+	hook     func()
+	getHook  func()
+	pollHook func(segment object.RefCount[ReadOnlySegment]) object.RefCount[ReadOnlySegment]
+}
+
+func (g *hookedSegmentsGroup) PollHighestSegment() (object.RefCount[ReadOnlySegment], error) {
+	segment, err := g.ReadOnlySegmentsGroup.PollHighestSegment()
+	if err != nil || segment == nil || g.pollHook == nil {
+		return segment, err
+	}
+	return g.pollHook(segment), nil
 }
 
 func (g *hookedSegmentsGroup) Get(offset int64) (object.RefCount[ReadOnlySegment], error) {
@@ -159,11 +174,11 @@ func (g *hookedSegmentsGroup) Get(offset int64) (object.RefCount[ReadOnlySegment
 	return g.ReadOnlySegmentsGroup.Get(offset)
 }
 
-func (g *hookedSegmentsGroup) TrimSegments(offset int64, beforeDelete func() error) error {
+func (g *hookedSegmentsGroup) TrimSegments(offset int64, currentSegment int64, beforeDelete func() error) error {
 	if g.hook != nil {
 		g.hook()
 	}
-	return g.ReadOnlySegmentsGroup.TrimSegments(offset, beforeDelete)
+	return g.ReadOnlySegmentsGroup.TrimSegments(offset, currentSegment, beforeDelete)
 }
 
 // A follower clears its wal when it installs a snapshot, and truncates it for a
@@ -240,7 +255,7 @@ func TestWalTrimmerDroppedEntries(t *testing.T) {
 
 			// The wal holds the entries from its first offset
 			_, err = w.NewReader(test.firstOffset - 2)
-			assert.ErrorIs(t, err, ErrEntryNotFound)
+			assert.ErrorIs(t, err, errs.ErrNotFound)
 			r, err := w.NewReader(test.firstOffset - 1)
 			require.NoError(t, err)
 			for offset := test.firstOffset; offset <= w.LastOffset(); offset++ {
@@ -385,4 +400,133 @@ func TestWalTrimUpToCommitOffset(t *testing.T) {
 			assert.NoError(t, w.Close())
 		})
 	}
+}
+
+func TestTrimmerDoTrimSkipsEmptyWal(t *testing.T) {
+	options := &FactoryOptions{
+		BaseWalDir:  t.TempDir(),
+		Retention:   1 * time.Millisecond,
+		SegmentSize: 128,
+	}
+	clock := &time2.MockedClock{}
+	clock.Set(1000)
+	commitOffsetProvider := &mockedCommitOffsetProvider{}
+	commitOffsetProvider.commitOffset.Store(math.MaxInt64)
+	w, err := newWal(constant.DefaultNamespace, 1, options, commitOffsetProvider, clock, time.Hour)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, w.Close()) })
+	impl := w.(*wal)
+
+	require.NoError(t, impl.trimmer.(*trimmer).doTrim())
+	assert.EqualValues(t, InvalidOffset, w.FirstOffset())
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
+}
+
+// The trimming deletes the last read-only segment once the trim offset reaches
+// the current segment, but not past the commit offset. The next trimming reads
+// the first entry from the current segment.
+func TestTrimmerDoTrimDeletesLastReadOnlySegmentUpToCommitOffset(t *testing.T) {
+	w, tr, segments := newWalWithExpiredSegments(t)
+	current := segments[len(segments)-1]
+	commitOffsetProvider := tr.commitOffsetProvider.(*mockedCommitOffsetProvider)
+
+	commitOffsetProvider.commitOffset.Store(current - 1)
+	require.NoError(t, tr.doTrim())
+	assert.EqualValues(t, current-1, w.FirstOffset())
+	remaining, err := listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	assert.Equal(t, segments[len(segments)-2:], remaining)
+
+	commitOffsetProvider.commitOffset.Store(math.MaxInt64)
+	require.NoError(t, tr.doTrim())
+	assert.EqualValues(t, 19, w.FirstOffset())
+	remaining, err = listAllSegments(vfs.OSFS{}, w.walPath)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{current}, remaining)
+
+	require.NoError(t, tr.doTrim())
+	assert.EqualValues(t, 19, w.FirstOffset())
+}
+
+func TestTrimmerDoTrimFailsWhenFirstEntryIsUnreadable(t *testing.T) {
+	w, tr, segments := newWalWithExpiredSegments(t)
+	c, err := newSegmentConfig(vfs.OSFS{}, w.walPath, segments[0])
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(c.txnPath))
+
+	err = tr.doTrim()
+	assert.ErrorContains(t, err, "failed to read from wal at offset 0")
+	assert.EqualValues(t, 0, w.FirstOffset())
+}
+
+func TestTrimmerDoTrimFailsWhenBinarySearchHitsUnreadableEntry(t *testing.T) {
+	w, tr, segments := newWalWithExpiredSegments(t)
+	// The first probe of the binary search over [0, 19]
+	med := int64(10)
+	i, _ := slices.BinarySearch(segments, med+1)
+	holding := segments[i-1]
+	require.NotEqual(t, segments[0], holding)
+	require.NotEqual(t, segments[len(segments)-1], holding)
+	c, err := newSegmentConfig(vfs.OSFS{}, w.walPath, holding)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(c.txnPath))
+
+	err = tr.doTrim()
+	assert.ErrorContains(t, err, "failed to perform binary search")
+	assert.EqualValues(t, 0, w.FirstOffset())
+}
+
+// The binary search fails when the wal gets trimmed past the entries it
+// still has to probe.
+func TestTrimmerDoTrimFailsWhenBinarySearchEntryIsTrimmed(t *testing.T) {
+	w, tr, _ := newWalWithExpiredSegments(t)
+	// Only the entries before 5 expired: the search probes 10, then 5
+	tr.clock.(*time2.MockedClock).Set(6)
+	var lookups atomic.Int32
+	trimDuringProbe := func() {
+		if lookups.Add(1) == 2 {
+			require.NoError(t, w.trim(10, w.generation.Load(), func() error { return nil }))
+		}
+	}
+	w.Lock()
+	w.readOnlySegments = &hookedSegmentsGroup{ReadOnlySegmentsGroup: w.readOnlySegments, getHook: trimDuringProbe}
+	w.Unlock()
+
+	err := tr.doTrim()
+	assert.ErrorIs(t, err, errs.ErrNotFound)
+	assert.ErrorContains(t, err, "failed to create reader")
+	assert.EqualValues(t, 10, w.FirstOffset())
+}
+
+// newWalWithExpiredSegments returns a wal holding the entries 0..19 across
+// several segments, all past their retention, and its trimmer, which runs
+// only when the test calls it.
+func newWalWithExpiredSegments(t *testing.T) (*wal, *trimmer, []int64) {
+	t.Helper()
+	options := &FactoryOptions{
+		BaseWalDir:  t.TempDir(),
+		Retention:   1 * time.Millisecond,
+		SegmentSize: 128,
+	}
+	clock := &time2.MockedClock{}
+	commitOffsetProvider := &mockedCommitOffsetProvider{}
+	commitOffsetProvider.commitOffset.Store(math.MaxInt64)
+
+	w, err := newWal(constant.DefaultNamespace, 1, options, commitOffsetProvider, clock, time.Hour)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, w.Close()) })
+	for i := int64(0); i < 20; i++ {
+		require.NoError(t, w.Append(&proto.LogEntry{
+			Offset:    i,
+			Value:     []byte(fmt.Sprintf("%d", i)),
+			Timestamp: uint64(i),
+		}))
+	}
+	clock.Set(1000)
+
+	impl := w.(*wal)
+	segments, err := listAllSegments(vfs.OSFS{}, impl.walPath)
+	require.NoError(t, err)
+	require.Greater(t, len(segments), 3)
+	return impl, impl.trimmer.(*trimmer), segments
 }

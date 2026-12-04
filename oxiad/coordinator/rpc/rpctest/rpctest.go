@@ -67,13 +67,19 @@ func (sap *ShardAssignmentsProvider) SubscribeShardAssignments() *commonwatch.Re
 type NodeAvailabilityListener struct {
 	Events                   chan *proto.DataServerIdentity
 	FeaturesDiscoveredEvents chan *proto.DataServerIdentity
+	DrainedEvents            chan *proto.DataServerIdentity
 }
 
 func NewNodeAvailabilityListener() *NodeAvailabilityListener {
 	return &NodeAvailabilityListener{
 		Events:                   make(chan *proto.DataServerIdentity, 100),
 		FeaturesDiscoveredEvents: make(chan *proto.DataServerIdentity, 100),
+		DrainedEvents:            make(chan *proto.DataServerIdentity, 100),
 	}
+}
+
+func (nal *NodeAvailabilityListener) BecameDrained(node *proto.DataServerIdentity) {
+	nal.DrainedEvents <- node
 }
 
 func (nal *NodeAvailabilityListener) BecameUnavailable(node *proto.DataServerIdentity) {
@@ -151,6 +157,8 @@ type PerNodeChannels struct {
 const defaultTimeout = 10 * time.Second
 const defaultNegativeTimeout = 1 * time.Second
 
+const noBecomeLeaderRequest = "did not receive BecomeLeader request in time"
+
 func (m *PerNodeChannels) ExpectBecomeLeaderRequest(t *testing.T, shard int64, term int64, replicationFactor uint32) {
 	t.Helper()
 
@@ -158,7 +166,7 @@ func (m *PerNodeChannels) ExpectBecomeLeaderRequest(t *testing.T, shard int64, t
 	select {
 	case r = <-m.becomeLeaderRequests:
 	case <-time.After(defaultTimeout):
-		assert.Fail(t, "did not receive BecomeLeader request in time")
+		assert.Fail(t, noBecomeLeaderRequest)
 		return
 	}
 
@@ -175,7 +183,7 @@ func (m *PerNodeChannels) ExpectBecomeLeaderRequestWithFeatures(t *testing.T, sh
 	select {
 	case r = <-m.becomeLeaderRequests:
 	case <-time.After(defaultTimeout):
-		assert.Fail(t, "did not receive BecomeLeader request in time")
+		assert.Fail(t, noBecomeLeaderRequest)
 		return
 	}
 
@@ -195,7 +203,7 @@ func (m *PerNodeChannels) ExpectBecomeLeaderRequestWithFollowers(t *testing.T, s
 	select {
 	case r = <-m.becomeLeaderRequests:
 	case <-time.After(defaultTimeout):
-		assert.Fail(t, "did not receive BecomeLeader request in time")
+		assert.Fail(t, noBecomeLeaderRequest)
 		return
 	}
 
@@ -211,6 +219,26 @@ func (m *PerNodeChannels) ExpectBecomeLeaderRequestWithFollowers(t *testing.T, s
 		actual = append(actual, follower)
 	}
 	assert.ElementsMatch(t, expected, actual, "followers should match")
+}
+
+// ExpectBecomeLeaderRequestWithCommitOffsets verifies the BecomeLeader request
+// hands the new leader exactly the expected commit offsets of its followers,
+// by internal address.
+func (m *PerNodeChannels) ExpectBecomeLeaderRequestWithCommitOffsets(t *testing.T, shard int64, term int64,
+	expected map[string]int64) {
+	t.Helper()
+
+	var r *proto.BecomeLeaderRequest
+	select {
+	case r = <-m.becomeLeaderRequests:
+	case <-time.After(defaultTimeout):
+		assert.Fail(t, noBecomeLeaderRequest)
+		return
+	}
+
+	assert.Equal(t, shard, r.Shard)
+	assert.Equal(t, term, r.Term)
+	assert.Equal(t, expected, r.FollowerCommitOffsets)
 }
 
 func (m *PerNodeChannels) ExpectNewTermRequest(t *testing.T, shard int64, term int64, notificationsEnabled bool) {
@@ -312,6 +340,21 @@ func (m *PerNodeChannels) NewTermResponse(term int64, offset int64, err error) {
 			Offset: offset,
 		},
 	}, err}
+}
+
+// NewTermResponseWithCommitOffset enqueues a NewTerm response that also reports
+// the commit offset of the node.
+func (m *PerNodeChannels) NewTermResponseWithCommitOffset(term int64, offset int64, commitOffset int64) {
+	m.newTermResponses <- struct {
+		*proto.NewTermResponse
+		error
+	}{&proto.NewTermResponse{
+		HeadEntryId: &proto.EntryId{
+			Term:   term,
+			Offset: offset,
+		},
+		CommitOffset: &commitOffset,
+	}, nil}
 }
 
 // NewTermResponseWithFeatures enqueues a NewTerm response that also reports
@@ -609,6 +652,23 @@ func (r *RpcProvider) GetNode(node *proto.DataServerIdentity) *PerNodeChannels {
 	return r.getNode(node)
 }
 
+// record queues req on requests for a test to read, without the lock: a
+// test that doesn't read them fills the buffer, and the call then waits
+// until ctx is done instead of forever.
+func record[T any](ctx context.Context, requests chan<- T, req T) error {
+	select {
+	case requests <- req:
+		return nil
+	default:
+	}
+	select {
+	case requests <- req:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (r *RpcProvider) getNode(node *proto.DataServerIdentity) *PerNodeChannels {
 	res, ok := r.channels[node.GetInternal()]
 	if ok {
@@ -635,16 +695,16 @@ func (r *RpcProvider) PushShardAssignments(ctx context.Context, node *proto.Data
 
 func (r *RpcProvider) NewTerm(ctx context.Context, node *proto.DataServerIdentity, req *proto.NewTermRequest) (*proto.NewTermResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.NewTermRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
-
+	failure := s.err
 	r.Unlock()
+
+	if err := record(ctx, s.NewTermRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	select {
 	case response := <-s.newTermResponses:
@@ -658,17 +718,17 @@ func (r *RpcProvider) NewTerm(ctx context.Context, node *proto.DataServerIdentit
 
 func (r *RpcProvider) BecomeLeader(ctx context.Context, node *proto.DataServerIdentity, req *proto.BecomeLeaderRequest) (*proto.BecomeLeaderResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.becomeLeaderRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
+	failure := s.err
 	enabledFeatures := s.enabledFeatures
-
 	r.Unlock()
+
+	if err := record(ctx, s.becomeLeaderRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	if len(feature.Missing(enabledFeatures, req.FeaturesSupported)) > 0 {
 		return nil, constant.ErrUnsupportedFeatures
@@ -686,16 +746,16 @@ func (r *RpcProvider) BecomeLeader(ctx context.Context, node *proto.DataServerId
 
 func (r *RpcProvider) GetStatus(ctx context.Context, node *proto.DataServerIdentity, req *proto.GetStatusRequest) (*proto.GetStatusResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.getStatusRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
-
+	failure := s.err
 	r.Unlock()
+
+	if err := record(ctx, s.getStatusRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	select {
 	case response := <-s.getStatusResponses:
@@ -709,16 +769,16 @@ func (r *RpcProvider) GetStatus(ctx context.Context, node *proto.DataServerIdent
 
 func (r *RpcProvider) DeleteShard(ctx context.Context, node *proto.DataServerIdentity, req *proto.DeleteShardRequest) (*proto.DeleteShardResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.deleteShardRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
-
+	failure := s.err
 	r.Unlock()
+
+	if err := record(ctx, s.deleteShardRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	select {
 	case response := <-s.deleteShardResponses:
@@ -732,17 +792,17 @@ func (r *RpcProvider) DeleteShard(ctx context.Context, node *proto.DataServerIde
 
 func (r *RpcProvider) AddFollower(ctx context.Context, node *proto.DataServerIdentity, req *proto.AddFollowerRequest) (*proto.AddFollowerResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.addFollowerRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
+	failure := s.err
 	enabledFeatures := s.enabledFeatures
-
 	r.Unlock()
+
+	if err := record(ctx, s.addFollowerRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	if req.FollowerFeatures != nil && len(feature.Missing(enabledFeatures, req.FollowerFeatures.GetSupported())) > 0 {
 		return nil, constant.ErrUnsupportedFeatures
@@ -760,16 +820,16 @@ func (r *RpcProvider) AddFollower(ctx context.Context, node *proto.DataServerIde
 
 func (r *RpcProvider) RemoveObserver(ctx context.Context, node *proto.DataServerIdentity, req *proto.RemoveObserverRequest) (*proto.RemoveObserverResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.removeObserverRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
-
+	failure := s.err
 	r.Unlock()
+
+	if err := record(ctx, s.removeObserverRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	select {
 	case response := <-s.removeObserverResponses:
@@ -781,18 +841,18 @@ func (r *RpcProvider) RemoveObserver(ctx context.Context, node *proto.DataServer
 	}
 }
 
-func (r *RpcProvider) FreezeShard(_ context.Context, node *proto.DataServerIdentity, req *proto.FreezeShardRequest) (*proto.FreezeShardResponse, error) {
+func (r *RpcProvider) FreezeShard(ctx context.Context, node *proto.DataServerIdentity, req *proto.FreezeShardRequest) (*proto.FreezeShardResponse, error) {
 	r.Lock()
-
 	s := r.getNode(node)
-	s.FreezeShardRequests <- req
-
-	if s.err != nil {
-		r.Unlock()
-		return nil, s.err
-	}
-
+	failure := s.err
 	r.Unlock()
+
+	if err := record(ctx, s.FreezeShardRequests, req); err != nil {
+		return nil, err
+	}
+	if failure != nil {
+		return nil, failure
+	}
 
 	// Non-blocking: use a scripted response if the test queued one, otherwise
 	// return a default. This keeps best-effort unfreeze calls (from cutover
@@ -944,6 +1004,7 @@ type HealthClient struct {
 
 	failNextChecks int
 	failCheckErr   error
+	checks         int
 }
 
 func (*HealthClient) Close() error {
@@ -998,6 +1059,22 @@ func (m *HealthClient) PendingCheckFailures() int {
 	return m.failNextChecks
 }
 
+// Checks returns how many Check calls were made.
+func (m *HealthClient) Checks() int {
+	m.Lock()
+	defer m.Unlock()
+
+	return m.checks
+}
+
+// Watches returns the number of watch streams opened so far.
+func (m *HealthClient) Watches() int {
+	m.Lock()
+	defer m.Unlock()
+
+	return len(m.watches)
+}
+
 // FailWatches delivers err on all currently active watch streams, without
 // affecting Check. It models a watch stream reset while the node is healthy.
 func (m *HealthClient) FailWatches(err error) {
@@ -1015,6 +1092,7 @@ func (m *HealthClient) FailWatches(err error) {
 func (m *HealthClient) Check(_ context.Context, _ *grpc_health_v1.HealthCheckRequest, _ ...grpc.CallOption) (*grpc_health_v1.HealthCheckResponse, error) {
 	m.Lock()
 	defer m.Unlock()
+	m.checks++
 	if m.failNextChecks > 0 {
 		m.failNextChecks--
 		return nil, m.failCheckErr

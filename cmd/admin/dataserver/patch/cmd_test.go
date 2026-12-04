@@ -25,8 +25,9 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/cmd/common/clientauth"
 )
 
 func runCmd(cmd *cobra.Command, args ...string) (string, error) {
@@ -105,4 +106,126 @@ func Test_cmd_patchDataServer_RejectsNoChanges(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "must specify at least one field to patch")
 	assert.Contains(t, out, "must specify at least one field to patch")
+}
+
+func TestExecRejectsMissingOutputFlag(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	cmd := newPatchCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"server-1", "--public", "public1"})
+	err := cmd.Execute()
+	fields.Reset()
+
+	require.ErrorContains(t, err, "flag accessed but not defined: output")
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecRejectsUnsupportedOutput(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--public", "public1", "-o", "xml")
+
+	require.ErrorContains(t, err, `unsupported output format "xml"`)
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecRejectsEmptyName(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newPatchCmd(), "  ", "--public", "public1")
+
+	require.EqualError(t, err, "data server name must not be empty")
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecRejectsEmptyPublicAddress(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--public", "  ")
+
+	require.EqualError(t, err, "data server public address must not be empty")
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecRejectsEmptyInternalAddress(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--internal", "  ")
+
+	require.EqualError(t, err, "data server internal address must not be empty")
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecRejectsInvalidLabel(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--label", "rack")
+
+	require.EqualError(t, err, `invalid entry "rack", expected key=value`)
+	commons.MockedAdminClient.AssertNotCalled(t, "PatchDataServer", mock.Anything)
+}
+
+func TestExecPatchesInternalAddressOnly(t *testing.T) {
+	serverName := "server-1"
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+	commons.MockedAdminClient.On("Close").Return(nil)
+	commons.MockedAdminClient.On("PatchDataServer", mock.MatchedBy(func(ds *proto.DataServer) bool {
+		return ds.GetNameOrDefault() == serverName &&
+			ds.GetIdentity().GetPublic() == "" &&
+			ds.GetIdentity().GetInternal() == "internal2" &&
+			ds.GetMetadata() == nil
+	})).Return(&proto.DataServer{
+		Identity: &proto.DataServerIdentity{Name: &serverName, Public: "public1", Internal: "internal2"},
+	}, nil)
+
+	out, err := runCmd(newPatchCmd(), serverName, "--internal", " internal2 ")
+
+	require.NoError(t, err)
+	assert.Contains(t, out, "internal2")
+	commons.MockedAdminClient.AssertExpectations(t)
+}
+
+func TestExecReturnsAdminClientError(t *testing.T) {
+	commons.MockedAdminClient = nil
+	commons.AdminConfig.Auth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(func() { commons.AdminConfig.Auth = clientauth.Config{} })
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--public", "public1")
+
+	require.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
+func TestExecReturnsPatchError(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+	commons.MockedAdminClient.On("Close").Return(nil)
+	// Without a data server to return, the mock fails the call
+	commons.MockedAdminClient.On("PatchDataServer", mock.Anything).Return(nil, nil)
+
+	_, err := runCmd(newPatchCmd(), "server-1", "--public", "public1")
+
+	require.EqualError(t, err, "failed to patch data server")
+	commons.MockedAdminClient.AssertExpectations(t)
+}
+
+func newPatchCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:          Cmd.Use,
+		Short:        Cmd.Short,
+		Long:         Cmd.Long,
+		Args:         Cmd.Args,
+		RunE:         Cmd.RunE,
+		SilenceUsage: Cmd.SilenceUsage,
+	}
+	fields.AddFlags(cmd.Flags())
+	return cmd
 }

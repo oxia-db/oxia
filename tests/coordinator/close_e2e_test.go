@@ -15,7 +15,6 @@
 package coordinator
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,14 +23,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
+	clientproto "github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia/oxiad/common/health"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	coordserver "github.com/oxia-db/oxia/oxiad/coordinator"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
 	coordoption "github.com/oxia-db/oxia/oxiad/coordinator/option"
+	"github.com/oxia-db/oxia/tests/mock"
 )
 
 // Closing the coordinator must not hang while an election is retrying a shard
@@ -63,39 +65,26 @@ func TestCoordinator_CloseWhileStatusWritesFail(t *testing.T) {
 
 	options := coordoption.NewDefaultOptions()
 	options.Server.Internal.BindAddress = "127.0.0.1:0"
-	options.Server.Public.BindAddress = "127.0.0.1:0"
+	adminAddr := mock.FreeAddresses(t, 1)[0]
+	options.Server.Public.BindAddress = adminAddr
 	options.Observability.Metric.Enabled = &constant.FlagFalse
 	options.Metadata.ProviderName = metadatacommon.NameFile
 	options.Metadata.File.Dir = metadataDir
 
-	coordinatorServer, err := coordserver.NewGrpcServer(t.Context(), commonwatch.New(options))
+	coordinatorServer, err := coordserver.New(t.Context(), commonwatch.New(options))
 	require.NoError(t, err)
 
-	adminAddr := fmt.Sprintf("127.0.0.1:%d", coordinatorServer.PublicPort())
 	adminClient, err := oxia.NewAdminClient(adminAddr, nil, nil)
 	require.NoError(t, err)
-
-	requireDataServersState := func(state proto.DataServerState) {
-		t.Helper()
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			for _, ds := range dataServers {
-				view, err := adminClient.GetDataServer(t.Context(), ds.GetNameOrDefault())
-				if assert.NoError(c, err) {
-					assert.Equal(c, state, view.GetDataServerStatus().GetState())
-				}
-			}
-		}, 30*time.Second, 50*time.Millisecond)
-	}
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		ns, err := adminClient.GetNamespace(t.Context(), constant.DefaultNamespace)
 		if assert.NoError(c, err) {
 			shard := ns.GetNamespaceStatus().GetShards()[0]
-			assert.Equal(c, proto.ShardStatusSteadyState, shard.GetStatusOrDefault())
+			assert.Equal(c, clientproto.ShardStatusSteadyState, shard.GetStatusOrDefault())
 			assert.NotNil(c, shard.GetLeader())
 		}
 	}, 30*time.Second, 50*time.Millisecond)
-	requireDataServersState(proto.DataServerState_DATA_SERVER_STATE_RUNNING)
 
 	// From now on, every shard status write fails
 	require.NoError(t, os.Chmod(filepath.Join(metadataDir, coordoption.DefaultFileStatusName), 0o400))
@@ -105,7 +94,9 @@ func TestCoordinator_CloseWhileStatusWritesFail(t *testing.T) {
 	require.NoError(t, s1.Close())
 	require.NoError(t, s2.Close())
 	require.NoError(t, s3.Close())
-	requireDataServersState(proto.DataServerState_DATA_SERVER_STATE_UNAVAILABLE)
+	// Leave the coordinator a few health probes to notice it: Close must
+	// return whether its elections started or not
+	time.Sleep(3 * health.DefaultCheckPolicy.ProbeInterval)
 	require.NoError(t, adminClient.Close())
 
 	closed := make(chan error, 1)

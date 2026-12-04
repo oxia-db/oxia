@@ -27,9 +27,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/hash"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
 	commonoption "github.com/oxia-db/oxia/oxiad/common/option"
 	"github.com/oxia-db/oxia/oxiad/common/sharding"
@@ -71,10 +71,10 @@ func TestAsyncClientImpl(t *testing.T) {
 	assert.EqualValues(t, 2, putResultC2.Version.VersionId)
 	assert.EqualValues(t, 1, putResultC2.Version.ModificationsCount)
 
-	listResult := <-client.List(context.Background(), "/y", "/z")
+	listResult := <-client.List(context.Background(), "/y", "/z") //nolint:staticcheck
 	assert.Len(t, listResult.Keys, 0)
 
-	listResult = <-client.List(context.Background(), "/a", "/d")
+	listResult = <-client.List(context.Background(), "/a", "/d") //nolint:staticcheck
 	assert.Equal(t, oxia.ListResult{
 		Keys: []string{"/a", "/c"},
 	}, listResult)
@@ -819,6 +819,80 @@ func TestSyncClientImpl_RangeScanUseIndexKeySorting(t *testing.T) {
 	}
 }
 
+// A list or a range scan with an inclusive end returns the records of the end,
+// from every shard, in either key sorting. Through an index, a range from a
+// secondary key to the same one returns the records with that secondary key,
+// and none of the ones whose secondary key extends it.
+func TestSyncClientImplListAndRangeScanEndInclusive(t *testing.T) {
+	records := []struct{ key, secondaryKey string }{
+		{"p-0", "/t/k-1"}, {"p-3", "/t/k-1"}, {"p-4", "/t/k-1"},
+		{"p-1", "/t/k-12"}, {"p-10", "/t/k-1:a"}, {"p-12", "/t/k-1_b"},
+		{"p-6", "/t/k-0"}, {"p-7", "/t/k-2"},
+	}
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			config := dataserver.NewTestConfig(t.TempDir())
+			config.NumShards = 4
+			config.KeySorting = keySorting
+
+			// The records of "/t/k-1" are on several shards
+			shards := map[int64]bool{}
+			for _, record := range records[:3] {
+				shards[shardOf(record.key, config.NumShards)] = true
+			}
+			require.Greater(t, len(shards), 1)
+
+			standaloneServer, err := dataserver.NewStandalone(config)
+			require.NoError(t, err)
+			defer standaloneServer.Close()
+
+			client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr(), oxia.WithBatchLinger(0))
+			require.NoError(t, err)
+			defer client.Close()
+
+			for _, record := range records {
+				_, _, err = client.Put(t.Context(), record.key, []byte(record.key),
+					oxia.SecondaryIndex("idx", record.secondaryKey))
+				require.NoError(t, err)
+			}
+			for _, key := range []string{"q-1", "q-2"} {
+				_, _, err = client.Put(t.Context(), key, []byte(key), oxia.PartitionKey("q"))
+				require.NoError(t, err)
+			}
+
+			list := func(start, end string, options ...oxia.ListOption) []string {
+				keys, err := client.List(t.Context(), start, end, options...) //nolint:staticcheck
+				require.NoError(t, err)
+				return keys
+			}
+			scan := func(start, end string, options ...oxia.RangeScanOption) []string {
+				var keys []string
+				for result := range client.RangeScan(t.Context(), start, end, options...) {
+					require.NoError(t, result.Err)
+					keys = append(keys, result.Key)
+				}
+				return keys
+			}
+			index, endInclusive := oxia.UseIndex("idx"), oxia.EndInclusive()
+
+			assert.ElementsMatch(t, []string{"p-0", "p-3", "p-4"}, list("/t/k-1", "/t/k-1", index, endInclusive))
+			assert.Equal(t, []string{"p-0", "p-3", "p-4"}, scan("/t/k-1", "/t/k-1", index, endInclusive))
+			assert.Empty(t, list("/t/k-1", "/t/k-1", index))
+
+			assert.ElementsMatch(t, []string{"p-6", "p-0", "p-3", "p-4"},
+				list("/t/k-0", "/t/k-1", index, endInclusive))
+			assert.Equal(t, []string{"p-6", "p-0", "p-3", "p-4"}, scan("/t/k-0", "/t/k-1", index, endInclusive))
+
+			// On the primary keys
+			assert.ElementsMatch(t, []string{"p-1", "p-10", "p-12", "p-3"}, list("p-1", "p-3", endInclusive))
+			assert.Equal(t, []string{"p-1", "p-10", "p-12", "p-3"}, scan("p-1", "p-3", endInclusive))
+			assert.Equal(t, []string{"q-1", "q-2"}, list("q-1", "q-2", oxia.PartitionKey("q"), endInclusive))
+			assert.Equal(t, []string{"q-1", "q-2"}, scan("q-1", "q-2", oxia.PartitionKey("q"), endInclusive))
+		})
+	}
+}
+
 // shardOf returns the shard of a standalone server that stores the key.
 func shardOf(key string, numShards uint32) int64 {
 	code := hash.Xxh332(key)
@@ -860,16 +934,16 @@ func TestSyncClientImpl_PartitionRouting(t *testing.T) {
 	_, _, _ = client.Put(ctx, "g", []byte("6"), oxia.PartitionKey("x"))
 
 	// Listing must yield the same results
-	keys, err := client.List(ctx, "a", "d")
+	keys, err := client.List(ctx, "a", "d") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, keys)
 
-	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("x"))
+	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("x")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, keys)
 
 	// Searching with wrong partition-key will return empty list
-	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("wrong-partition-key"))
+	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("wrong-partition-key")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{}, keys)
 
@@ -898,14 +972,14 @@ func TestSyncClientImpl_PartitionRouting(t *testing.T) {
 	err = client.DeleteRange(ctx, "c", "e", oxia.PartitionKey("wrong-partition-key"))
 	assert.NoError(t, err)
 
-	keys, err = client.List(ctx, "c", "f")
+	keys, err = client.List(ctx, "c", "f") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"c", "d", "e"}, keys)
 
 	err = client.DeleteRange(ctx, "c", "e", oxia.PartitionKey("x"))
 	assert.NoError(t, err)
 
-	keys, err = client.List(ctx, "c", "f")
+	keys, err = client.List(ctx, "c", "f") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"e"}, keys)
 
@@ -1022,6 +1096,52 @@ func TestSyncClientImpl_RangeScan(t *testing.T) {
 
 	assert.NoError(t, client.Close())
 	assert.NoError(t, standaloneServer.Close())
+}
+
+func TestSyncClientImplRangeScanWithoutValues(t *testing.T) {
+	config := dataserver.NewTestConfig(t.TempDir())
+	config.NumShards = 3
+	standaloneServer, err := dataserver.NewStandalone(config)
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, standaloneServer.Close())
+	}()
+
+	client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr())
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, client.Close())
+	}()
+
+	ctx := context.Background()
+	versions := map[string]oxia.Version{}
+	for i, key := range []string{"a", "b", "c"} {
+		_, version, err := client.Put(ctx, key, []byte(key), oxia.SecondaryIndex("idx", fmt.Sprint(2-i)))
+		require.NoError(t, err)
+		versions[key] = version
+	}
+
+	for _, test := range []struct {
+		name     string
+		start    string
+		end      string
+		options  []oxia.RangeScanOption
+		expected []string
+	}{
+		{"primary", "a", "d", nil, []string{"a", "b", "c"}},
+		{"index", "0", "3", []oxia.RangeScanOption{oxia.UseIndex("idx")}, []string{"c", "b", "a"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var keys []string
+			for result := range client.RangeScan(ctx, test.start, test.end, append(test.options, oxia.IncludeValue(false))...) {
+				require.NoError(t, result.Err)
+				assert.Nil(t, result.Value)
+				assert.Equal(t, versions[result.Key].VersionId, result.Version.VersionId)
+				keys = append(keys, result.Key)
+			}
+			assert.Equal(t, test.expected, keys)
+		})
+	}
 }
 
 func TestSyncClientImpl_RangeScanOnPartition(t *testing.T) {

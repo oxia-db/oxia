@@ -19,8 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/google/uuid"
@@ -30,8 +33,9 @@ import (
 	commonproto "github.com/oxia-db/oxia/common/proto"
 	oxiatime "github.com/oxia-db/oxia/common/time"
 	"github.com/oxia-db/oxia/oxiad/common/cache"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 )
 
@@ -87,7 +91,7 @@ func (m *defaultMetadata) computeStatus(fn func(*commonproto.ClusterStatus, meta
 		Value:   next,
 		Version: current.Version,
 	})
-	if errors.Is(err, metadatacommon.ErrBadVersion) {
+	if errors.Is(err, errs.ErrMetaBadVersion) {
 		// Another coordinator wrote the status. The version check refused
 		// this write, so nothing is lost: the write fails, and its caller
 		// retries over the fresh state, or stops once this coordinator learns
@@ -206,6 +210,9 @@ func (m *defaultMetadata) WaitToBecomeLeader() (<-chan struct{}, error) {
 		return nil, errors.New("lost the leadership while reloading the metadata")
 	default:
 	}
+	if err := m.checkConfigNotDeleted(); err != nil {
+		return nil, err
+	}
 	m.statusLock.Lock()
 	m.leadershipLost = leadershipLost
 	m.statusLock.Unlock()
@@ -221,6 +228,30 @@ func (m *defaultMetadata) WaitToBecomeLeader() (<-chan struct{}, error) {
 		return nil, fmt.Errorf("failed to initialize the instance id: %w", err)
 	}
 	return leadershipLost, nil
+}
+
+// checkConfigNotDeleted fails if the configuration is missing while the status
+// has namespaces. The status only gets a namespace from a configuration, so
+// this one was deleted: reconciling it as empty would drain every data server
+// and delete every namespace. Unlike what a provider remembers of the
+// documents it read, the status survives a restart.
+func (m *defaultMetadata) checkConfigNotDeleted() error {
+	config, err := m.configProvider.Load()
+	if err != nil {
+		return err
+	}
+	if config.Version != metadatacommon.NotExists {
+		return nil
+	}
+	status, err := m.statusProvider.Load()
+	if err != nil {
+		return err
+	}
+	if len(status.Value.GetNamespaces()) > 0 {
+		return errors.New("the cluster configuration is missing, but the cluster status has namespaces: " +
+			"restore the configuration")
+	}
+	return nil
 }
 
 func (m *defaultMetadata) AllocateShardIDs(count uint32) (int64, error) {
@@ -241,7 +272,7 @@ func (m *defaultMetadata) CreateNamespaceStatus(namespace string, status *common
 			clusterStatus.Namespaces = map[string]*commonproto.NamespaceStatus{}
 		}
 		if _, exists := clusterStatus.Namespaces[namespace]; exists {
-			return clusterStatus, false, fmt.Errorf("%w: namespace %q", metadatacommon.ErrAlreadyExists, namespace)
+			return clusterStatus, false, fmt.Errorf("%w: namespace %q", errs.ErrAlreadyExists, namespace)
 		}
 		clusterStatus.Namespaces[namespace] = status
 		return clusterStatus, true, nil
@@ -274,22 +305,28 @@ func (m *defaultMetadata) GetNamespaceStatus(namespace string) (commonobject.Bor
 
 func (m *defaultMetadata) PatchNamespaceStatus(
 	namespace string,
-	modify func(status *commonproto.NamespaceStatus) bool,
+	modify func(status *commonproto.NamespaceStatus) (bool, error),
 ) error {
 	namespaceExists := true
 	if err := m.computeStatus(func(clusterStatus *commonproto.ClusterStatus, _ metadatacommon.Version) (*commonproto.ClusterStatus, bool, error) {
 		ns, exist := clusterStatus.Namespaces[namespace]
 		namespaceExists = exist
-		updated := exist && modify(ns)
-		if updated && len(ns.Shards) == 0 {
+		if !exist {
+			return clusterStatus, false, nil
+		}
+		updated, err := modify(ns)
+		if err != nil || !updated {
+			return clusterStatus, false, err
+		}
+		if len(ns.Shards) == 0 {
 			delete(clusterStatus.Namespaces, namespace)
 		}
-		return clusterStatus, updated, nil
+		return clusterStatus, true, nil
 	}); err != nil {
 		return err
 	}
 	if !namespaceExists {
-		return fmt.Errorf("%w: namespace %q", metadatacommon.ErrNotFound, namespace)
+		return fmt.Errorf("%w: namespace %q", errs.ErrNotFound, namespace)
 	}
 	return nil
 }
@@ -342,6 +379,18 @@ func (m *defaultMetadata) GetShardStatus(namespace string, shard int64) (commono
 	return commonobject.Borrow(shardStatus), true, nil
 }
 
+func (m *defaultMetadata) PatchShardStatus(namespace string, shard int64,
+	modify func(shardMetadata *commonproto.ShardMetadata) (bool, error)) error {
+	return m.computeStatus(func(clusterStatus *commonproto.ClusterStatus, _ metadatacommon.Version) (*commonproto.ClusterStatus, bool, error) {
+		current, exists := clusterStatus.Namespaces[namespace].GetShards()[shard]
+		if !exists {
+			return clusterStatus, false, fmt.Errorf("%w: shard %d of namespace %q", errs.ErrNotFound, shard, namespace)
+		}
+		updated, err := modify(current)
+		return clusterStatus, updated, err
+	})
+}
+
 func (m *defaultMetadata) UpdateShardStatus(namespace string, shard int64, shardMetadata *commonproto.ShardMetadata) error {
 	if shardMetadata != nil {
 		shardMetadata = gproto.Clone(shardMetadata).(*commonproto.ShardMetadata) //nolint:revive
@@ -363,7 +412,7 @@ func (m *defaultMetadata) UpdateShardStatus(namespace string, shard int64, shard
 		return err
 	}
 	if !shardExists {
-		return fmt.Errorf("%w: shard %d of namespace %q", metadatacommon.ErrNotFound, shard, namespace)
+		return fmt.Errorf("%w: shard %d of namespace %q", errs.ErrNotFound, shard, namespace)
 	}
 	return nil
 }
@@ -385,6 +434,69 @@ func (m *defaultMetadata) DeleteShardStatus(namespace string, shard int64) error
 	})
 }
 
+func (m *defaultMetadata) ListDataServerStatus() (map[string]commonobject.Borrowed[*commonproto.DataServerStatus], error) {
+	status, err := m.statusProvider.Load()
+	if err != nil {
+		return nil, err
+	}
+	dataServers := make(map[string]commonobject.Borrowed[*commonproto.DataServerStatus], len(status.Value.GetDataServers()))
+	for name, dataServerStatus := range status.Value.GetDataServers() {
+		dataServers[name] = commonobject.Borrow(dataServerStatus)
+	}
+	return dataServers, nil
+}
+
+func (m *defaultMetadata) GetDataServerStatus(name string) (commonobject.Borrowed[*commonproto.DataServerStatus], bool, error) {
+	status, err := m.statusProvider.Load()
+	if err != nil {
+		return commonobject.Borrowed[*commonproto.DataServerStatus]{}, false, err
+	}
+	dataServerStatus, exists := status.Value.GetDataServers()[name]
+	if !exists {
+		return commonobject.Borrowed[*commonproto.DataServerStatus]{}, false, nil
+	}
+	return commonobject.Borrow(dataServerStatus), true, nil
+}
+
+func (m *defaultMetadata) PatchDataServerStatus(name string,
+	modify func(status *commonproto.DataServerStatus) (bool, error)) error {
+	return m.computeStatus(func(clusterStatus *commonproto.ClusterStatus, _ metadatacommon.Version) (*commonproto.ClusterStatus, bool, error) {
+		status, exists := clusterStatus.GetDataServers()[name]
+		if !exists {
+			status = &commonproto.DataServerStatus{}
+		}
+		updated, err := modify(status)
+		if err != nil || !updated {
+			return clusterStatus, false, err
+		}
+		if clusterStatus.DataServers == nil {
+			clusterStatus.DataServers = map[string]*commonproto.DataServerStatus{}
+		}
+		clusterStatus.DataServers[name] = status
+		return clusterStatus, true, nil
+	})
+}
+
+func (m *defaultMetadata) DeleteDrainedDataServerStatus(name string) error {
+	return m.computeStatus(func(clusterStatus *commonproto.ClusterStatus, _ metadatacommon.Version) (*commonproto.ClusterStatus, bool, error) {
+		status, found := clusterStatus.GetDataServers()[name]
+		if !found {
+			return nil, false, fmt.Errorf("%w: data server %q", errs.ErrNotFound, name)
+		}
+		if state := status.GetState(); state != commonproto.DataServerState_DATA_SERVER_STATE_DRAINED {
+			return nil, false, fmt.Errorf("%w: data server %q is %s", errs.ErrFailedPrecondition, name, state)
+		}
+		for _, namespace := range clusterStatus.GetNamespaces() {
+			for _, shard := range namespace.GetShards() {
+				shard.PendingDeleteShardNodes = slices.DeleteFunc(shard.PendingDeleteShardNodes,
+					func(server *commonproto.DataServerIdentity) bool { return server.GetNameOrDefault() == name })
+			}
+		}
+		delete(clusterStatus.DataServers, name)
+		return clusterStatus, true, nil
+	})
+}
+
 func (m *defaultMetadata) GetConfig() (commonobject.Borrowed[*commonproto.ClusterConfiguration], error) {
 	config, err := m.configProvider.Load()
 	if err != nil {
@@ -397,26 +509,18 @@ func (m *defaultMetadata) SubscribeConfig() *cache.Subscription[provider.Version
 	return m.configProvider.Subscribe()
 }
 
-func (m *defaultMetadata) GetLoadBalancerConfig() (commonobject.Borrowed[*commonproto.LoadBalancer], error) {
-	config, err := m.configProvider.Load()
-	if err != nil {
-		return commonobject.Borrowed[*commonproto.LoadBalancer]{}, err
-	}
-	return commonobject.Borrow(config.Value.GetLoadBalancerWithDefaults()), nil
-}
-
 func (m *defaultMetadata) CreateNamespace(namespace *commonproto.Namespace) error {
 	name := namespace.GetName()
 
 	return m.computeConfig(func(config *commonproto.ClusterConfiguration, _ metadatacommon.Version) (*commonproto.ClusterConfiguration, error) {
 		for _, existing := range config.GetNamespaces() {
 			if existing.GetName() == name {
-				return nil, metadatacommon.ErrAlreadyExists
+				return nil, fmt.Errorf("%w: namespace %q", errs.ErrAlreadyExists, name)
 			}
 		}
 		if namespace.GetReplicationFactor() > uint32(len(config.GetServers())) {
 			return nil, fmt.Errorf("%w: namespace %q has replicationFactor=%d but only %d servers are configured",
-				metadatacommon.ErrFailedPrecondition, name, namespace.GetReplicationFactor(), len(config.GetServers()))
+				errs.ErrFailedPrecondition, name, namespace.GetReplicationFactor(), len(config.GetServers()))
 		}
 
 		config.Namespaces = append(config.Namespaces, namespace)
@@ -434,7 +538,7 @@ func (m *defaultMetadata) PatchNamespace(desiredNamespace *commonproto.Namespace
 			if replicationFactor := desiredNamespace.GetReplicationFactor(); replicationFactor != 0 {
 				if replicationFactor > uint32(len(config.GetServers())) {
 					return nil, fmt.Errorf("%w: namespace %q has replicationFactor=%d but only %d servers are configured",
-						metadatacommon.ErrFailedPrecondition, namespace.GetName(), replicationFactor, len(config.GetServers()))
+						errs.ErrFailedPrecondition, namespace.GetName(), replicationFactor, len(config.GetServers()))
 				}
 				namespace.ReplicationFactor = replicationFactor
 			}
@@ -446,7 +550,7 @@ func (m *defaultMetadata) PatchNamespace(desiredNamespace *commonproto.Namespace
 			updated = namespace
 			return config, nil
 		}
-		return nil, metadatacommon.ErrNotFound
+		return nil, fmt.Errorf("%w: namespace %q", errs.ErrNotFound, desiredNamespace.GetName())
 	}); err != nil {
 		return nil, err
 	}
@@ -466,7 +570,7 @@ func (m *defaultMetadata) DeleteNamespace(name string) (*commonproto.Namespace, 
 			config.Namespaces = append(config.Namespaces[:i], config.Namespaces[i+1:]...)
 			return config, nil
 		}
-		return nil, metadatacommon.ErrNotFound
+		return nil, fmt.Errorf("%w: namespace %q", errs.ErrNotFound, name)
 	}); err != nil {
 		return nil, err
 	}
@@ -475,14 +579,26 @@ func (m *defaultMetadata) DeleteNamespace(name string) (*commonproto.Namespace, 
 }
 
 func (m *defaultMetadata) CreateDataServer(dataServer *commonproto.DataServer) error {
-	name := dataServer.GetIdentity().GetName()
+	name := dataServer.GetIdentity().GetNameOrDefault()
+
+	// The name of a data server that left stays taken: shards could otherwise
+	// take it into their ensembles while it drains, or once it is reported
+	// drained
+	status, _, err := m.GetDataServerStatus(name)
+	if err != nil {
+		return err
+	}
+	if state := status.UnsafeBorrow().GetState(); dataserver.IsRemoved(state) {
+		return fmt.Errorf("%w: data server %q is %s", errs.ErrAlreadyExists, name, state)
+	}
 
 	return m.computeConfig(func(config *commonproto.ClusterConfiguration, _ metadatacommon.Version) (*commonproto.ClusterConfiguration, error) {
 		if _, exists := config.GetDataServer(name); exists {
-			return nil, metadatacommon.ErrAlreadyExists
+			return nil, fmt.Errorf("%w: data server %q", errs.ErrAlreadyExists, name)
 		}
 
 		config.Servers = append(config.Servers, dataServer.GetIdentity())
+		config.RemoveConfirmedDrainedDataServer(name)
 		if metadata := dataServer.GetMetadata(); metadata != nil {
 			if config.ServerMetadata == nil {
 				config.ServerMetadata = map[string]*commonproto.DataServerMetadata{}
@@ -527,7 +643,7 @@ func (m *defaultMetadata) PatchDataServer(desireDataServer *commonproto.DataServ
 			}
 			return config, nil
 		}
-		return nil, metadatacommon.ErrNotFound
+		return nil, fmt.Errorf("%w: data server %q", errs.ErrNotFound, desireDataServer.GetNameOrDefault())
 	}); err != nil {
 		return nil, err
 	}
@@ -545,26 +661,40 @@ func (m *defaultMetadata) DeleteDataServer(name string) (*commonproto.DataServer
 
 			dataServer, _ := config.GetDataServer(name)
 			deleted = dataServer
-			remainingServerCount := len(config.GetServers()) - 1
+			config.Servers = append(config.Servers[:i], config.Servers[i+1:]...)
+			remainingServerCount := len(config.GetServers())
 			for _, namespace := range config.GetNamespaces() {
 				if uint64(namespace.GetReplicationFactor()) > uint64(remainingServerCount) {
 					return nil, fmt.Errorf("%w: cannot delete data server %q because namespace %q replicationFactor=%d exceeds remaining data servers=%d",
-						metadatacommon.ErrFailedPrecondition,
+						errs.ErrFailedPrecondition,
 						name,
 						namespace.GetName(),
 						namespace.GetReplicationFactor(),
 						remainingServerCount)
 				}
 			}
-			config.Servers = append(config.Servers[:i], config.Servers[i+1:]...)
 			if config.ServerMetadata != nil {
 				delete(config.ServerMetadata, name)
 			}
+			config.RemoveConfirmedDrainedDataServer(name)
 			return config, nil
 		}
-		return nil, metadatacommon.ErrNotFound
+		return nil, fmt.Errorf("%w: data server %q", errs.ErrNotFound, name)
 	}); err != nil {
-		return nil, err
+		if !errors.Is(err, errs.ErrNotFound) {
+			return nil, err
+		}
+		status, found, statusErr := m.GetDataServerStatus(name)
+		if statusErr != nil {
+			return nil, statusErr
+		}
+		if !found {
+			return nil, err
+		}
+		return &commonproto.DataServer{
+			Identity: &commonproto.DataServerIdentity{Name: &name},
+			Metadata: status.UnsafeBorrow().GetMetadata().CloneVT(),
+		}, nil
 	}
 
 	return deleted, nil

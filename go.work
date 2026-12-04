@@ -3,7 +3,7 @@ go 1.27
 use (
 	cmd
 	common
-	oxia
+	dev
 	oxiad
 	tests
 )

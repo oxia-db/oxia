@@ -21,7 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/pkg/errors"
+	"go.uber.org/multierr"
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/database/kvstore"
 
@@ -136,7 +139,7 @@ func (t *notificationsTrimmer) trimNotifications() error {
 	cutoffTime := t.clock.Now().Add(-t.notificationsRetentionTime)
 
 	_, tsFirst, err := t.readFrom(first)
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		t.log.Warn(
 			"First notification entry disappeared after range scan",
 			slog.Int64("first-offset", first),
@@ -193,7 +196,7 @@ func (t *notificationsTrimmer) getFirstLast() (first, last int64, err error) {
 	if err != nil {
 		return constant.I64NegativeOne, constant.I64NegativeOne, err
 	}
-	defer it1.Close()
+	defer func() { err = multierr.Append(err, it1.Close()) }()
 	if !it1.Valid() {
 		// There are no entries in DB
 		return constant.I64NegativeOne, constant.I64NegativeOne, nil
@@ -207,7 +210,7 @@ func (t *notificationsTrimmer) getFirstLast() (first, last int64, err error) {
 	if err != nil {
 		return constant.I64NegativeOne, constant.I64NegativeOne, err
 	}
-	defer it2.Close()
+	defer func() { err = multierr.Append(err, it2.Close()) }()
 	if !it2.Valid() {
 		// There are no entries in DB
 		return constant.I64NegativeOne, constant.I64NegativeOne, nil
@@ -228,7 +231,7 @@ func (t *notificationsTrimmer) binarySearch(firstOffset, lastOffset int64, cutof
 		// No notification exists in [midProbe, lastOffset]: either the ceiling
 		// lookup found no entry at all or it landed on an offset above our
 		// current upper bound. In both cases we shrink the window and retry.
-		if errors.Is(err, kvstore.ErrKeyNotFound) || (err == nil && actualMid > lastOffset) {
+		if errors.Is(err, errs.ErrDBKeyNotFound) || (err == nil && actualMid > lastOffset) {
 			lastOffset = midProbe - 1
 			continue
 		}
@@ -254,7 +257,7 @@ func (t *notificationsTrimmer) readFrom(offset int64) (int64, time.Time, error) 
 	defer closer.Close()
 
 	if !strings.HasPrefix(returnedKey, notificationsPrefix+"/") {
-		return constant.I64NegativeOne, time.Time{}, kvstore.ErrKeyNotFound
+		return constant.I64NegativeOne, time.Time{}, errs.ErrDBKeyNotFound
 	}
 
 	actualOffset, err := parseNotificationKey(returnedKey)

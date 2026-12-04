@@ -22,6 +22,8 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gproto "google.golang.org/protobuf/proto"
@@ -29,13 +31,12 @@ import (
 	commonobject "github.com/oxia-db/oxia/common/object"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/cache"
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
 	"github.com/oxia-db/oxia/oxiad/common/sharding"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/balancer"
 )
 
 func TestNamespaceReconcilerReconcileInitialPlacementSeesPriorShards(t *testing.T) {
@@ -362,7 +363,7 @@ func TestNamespaceReconcilerReconcileReturnsCreationError(t *testing.T) {
 
 func TestNamespaceReconcilerReconcileReturnsAlreadyExistsForRetry(t *testing.T) {
 	base := namespaceRuntimeForErrors("existing", "healthy")
-	createErr := fmt.Errorf("namespace creation: %w", metadatacommon.ErrAlreadyExists)
+	createErr := fmt.Errorf("namespace creation: %w", errs.ErrAlreadyExists)
 	runtime := &failingNamespaceRuntime{
 		Runtime: base,
 		failures: map[string]error{
@@ -450,6 +451,12 @@ type mockNamespaceMetadata struct {
 	configNS map[string]*proto.Namespace
 	// getNamespaceErr, when set, fails the namespace loads
 	getNamespaceErr error
+	// listDataServerStatusErr and patchDataServerStatusErr, when set, fail
+	// the reads and the writes of the statuses of the data servers, and
+	// staleDataServerStatus, when set, is read instead of the stored ones
+	listDataServerStatusErr  error
+	patchDataServerStatusErr error
+	staleDataServerStatus    map[string]*proto.DataServerStatus
 }
 
 func (*mockNamespaceMetadata) Close() error { return nil }
@@ -474,7 +481,7 @@ func (m *mockNamespaceMetadata) CreateNamespaceStatus(
 	}
 
 	if _, exists := cloned.Namespaces[name]; exists {
-		return metadatacommon.ErrAlreadyExists
+		return errs.ErrAlreadyExists
 	}
 
 	namespaceStatus := gproto.Clone(status).(*proto.NamespaceStatus)
@@ -538,17 +545,79 @@ func (m *mockNamespaceMetadata) UpdateShardStatus(namespace string, shard int64,
 	return nil
 }
 
-func (m *mockNamespaceMetadata) PatchNamespaceStatus(namespace string, modify func(*proto.NamespaceStatus) bool) error {
+func (m *mockNamespaceMetadata) PatchNamespaceStatus(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {
 	cloned := gproto.Clone(m.status).(*proto.ClusterStatus)
 	ns, exists := cloned.GetNamespaces()[namespace]
-	if !exists || !modify(ns) {
+	if !exists {
 		return nil
+	}
+	if updated, err := modify(ns); err != nil || !updated {
+		return err
+	}
+	m.status = cloned
+	return nil
+}
+
+func (m *mockNamespaceMetadata) PatchShardStatus(namespace string, shard int64,
+	modify func(*proto.ShardMetadata) (bool, error)) error {
+	cloned := gproto.Clone(m.status).(*proto.ClusterStatus)
+	shardMetadata, exists := cloned.GetNamespaces()[namespace].GetShards()[shard]
+	if !exists {
+		return nil
+	}
+	if updated, err := modify(shardMetadata); err != nil || !updated {
+		return err
 	}
 	m.status = cloned
 	return nil
 }
 
 func (*mockNamespaceMetadata) DeleteShardStatus(string, int64) error { return nil }
+
+func (m *mockNamespaceMetadata) ListDataServerStatus() (map[string]commonobject.Borrowed[*proto.DataServerStatus], error) {
+	if m.listDataServerStatusErr != nil {
+		return nil, m.listDataServerStatusErr
+	}
+	stored := m.status.GetDataServers()
+	if m.staleDataServerStatus != nil {
+		stored = m.staleDataServerStatus
+	}
+	statuses := make(map[string]commonobject.Borrowed[*proto.DataServerStatus], len(stored))
+	for name, status := range stored {
+		statuses[name] = commonobject.Borrow(status)
+	}
+	return statuses, nil
+}
+
+func (m *mockNamespaceMetadata) GetDataServerStatus(name string) (commonobject.Borrowed[*proto.DataServerStatus], bool, error) {
+	status, exists := m.status.GetDataServers()[name]
+	return commonobject.Borrow(status), exists, nil
+}
+
+func (m *mockNamespaceMetadata) PatchDataServerStatus(name string,
+	modify func(*proto.DataServerStatus) (bool, error)) error {
+	if m.patchDataServerStatusErr != nil {
+		return m.patchDataServerStatusErr
+	}
+	cloned := gproto.Clone(m.status).(*proto.ClusterStatus)
+	status, exists := cloned.GetDataServers()[name]
+	if !exists {
+		status = &proto.DataServerStatus{}
+	}
+	if updated, err := modify(status); err != nil || !updated {
+		return err
+	}
+	if cloned.DataServers == nil {
+		cloned.DataServers = map[string]*proto.DataServerStatus{}
+	}
+	cloned.DataServers[name] = status
+	m.status = cloned
+	return nil
+}
+
+func (*mockNamespaceMetadata) DeleteDrainedDataServerStatus(string) error {
+	return nil
+}
 
 func (*mockNamespaceMetadata) CreateNamespace(*proto.Namespace) error {
 	return nil
@@ -577,10 +646,6 @@ func (m *mockNamespaceMetadata) GetConfig() (commonobject.Borrowed[*proto.Cluste
 // SubscribeConfig is not used by these tests.
 func (*mockNamespaceMetadata) SubscribeConfig() *cache.Subscription[provider.Versioned[*proto.ClusterConfiguration]] {
 	return nil
-}
-
-func (*mockNamespaceMetadata) GetLoadBalancerConfig() (commonobject.Borrowed[*proto.LoadBalancer], error) {
-	return commonobject.Borrowed[*proto.LoadBalancer]{}, nil
 }
 
 func (*mockNamespaceMetadata) CreateDataServer(*proto.DataServer) error {
@@ -638,6 +703,13 @@ type mockNamespaceRuntime struct {
 	selectNewEnsembleFn func(*proto.Namespace, int64, *proto.ClusterStatus) ([]*proto.DataServerIdentity, error)
 	added               map[int64]string
 	deleted             []int64
+	createdDataServers  []string
+	drainedDataServers  []string
+	dataServerStatus    map[string]*proto.DataServerStatus
+	// forgottenDataServers are the names passed to DrainedDataServer,
+	// which returns the error of forgetErrs for each
+	forgottenDataServers []string
+	forgetErrs           map[string]error
 }
 
 func (*mockNamespaceRuntime) Close() error { return nil }
@@ -659,9 +731,33 @@ func (*mockNamespaceRuntime) BecameUnavailable(*proto.DataServerIdentity) {}
 
 func (*mockNamespaceRuntime) FeaturesDiscovered(*proto.DataServerIdentity) {}
 
-func (*mockNamespaceRuntime) CreateDataServer(string, *proto.DataServer) bool { return false }
+func (*mockNamespaceRuntime) BecameDrained(*proto.DataServerIdentity) {}
 
-func (*mockNamespaceRuntime) DeleteDataServer(string) {}
+func (m *mockNamespaceRuntime) CreateDataServer(name string, _ *proto.DataServer) bool {
+	if _, exists := m.dataServerStatus[name]; exists {
+		return false
+	}
+	if m.dataServerStatus == nil {
+		m.dataServerStatus = map[string]*proto.DataServerStatus{}
+	}
+	m.dataServerStatus[name] = &proto.DataServerStatus{State: proto.DataServerState_DATA_SERVER_STATE_RUNNING}
+	m.createdDataServers = append(m.createdDataServers, name)
+	return true
+}
+
+func (m *mockNamespaceRuntime) DeleteDataServer(name string) {
+	status, exists := m.dataServerStatus[name]
+	if !exists || dataserver.IsRemoved(status.GetState()) {
+		return
+	}
+	status.State = proto.DataServerState_DATA_SERVER_STATE_DRAINING
+	m.drainedDataServers = append(m.drainedDataServers, name)
+}
+
+func (m *mockNamespaceRuntime) DrainedDataServer(name string) error {
+	m.forgottenDataServers = append(m.forgottenDataServers, name)
+	return m.forgetErrs[name]
+}
 
 func (*mockNamespaceRuntime) RefreshShardControllers() {}
 
@@ -723,7 +819,7 @@ func (m *mockNamespaceRuntime) initShardControllers(name string) error {
 		return err
 	}
 	if !exists {
-		return metadatacommon.ErrConflict
+		return errs.ErrUnavailable
 	}
 	for shard, shardMetadata := range namespaceStatus.UnsafeBorrow().GetShards() {
 		if shardMetadata.GetStatusOrDefault() == proto.ShardStatusDeleting {
@@ -753,19 +849,24 @@ func (m *mockNamespaceRuntime) DeleteShard(shard int64) {
 
 func (*mockNamespaceRuntime) RecomputeAssignments() {}
 
-func (*mockNamespaceRuntime) ListDataServer() map[string]commonobject.Borrowed[*proto.DataServer] {
+func (m *mockNamespaceRuntime) ListLiveDataServer() map[string]commonobject.Borrowed[*proto.DataServer] {
+	dataServers := map[string]commonobject.Borrowed[*proto.DataServer]{}
+	for name, status := range m.dataServerStatus {
+		if !dataserver.IsRemoved(status.GetState()) {
+			dataServers[name] = commonobject.Borrow(&proto.DataServer{})
+		}
+	}
+	return dataServers
+}
+
+func (*mockNamespaceRuntime) ListLiveDataServerStatus() map[string]*proto.DataServerStatus {
 	return nil
 }
 
-func (*mockNamespaceRuntime) ListDataServerStatus() map[string]*proto.DataServerStatus {
-	return nil
+func (m *mockNamespaceRuntime) GetLiveDataServerStatus(name string) (*proto.DataServerStatus, bool) {
+	status, found := m.dataServerStatus[name]
+	return status, found
 }
-
-func (*mockNamespaceRuntime) GetDataServerStatus(string) (*proto.DataServerStatus, bool) {
-	return nil, false
-}
-
-func (*mockNamespaceRuntime) LoadBalancer() balancer.LoadBalancer { return nil }
 
 func (m *mockNamespaceRuntime) Metadata() coordmetadata.Metadata { return m.metadata }
 
@@ -804,4 +905,22 @@ func (r *failingNamespaceRuntime) CreateNamespace(name string, namespace *proto.
 		return err
 	}
 	return r.Runtime.CreateNamespace(name, namespace)
+}
+
+func TestNamespaceReconcilerReconcileReturnsStatusLoadError(t *testing.T) {
+	base := namespaceRuntimeForErrors("default")
+	listErr := errors.New("status unavailable")
+	runtime := &failingMetadataRuntime{
+		mockNamespaceRuntime: base,
+		metadata: &failingMetadata{
+			Metadata:            base.metadata,
+			listNamespaceStatus: func() error { return listErr },
+		},
+	}
+
+	err := (&namespaceReconciler{runtime: runtime}).Reconcile(context.Background(), &proto.ClusterConfiguration{
+		Namespaces: []*proto.Namespace{base.metadata.configNS["default"]},
+	})
+	require.ErrorIs(t, err, listErr)
+	assert.Empty(t, base.deleted)
 }

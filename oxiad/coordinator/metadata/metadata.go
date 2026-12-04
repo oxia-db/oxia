@@ -31,7 +31,7 @@ import (
 //     term, leader, ensemble and split state.
 //   - The configuration, which the operators maintain, through the management
 //     API or the configuration file: the coordinators, the namespaces, the
-//     data servers to run them on, and the load balancer settings.
+//     data servers to run them on, and the settings of the scheduler.
 //
 // Reads are served from a cache of each document. The cache loads the
 // document when it is empty: at first, and after a failed write, which may
@@ -59,7 +59,10 @@ type Metadata interface {
 	io.Closer
 
 	// WaitToBecomeLeader blocks until this coordinator holds the leadership.
-	// lost is closed when the leadership is lost, or nil if it can't be.
+	// lost is closed when the leadership is lost, or nil if it can't be. It
+	// fails if there is no configuration while the status has namespaces: the
+	// configuration was deleted, and reconciling it as empty would delete
+	// every namespace.
 	WaitToBecomeLeader() (lost <-chan struct{}, err error)
 	// GetSelf returns this coordinator, from the configuration.
 	GetSelf() (*commonproto.Coordinator, error)
@@ -79,10 +82,11 @@ type Metadata interface {
 	// doesn't exist.
 	GetNamespaceStatus(namespace string) (commonobject.Borrowed[*commonproto.NamespaceStatus], bool, error)
 	// PatchNamespaceStatus applies modify to a copy of the current status of a
-	// namespace, and stores it in a single write, unless modify returns false.
+	// namespace, and stores it in a single write, unless modify returns false or
+	// an error, which PatchNamespaceStatus returns.
 	// A namespace left without shards is deleted. It returns ErrNotFound if
 	// the namespace doesn't exist.
-	PatchNamespaceStatus(namespace string, modify func(status *commonproto.NamespaceStatus) bool) error
+	PatchNamespaceStatus(namespace string, modify func(status *commonproto.NamespaceStatus) (bool, error)) error
 	// DeleteNamespaceStatus marks the shards of a namespace as deleting, and
 	// returns its status. Unlike the other writes, it retries until the write
 	// succeeds or the metadata closes, and returns an empty value then.
@@ -91,6 +95,12 @@ type Metadata interface {
 	// GetShardStatus returns the metadata of a shard, and false if it doesn't
 	// exist.
 	GetShardStatus(namespace string, shard int64) (commonobject.Borrowed[*commonproto.ShardMetadata], bool, error)
+	// PatchShardStatus applies modify to a copy of the current metadata of a
+	// shard, and stores it in a single write, unless modify returns false or
+	// an error, which PatchShardStatus returns. It returns ErrNotFound if the
+	// shard doesn't exist.
+	PatchShardStatus(namespace string, shard int64,
+		modify func(shardMetadata *commonproto.ShardMetadata) (bool, error)) error
 	// UpdateShardStatus replaces the metadata of an existing shard, or returns
 	// ErrNotFound.
 	UpdateShardStatus(namespace string, shard int64, shardMetadata *commonproto.ShardMetadata) error
@@ -98,14 +108,28 @@ type Metadata interface {
 	// shard.
 	DeleteShardStatus(namespace string, shard int64) error
 
+	// ListDataServerStatus returns the stored status of every data server, by
+	// name.
+	ListDataServerStatus() (map[string]commonobject.Borrowed[*commonproto.DataServerStatus], error)
+	// GetDataServerStatus returns the stored status of a data server, and false
+	// if it has none.
+	GetDataServerStatus(name string) (commonobject.Borrowed[*commonproto.DataServerStatus], bool, error)
+	// PatchDataServerStatus applies modify to a copy of the stored status of a
+	// data server, or to an empty status if it has none, and stores it in a
+	// single write, unless modify returns false or an error, which
+	// PatchDataServerStatus returns.
+	PatchDataServerStatus(name string, modify func(status *commonproto.DataServerStatus) (bool, error)) error
+	// DeleteDrainedDataServerStatus deletes the status of a data server stored
+	// DRAINED, and drops it from the pending deletes of every shard, in a
+	// single write. It returns ErrNotFound for a data server without a stored
+	// status, and ErrFailedPrecondition for one not stored DRAINED.
+	DeleteDrainedDataServerStatus(name string) error
+
 	// GetConfig returns the configuration.
 	GetConfig() (commonobject.Borrowed[*commonproto.ClusterConfiguration], error)
 	// SubscribeConfig returns a subscription notified on each change of the
 	// configuration.
 	SubscribeConfig() *cache.Subscription[provider.Versioned[*commonproto.ClusterConfiguration]]
-	// GetLoadBalancerConfig returns the load balancer configuration, with its
-	// defaults.
-	GetLoadBalancerConfig() (commonobject.Borrowed[*commonproto.LoadBalancer], error)
 
 	// CreateNamespace adds a namespace to the configuration, or returns
 	// ErrAlreadyExists, or ErrFailedPrecondition if there are fewer data
@@ -126,21 +150,28 @@ type Metadata interface {
 	// namespace, or the defaults if it doesn't exist.
 	GetNamespaceTermOptions(name string) (*commonproto.NewTermOptions, error)
 
-	// CreateDataServer adds a data server to the configuration, or returns
-	// ErrAlreadyExists.
+	// CreateDataServer adds a data server to the configuration, and removes
+	// its name from the confirmed-drained-data-servers annotation, or returns
+	// ErrAlreadyExists, also while a data server of the same name is
+	// draining or drained.
 	CreateDataServer(dataServer *commonproto.DataServer) error
 	// PatchDataServer updates the addresses and the labels of a data server,
 	// and returns it, or ErrNotFound.
 	PatchDataServer(dataServer *commonproto.DataServer) (*commonproto.DataServer, error)
-	// DeleteDataServer removes a data server from the configuration, and
-	// returns it, or ErrNotFound, or ErrFailedPrecondition if a namespace
-	// would be left with fewer data servers than its replication factor.
+	// DeleteDataServer removes a data server from the configuration, which
+	// starts its drain, and its name from the confirmed-drained-data-servers
+	// annotation, and returns it. It returns ErrFailedPrecondition if a
+	// namespace would be left with fewer data servers than its replication
+	// factor. A data server that already left, but still has a stored status,
+	// is returned with its name and its stored metadata; one without a stored
+	// status is ErrNotFound.
 	DeleteDataServer(name string) (*commonproto.DataServer, error)
-	// ListDataServer returns every data server, with its identity and its
-	// metadata, by name: the internal address of a data server without a
-	// name.
+	// ListDataServer returns every data server of the configuration, with its
+	// identity and its metadata, by name: the internal address of a data
+	// server without a name. It doesn't read the stored status: a data server
+	// that left and is in the configuration again is listed too.
 	ListDataServer() (map[string]commonobject.Borrowed[*commonproto.DataServer], error)
-	// GetDataServer returns a data server, with its identity and its
-	// metadata, and false if it doesn't exist.
+	// GetDataServer returns a data server of the configuration, with its
+	// identity and its metadata, and false if the configuration doesn't have it.
 	GetDataServer(name string) (commonobject.Borrowed[*commonproto.DataServer], bool, error)
 }

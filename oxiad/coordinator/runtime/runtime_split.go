@@ -24,7 +24,7 @@ import (
 	commonobject "github.com/oxia-db/oxia/common/object"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/feature"
-	shardcontroller "github.com/oxia-db/oxia/oxiad/coordinator/runtime/controller/shard"
+	shardcontroller "github.com/oxia-db/oxia/oxiad/coordinator/controller/shard"
 )
 
 // InitiateSplit validates and initiates a shard split. It creates child shards
@@ -78,7 +78,7 @@ func (c *runtime) InitiateSplit(namespace string, parentShardId int64, splitPoin
 	// can't complete if the ensemble of a child doesn't support them (see
 	// SplitController.addChildObservers): select them among the data servers
 	// that support the features of the parent's ensemble.
-	parentFeatures := shardcontroller.NegotiateFeatures(parentMeta.Ensemble, c.findDataServerFeaturesLocked)
+	parentFeatures := feature.NegotiateDataServers(parentMeta.Ensemble, c.findDataServerFeaturesLocked)
 	supportsParentFeatures := func(dataServer *proto.DataServerIdentity) bool {
 		supported := c.findDataServerFeaturesLocked([]*proto.DataServerIdentity{dataServer})[dataServer.GetNameOrDefault()]
 		return len(feature.Missing(parentFeatures, supported)) == 0
@@ -87,7 +87,7 @@ func (c *runtime) InitiateSplit(namespace string, parentShardId int64, splitPoin
 	if err != nil {
 		return 0, 0, err
 	}
-	leftEnsemble, err := c.selectNewEnsemble(namespace, leftChildId, nsConfig, status, supportsParentFeatures)
+	leftEnsemble, err := c.placeShard(namespace, nsConfig, status, supportsParentFeatures)
 	if err != nil {
 		return 0, 0, errors.Wrap(err, "failed to select ensemble for left child")
 	}
@@ -101,7 +101,7 @@ func (c *runtime) InitiateSplit(namespace string, parentShardId int64, splitPoin
 			Max: sp,
 		},
 	}
-	rightEnsemble, err := c.selectNewEnsemble(namespace, rightChildId, nsConfig, status, supportsParentFeatures)
+	rightEnsemble, err := c.placeShard(namespace, nsConfig, status, supportsParentFeatures)
 	if err != nil {
 		return 0, 0, errors.Wrap(err, "failed to select ensemble for right child")
 	}
@@ -150,22 +150,18 @@ func (c *runtime) InitiateSplit(namespace string, parentShardId int64, splitPoin
 		ChildShardIds: []int64{leftChildId, rightChildId},
 		SplitPoint:    sp,
 	}
-	var parentErr error
-	if err := c.metadata.PatchNamespaceStatus(namespace, func(status *proto.NamespaceStatus) bool {
+	if err := c.metadata.PatchNamespaceStatus(namespace, func(status *proto.NamespaceStatus) (bool, error) {
 		shards := status.Shards
 		parent := shards[parentShardId]
-		if parentErr = validateSplitParent(namespace, parentShardId, parent); parentErr != nil {
-			return false
+		if err := validateSplitParent(namespace, parentShardId, parent); err != nil {
+			return false, err
 		}
 		// Create split metadata for parent
 		parent.Split = pb.CloneOf(parentSplit)
 		maps.Copy(shards, children)
-		return true
+		return true, nil
 	}); err != nil {
 		return 0, 0, errors.Wrap(err, "failed to persist the split")
-	}
-	if parentErr != nil {
-		return 0, 0, parentErr
 	}
 
 	c.logger.Info("Split initiated",
@@ -184,23 +180,12 @@ func (c *runtime) InitiateSplit(namespace string, parentShardId int64, splitPoin
 
 	// Start split controller
 	sc := shardcontroller.NewSplitController(shardcontroller.SplitControllerConfig{
-		Namespace:     namespace,
-		ParentShardId: parentShardId,
-		Metadata:      c.metadata,
-		RpcProvider:   c.rpc,
-		EventListener: c,
-		Split:         parentSplit,
-		EnsembleSelector: func(ns string) ([]*proto.DataServerIdentity, error) {
-			status, err := c.metadata.ListNamespaceStatus()
-			if err != nil {
-				return nil, err
-			}
-			nsConfig, err := c.namespaceConfigForSplit(ns)
-			if err != nil {
-				return nil, err
-			}
-			return c.selectNewEnsemble(ns, 0, nsConfig, status, nil)
-		},
+		Namespace:                 namespace,
+		ParentShardId:             parentShardId,
+		Metadata:                  c.metadata,
+		RpcProvider:               c.rpc,
+		EventListener:             c,
+		Split:                     parentSplit,
 		SupportedFeaturesSupplier: c.findDataServerFeatures,
 	})
 	c.splitControllers[parentShardId] = sc
@@ -220,7 +205,7 @@ func validateSplitParent(namespace string, parentShardId int64, parentMeta *prot
 	if parentMeta.Split != nil {
 		return errors.Errorf("shard %d already has an active split", parentShardId)
 	}
-	if len(parentMeta.PendingDeleteShardNodes) > 0 {
+	if len(parentMeta.PendingDeleteShardNodes) > 0 || parentMeta.GetEnsembleChange() != nil {
 		return errors.Errorf("shard %d has pending ensemble changes", parentShardId)
 	}
 	if parentMeta.GetInt32HashRange().GetMax()-parentMeta.GetInt32HashRange().GetMin() < 1 {
@@ -323,23 +308,12 @@ func (c *runtime) restartInProgressSplits(clusterStatus map[string]commonobject.
 			)
 
 			sc := shardcontroller.NewSplitController(shardcontroller.SplitControllerConfig{
-				Namespace:     ns,
-				ParentShardId: shardId,
-				Metadata:      c.metadata,
-				RpcProvider:   c.rpc,
-				EventListener: c,
-				Split:         meta.Split,
-				EnsembleSelector: func(namespace string) ([]*proto.DataServerIdentity, error) {
-					status, err := c.metadata.ListNamespaceStatus()
-					if err != nil {
-						return nil, err
-					}
-					nsConfig, err := c.namespaceConfigForSplit(namespace)
-					if err != nil {
-						return nil, err
-					}
-					return c.selectNewEnsemble(namespace, 0, nsConfig, status, nil)
-				},
+				Namespace:                 ns,
+				ParentShardId:             shardId,
+				Metadata:                  c.metadata,
+				RpcProvider:               c.rpc,
+				EventListener:             c,
+				Split:                     meta.Split,
 				SupportedFeaturesSupplier: c.findDataServerFeatures,
 			})
 			c.splitControllers[shardId] = sc

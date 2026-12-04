@@ -18,7 +18,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync/atomic"
+
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -27,44 +32,40 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/validation"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
 )
 
-var _ proto.OxiaAdminServer = (*managementServer)(nil)
+var _ proto.OxiaAdminServer = (*ManagementServer)(nil)
 
-type managementServer struct {
+const dataServerNotFound = "data server %q not found"
+
+// ManagementServer serves the admin API of the coordinator. Until it is given a
+// runtime, it answers as a coordinator that is not the leader, redirecting to
+// the leader when it is known.
+type ManagementServer struct {
 	proto.UnimplementedOxiaAdminServer
 
 	metadata coordmetadata.Metadata
 	runtime  atomic.Value
-	stopped  atomic.Bool
 }
 
-func (management *managementServer) setRuntime(runtime coordruntime.Runtime) {
+func (management *ManagementServer) setRuntime(runtime coordruntime.Runtime) {
 	if runtime == nil {
 		return
 	}
 	management.runtime.Store(runtime)
 }
 
-// stop makes the admin API answer as a coordinator that is not the leader,
-// redirecting to the leader when it is known: for a coordinator that lost the
-// leadership.
-func (management *managementServer) stop() {
-	management.stopped.Store(true)
-}
-
-func (management *managementServer) getRuntime() (coordruntime.Runtime, error) {
+func (management *ManagementServer) getRuntime() (coordruntime.Runtime, error) {
 	metadata := management.metadata
 	runtime, runtimeLoaded := management.runtime.Load().(coordruntime.Runtime)
-	if metadata == nil || !runtimeLoaded || management.stopped.Load() {
+	if metadata == nil || !runtimeLoaded {
 		return nil, management.redirectError()
 	}
 	return runtime, nil
 }
 
-func (management *managementServer) redirectError() error {
+func (management *ManagementServer) redirectError() error {
 	metadata := management.metadata
 	if metadata == nil {
 		return constant.IntoGrpcStatusError(constant.ErrNotInitialized)
@@ -90,7 +91,7 @@ func (management *managementServer) redirectError() error {
 	return constant.IntoGrpcStatusError(constant.ErrNodeIsNotLeader, constant.WithCoordinatorLeaderHint(leader))
 }
 
-func (management *managementServer) ListDataServers(_ context.Context, _ *proto.ListDataServersRequest) (*proto.ListDataServersResponse, error) {
+func (management *ManagementServer) ListDataServers(_ context.Context, _ *proto.ListDataServersRequest) (*proto.ListDataServersResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -100,11 +101,19 @@ func (management *managementServer) ListDataServers(_ context.Context, _ *proto.
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to list data servers: %v", err)
 	}
 	config := borrowedConfig.UnsafeBorrow()
-	statuses := runtime.ListDataServerStatus()
+	statuses := runtime.ListLiveDataServerStatus()
+	storedStatuses, err := runtime.Metadata().ListDataServerStatus()
+	if err != nil {
+		return nil, grpcstatus.Errorf(codes.Internal, "failed to list data servers: %v", err)
+	}
 
 	views := make([]*proto.DataServerView, 0, len(config.GetServers()))
 	for _, server := range config.GetServers() {
 		name := server.GetNameOrDefault()
+		// Reported below, as the configuration can have it again
+		if dataserver.IsRemoved(storedStatuses[name].UnsafeBorrow().GetState()) {
+			continue
+		}
 		identity := server
 		if server.GetName() == "" {
 			identity = &proto.DataServerIdentity{
@@ -129,11 +138,42 @@ func (management *managementServer) ListDataServers(_ context.Context, _ *proto.
 			DataServerStatus: status,
 		})
 	}
+	names := slices.Collect(maps.Keys(storedStatuses))
+	for name := range statuses {
+		if _, stored := storedStatuses[name]; !stored {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, exists := config.GetDataServer(name); exists &&
+			!dataserver.IsRemoved(storedStatuses[name].UnsafeBorrow().GetState()) {
+			continue
+		}
+		// A data server that left the configuration: only its name is known.
+		// Its controller stores it DRAINING once it starts draining it: until
+		// then, only the runtime reports it
+		state := storedStatuses[name].UnsafeBorrow().GetState()
+		live := statuses[name]
+		if !dataserver.IsRemoved(state) && live != nil {
+			state = live.GetState()
+		}
+		if !dataserver.IsRemoved(state) {
+			continue
+		}
+		views = append(views, &proto.DataServerView{
+			DataServer: &proto.DataServer{
+				Identity: &proto.DataServerIdentity{Name: &name},
+				Metadata: &proto.DataServerMetadata{},
+			},
+			DataServerStatus: &proto.DataServerStatus{State: state, SupportedFeatures: live.GetSupportedFeatures()},
+		})
+	}
 
 	return &proto.ListDataServersResponse{DataServers: views}, nil
 }
 
-func (management *managementServer) GetDataServer(_ context.Context, req *proto.GetDataServerRequest) (*proto.GetDataServerResponse, error) {
+func (management *ManagementServer) GetDataServer(_ context.Context, req *proto.GetDataServerRequest) (*proto.GetDataServerResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -146,11 +186,32 @@ func (management *managementServer) GetDataServer(_ context.Context, req *proto.
 	if err != nil {
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to get data server %q: %v", req.DataServer, err)
 	}
-	if !found {
-		return nil, grpcstatus.Errorf(codes.NotFound, "data server %q not found", req.DataServer)
+	stored, _, err := runtime.Metadata().GetDataServerStatus(req.DataServer)
+	if err != nil {
+		return nil, grpcstatus.Errorf(codes.Internal, "failed to get data server %q: %v", req.DataServer, err)
+	}
+	// A data server that left is reported as such, also when the
+	// configuration has it again
+	if state := stored.UnsafeBorrow().GetState(); !found || dataserver.IsRemoved(state) {
+		// Only its name is known. Its controller stores it DRAINING once it
+		// starts draining it: until then, only the runtime reports it
+		live, _ := runtime.GetLiveDataServerStatus(req.DataServer)
+		if !dataserver.IsRemoved(state) && live != nil {
+			state = live.GetState()
+		}
+		if !dataserver.IsRemoved(state) {
+			return nil, grpcstatus.Errorf(codes.NotFound, dataServerNotFound, req.DataServer)
+		}
+		return &proto.GetDataServerResponse{DataServer: &proto.DataServerView{
+			DataServer: &proto.DataServer{
+				Identity: &proto.DataServerIdentity{Name: &req.DataServer},
+				Metadata: &proto.DataServerMetadata{},
+			},
+			DataServerStatus: &proto.DataServerStatus{State: state, SupportedFeatures: live.GetSupportedFeatures()},
+		}}, nil
 	}
 
-	status, _ := runtime.GetDataServerStatus(req.DataServer)
+	status, _ := runtime.GetLiveDataServerStatus(req.DataServer)
 	if status == nil {
 		status = &proto.DataServerStatus{}
 	}
@@ -162,7 +223,7 @@ func (management *managementServer) GetDataServer(_ context.Context, req *proto.
 	}, nil
 }
 
-func (management *managementServer) CreateDataServer(_ context.Context, req *proto.CreateDataServerRequest) (*proto.CreateDataServerResponse, error) {
+func (management *ManagementServer) CreateDataServer(_ context.Context, req *proto.CreateDataServerRequest) (*proto.CreateDataServerResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -183,12 +244,19 @@ func (management *managementServer) CreateDataServer(_ context.Context, req *pro
 		return nil, grpcstatus.Error(codes.InvalidArgument, "data server internal address must not be empty")
 	}
 
+	// Its controller stores a draining data server DRAINING once it starts
+	// draining it: until then, only the runtime knows it
+	if live, found := runtime.GetLiveDataServerStatus(req.DataServer.GetNameOrDefault()); found &&
+		dataserver.IsRemoved(live.GetState()) {
+		return nil, grpcstatus.Errorf(codes.AlreadyExists, "data server %q is %s",
+			req.DataServer.GetNameOrDefault(), live.GetState())
+	}
 	err = runtime.Metadata().CreateDataServer(req.DataServer)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrAlreadyExists) {
+		if errors.Is(err, errs.ErrAlreadyExists) {
 			return nil, grpcstatus.Errorf(codes.AlreadyExists, "data server %q already exists", req.DataServer.GetNameOrDefault())
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to create data server %q due to concurrent config update", req.DataServer.GetNameOrDefault())
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to create data server %q: %v", req.DataServer.GetNameOrDefault(), err)
@@ -199,7 +267,7 @@ func (management *managementServer) CreateDataServer(_ context.Context, req *pro
 	}, nil
 }
 
-func (management *managementServer) PatchDataServer(_ context.Context, req *proto.PatchDataServerRequest) (*proto.PatchDataServerResponse, error) {
+func (management *ManagementServer) PatchDataServer(_ context.Context, req *proto.PatchDataServerRequest) (*proto.PatchDataServerResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -216,10 +284,10 @@ func (management *managementServer) PatchDataServer(_ context.Context, req *prot
 
 	dataServer, err := runtime.Metadata().PatchDataServer(req.DataServer)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrNotFound) {
-			return nil, grpcstatus.Errorf(codes.NotFound, "data server %q not found", req.DataServer.GetNameOrDefault())
+		if errors.Is(err, errs.ErrNotFound) {
+			return nil, grpcstatus.Errorf(codes.NotFound, dataServerNotFound, req.DataServer.GetNameOrDefault())
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to patch data server %q due to concurrent config update", req.DataServer.GetNameOrDefault())
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to patch data server %q: %v", req.DataServer.GetNameOrDefault(), err)
@@ -230,7 +298,7 @@ func (management *managementServer) PatchDataServer(_ context.Context, req *prot
 	}, nil
 }
 
-func (management *managementServer) DeleteDataServer(_ context.Context, req *proto.DeleteDataServerRequest) (*proto.DeleteDataServerResponse, error) {
+func (management *ManagementServer) DeleteDataServer(_ context.Context, req *proto.DeleteDataServerRequest) (*proto.DeleteDataServerResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -241,13 +309,13 @@ func (management *managementServer) DeleteDataServer(_ context.Context, req *pro
 
 	dataServer, err := runtime.Metadata().DeleteDataServer(req.DataServer)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrNotFound) {
-			return nil, grpcstatus.Errorf(codes.NotFound, "data server %q not found", req.DataServer)
+		if errors.Is(err, errs.ErrNotFound) {
+			return nil, grpcstatus.Errorf(codes.NotFound, dataServerNotFound, req.DataServer)
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to delete data server %q due to concurrent config update", req.DataServer)
 		}
-		if errors.Is(err, metadatacommon.ErrFailedPrecondition) {
+		if errors.Is(err, errs.ErrFailedPrecondition) {
 			return nil, grpcstatus.Errorf(codes.FailedPrecondition, "failed to delete data server %q: %v", req.DataServer, err)
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to delete data server %q: %v", req.DataServer, err)
@@ -258,7 +326,29 @@ func (management *managementServer) DeleteDataServer(_ context.Context, req *pro
 	}, nil
 }
 
-func (management *managementServer) ListNamespaces(_ context.Context, _ *proto.ListNamespacesRequest) (*proto.ListNamespacesResponse, error) {
+func (management *ManagementServer) DrainedDataServer(_ context.Context, req *proto.DrainedDataServerRequest) (*proto.DrainedDataServerResponse, error) {
+	runtime, err := management.getRuntime()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || req.DataServer == "" {
+		return nil, grpcstatus.Error(codes.InvalidArgument, "data server must not be empty")
+	}
+
+	if err := runtime.DrainedDataServer(req.DataServer); err != nil {
+		if errors.Is(err, errs.ErrNotFound) {
+			return nil, grpcstatus.Errorf(codes.NotFound, dataServerNotFound, req.DataServer)
+		}
+		if errors.Is(err, errs.ErrFailedPrecondition) {
+			return nil, grpcstatus.Errorf(codes.FailedPrecondition, "failed to confirm the drain of data server %q: %v", req.DataServer, err)
+		}
+		return nil, grpcstatus.Errorf(codes.Internal, "failed to confirm the drain of data server %q: %v", req.DataServer, err)
+	}
+
+	return &proto.DrainedDataServerResponse{}, nil
+}
+
+func (management *ManagementServer) ListNamespaces(_ context.Context, _ *proto.ListNamespacesRequest) (*proto.ListNamespacesResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -291,7 +381,7 @@ func (management *managementServer) ListNamespaces(_ context.Context, _ *proto.L
 	}, nil
 }
 
-func (management *managementServer) CreateNamespace(_ context.Context, req *proto.CreateNamespaceRequest) (*proto.CreateNamespaceResponse, error) {
+func (management *ManagementServer) CreateNamespace(_ context.Context, req *proto.CreateNamespaceRequest) (*proto.CreateNamespaceResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -321,13 +411,13 @@ func (management *managementServer) CreateNamespace(_ context.Context, req *prot
 
 	err = runtime.Metadata().CreateNamespace(req.Namespace)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrAlreadyExists) {
+		if errors.Is(err, errs.ErrAlreadyExists) {
 			return nil, grpcstatus.Errorf(codes.AlreadyExists, "namespace %q already exists", req.Namespace.GetName())
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to create namespace %q due to concurrent config update", req.Namespace.GetName())
 		}
-		if errors.Is(err, metadatacommon.ErrFailedPrecondition) {
+		if errors.Is(err, errs.ErrFailedPrecondition) {
 			return nil, grpcstatus.Errorf(codes.FailedPrecondition, "failed to create namespace %q: %v", req.Namespace.GetName(), err)
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to create namespace %q: %v", req.Namespace.GetName(), err)
@@ -338,7 +428,7 @@ func (management *managementServer) CreateNamespace(_ context.Context, req *prot
 	}, nil
 }
 
-func (management *managementServer) PatchNamespace(_ context.Context, req *proto.PatchNamespaceRequest) (*proto.PatchNamespaceResponse, error) {
+func (management *ManagementServer) PatchNamespace(_ context.Context, req *proto.PatchNamespaceRequest) (*proto.PatchNamespaceResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -361,13 +451,13 @@ func (management *managementServer) PatchNamespace(_ context.Context, req *proto
 
 	namespace, err := runtime.Metadata().PatchNamespace(req.Namespace)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrNotFound) {
+		if errors.Is(err, errs.ErrNotFound) {
 			return nil, grpcstatus.Errorf(codes.NotFound, "namespace %q not found", req.Namespace.GetName())
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to patch namespace %q due to concurrent config update", req.Namespace.GetName())
 		}
-		if errors.Is(err, metadatacommon.ErrFailedPrecondition) {
+		if errors.Is(err, errs.ErrFailedPrecondition) {
 			return nil, grpcstatus.Errorf(codes.FailedPrecondition, "failed to patch namespace %q: %v", req.Namespace.GetName(), err)
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to patch namespace %q: %v", req.Namespace.GetName(), err)
@@ -378,7 +468,7 @@ func (management *managementServer) PatchNamespace(_ context.Context, req *proto
 	}, nil
 }
 
-func (management *managementServer) DeleteNamespace(_ context.Context, req *proto.DeleteNamespaceRequest) (*proto.DeleteNamespaceResponse, error) {
+func (management *ManagementServer) DeleteNamespace(_ context.Context, req *proto.DeleteNamespaceRequest) (*proto.DeleteNamespaceResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -392,10 +482,10 @@ func (management *managementServer) DeleteNamespace(_ context.Context, req *prot
 
 	namespace, err := runtime.Metadata().DeleteNamespace(req.Namespace)
 	if err != nil {
-		if errors.Is(err, metadatacommon.ErrNotFound) {
+		if errors.Is(err, errs.ErrNotFound) {
 			return nil, grpcstatus.Errorf(codes.NotFound, "namespace %q not found", req.Namespace)
 		}
-		if errors.Is(err, metadatacommon.ErrBadVersion) {
+		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to delete namespace %q due to concurrent config update", req.Namespace)
 		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to delete namespace %q: %v", req.Namespace, err)
@@ -406,7 +496,7 @@ func (management *managementServer) DeleteNamespace(_ context.Context, req *prot
 	}, nil
 }
 
-func (management *managementServer) GetNamespace(_ context.Context, req *proto.GetNamespaceRequest) (*proto.GetNamespaceResponse, error) {
+func (management *ManagementServer) GetNamespace(_ context.Context, req *proto.GetNamespaceRequest) (*proto.GetNamespaceResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -441,7 +531,7 @@ func (management *managementServer) GetNamespace(_ context.Context, req *proto.G
 	}, nil
 }
 
-func (management *managementServer) SplitShard(_ context.Context, req *proto.SplitShardRequest) (*proto.SplitShardResponse, error) {
+func (management *ManagementServer) SplitShard(_ context.Context, req *proto.SplitShardRequest) (*proto.SplitShardResponse, error) {
 	runtime, err := management.getRuntime()
 	if err != nil {
 		return nil, err
@@ -464,8 +554,10 @@ func (management *managementServer) SplitShard(_ context.Context, req *proto.Spl
 	}, nil
 }
 
-func newManagementServer(metadata coordmetadata.Metadata) *managementServer {
-	return &managementServer{
+// NewManagementServer returns a management server that reads the cluster from
+// metadata.
+func NewManagementServer(metadata coordmetadata.Metadata) *ManagementServer {
+	return &ManagementServer{
 		metadata: metadata,
 	}
 }
