@@ -155,6 +155,10 @@ func (s *publicRpcServer) Write(ctx context.Context, write *proto.WriteRequest) 
 		return nil, err
 	}
 
+	if err := write.ValidateKeys(); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "oxia: %v", err)
+	}
+
 	wr, err := lc.WriteBlock(ctx, write)
 	if err != nil {
 		s.complain("Failed to perform write operation", err)
@@ -182,6 +186,11 @@ func processWriteStream(streamCtx context.Context, finished chan<- error, stream
 		}
 		if req == nil {
 			channel.PushNoBlock(finished, errors.New("stream closed"))
+			return
+		}
+
+		if err := req.ValidateKeys(); err != nil {
+			channel.PushNoBlock(finished, status.Errorf(codes.InvalidArgument, "oxia: %v", err))
 			return
 		}
 
