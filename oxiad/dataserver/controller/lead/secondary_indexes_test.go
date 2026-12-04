@@ -854,9 +854,6 @@ func TestSecondaryIndexGetReturnsRecordAsOfEntry(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
-// The entries of a secondary key that extends another one with the separator
-// sort before or among the entries of the shorter key. A get of the shorter key
-// must still find its own entries, and not the ones of the longer key.
 func TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys(t *testing.T) {
 	var shard int64 = 1
 
@@ -933,10 +930,6 @@ func TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys(t *testing.T) {
 	}
 }
 
-// A secondary key that extends the requested one with the separator can hold
-// any number of records, since secondary keys are not unique. A get skips the
-// whole run of their entries with one seek, rather than a step per entry, which
-// would turn the lookup into a scan of the records of the longer key.
 func TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys(t *testing.T) {
 	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
 	require.NoError(t, err)
