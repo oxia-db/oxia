@@ -196,9 +196,10 @@ What changes is how the log reaches its files.
   group them, and would be a new format: no change of that kind belongs to this
   project. It can be revisited later, apart from it.
 
-**Unmeasured**: whether writes and syncs on compio match what the mapping gives, in
-throughput and in the latency of a sync shared by many shards on one core
-([implementation plan](implementation-plan.md) §5).
+**Measured** ([implementation plan](implementation-plan.md) §5): with one shard, a
+flush costs one more operation than the mapping's sync, and gives 0.7x to 0.8x of its
+throughput. With 16 and 64 shards on one core, it gives 1.1x to 2.2x, with a lower
+p99, by 1.3 to 12 times, and takes more CPU time per entry.
 
 ## 5. The database
 
@@ -344,3 +345,8 @@ process ([the coordinator and the rest](6-coordinator.md)).
 2. **A bound on the open tables** (§5). Whether the factory bounds the tables that a
    core keeps open, as Pebble bounds those of a store, and from what: the limit on open
    files, or a number of the configuration.
+3. **How the log syncs** (§4). roble's `FileFs` syncs a file with `fsync`, and the Go
+   log's `msync` is an `fdatasync` of the mapping: whether the log's disk syncs with
+   `fdatasync`, and whether it writes with `O_DSYNC`, which makes a flush one operation,
+   and the syncs of the many shards of a core cheaper. A disk of the log's own, or an
+   operation of roble's `Disk`. To settle in phase 4, on the benchmark's disks.

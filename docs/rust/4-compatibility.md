@@ -169,7 +169,8 @@ operations:
 is synced, and readers of the log see only what is synced. The Go log maps its segments
 in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
 would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
-the entries its readers need in memory. **Unmeasured**: this is a spike of phase 0
+the entries its readers need in memory. It gives the Go log's files, and from 16
+shards on a core more throughput than the mapping
 ([implementation plan](implementation-plan.md) §5).
 
 The Go log never syncs its directory, so a segment it has just created or deleted may
