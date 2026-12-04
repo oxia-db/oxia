@@ -614,15 +614,17 @@ func (m *defaultMetadata) PatchDataServer(desireDataServer *commonproto.DataServ
 	var updated *commonproto.DataServer
 	if err := m.computeConfig(func(config *commonproto.ClusterConfiguration, _ metadatacommon.Version) (*commonproto.ClusterConfiguration, error) {
 		for _, existID := range config.GetServers() {
-			name := existID.GetNameOrDefault()
-			if name != desireDataServer.GetNameOrDefault() {
+			if existID.GetNameOrDefault() != desireDataServer.GetNameOrDefault() {
 				continue
 			}
 			if public := desireDataServer.GetIdentity().GetPublic(); public != "" {
 				existID.Public = public
 			}
-			if internal := desireDataServer.GetIdentity().GetInternal(); internal != "" {
-				existID.Name = &name
+			if internal := desireDataServer.GetIdentity().GetInternal(); internal != "" && internal != existID.GetInternal() {
+				if existID.Name == nil {
+					return nil, fmt.Errorf("%w: data server %q has no name: set one in the configuration before changing its internal address",
+						errs.ErrFailedPrecondition, existID.GetInternal())
+				}
 				existID.Internal = internal
 			}
 			if config.ServerMetadata == nil {
@@ -630,14 +632,14 @@ func (m *defaultMetadata) PatchDataServer(desireDataServer *commonproto.DataServ
 			}
 			var dsMeta *commonproto.DataServerMetadata
 			var ok bool
-			if dsMeta, ok = config.ServerMetadata[name]; !ok {
+			if dsMeta, ok = config.ServerMetadata[existID.GetNameOrDefault()]; !ok {
 				dsMeta = &commonproto.DataServerMetadata{}
 			}
 			if desireDataServer.Metadata != nil {
 				if desireDataServer.Metadata.Labels != nil {
 					dsMeta.Labels = desireDataServer.Metadata.Labels
 				}
-				config.ServerMetadata[name] = dsMeta
+				config.ServerMetadata[existID.GetNameOrDefault()] = dsMeta
 			}
 			updated = &commonproto.DataServer{
 				Identity: existID,

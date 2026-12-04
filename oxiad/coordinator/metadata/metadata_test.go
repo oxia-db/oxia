@@ -845,7 +845,7 @@ func TestMetadataPatchDataServerUpdatesAddresses(t *testing.T) {
 	require.Len(t, loaded(t, configProvider).Value.GetServers(), 1)
 }
 
-func TestMetadataPatchDataServerKeepsNameOfUnnamedDataServer(t *testing.T) {
+func TestMetadataPatchDataServerRejectsNewInternalAddressOfUnnamedDataServer(t *testing.T) {
 	configProvider := newConfigProvider()
 	_, err := configProvider.Store(provider.Versioned[*commonproto.ClusterConfiguration]{
 		Value: &commonproto.ClusterConfiguration{
@@ -861,22 +861,32 @@ func TestMetadataPatchDataServerKeepsNameOfUnnamedDataServer(t *testing.T) {
 	require.NoError(t, err)
 	metadata := newTestMetadata(t, newStatusProvider(), configProvider, "")
 
+	_, err = metadata.PatchDataServer(&commonproto.DataServer{
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s1:6649"), Public: "s1-new:6648", Internal: "s2"},
+	})
+	require.ErrorIs(t, err, errs.ErrFailedPrecondition)
+
 	updated, err := metadata.PatchDataServer(&commonproto.DataServer{
-		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s1:6649"), Internal: "s2"},
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s1:6649"), Public: "s1-new:6648", Internal: "s1:6649"},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "s1:6649", updated.GetNameOrDefault())
-	require.Equal(t, "s2", updated.GetIdentity().GetInternal())
-	require.Equal(t, map[string]string{"zone": "a"}, updated.GetMetadata().GetLabels())
+	require.Equal(t, "s1-new:6648", updated.GetIdentity().GetPublic())
+
+	updated, err = metadata.PatchDataServer(&commonproto.DataServer{
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s2"), Internal: "s2-new:6649"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "s2-new:6649", updated.GetIdentity().GetInternal())
 
 	config := loaded(t, configProvider).Value
 	server, found := config.GetDataServer("s1:6649")
 	require.True(t, found)
-	require.Equal(t, "s2", server.GetIdentity().GetInternal())
+	require.Nil(t, config.GetServers()[0].Name)
+	require.Equal(t, "s1-new:6648", server.GetIdentity().GetPublic())
 	require.Equal(t, map[string]string{"zone": "a"}, server.GetMetadata().GetLabels())
 	server, found = config.GetDataServer("s2")
 	require.True(t, found)
-	require.Equal(t, "s2:6649", server.GetIdentity().GetInternal())
+	require.Equal(t, "s2-new:6649", server.GetIdentity().GetInternal())
 }
 
 // A data server without a stored status gets one, and nothing is stored when
