@@ -199,6 +199,9 @@ each change (D27).
   never gets met. Converted tests alone won't reach it, since the Rust code has paths
   the Go code doesn't, the queues between cores among them, so those get tests of
   their own.
+  The coverage job lists the coverage of each file and each line that no test runs in
+  its summary, and posts the totals as the `coverage/rust` status of the commit, or as
+  a notice in the checks of a pull request from a fork, which can't post a status.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, and the ledger check. A job with both builds: the golden
   files, the bytes of a write, the mixed clusters, Maelstrom. Longer
