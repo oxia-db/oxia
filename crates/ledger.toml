@@ -38,12 +38,101 @@ TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 
+["common/validation"]
+TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
+
 ["oxiad/common/crc"]
 TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
 TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
 TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
 TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
 TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
+
+["oxiad/dataserver/database/kvstore"]
+TestPebbleMemTablesLeaveTheBlockCache = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_mem_tables_leave_the_block_cache" }
+TestPebbleMemTableSlots = { not_applicable = "The room that Go's factory adds to Pebble's cache for the memtables of the shards, which Pebble takes from its cache. roble's memtables take nothing from its cache, which test_factory_mem_tables_leave_the_block_cache checks." }
+TestPebbleDbConversionFromMarkerlessDb = { not_applicable = "The conversion of a store from the oldest key encoding, oxia-slash-spans, which roble can't read: the Rust server refuses a store without a marker, which a Go server of 0.15 or later converted when it opened it (D20). test_prepare_refuses_legacy_encoding checks the refusal." }
+TestCreateMarkerLeavesUpToDateMarkerAlone = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_create_marker_leaves_up_to_date_marker_alone" }
+TestPebbleDbConversionSkipsUnknownMarker = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_skips_unknown_marker" }
+TestPebbleDbConversionFailsWhenMarkerIsUnreadable = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_marker_is_unreadable" }
+TestGetKeyEncoderFailsWhenMarkerIsUnreadable = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_get_key_encoder_fails_when_marker_is_unreadable" }
+TestGetKeyEncoderFailsOnUnknownMarker = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_get_key_encoder_fails_on_unknown_marker" }
+TestCreateMarkerFailsWhenPathIsUnderFile = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_create_marker_fails_when_path_is_under_file" }
+TestPebbleScanSkipsInternalRegionButKeepsKeysAfterIt = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_scan_skips_internal_region_but_keeps_keys_after_it" }
+TestPebbleGetAcrossInternalRegionNatural = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_across_internal_region_natural" }
+TestPebbleGetPastInternalRegionHierarchical = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_past_internal_region_hierarchical" }
+TestPebbleBatchRangeOverlaps = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_range_overlaps" }
+TestPebbleSeek = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_seek" }
+TestPebbleScan = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_scan" }
+TestOxiaSlashSpanComparerMeetsPebbleContract = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
+TestPebbbleSimple = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_simple" }
+TestPebbbleKeyRangeScan = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_range_scan" }
+TestPebbbleKeyRangeScanReverse = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_range_scan_reverse" }
+TestPebbleRangeScan = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan" }
+TestPebbleRangeScanWithSlashOrder = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_with_slash_order" }
+TestPebbleRangeScanIncludeUpperBound = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_include_upper_bound" }
+TestPebbleCompareKeys = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_compare_keys" }
+TestPebbleKeyPrefixIterator = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_prefix_iterator" }
+TestPebblePrefixIteratorLookupReadsAtIteratorView = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_prefix_iterator_lookup_reads_at_iterator_view" }
+TestPebbbleGetWithinBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_within_batch" }
+TestPebbleBatchGetAfterDeleteRange = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_get_after_delete_range" }
+TestPebblePutMarshalableWithinBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_put_marshalable_within_batch" }
+TestPebbbleDurability = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_durability" }
+TestPebbbleRangeScanInBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_in_batch" }
+TestPebbleBatchRangeScanBounds = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_range_scan_bounds" }
+TestPebbbleDeleteRangeInBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_delete_range_in_batch" }
+TestPebbbleDoubleOpen = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_double_open" }
+TestPebbleCloseClosesDbWhenFlushFails = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_close_closes_db_when_flush_fails" }
+TestPebbleFactoryNewKVRejectsEmptyNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_rejects_empty_namespace" }
+TestPebbleRangeScanNoLimits = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_no_limits" }
+TestPebbleReverseRangeScanNoLimits = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_reverse_range_scan_no_limits" }
+TestPebbbleFloorCeiling = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_floor_ceiling" }
+TestPebbleGetEmptyKey = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_empty_key" }
+TestPebbleGetEmptyEncodedKey = { not_applicable = "Go's natural encoding gives the empty key as a nil slice or as an empty one, which the lookups have to take alike. A Rust slice has no nil: test_kv_get_empty_key covers the empty key, which the natural encoding encodes to the empty key." }
+TestPebbleFindLowerInBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_find_lower_in_batch" }
+TestPebbleGetAndFindLowerReadFailure = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_and_find_lower_read_failure" }
+TestPebbleScanReadFailure = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_scan_read_failure" }
+TestPebbleBatchGetReadFailure = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_get_read_failure" }
+TestPebbleScanFailsWhenValueCannotBeRead = { not_applicable = "Pebble reads a value kept in a value block when it is asked for it, which the test forces with a comparer that roble doesn't take. roble reads a value with its key, as a scan steps onto it or a get finds it, and the value is a slice of what it read: a value that can't be read fails the step or the get, as test_kv_scan_read_failure, test_kv_iterator_read_failures and test_kv_batch_get_read_failure check for any read of a table." }
+TestPebbleBatchGetFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
+TestPebbleIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
+TestPebbleReverseIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
+TestPebblePrefixIteratorLookupFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
+TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble refuses to sync a commit to a store without a log. The factory gives a store no log without use_wal, whatever sync_data says, which test_factory_options_wal checks, and the data server opens its stores without either." }
+TestPebbleHierarchicalScanStop = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_hierarchical_scan_stop" }
+TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum" }
+TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
+# Still owed: its check of the namespace of the snapshot loader, with the loader.
+TestPebbleRejectsInvalidNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_rejects_invalid_namespace" }
+TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
+# Still owed: its check that the factory removes the snapshots, with the snapshots.
+TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
+TestPebbleFactoryTakeMemTableSlotFailsWhenAllTaken = { not_applicable = "As TestPebbleMemTableSlots." }
+TestPebbleNewKVFailsWhenMarkerCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_fails_when_marker_cannot_be_created" }
+TestPebbleGetPanicsOnUnknownComparison = { not_applicable = "Comparison is an enum, which has no unknown value." }
+TestPebbleSeekRejectsUnknownComparison = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_seek_rejects_unknown_comparison" }
+TestPebbleReverseIteratorValue = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_reverse_iterator_value" }
+TestPebbleBatchPutMarshalableFailsWhenMarshalingFails = { not_applicable = "put_with takes a fill that can't fail: a message encodes into a buffer of its encoded length without an error." }
+TestPebbleBatchPutMarshalableFailsWhenMarshalingFillsLessThanItsSize = { not_applicable = "put_with gives the fill a slice of the value's length, which a message encodes into exactly when the length is its encoded length, as test_kv_put_marshalable_within_batch encodes it." }
+TestPebbleGetFailsWhenIteratorCannotBeCreated = { not_applicable = "Making a roble scan or a snapshot reads nothing, and a get makes neither: what fails is a read of a table, which fails the get, the seek or the step that does it, as test_kv_get_and_find_lower_read_failure, test_kv_scan_read_failure, test_kv_iterator_read_failures and test_kv_batch_get_read_failure check. Go injects the failure of Pebble's NewIter with a failpoint." }
+TestPebbleKeyPrefixIteratorFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleKeyRangeScanReverseFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleRangeScanFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleSeekFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleScanFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleBatchRangeScanFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleBatchPutFailsWhenSetFails = { not_applicable = "roble's batch refuses a write only past the 4 GiB that a memtable holds, as Pebble's does, which a batch of one log entry never reaches. Go injects the failure of Pebble's Set with a failpoint." }
+TestPebbleBatchPutMarshalableFailsWhenFinishFails = { not_applicable = "As TestPebbleBatchPutFailsWhenSetFails, for the Finish of Pebble's deferred Set." }
+TestPebbleBatchDeleteFailsWhenDeleteFails = { not_applicable = "As TestPebbleBatchPutFailsWhenSetFails, for Pebble's Delete." }
+TestPebbleBatchGetFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebbleBatchFindLowerFailsWhenIteratorCannotBeCreated = { not_applicable = "As TestPebbleGetFailsWhenIteratorCannotBeCreated." }
+TestPebblePrefixIteratorLookupFailsWhenIteratorCannotBeCloned = { not_applicable = "A lookup reads the iterator's snapshot with a get, where Go clones Pebble's iterator: what fails is a read of a table, which test_kv_iterator_read_failures checks for a lookup." }
+TestCloseFailedIterWithoutIterator = { not_applicable = "closeFailedIter, Go's helper that closes an iterator whose creation failed. A Rust iterator that wasn't made has nothing to close." }
+TestFactoryOptionsEnsureDefaultsFillsMissingFields = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_options_ensure_defaults_fills_missing_fields" }
+TestFactoryOptionsEnsureDefaultsKeepsSetFields = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_options_ensure_defaults_keeps_set_fields" }
+TestPebbleLoggerInfof = { not_applicable = "The adapter that gives Pebble the server's logger. roble logs through tracing, to the subscriber of the host (docs/rust/2-architecture.md §6)." }
+TestPebbleLoggerErrorf = { not_applicable = "As TestPebbleLoggerInfof." }
+TestPebbleLoggerFatalfPanicsAfterLogging = { not_applicable = "As TestPebbleLoggerInfof." }
 
 ["oxiad/dataserver/wal/codec"]
 TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }

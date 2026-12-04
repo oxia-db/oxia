@@ -762,6 +762,7 @@ dependencies = [
  "oxia-alloc-counter",
  "oxia-common",
  "oxia-proto",
+ "oxia-runtime",
  "roble",
 ]
 

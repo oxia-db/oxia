@@ -24,13 +24,15 @@ publish.workspace = true
 
 [dependencies]
 oxia-common.workspace = true
+oxia-runtime.workspace = true
+roble.workspace = true
 
 [dev-dependencies]
 buffa.workspace = true
 compio.workspace = true
 oxia-alloc-counter.workspace = true
 oxia-proto.workspace = true
-roble.workspace = true
+roble = { workspace = true, features = ["sim"] }
 
 [lints]
 workspace = true

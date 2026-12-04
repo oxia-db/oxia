@@ -258,6 +258,18 @@ for unknown fields. Of the two other libraries tried, prost drops unknown fields
 femtopb, which decodes without allocating, loses whether an optional field is set when
 its value is zero, and its generator didn't compile the map fields.
 
+**roble under Oxia's tests: they pass.** `db::kvstore` is the Go `kvstore` package on
+roble: the key encodings, the internal keys that reads leave out, the batches that read
+through their writes, and the marker of a store's key encoding. Its tests, ported, pass
+on roble's simulated filesystem, and the writes of the batches that the Go database
+commits, made through it, give the same bytes. Left for later are the metrics, and the
+conversion of a store to another key encoding and the snapshots, which rename and
+remove directories, something roble's filesystem doesn't do: until then, a store that
+a conversion of the Go server left with a backup is refused. Once warm, a get and a
+scan's seeks and steps allocate nothing, but a get that reads past the internal keys
+on a snapshot. What roble allocates elsewhere, and what else it owes, is in
+[architecture](2-architecture.md) §5.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
