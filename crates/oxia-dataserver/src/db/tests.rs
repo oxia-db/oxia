@@ -46,7 +46,7 @@ const GO_BATCHES_DIR: &str = concat!(
 /// The features that the releases enable, with which the Go database wrote the
 /// lists of batches: none before 0.16, the DB checksum in 0.16 and 0.17, and
 /// all of them.
-const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
+pub(super) const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
 
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
@@ -207,7 +207,7 @@ fn go_records(shard: usize) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
 
 /// The log entries and the batches of the list `name` that the Go database
 /// wrote: each entry, with the batch that the database commits as it applies it.
-fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(super) fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     fs::read_to_string(Path::new(GO_BATCHES_DIR).join(name))
         .unwrap()
         .lines()
@@ -221,7 +221,7 @@ fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 /// The key that `encoder` decodes `encoded` to, which it encodes back to the
 /// same bytes.
-fn decode_key(encoder: Encoder, encoded: &[u8]) -> Vec<u8> {
+pub(super) fn decode_key(encoder: Encoder, encoded: &[u8]) -> Vec<u8> {
     let key = encoder.decode(encoded, &mut Vec::new()).to_vec();
     let context = key.escape_ascii().to_string();
     assert_eq!(encoder.encode(&key, &mut Vec::new()), encoded, "{context}");

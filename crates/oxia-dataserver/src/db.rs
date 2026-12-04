@@ -15,9 +15,11 @@
 //! A shard's database, as `oxiad/dataserver/database` is in Go, on a roble
 //! store where the Go server has Pebble (`docs/rust/2-architecture.md` §5).
 //!
-//! It has no code yet. Its tests already hold roble to the databases that the
-//! Go database writes, which this module is to open, and to the batches that it
-//! commits, which this module is to build.
+//! It has the store so far, [`kvstore`]. Its tests hold roble to the databases
+//! that the Go database writes, and to the batches that it commits, which this
+//! module is to build from the log's entries.
+
+pub mod kvstore;
 
 #[cfg(test)]
 mod tests;

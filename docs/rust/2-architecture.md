@@ -203,7 +203,8 @@ throughput and in the latency of a sync shared by many shards on one core
 ## 5. The database
 
 A shard's database is a roble store (D1), with Pebble's own log off. The `db` module is
-what the Go `database` package is, with roble under it where `kvstore` had Pebble.
+what the Go `database` package is, and `db::kvstore` what its `kvstore` package is, on
+roble where Go has Pebble.
 
 **The Go `kvstore` interface, on roble:**
 
@@ -219,8 +220,8 @@ what the Go `database` package is, with roble under it where `kvstore` had Pebbl
 | `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `destroy`, `disk_usage` |
 | The filesystem given to the factory | roble's `Fs` |
 
-Key encoding, the hiding of internal keys from scans, `RangeOverlaps` and
-`CompareKeys` are above roble, in the `db` module.
+Key encoding, the hiding of internal keys from scans, `RangeOverlaps`, `CompareKeys`
+and the marker of a store's key encoding are above roble, in `db::kvstore`.
 
 **Applying a write** builds the batch that the Go code builds
 ([compatibility](4-compatibility.md) §3). The order inside a put, a delete and a range
@@ -266,6 +267,10 @@ cores is built in phase 4, once the even split has been measured against the Go 
 one cache ([implementation plan](implementation-plan.md) §4). roble's caches are sized
 when they are created today, so this is something roble has to add by then.
 
+**Open tables.** Pebble keeps at most 1000 tables of a store open, the default that Go
+leaves it. roble's default is no bound, for the tables of all the stores of a core. A
+bound per core, from the limit on open files, is set before a real node switches.
+
 **Compaction and flushes** run on the shard's own core, in slices. A large compaction
 takes time from every shard of its core, a slice at a time. roble's design calls this a
 bet on small shards.
@@ -276,10 +281,31 @@ bet on small shards.
   ([compatibility](4-compatibility.md) §5).
 - The sharing of a cache budget between the caches of several threads, or the support
   for it, as above. This one is owed by phase 4, not by the first switch.
-- The tests of the Go `kvstore` package, ported and passing
-  ([implementation plan](implementation-plan.md) §5).
 - Its write-stall metrics, which its own list of metrics still owes, now that the
   store's metrics are roble's ([compatibility](4-compatibility.md) §4).
+- The operations on directories that its filesystem doesn't have: renaming and removing
+  one. The conversion of a store to another key encoding, the restore of its backup, the
+  installation of a snapshot and the cleanup of the snapshots do them, and their tests
+  wait for them. Its `destroy` empties the directory of a store, which Go removes.
+- Reads that don't allocate (D39). A get of a batch and of a snapshot returns the value
+  it found in a buffer of its own, where the store's `get_into` takes the caller's.
+  Making a scan allocates eight or nine times, though roble can remake one in the
+  allocations it has, inside. A scan that runs off either end drops the buffers of its
+  key, and a seek past the tables of a level drops the iterator of its table: its next
+  move allocates them again, twice and nine times. Once warm, a get of the store and a
+  scan's seeks and steps allocate nothing.
+- Writes that don't allocate (D39). A write to a batch allocates the internal key of its
+  index, `put_with` copies the value out of the batch for its index, and a commit
+  allocates seven times.
+- The statistics of a scan, its seeks and its steps, which the test of the prefix
+  iterator that seeks over the keys between its ranges counts.
+- A range deletion whose start isn't below its end, which roble's batch refuses and
+  Pebble's writes. Whether the Go database writes one, which would make the bytes of
+  the batch differ, is settled when the `db` module builds the batches.
+
+The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
+the directories, the statistics and the metrics
+([implementation plan](implementation-plan.md) §5).
 
 ## 6. Embedding
 
