@@ -86,6 +86,43 @@ func TestLoggingClientRpcGetSequenceUpdates(t *testing.T) {
 	assert.Nil(t, res)
 }
 
+func TestLoggingClientRpcForwardsEachCall(t *testing.T) {
+	for name, call := range map[string]func(proto.OxiaClientClient) (any, error){
+		"GetShardAssignments": func(c proto.OxiaClientClient) (any, error) {
+			return c.GetShardAssignments(t.Context(), &proto.ShardAssignmentsRequest{})
+		},
+		"WriteStream": func(c proto.OxiaClientClient) (any, error) { return c.WriteStream(t.Context()) },
+		"Read": func(c proto.OxiaClientClient) (any, error) {
+			return c.Read(t.Context(), &proto.ReadRequest{})
+		},
+		"List": func(c proto.OxiaClientClient) (any, error) {
+			return c.List(t.Context(), &proto.ListRequest{}) //nolint:staticcheck
+		},
+		"RangeScan": func(c proto.OxiaClientClient) (any, error) {
+			return c.RangeScan(t.Context(), &proto.RangeScanRequest{})
+		},
+		"CreateSession": func(c proto.OxiaClientClient) (any, error) {
+			return c.CreateSession(t.Context(), &proto.CreateSessionRequest{})
+		},
+		"KeepAlive": func(c proto.OxiaClientClient) (any, error) {
+			return c.KeepAlive(t.Context(), &proto.SessionHeartbeat{})
+		},
+		"CloseSession": func(c proto.OxiaClientClient) (any, error) {
+			return c.CloseSession(t.Context(), &proto.CloseSessionRequest{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := call(&loggingClientRpc{client: proto.NewOxiaClientClient(&fakeClientConn{})})
+			assert.NoError(t, err)
+			assert.NotNil(t, res)
+
+			res, err = call(&loggingClientRpc{client: proto.NewOxiaClientClient(&fakeClientConn{err: errTestClientRpc})})
+			assert.ErrorIs(t, err, errTestClientRpc)
+			assert.Nil(t, res)
+		})
+	}
+}
+
 // fakeOxiaClientClient answers the calls a test sets a hook for; the other
 // calls panic on the nil embedded client.
 type fakeOxiaClientClient struct {
@@ -116,3 +153,28 @@ func (f *fakeOxiaClientClient) GetSequenceUpdates(
 type fakeStream[T any] struct {
 	grpc.ServerStreamingClient[T]
 }
+
+// fakeClientConn accepts every call, or fails it with err.
+type fakeClientConn struct {
+	err error
+}
+
+func (c *fakeClientConn) Invoke(context.Context, string, any, any, ...grpc.CallOption) error {
+	return c.err
+}
+
+func (c *fakeClientConn) NewStream(
+	context.Context, *grpc.StreamDesc, string, ...grpc.CallOption,
+) (grpc.ClientStream, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &fakeClientStream{}, nil
+}
+
+type fakeClientStream struct {
+	grpc.ClientStream
+}
+
+func (*fakeClientStream) SendMsg(any) error { return nil }
+func (*fakeClientStream) CloseSend() error  { return nil }

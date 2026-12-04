@@ -20,11 +20,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
 	cmdparse "github.com/oxia-db/oxia/cmd/common/parse"
-	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var fields dataservercli.DataServerFields

@@ -23,8 +23,8 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/oxia-db/oxia-client-go"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 type Executor struct {

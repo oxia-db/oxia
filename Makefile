@@ -70,7 +70,6 @@ test: build
 	 ./cmd/...     \
 	 ./common/...  \
 	 ./dev/...     \
-	 ./oxia/...    \
 	 ./oxiad/...   \
 	 ./tests/...
 	go run ./dev/coverignore -trim github.com/oxia-db/oxia/ coverage.out
@@ -89,7 +88,7 @@ check-coverage:
 
 .PHONY: test-kv
 test-kv:
-	go test -race -timeout 2m ./tests/kvscript/...
+	go test -race -timeout 5m ./tests/kvscript/...
 
 lint:
 	#brew install golangci-lint

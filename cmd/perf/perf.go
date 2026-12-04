@@ -27,7 +27,7 @@ import (
 	"github.com/bmizerany/perks/quantile"
 	"golang.org/x/time/rate"
 
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia-client-go"
 )
 
 const DefaultStatsInterval = 10 * time.Second
