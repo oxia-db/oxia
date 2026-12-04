@@ -249,6 +249,7 @@ fn test_factory_mem_tables_leave_the_block_cache() {
             }
             kvs.push(kv);
         }
+        assert_eq!(factory.caches.block_bytes_held(), 0);
 
         // Reading back what a store flushed fills the cache with its blocks
         kvs[0].flush().await.unwrap();

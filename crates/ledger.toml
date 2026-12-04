@@ -102,8 +102,10 @@ TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble
 TestPebbleHierarchicalScanStop = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_hierarchical_scan_stop" }
 TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum" }
 TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
+# Still owed: its check of the namespace of the snapshot loader, with the loader.
 TestPebbleRejectsInvalidNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_rejects_invalid_namespace" }
 TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
+# Still owed: its check that the factory removes the snapshots, with the snapshots.
 TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
 TestPebbleFactoryTakeMemTableSlotFailsWhenAllTaken = { not_applicable = "As TestPebbleMemTableSlots." }
 TestPebbleNewKVFailsWhenMarkerCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_fails_when_marker_cannot_be_created" }

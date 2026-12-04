@@ -268,8 +268,8 @@ one cache ([implementation plan](implementation-plan.md) §4). roble's caches ar
 when they are created today, so this is something roble has to add by then.
 
 **Open tables.** Pebble keeps at most 1000 tables of a store open, the default that Go
-leaves it. roble's default is no bound, for the tables of all the stores of a core. A
-bound per core, from the limit on open files, is set before a real node switches.
+leaves it. roble's default is no bound, for the tables of all the stores of a core,
+which the factory keeps for now. Whether it sets one, and which, is open (§7).
 
 **Compaction and flushes** run on the shard's own core, in slices. A large compaction
 takes time from every shard of its core, a slice at a time. roble's design calls this a
@@ -337,3 +337,6 @@ process ([the coordinator and the rest](6-coordinator.md)).
    the support and Oxia decides. And what tells that a cache needs more: its evictions
    alone, or the hits it would have had with more. To settle in phase 4, with
    measurements.
+2. **A bound on the open tables** (§5). Whether the factory bounds the tables that a
+   core keeps open, as Pebble bounds those of a store, and from what: the limit on open
+   files, or a number of the configuration.
