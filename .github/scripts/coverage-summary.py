@@ -71,8 +71,7 @@ def verdict(report, floor):
     now = tenth(report["totals"]["lines"])
     if now < floor:
         print(
-            f"Coverage too low: lines {now:.1f}%, below {floor:.1f}% (D25 in "
-            f"docs/rust/README.md).\n"
+            f"Coverage too low: lines {now:.1f}%, below {floor:.1f}%.\n"
             f"Cover the lines that the job summary lists under Not covered."
         )
         return 1

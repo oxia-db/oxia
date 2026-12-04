@@ -202,6 +202,9 @@ each change (D27).
   The coverage job lists the coverage of each file and each line that no test runs in
   its summary, and posts the totals as the `coverage/rust` status of the commit, or as
   a notice in the checks of a pull request from a fork, which can't post a status.
+  A pull request also fails when its line coverage is below the one posted on its base
+  commit (D43), measured by a pinned compiler, since the number moves between compiler
+  versions.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, and the ledger check. A job with both builds: the golden
   files, the bytes of a write, the mixed clusters, Maelstrom. Longer

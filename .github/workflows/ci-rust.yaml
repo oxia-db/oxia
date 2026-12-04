@@ -73,8 +73,15 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned, where the other jobs take stable, because the check below
+      # compares this run's number with the one a run on main posted, and the
+      # coverage instrumentation differs between compiler versions: across
+      # two of them, the number moves with no change to the code. A bump is
+      # deliberate: its pull request may fail that check for the compiler
+      # alone, and the runs on main after it post the new baseline.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -113,3 +120,25 @@ jobs:
       # fails here has still said what the coverage was.
       - name: Fail below 99% of the lines
         run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under 99
+      # What a pull request is measured against (D43): the totals this job
+      # posted as the status of its base commit, so nothing is stored in the
+      # repository for it. A base with no status, such as a commit of a
+      # release branch, leaves `lines` empty and skips the check below. A
+      # failed lookup fails the step, rather than skipping the check.
+      - name: Find the coverage of the base
+        id: base
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          posted=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE/statuses?per_page=100" \
+            --jq '[.[] | select(.context == "coverage/rust")] | first | .description // empty')
+          echo "posted: ${posted:-<none>}"
+          lines=$(printf '%s' "$posted" | sed -n 's/^lines \([0-9.]*\)%.*/\1/p')
+          echo "lines=$lines" >> "$GITHUB_OUTPUT"
+      - name: Fail if the coverage dropped below the base's
+        if: github.event_name == 'pull_request' && steps.base.outputs.lines != ''
+        env:
+          BASE_LINES: ${{ steps.base.outputs.lines }}
+        run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under "$BASE_LINES"
