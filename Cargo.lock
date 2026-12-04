@@ -749,8 +749,10 @@ version = "0.0.0-dev"
 name = "oxia-common"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
  "crc-fast",
  "oxia-alloc-counter",
+ "oxia-proto",
 ]
 
 [[package]]

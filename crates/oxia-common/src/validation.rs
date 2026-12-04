@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The checks of a namespace's name, from `common/validation/namespace.go`. A
-//! data server keeps a namespace's shards in a directory of that name, so a
-//! name must stay inside the data directory, and not take the name of what the
-//! data server keeps beside the namespaces.
+//! The checks of `common/validation`: of a namespace's name, and of the values
+//! of a sequence key. A data server keeps a namespace's shards in a directory of
+//! that name, so a name must stay inside the data directory, and not take the
+//! name of what the data server keeps beside the namespaces.
 
 use std::fmt;
 
@@ -104,6 +104,12 @@ impl fmt::Display for InvalidNamespace {
 }
 
 impl std::error::Error for InvalidNamespace {}
+
+/// Whether `part` is a value of a sequence key, as the data server writes it:
+/// exactly 20 ASCII digits, zero-padded.
+pub fn is_sequence_value(part: &[u8]) -> bool {
+    part.len() == 20 && part.iter().all(u8::is_ascii_digit)
+}
 
 #[cfg(test)]
 mod tests;
