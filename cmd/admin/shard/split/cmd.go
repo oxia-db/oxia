@@ -17,9 +17,9 @@ package split
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	cc "github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var (
@@ -33,7 +33,7 @@ func init() {
 	Cmd.Flags().Int64Var(&shardId, "shard", -1, "Shard ID to split")
 	Cmd.Flags().Uint32Var(&splitPoint, "split-point", 0, "Explicit hash split point (optional, defaults to midpoint)")
 
-	_ = Cmd.MarkFlagRequired("shard")
+	cobra.CheckErr(Cmd.MarkFlagRequired("shard"))
 }
 
 var Cmd = &cobra.Command{

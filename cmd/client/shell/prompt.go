@@ -16,6 +16,7 @@ package shell
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	prompt "github.com/c-bata/go-prompt"
@@ -48,6 +49,8 @@ var (
 		{Text: "patch", Description: "Patch a resource"},
 		{Text: "delete", Description: "Delete a resource"},
 	}
+	dataServerCommandSuggestions = append(slices.Clone(adminResourceSuggestions),
+		prompt.Suggest{Text: "drained", Description: "Confirm the drain of a deleted data server"})
 	shardCommandSuggestions = []prompt.Suggest{
 		{Text: "split", Description: "Split a shard"},
 	}
@@ -146,31 +149,16 @@ var (
 	}
 )
 
-func (r *repl) runPrompt() error {
-	var (
-		exitRequested bool
-		runErr        error
-	)
-
-	p := prompt.New(
-		func(line string) {
-			err := r.executeLine(line)
-			switch {
-			case errors.Is(err, errExit):
-				exitRequested = true
-			case err != nil:
-				runErr = err
-			default:
-			}
-		},
-		complete,
-		prompt.OptionPrefix(r.prompt),
-		prompt.OptionMaxSuggestion(promptMaxSuggestions),
-		prompt.OptionSetExitCheckerOnInput(func(_ string, breakline bool) bool {
-			return breakline && (exitRequested || runErr != nil)
-		}),
-	)
-	p.Run()
+func (r *repl) runPrompt(t terminal) error {
+	var runErr error
+	t.Run(r.prompt, func(line string) bool {
+		err := r.executeLine(line)
+		if errors.Is(err, errExit) {
+			return true
+		}
+		runErr = err
+		return err != nil
+	})
 	return runErr
 }
 
@@ -201,8 +189,10 @@ func suggestionsFor(args []string) []prompt.Suggest {
 		switch args[0] {
 		case commandAdmin:
 			switch args[1] {
-			case "namespace", "namespaces", "dataserver", "dataservers", "data-server", "data-servers":
+			case "namespace", "namespaces":
 				return adminResourceSuggestions
+			case "dataserver", "dataservers", "data-server", "data-servers":
+				return dataServerCommandSuggestions
 			case "shard", "shards":
 				return shardCommandSuggestions
 			default:

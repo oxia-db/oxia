@@ -22,13 +22,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/pkg/errors"
 	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/oxiad/common/cache"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 )
 
@@ -45,7 +47,7 @@ type Provider[T gproto.Message] struct {
 	logger  *slog.Logger
 }
 
-func NewProvider[T gproto.Message](ctx context.Context, r *Raft, codec metadatacodec.Codec[T], watchEnabled metadatacommon.WatchMode) provider.Provider[T] {
+func NewProvider[T gproto.Message](ctx context.Context, r *Raft, codec metadatacodec.Codec[T], watchEnabled metadatacommon.WatchMode) *Provider[T] {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &Provider[T]{
 		codec:     codec,
@@ -78,11 +80,11 @@ func (mpr *Provider[T]) OnApplied(key string, _ []byte, _ int64) {
 }
 
 func (mpr *Provider[T]) WaitToBecomeLeader() (<-chan struct{}, error) {
-	return mpr.raft.waitToBecomeLeader()
+	return mpr.raft.waitToBecomeLeader(mpr.ctx)
 }
 
 func (*Provider[T]) GetLeaderName() (string, error) {
-	return "", provider.ErrCoordinatorLeaderUnavailable
+	return "", errors.Wrap(errs.ErrUnavailable, "coordinator leader")
 }
 
 func (mpr *Provider[T]) Close() error {
@@ -133,7 +135,7 @@ func (mpr *Provider[T]) loadLatest() provider.Versioned[T] {
 
 // write replicates the new state through raft, without any provider-side
 // lock: the FSM applies entries serially and the expected-version check makes
-// the update optimistic (ErrBadVersion on conflict).
+// the update optimistic (ErrMetaBadVersion on conflict).
 func (mpr *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned[T], error) {
 	if err := mpr.raft.node.VerifyLeader().Error(); err != nil {
 		return nil, err
@@ -174,7 +176,7 @@ func (mpr *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Version
 		return nil, errors.New("failed to apply new cluster state")
 	}
 	if !applyRes.changeApplied {
-		return nil, metadatacommon.ErrBadVersion
+		return nil, errs.ErrMetaBadVersion
 	}
 
 	return &provider.Versioned[T]{

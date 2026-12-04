@@ -20,10 +20,13 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
 
 	"github.com/oxia-db/oxia/oxiad/common/crc"
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 )
 
 // Txn File:
@@ -93,7 +96,7 @@ func (v *V2) ReadHeaderWithValidation(buf []byte, startFileOffset uint32) (paylo
 	headerEndOffset := uint64(startFileOffset) + uint64(v.HeaderSize)
 	if headerEndOffset > bufSize {
 		return payloadSize, previousCrc, payloadCrc,
-			errors.Wrapf(ErrOffsetOutOfBounds, "expected header end offset: %d. actual buf size: %d ",
+			errors.Wrapf(errs.ErrOffsetOverflow, "expected header end offset: %d. actual buf size: %d ",
 				headerEndOffset, bufSize)
 	}
 
@@ -103,7 +106,7 @@ func (v *V2) ReadHeaderWithValidation(buf []byte, startFileOffset uint32) (paylo
 
 	// It shouldn't happen when normal reading
 	if payloadSize == 0 {
-		return payloadSize, previousCrc, payloadCrc, errors.Wrapf(ErrEmptyPayload, "unexpected empty payload")
+		return payloadSize, previousCrc, payloadCrc, errors.Wrapf(errs.ErrWALEmptyPayload, "unexpected empty payload")
 	}
 
 	expectSize := uint64(payloadSize) + uint64(v.HeaderSize)
@@ -111,7 +114,7 @@ func (v *V2) ReadHeaderWithValidation(buf []byte, startFileOffset uint32) (paylo
 	actualBufSize := bufSize - uint64(startFileOffset)
 	if expectSize > actualBufSize {
 		return payloadSize, previousCrc, payloadCrc,
-			errors.Wrapf(ErrOffsetOutOfBounds,
+			errors.Wrapf(errs.ErrOffsetOverflow,
 				"expected record size: %d. actual remaining buf size: %d ", expectSize, actualBufSize)
 	}
 
@@ -124,7 +127,7 @@ func (v *V2) ReadHeaderWithValidation(buf []byte, startFileOffset uint32) (paylo
 	payloadSlice := buf[payloadStartFileOffset : payloadStartFileOffset+payloadSize]
 
 	if expectedCrc := crc.Checksum(previousCrc).Update(payloadSlice).Value(); expectedCrc != payloadCrc {
-		return payloadSize, previousCrc, payloadCrc, errors.Wrapf(ErrDataCorrupted,
+		return payloadSize, previousCrc, payloadCrc, errors.Wrapf(errs.ErrDataCorrupted,
 			" expected crc: %d; actual crc: %d", expectedCrc, payloadCrc)
 	}
 
@@ -148,8 +151,8 @@ func (*V2) WriteRecord(buf []byte, startOffset uint32, previousCrc uint32, paylo
 	return headerOffset + payloadSize, payloadCrc
 }
 
-func (v *V2) WriteIndex(path string, index []byte) error {
-	idxFile, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0644)
+func (v *V2) WriteIndex(fs vfs.FS, path string, index []byte) error {
+	idxFile, err := fs.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0644)
 	if err != nil {
 		return errors.Wrapf(err, "failed to open index file %s", path)
 	}
@@ -165,10 +168,10 @@ func (v *V2) WriteIndex(path string, index []byte) error {
 	return idxFile.Close()
 }
 
-func (v *V2) ReadIndex(path string) ([]byte, error) {
-	var idFile *os.File
+func (v *V2) ReadIndex(fs vfs.FS, path string) ([]byte, error) {
+	var idFile vfs.File
 	var err error
-	if idFile, err = os.OpenFile(path, os.O_RDONLY, 0); err != nil {
+	if idFile, err = fs.OpenFile(path, os.O_RDONLY, 0); err != nil {
 		return nil, errors.Wrapf(err, "failed to open segment index file %s", path)
 	}
 	var indexBuf []byte
@@ -181,15 +184,15 @@ func (v *V2) ReadIndex(path string) ([]byte, error) {
 		return nil, errors.Wrapf(err, "failed to close segment index file %s", path)
 	}
 	if len(indexBuf) < int(v.GetIndexHeaderSize()) {
-		return nil, errors.Wrapf(ErrDataCorrupted, "index file %s is too short: %d bytes", path, len(indexBuf))
+		return nil, errors.Wrapf(errs.ErrDataCorrupted, "index file %s is too short: %d bytes", path, len(indexBuf))
 	}
 	if len(indexBuf) == int(v.GetIndexHeaderSize()) {
-		return nil, errors.Wrapf(ErrDataCorrupted, "index file %s has no entries", path)
+		return nil, errors.Wrapf(errs.ErrDataCorrupted, "index file %s has no entries", path)
 	}
 	expectedCrc := ReadInt(indexBuf, 0)
 	actualCrc := crc.Checksum(0).Update(indexBuf[v.GetIndexHeaderSize():]).Value()
 	if expectedCrc != actualCrc {
-		return nil, errors.Wrapf(ErrDataCorrupted,
+		return nil, errors.Wrapf(errs.ErrDataCorrupted,
 			" expected crc: %d; actual crc: %d", expectedCrc, actualCrc)
 	}
 	index := make([]byte, uint32(len(indexBuf))-v.GetIndexHeaderSize())
@@ -211,21 +214,18 @@ func (v *V2) RecoverIndex(buf []byte, startFileOffset uint32, baseEntryOffset in
 		var payloadCrc uint32
 		var err error
 		if payloadSize, _, payloadCrc, err = v.ReadHeaderWithValidation(buf, newFileOffset); err != nil {
-			if errors.Is(err, ErrEmptyPayload) {
+			if errors.Is(err, errs.ErrWALEmptyPayload) {
 				// we might read the end of the segment.
 				break
 			}
-			// data corruption
-			if errors.Is(err, ErrOffsetOutOfBounds) || errors.Is(err, ErrDataCorrupted) {
-				if commitOffset != nil && currentEntryOffset > *commitOffset {
-					// uncommitted data corruption, simply discard it
-					slog.Warn("discard the corrupted uncommitted data.",
-						slog.Int64("entryId", currentEntryOffset), slog.Any("error", err))
-					break
-				}
-				return nil, 0, 0, 0, errors.Wrapf(err, "entryOffset: %d", currentEntryOffset)
+			// data corruption: a record out of bounds or with a wrong checksum
+			if commitOffset != nil && currentEntryOffset > *commitOffset {
+				// uncommitted data corruption, simply discard it
+				slog.Warn("discard the corrupted uncommitted data.",
+					slog.Int64("entryId", currentEntryOffset), slog.Any("error", err))
+				break
 			}
-			return nil, 0, 0, 0, err
+			return nil, 0, 0, 0, errors.Wrapf(err, "entryOffset: %d", currentEntryOffset)
 		}
 		lastCrc = payloadCrc
 		index = binary.BigEndian.AppendUint32(index, newFileOffset)

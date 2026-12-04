@@ -21,13 +21,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
@@ -44,22 +45,6 @@ import (
 
 	"github.com/oxia-db/oxia/common/metric"
 	"github.com/oxia-db/oxia/common/proto"
-)
-
-var (
-	ErrBadVersionId          = errors.New("oxia: bad version id")
-	ErrMissingPartitionKey   = errors.New("oxia: sequential key operation requires partition key")
-	ErrMissingSequenceDeltas = errors.New("oxia: sequential key operation missing some sequence deltas")
-	ErrSequenceDeltaIsZero   = errors.New("oxia: sequential key operation requires first delta do be > 0")
-	ErrSequenceOverflow      = errors.New("oxia: sequential key operation overflows the sequence")
-	ErrInvalidSequenceKey    = errors.New("oxia: sequential key operation found a key that is not part of the sequence")
-	ErrNotificationRecord    = errors.New("oxia: write request reaches a notification record")
-	ErrNotificationsDisabled = errors.New("oxia: notifications disabled")
-
-	// ErrWriteRejected marks a write request that ProcessWrite rejected
-	// because it can't be applied to the database: the request has no effect,
-	// and its log entry is applied.
-	ErrWriteRejected = errors.New("oxia: write request rejected")
 )
 
 const (
@@ -216,6 +201,8 @@ func NewDB(namespace string, shardId int64, factory kvstore.Factory,
 		shardId:               shardId,
 		enabledFeatures:       sync.Map{},
 		sequenceWaiterTracker: NewSequencesWaitTracker(),
+		marshalJSON:           json.Marshal,
+		marshalNotifications:  (*proto.NotificationBatch).MarshalVT,
 		log: slog.With(
 			slog.String("component", "db"),
 			slog.String("namespace", namespace),
@@ -310,6 +297,11 @@ type db struct {
 
 	// The notification batches that a split child inherited, or nil
 	inheritedNotifications atomic.Pointer[inheritedNotifications]
+
+	// The encoders of the values that the database writes itself, set at
+	// construction
+	marshalJSON          func(v any) ([]byte, error)
+	marshalNotifications func(nb *proto.NotificationBatch) ([]byte, error)
 
 	putCounter                metric.Counter
 	deleteCounter             metric.Counter
@@ -673,15 +665,11 @@ func (d *db) processWrite(b *proto.WriteRequest, commitOffset int64, timestamp u
 // retrying the request can't succeed, and every replica applying it to the
 // same state rejects it the same way.
 func isRejectedWrite(err error) bool {
-	return errors.Is(err, ErrMissingPartitionKey) ||
-		errors.Is(err, ErrMissingSequenceDeltas) ||
-		errors.Is(err, ErrSequenceDeltaIsZero) ||
-		errors.Is(err, ErrSequenceOverflow) ||
-		errors.Is(err, ErrInvalidSequenceKey) ||
+	return errors.Is(err, errs.ErrDBInvalidSequentialKey) ||
 		// E.g. a DeleteRange without an end, with the natural key sorting.
 		// Each replica trims the notification records on its own: the
 		// request is only rejected where some are left.
-		errors.Is(err, ErrNotificationRecord)
+		errors.Is(err, errs.ErrDBInvalidSystemRecord)
 }
 
 // deserializeFailure returns the failure to deserialize the value of key,
@@ -694,7 +682,7 @@ func deserializeFailure(key string, err error, closeErr error) error {
 	case closeErr != nil:
 		return multierr.Append(err, closeErr)
 	case strings.HasPrefix(key, notificationsPrefix+"/"):
-		return fmt.Errorf("%w: %w", ErrNotificationRecord, err)
+		return fmt.Errorf("%w: notification record %q: %w", errs.ErrDBInvalidSystemRecord, key, err)
 	default:
 		return err
 	}
@@ -725,7 +713,7 @@ func (d *db) rejectWrite(cause error, commitOffset int64, timestamp uint64) erro
 		slog.Int64("offset", commitOffset),
 		slog.Any("error", cause),
 	)
-	return fmt.Errorf("%w: %w", ErrWriteRejected, cause)
+	return fmt.Errorf("%w: %w", errs.ErrDBWriteRejected, cause)
 }
 
 func (d *db) addNotifications(batch kvstore.WriteBatch, notifications *Notifications) error {
@@ -739,7 +727,7 @@ func (d *db) addNotifications(batch kvstore.WriteBatch, notifications *Notificat
 	}
 	// The notifications cache keeps the bytes, which the batch copies
 	var err error
-	if notifications.encoded, err = nb.MarshalVT(); err != nil {
+	if notifications.encoded, err = d.marshalNotifications(nb); err != nil {
 		return err
 	}
 	return batch.Put(notificationKey(nb.Offset), notifications.encoded)
@@ -769,23 +757,27 @@ func (d *db) Get(request *proto.GetRequest) (*proto.GetResponse, error) {
 func (d *db) GetSequenceUpdates(prefixKey string) (SequenceWaiter, error) {
 	d.getSequenceUpdatesCounter.Add(1)
 
-	sw := d.sequenceWaiterTracker.AddSequenceWaiter(prefixKey)
+	sw, err := d.sequenceWaiterTracker.AddSequenceWaiter(prefixKey, func() (string, bool, error) {
+		it, err := d.kv.KeyRangeScanReverse(
+			fmt.Sprintf("%s-%020d", prefixKey, 0),
+			fmt.Sprintf("%s-%020d", prefixKey, maxSequence),
+			kvstore.NoInternalKeys)
+		if err != nil {
+			return "", false, err
+		}
+		lastKey, found := "", it.Valid()
+		if found {
+			lastKey = it.Key()
+		}
 
-	// First read last key in the sequence
-	it, err := d.kv.KeyRangeScanReverse(
-		fmt.Sprintf("%s-%020d", prefixKey, 0),
-		fmt.Sprintf("%s-%020d", prefixKey, math.MaxInt64),
-		kvstore.NoInternalKeys)
+		// The iterator is also invalid when the read failed: Close returns the error
+		if err := it.Close(); err != nil {
+			return "", false, errors.Wrap(err, "failed to read the last key of the sequence")
+		}
+		return lastKey, found, nil
+	})
 	if err != nil {
-		err = multierr.Append(err, sw.Close())
 		return nil, err
-	} else if it.Valid() {
-		sw.och.WriteLast(it.Key())
-	}
-
-	// The iterator is also invalid when the read failed: Close returns the error
-	if err := it.Close(); err != nil {
-		return nil, multierr.Append(errors.Wrap(err, "failed to read the last key of the sequence"), sw.Close())
 	}
 	return sw, nil
 }
@@ -804,7 +796,10 @@ func (d *db) List(request *proto.ListRequest) (kvstore.KeyIterator, error) {
 	d.listCounter.Add(1)
 	d.readOpsTotal.Add(1)
 
-	opts := kvstore.IteratorOpts{IncludeInternalKeys: request.IncludeInternalKeys}
+	opts := kvstore.IteratorOpts{
+		IncludeInternalKeys: request.IncludeInternalKeys,
+		IncludeUpperBound:   request.EndInclusive,
+	}
 	if splitFilter := d.deferredSplitFilter.Load(); splitFilter != nil {
 		it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive, opts)
 		if err != nil {
@@ -829,7 +824,8 @@ func (d *db) List(request *proto.ListRequest) (kvstore.KeyIterator, error) {
 
 type rangeScanIterator struct {
 	kvstore.KeyValueIterator
-	timer metric.Timer
+	timer         metric.Timer
+	includeValues bool
 }
 
 func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
@@ -854,7 +850,6 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 
 	res := &proto.GetResponse{
 		Key:    &key,
-		Value:  se.Value,
 		Status: proto.Status_OK,
 		Version: &proto.Version{
 			VersionId:          se.VersionId,
@@ -864,6 +859,9 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 			SessionId:          se.SessionId,
 			ClientIdentity:     se.ClientIdentity,
 		},
+	}
+	if it.includeValues {
+		res.Value = se.Value
 	}
 
 	return res, nil
@@ -881,8 +879,10 @@ func (d *db) RangeScan(request *proto.RangeScanRequest) (RangeScanIterator, erro
 	// Loaded before the iterator, which holds the records of the time it's
 	// created: the filter goes once its last step deleted the records
 	splitFilter := d.deferredSplitFilter.Load()
-	it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive,
-		kvstore.IteratorOpts{IncludeInternalKeys: request.IncludeInternalKeys})
+	it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive, kvstore.IteratorOpts{
+		IncludeInternalKeys: request.IncludeInternalKeys,
+		IncludeUpperBound:   request.EndInclusive,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -893,6 +893,7 @@ func (d *db) RangeScan(request *proto.RangeScanRequest) (RangeScanIterator, erro
 	return &rangeScanIterator{
 		KeyValueIterator: it,
 		timer:            d.listLatencyHisto.Timer(),
+		includeValues:    request.IncludeValues == nil || *request.IncludeValues,
 	}, nil
 }
 
@@ -916,7 +917,7 @@ func (it *prefixIterator) Record(key string, includeValue bool) (*proto.GetRespo
 	it.d.readOpsTotal.Add(1)
 
 	value, err := it.Lookup(key)
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		return &proto.GetResponse{Status: proto.Status_KEY_NOT_FOUND}, nil
 	} else if err != nil {
 		return nil, errors.Wrap(err, "oxia db: failed to read the record")
@@ -1020,7 +1021,7 @@ func (d *db) recoverFeatureFlags() error {
 
 func (d *db) readLastNotificationOffset() (int64, error) {
 	key, _, closer, err := d.kv.Get(lastNotificationKey, kvstore.ComparisonFloor, kvstore.ShowInternalKeys)
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		d.log.Debug("No notification offset found")
 		return constant.I64NegativeOne, nil
 	}
@@ -1038,8 +1039,12 @@ func (d *db) readLastNotificationOffset() (int64, error) {
 }
 
 func (d *db) readASCIILongOrDefault(key string, defaultValue int64) (int64, error) {
-	kv := d.kv
+	return readASCIILongOrDefault(d.kv, key, defaultValue)
+}
 
+// readASCIILongOrDefault reads the integer written in ASCII under key, or
+// returns defaultValue when the key is absent.
+func readASCIILongOrDefault(kv pointReader, key string, defaultValue int64) (int64, error) {
 	getReq := &proto.GetRequest{
 		Key:          key,
 		IncludeValue: true,
@@ -1070,7 +1075,7 @@ func (d *db) UpdateTerm(newTerm int64, options TermOptions) error {
 		return err
 	}
 
-	serOptions, err := json.Marshal(options)
+	serOptions, err := d.marshalJSON(options)
 	if err != nil {
 		return err
 	}
@@ -1151,10 +1156,10 @@ func (d *db) applyPut(batch kvstore.WriteBatch, baseVersionId *atomic.Int64, not
 	}
 
 	switch {
-	case errors.Is(err, ErrBadVersionId):
+	case errors.Is(err, errs.ErrDBBadVersion):
 		pr.Status = proto.Status_UNEXPECTED_VERSION_ID
 		return nil
-	case isInvalidSequentialPut(err) && d.IsFeatureEnabled(proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION):
+	case errors.Is(err, errs.ErrDBInvalidSequentialKey) && d.IsFeatureEnabled(proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION):
 		// Only this put fails, instead of the whole write request with its
 		// other operations
 		pr.Status = proto.Status_INVALID_ARGUMENT
@@ -1272,7 +1277,7 @@ func (d *db) applyDelete(batch kvstore.WriteBatch, notifications *Notifications,
 	}
 
 	switch {
-	case errors.Is(err, ErrBadVersionId):
+	case errors.Is(err, errs.ErrDBBadVersion):
 		res.Status = proto.Status_UNEXPECTED_VERSION_ID
 		return nil
 	case err != nil:
@@ -1418,10 +1423,23 @@ func deleteKeys(batch kvstore.WriteBatch, keys []string) error {
 	return nil
 }
 
-func applyGet(kv kvstore.KV, getReq *proto.GetRequest) (*proto.GetResponse, error) {
+// pointReader is the point read of a kvstore.KV, which the reader of a
+// snapshot's files provides as well.
+type pointReader interface {
+	Get(key string, comparisonType kvstore.ComparisonType, opts kvstore.IteratorOpts) (storedKey string, value []byte, closer io.Closer, err error)
+}
+
+func applyGet(kv pointReader, getReq *proto.GetRequest) (*proto.GetResponse, error) {
+	switch getReq.GetComparisonType() {
+	case proto.KeyComparisonType_EQUAL, proto.KeyComparisonType_FLOOR, proto.KeyComparisonType_CEILING,
+		proto.KeyComparisonType_LOWER, proto.KeyComparisonType_HIGHER:
+	default:
+		return nil, errors.Errorf("unsupported comparison type: %v", getReq.GetComparisonType())
+	}
+
 	key, value, closer, err := kv.Get(getReq.Key, kvstore.ComparisonType(getReq.GetComparisonType()), kvstore.NoInternalKeys)
 
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		return &proto.GetResponse{Status: proto.Status_KEY_NOT_FOUND}, nil
 	} else if err != nil {
 		return nil, errors.Wrap(err, "oxia db: failed to apply batch")
@@ -1516,24 +1534,24 @@ func (d *db) checkExpectedVersionId(batch kvstore.WriteBatch, key string, expect
 	se, err := GetStorageEntryMetadata(batch, key)
 	if err == nil && splitFilter != nil {
 		if se, err = d.filterEntry(batch, key, se, splitFilter, updateOperationCallback); err == nil && se == nil {
-			err = kvstore.ErrKeyNotFound
+			err = errs.ErrDBKeyNotFound
 		}
 	}
 	if err != nil {
-		if errors.Is(err, kvstore.ErrKeyNotFound) {
+		if errors.Is(err, errs.ErrDBKeyNotFound) {
 			if expectedVersionId == nil || *expectedVersionId == -1 {
 				// OK, we were checking that the key was not there, and it's indeed not there
 				return nil, nil //nolint:nilnil
 			}
 
-			return nil, ErrBadVersionId
+			return nil, errs.ErrDBBadVersion
 		}
 		return nil, err
 	}
 
 	if expectedVersionId != nil && se.VersionId != *expectedVersionId {
 		se.ReturnToVTPool()
-		return nil, ErrBadVersionId
+		return nil, errs.ErrDBBadVersion
 	}
 
 	return se, nil
@@ -1576,7 +1594,7 @@ func Deserialize(value []byte, se *proto.StorageEntry) error {
 
 func (d *db) ReadNextNotifications(ctx context.Context, startOffset int64) ([]proto.EncodedNotificationBatch, error) {
 	if !d.notificationsEnabled.Load() {
-		return nil, ErrNotificationsDisabled
+		return nil, errors.Wrap(errs.ErrUnavailable, "notifications disabled")
 	}
 	batches, err := d.notificationsTracker.ReadNextNotifications(ctx, startOffset)
 	if err != nil {
@@ -1585,7 +1603,7 @@ func (d *db) ReadNextNotifications(ctx context.Context, startOffset int64) ([]pr
 	// Loaded after the read: a split child records where the batches it
 	// inherited end before it writes a batch of its own
 	if inherited := d.inheritedNotifications.Load(); inherited != nil {
-		return inherited.filter(batches)
+		return inherited.filter(batches, d.marshalNotifications)
 	}
 	return batches, nil
 }

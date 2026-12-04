@@ -19,24 +19,46 @@ import (
 	"net"
 	"testing"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
-// recordingProvider accepts any token and records the last one.
-type recordingProvider struct {
-	token string
+func TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken(t *testing.T) {
+	provider := &recordingProvider{}
+	delegator := NewGrpcAuthenticationDelegator(provider)
+	ctx := metadata.NewIncomingContext(newPeerContext(), metadata.Pairs(MetadataAuthorizationKey, TokenPrefix+"token"))
+
+	res, err := delegator.GetUnaryInterceptor()(ctx, "request", &grpc.UnaryServerInfo{},
+		func(_ context.Context, req any) (any, error) {
+			return req.(string) + "-handled", nil
+		})
+
+	require.NoError(t, err)
+	assert.Equal(t, "request-handled", res)
+	assert.Equal(t, "token", provider.token)
 }
 
-func (*recordingProvider) AcceptParamType() string {
-	return ProviderParamTypeToken
-}
+func TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken(t *testing.T) {
+	delegator := NewGrpcAuthenticationDelegator(&recordingProvider{})
+	handlerCalled := false
 
-func (p *recordingProvider) Authenticate(_ context.Context, param any) (string, error) {
-	p.token = param.(string)
-	return "user", nil
+	res, err := delegator.GetUnaryInterceptor()(newPeerContext(), "request", &grpc.UnaryServerInfo{},
+		func(context.Context, any) (any, error) {
+			handlerCalled = true
+			return "response", nil
+		})
+
+	assert.Nil(t, res)
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), errs.ErrUnauthenticated.Error())
+	assert.False(t, handlerCalled)
 }
 
 func TestValidateTokenWithContext(t *testing.T) {
@@ -57,13 +79,24 @@ func TestValidateTokenWithContext(t *testing.T) {
 	t.Run("missing header", func(t *testing.T) {
 		ctx := metadata.NewIncomingContext(peerCtx, metadata.Pairs(":authority", "localhost:6648"))
 		_, err := validateTokenWithContext(ctx, &recordingProvider{})
-		assert.ErrorIs(t, err, ErrEmptyToken)
+		assert.ErrorIs(t, err, errs.ErrUnauthenticated)
 	})
 
 	t.Run("no metadata", func(t *testing.T) {
 		_, err := validateTokenWithContext(peerCtx, &recordingProvider{})
-		assert.ErrorIs(t, err, ErrEmptyToken)
+		assert.ErrorIs(t, err, errs.ErrUnauthenticated)
 	})
+}
+
+func TestValidateTokenWithContextRejectsMissingPeer(t *testing.T) {
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs(MetadataAuthorizationKey, TokenPrefix+"token"))
+	provider := &recordingProvider{}
+
+	_, err := validateTokenWithContext(ctx, provider)
+
+	assert.ErrorIs(t, err, errs.ErrUnauthenticated)
+	assert.Empty(t, provider.token)
 }
 
 func TestRedactToken(t *testing.T) {
@@ -87,4 +120,19 @@ func TestRedactToken(t *testing.T) {
 			assert.NotEqual(t, tt.token, result, "redacted output must differ from original token")
 		})
 	}
+}
+
+// recordingProvider accepts any token and records the last one.
+type recordingProvider struct {
+	token string
+}
+
+func (p *recordingProvider) Authenticate(_ context.Context, param any) (string, error) {
+	p.token = param.(string)
+	return "user", nil
+}
+
+func newPeerContext() context.Context {
+	return peer.NewContext(context.Background(),
+		&peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}})
 }

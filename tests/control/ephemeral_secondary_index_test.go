@@ -21,10 +21,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -58,7 +58,7 @@ func TestEphemeralSecondaryIndexCleanup(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -85,7 +85,7 @@ func TestEphemeralSecondaryIndexCleanup(t *testing.T) {
 	// Closing the client closes its session, which deletes its ephemeral record
 	assert.NoError(t, sessionClient.Close())
 
-	keys, err := client.List(context.Background(), "a", "z", oxia.UseIndex("idx"))
+	keys, err := client.List(context.Background(), "a", "z", oxia.UseIndex("idx")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"/persistent"}, keys)
 

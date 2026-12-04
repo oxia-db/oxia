@@ -16,10 +16,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -30,10 +31,6 @@ import (
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 
 	"github.com/oxia-db/oxia/common/proto"
-)
-
-var (
-	ErrNotImplement = errors.New("not implement")
 )
 
 type maelstromCoordinatorRpcProvider struct {
@@ -53,7 +50,7 @@ func (m *maelstromCoordinatorRpcProvider) Close() error {
 	return nil
 }
 
-func newRpcProvider(dispatcher *dispatcher) rpc.Provider {
+func newRpcProvider(dispatcher *dispatcher) rpc.ControllerRPCProvider {
 	provider := &maelstromCoordinatorRpcProvider{
 		dispatcher:        dispatcher,
 		assignmentStreams: map[int64]*maelstromShardAssignmentClient{},
@@ -199,6 +196,10 @@ func (m *maelstromShardAssignmentClient) Send(response *proto.ShardAssignments) 
 	if leader, ok := getDefaultNamespaceLeader(assignments); ok {
 		m.provider.dispatcher.currentLeader = leader
 	}
+	oxiaMsg, err := toJSON(response)
+	if err != nil {
+		return err
+	}
 	req := &Message[OxiaStreamMessage]{
 		Src:  thisNode,
 		Dest: m.node,
@@ -207,7 +208,7 @@ func (m *maelstromShardAssignmentClient) Send(response *proto.ShardAssignments) 
 				Type:  MsgTypeShardAssignmentsResponse,
 				MsgId: msgIdGenerator.Add(1),
 			},
-			OxiaMsg:  toJSON(response),
+			OxiaMsg:  oxiaMsg,
 			StreamId: m.streamId,
 		},
 	}
@@ -231,7 +232,15 @@ func (m *maelstromShardAssignmentClient) sendUntilAcked(msgId int64) {
 		return
 	}
 
-	sendResponse(m.unacked)
+	if err := sendResponse(m.unacked); err != nil {
+		slog.Warn(
+			"Failed to send the shard assignments, closing the stream",
+			slog.String("node", m.node),
+			slog.Any("error", err),
+		)
+		m.cancel()
+		return
+	}
 	time.AfterFunc(assignmentsResendInterval, func() { m.sendUntilAcked(msgId) })
 }
 
@@ -265,11 +274,11 @@ type BaseStream struct {
 }
 
 func (*BaseStream) Header() (metadata.MD, error) {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 func (*BaseStream) Trailer() metadata.MD {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 func (*BaseStream) CloseSend() error {
@@ -281,19 +290,19 @@ func (*BaseStream) Context() context.Context {
 }
 
 func (*BaseStream) SendMsg(any) error {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 func (*BaseStream) RecvMsg(any) error {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 func (*maelstromReplicateServerStream) SendHeader(metadata.MD) error {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 func (*maelstromReplicateServerStream) SetTrailer(metadata.MD) {
-	panic(ErrNotImplement)
+	panic(errs.ErrNotImplemented)
 }
 
 type maelstromHealthCheckClient struct {

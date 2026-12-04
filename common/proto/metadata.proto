@@ -48,16 +48,32 @@ message DataServer {
   DataServerMetadata metadata = 2;
 }
 
+// The stage of a data server in its lifecycle, which the coordinator stores
+// in the cluster status:
+//
+//	RUNNING --> DRAINING --> DRAINED
+//
+// A data server removed from the configuration is DRAINING, and DRAINED once
+// no ensemble has it and every shard caught up. Whether it is reachable
+// isn't stored: only the coordinator that runs observes it.
 enum DataServerState {
+  reserved 2;
+  reserved "DATA_SERVER_STATE_UNAVAILABLE";
   DATA_SERVER_STATE_UNSPECIFIED = 0;
   DATA_SERVER_STATE_RUNNING = 1;
-  DATA_SERVER_STATE_UNAVAILABLE = 2;
   DATA_SERVER_STATE_DRAINING = 3;
+  DATA_SERVER_STATE_DRAINED = 4;
 }
 
 message DataServerStatus {
+  // @gotags: yaml:"state,omitempty"
   DataServerState state = 1;
+  // @gotags: yaml:"supportedFeatures,omitempty"
   repeated replication.Feature supported_features = 2;
+  // The metadata of the data server in the configuration, kept once the data
+  // server leaves it: its replicas keep their labels until they are drained.
+  // @gotags: yaml:"metadata,omitempty"
+  DataServerMetadata metadata = 3;
 }
 
 message AntiAffinity {
@@ -85,6 +101,7 @@ message Namespace {
 message LoadBalancer {
   // @gotags: yaml:"scheduleInterval,omitempty"
   string schedule_interval = 1;
+  // Unused: kept so that a configuration that sets it still loads.
   // @gotags: yaml:"quarantineTime,omitempty"
   string quarantine_time = 2;
 }
@@ -121,6 +138,34 @@ message ClusterConfiguration {
   repeated Coordinator coordinators = 6;
   // @gotags: yaml:"autoSplit,omitempty"
   AutoSplitConfig auto_split = 7;
+  // Annotations hold new or temporary settings until they become fields of
+  // the configuration; the maintainers decide when. The keys are reserved for
+  // Oxia, and an unknown key is logged and ignored. The user maintains the
+  // annotations: the coordinator only reads them, but for the removals of the
+  // admin API below.
+  //
+  // # confirmed-drained-data-servers
+  //
+  // The data servers whose drain the user confirms, by name and separated by
+  // commas, e.g. "ds-4,ds-5". To decommission a data server:
+  //
+  //   1. Remove its name from this list, if it is there.
+  //   2. Remove it from servers: the coordinator drains it.
+  //   3. Wait until its status is DRAINED, then shut it down.
+  //   4. Add its name to this list: the coordinator removes it from the
+  //      status and from the pending deletes of the shards. Its copies on
+  //      disk are left as they are.
+  //
+  // A listed name that is still in servers, or not DRAINED yet, is ignored
+  // until a later reconcile. Once removed, the name is free: a data server
+  // that joins with it is a new one, and must start with an empty disk.
+  //
+  // The admin API doesn't add names to this list: DeleteDataServer does 1 and
+  // 2 in a single write, and DrainedDataServer forgets the data server at
+  // once. CreateDataServer removes the name from this list too.
+  //
+  // @gotags: yaml:"annotations,omitempty"
+  map<string, string> annotations = 8;
 }
 
 message HashRange {
@@ -155,6 +200,16 @@ message SplitMetadata {
   map<int64, string> child_leaders_at_bootstrap = 7;
 }
 
+// A change of one member of the ensemble, pending until a majority of the new
+// ensemble has every entry: until then, from is fenced and a leader candidate,
+// and the ensemble before the change is the ensemble without to, with from.
+message EnsembleChangeMetadata {
+  // @gotags: yaml:"from"
+  DataServerIdentity from = 1;
+  // @gotags: yaml:"to"
+  DataServerIdentity to = 2;
+}
+
 enum ShardStatus {
   ShardStatusUnknown = 0;
   SteadyState = 1;
@@ -171,14 +226,23 @@ message ShardMetadata {
   DataServerIdentity leader = 3;
   // @gotags: yaml:"ensemble,omitempty"
   repeated DataServerIdentity ensemble = 4;
+  // Replaced by ensemble_change.
   // @gotags: yaml:"removedNodes,omitempty"
-  repeated DataServerIdentity removed_nodes = 5;
+  repeated DataServerIdentity removed_nodes = 5 [deprecated = true];
   // @gotags: yaml:"pendingDeleteShardNodes,omitempty"
   repeated DataServerIdentity pending_delete_shard_nodes = 6;
   // @gotags: yaml:"int32HashRange,omitempty"
   HashRange int32_hash_range = 7;
   // @gotags: yaml:"split,omitempty"
   SplitMetadata split = 8;
+  // Unset when no change of the ensemble is pending.
+  // @gotags: yaml:"ensembleChange,omitempty"
+  EnsembleChangeMetadata ensemble_change = 9;
+  // False from each new term, until every member of the ensemble has committed
+  // the head entry of the leader at the election, so has every entry committed
+  // before it: e.g. the data server added by a change of the ensemble.
+  // @gotags: yaml:"ensembleCaughtUp,omitempty"
+  bool ensemble_caught_up = 10;
 }
 
 message NamespaceStatus {
@@ -197,4 +261,7 @@ message ClusterStatus {
   uint32 server_idx = 3;
   // @gotags: yaml:"instanceId,omitempty"
   string instance_id = 4;
+  // The data servers, by name, with their stored state.
+  // @gotags: yaml:"dataServers,omitempty"
+  map<string, DataServerStatus> data_servers = 5;
 }

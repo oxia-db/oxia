@@ -19,20 +19,13 @@ import (
 	"io"
 	"time"
 
-	"github.com/pkg/errors"
-
+	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/proto"
 	time2 "github.com/oxia-db/oxia/common/time"
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 )
 
 var (
-	ErrEntryNotFound     = errors.New("oxia: entry not found")
-	ErrReaderClosed      = errors.New("oxia: reader already closed")
-	ErrInvalidNextOffset = errors.New("oxia: invalid next offset in wal")
-	ErrSegmentFull       = errors.New("oxia: current segment is full")
-	ErrEmptySegment      = errors.New("oxia: segment has no entries")
-	ErrSegmentClosed     = errors.New("oxia: segment is closed")
-
 	InvalidTerm   int64 = -1
 	InvalidOffset int64 = -1
 )
@@ -48,6 +41,13 @@ type FactoryOptions struct {
 	// set
 	Clock                time2.Clock
 	TrimmerCheckInterval time.Duration
+
+	// The files of the wal, the ones of the operating system when not set:
+	// the tests make its operations fail
+	fs vfs.FS
+
+	// Failpoints injects failures into the wal, for the tests: none when nil.
+	Failpoints *failpoint.Failpoints
 }
 
 var DefaultFactoryOptions = &FactoryOptions{
@@ -112,6 +112,10 @@ type Wal interface {
 	NewReader(after int64) (Reader, error)
 	// NewReverseReader returns a new WalReader to traverse the log from the last entry towards the beginning
 	NewReverseReader() (Reader, error)
+
+	// MaxEntrySize returns the size of the largest entry, as marshaled, that
+	// the WAL can append: an entry must fit in a segment.
+	MaxEntrySize() int
 
 	// LastOffset Return the offset of the last entry committed to the WAL
 	// Return InvalidOffset if the WAL is empty

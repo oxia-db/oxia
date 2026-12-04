@@ -20,16 +20,16 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 	"github.com/oxia-db/oxia/tests/mock"
@@ -61,7 +61,7 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -83,7 +83,7 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	keys, err := client.List(context.Background(), "/", "//")
+	keys, err := client.List(context.Background(), "/", "//") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.EqualValues(t, []string{"/key1", "/key2", "/key3", "/key4", "/key5", "/key6", "/key7"}, keys)
 

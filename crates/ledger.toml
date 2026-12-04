@@ -1,0 +1,78 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The tests' ledger (docs/rust/5-testing.md §2): the Go test functions of the
+# baseline (Cargo.toml, workspace.metadata.oxia), each with the Rust test that
+# ports it, or the reason why none does. A test with no entry is still owed.
+# Benchmarks are not listed.
+#
+# One table per Go package, and in it one entry per test:
+#   TestName = { ported = "<path of the Rust test>" }
+#   TestName = { not_applicable = "<why, and what covers the behaviour instead>" }
+
+["common/compare"]
+TestCompareWithSlash = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
+TestEncodeDecode = { ported = "oxia_common::compare::tests::test_encode_decode" }
+TestEncodeCompare = { ported = "oxia_common::compare::tests::test_encode_compare" }
+TestEncodeInternalKeys = { ported = "oxia_common::compare::tests::test_encode_internal_keys" }
+TestEncoderIsInternalKeyEmpty = { ported = "oxia_common::compare::tests::test_encoder_is_internal_key_empty" }
+TestEncodeDeeplyNestedKeys = { ported = "oxia_common::compare::tests::test_encode_deeply_nested_keys" }
+TestEncodeDeeplyNestedInternalKeys = { ported = "oxia_common::compare::tests::test_encode_deeply_nested_internal_keys" }
+TestEncoderAppendEncodeMatchesEncode = { ported = "oxia_common::compare::tests::test_encoder_append_encode_matches_encode" }
+TestPrefixRanges = { ported = "oxia_common::compare::tests::test_prefix_ranges" }
+TestEncoderNaturalDecodeDoesNotMutateInput = { not_applicable = "Decode takes the key as a shared slice, which it can't modify. Its decoded values are checked by test_encode_internal_keys and test_encode_golden." }
+TestGetEncoder = { ported = "oxia_common::compare::tests::test_get_encoder" }
+TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" }
+
+["common/proto"]
+TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
+
+["oxiad/common/crc"]
+TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
+TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
+TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
+TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
+TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
+
+["oxiad/dataserver/wal/codec"]
+TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }
+TestCodecGolden = { ported = "oxia_dataserver::wal::codec::tests::test_codec_golden" }
+TestV1_GetHeaderSize = { ported = "oxia_dataserver::wal::codec::tests::test_v1_get_header_size" }
+TestV1_Codec = { ported = "oxia_dataserver::wal::codec::tests::test_v1_codec" }
+TestV1_BreakingPoint_SizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v1_breaking_point_size_overflow" }
+TestV1_BreakingPoint_PartialHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v1_breaking_point_partial_header" }
+TestV1_RecoverIndexWithSizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v1_recover_index_with_size_overflow" }
+TestV1_WriteReadIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_write_read_index" }
+TestV1_ReadEmptyIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_read_empty_index" }
+TestV1_RecoverIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v1_recover_index" }
+TestV1ReadRecordWithValidationRejectsTruncatedHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v1_read_record_with_validation_rejects_truncated_header" }
+TestV2_GetHeaderSize = { ported = "oxia_dataserver::wal::codec::tests::test_v2_get_header_size" }
+TestV2_Codec = { ported = "oxia_dataserver::wal::codec::tests::test_v2_codec" }
+TestV2_Crc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_crc" }
+TestV2_CrcConsistency = { ported = "oxia_dataserver::wal::codec::tests::test_v2_crc_consistency" }
+TestV2_DeviatingCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_deviating_crc" }
+TestV2_BreakingPoint_Size = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_size" }
+TestV2_BreakingPoint_SizeOverflow = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_size_overflow" }
+TestV2_BreakingPoint_PartialHeader = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_partial_header" }
+TestV2_BreakingPoint_PreviousCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_previous_crc" }
+TestV2_BreakingPoint_PayloadCrc = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_payload_crc" }
+TestV2_BreakingPoint_Payload = { ported = "oxia_dataserver::wal::codec::tests::test_v2_breaking_point_payload" }
+TestV2_WriteReadIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_write_read_index" }
+TestV2_RecoverIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recover_index" }
+TestV2_IndexBroken = { ported = "oxia_dataserver::wal::codec::tests::test_v2_index_broken" }
+TestV2_ReadEmptyIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_empty_index" }
+TestV2_ReadEmptyIndexFile = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_empty_index_file" }
+TestV2_ReadShortIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_short_index" }
+TestV2_ReadWithValidation = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_with_validation" }
+TestV2_RecoveryWithNotEnoughBuf = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recovery_with_not_enough_buf" }

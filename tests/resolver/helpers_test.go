@@ -31,7 +31,7 @@ func newCoordinatorInstance(
 	t *testing.T,
 	metadataProvider provider.Provider[*proto.ClusterStatus],
 	configProvider provider.Provider[*proto.ClusterConfiguration],
-	rpcProvider coordinatorrpc.ProviderFactory,
+	rpcProvider coordinatorrpc.ControllerRPCProviderFactory,
 ) coordruntime.Runtime {
 	t.Helper()
 
@@ -41,7 +41,7 @@ func newCoordinatorInstance(
 		require.NoError(t, metadataFactory.Close())
 	})
 
-	coordinatorInstance, err := coordruntime.New(metadata, rpcProvider)
+	coordinatorInstance, err := coordruntime.New(t.Context(), metadata, rpcProvider)
 	require.NoError(t, err)
 	reconciler, err := coordreconciler.New(t.Context(), coordinatorInstance)
 	require.NoError(t, err)

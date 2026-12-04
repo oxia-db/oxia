@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -29,8 +31,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/multierr"
 	"google.golang.org/protobuf/encoding/protojson"
 	pb "google.golang.org/protobuf/proto"
 
@@ -101,7 +106,7 @@ func TestFollower(t *testing.T) {
 	wg := concurrent.NewWaitGroup(1)
 
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 		wg.Done()
 	}()
@@ -152,7 +157,7 @@ func TestFollower(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	wg2 := concurrent.NewWaitGroup(1)
 	go func() {
-		err := fc.AppendEntries(stream)
+		err := fc.AppendEntries(stream, 2)
 		assert.ErrorIs(t, err, context.Canceled)
 		stream.Cancel()
 		wg2.Done()
@@ -228,7 +233,7 @@ func TestReadingUpToCommitOffset(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -318,7 +323,7 @@ func TestFollower_AdvanceCommitOffsetToHead(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -389,7 +394,7 @@ func TestFollower_DuplicateNewTermInFollowerState(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -413,7 +418,7 @@ func TestFollower_DuplicateNewTermInFollowerState(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -450,7 +455,7 @@ func TestFollower_DuplicateEntryAckAfterReconnect(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	wg := concurrent.NewWaitGroup(1)
 	go func() {
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		wg.Done()
 	}()
 
@@ -467,7 +472,7 @@ func TestFollower_DuplicateEntryAckAfterReconnect(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	wg = concurrent.NewWaitGroup(1)
 	go func() {
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		wg.Done()
 	}()
 
@@ -522,7 +527,7 @@ func TestFollower_DuplicateEntryAckConcurrentAppends(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	wg := concurrent.NewWaitGroup(1)
 	go func() {
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		wg.Done()
 	}()
 
@@ -540,7 +545,7 @@ func TestFollower_DuplicateEntryAckConcurrentAppends(t *testing.T) {
 	stream2 := &syncerOnlySendStream{MockServerReplicateStream: rpc.NewMockServerReplicateStream(), t: t}
 	wg = concurrent.NewWaitGroup(1)
 	go func() {
-		assert.ErrorIs(t, fc.AppendEntries(stream2), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream2, 1), context.Canceled)
 		wg.Done()
 	}()
 
@@ -673,7 +678,7 @@ func TestFollower_CommitOffsetLastEntry(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -733,8 +738,9 @@ func TestFollowerController_RejectEntriesWithDifferentTerm(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	stream.AddRequest(createAddRequest(t, 1, 0, map[string]string{"a": "1", "b": "1"}, wal.InvalidOffset))
 
-	// Follower will reject the entry because it's from an earlier term
-	err = fc.AppendEntries(stream)
+	// Follower will reject the entry because it's from an earlier term. The streams don't carry their term, so that
+	// the follower checks the term of each entry.
+	err = fc.AppendEntries(stream, constant.I64NegativeOne)
 	assert.Error(t, err)
 	assert.Equal(t, constant.ErrInvalidTerm, err)
 	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
@@ -747,7 +753,7 @@ func TestFollowerController_RejectEntriesWithDifferentTerm(t *testing.T) {
 
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, constant.I64NegativeOne), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -764,7 +770,7 @@ func TestFollowerController_RejectEntriesWithDifferentTerm(t *testing.T) {
 
 	stream = rpc.NewMockServerReplicateStream()
 	stream.AddRequest(createAddRequest(t, 6, 0, map[string]string{"a": "2", "b": "2"}, wal.InvalidOffset))
-	err = fc.AppendEntries(stream)
+	err = fc.AppendEntries(stream, constant.I64NegativeOne)
 	stream.Cancel()
 	assert.Equal(t, constant.ErrInvalidTerm, err)
 	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
@@ -863,7 +869,7 @@ func TestFollower_HandleSnapshot(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		assert.NoError(t, fc.AppendEntries(stream))
+		assert.NoError(t, fc.AppendEntries(stream, 1))
 		stream.Cancel()
 	}()
 
@@ -1168,14 +1174,11 @@ func TestFollower_DisconnectLeader(t *testing.T) {
 
 	go func() {
 		// cancelled due to NewTerm(2) below which closes the logSynchronizer
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
 	assert.Eventually(t, closeChanIsNotNil(fc), 10*time.Second, 10*time.Millisecond)
-
-	// It's not possible to add a new leader stream
-	assert.ErrorIs(t, fc.AppendEntries(stream), constant.ErrResourceConflict)
 
 	// When we fence again, the leader should have been cutoff
 	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 2})
@@ -1184,7 +1187,7 @@ func TestFollower_DisconnectLeader(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 2), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -1206,7 +1209,7 @@ func TestFollower_DupEntries(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -1238,6 +1241,94 @@ func TestFollower_DupEntries(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+// A partition can drop the packets that close the stream of the leader, so the follower keeps a dead stream. The
+// leader that reconnects within its term must replace it, instead of waiting for the follower to notice that it died.
+func TestFollowerControllerAppendEntriesReplacesStaleStream(t *testing.T) {
+	var shardId int64
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	walFactory := newTestWalFactory(t)
+
+	fc, _ := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, shardId, walFactory, kvFactory, nil)
+	_, _ = fc.NewTerm(&proto.NewTermRequest{Term: 1})
+
+	stale := rpc.NewMockServerReplicateStream()
+	staleDone := make(chan error, 1)
+	go func() {
+		staleDone <- fc.AppendEntries(stale, 1)
+		stale.Cancel() // returning from the handler cancels the stream, as gRPC does
+	}()
+	assert.Eventually(t, closeChanIsNotNil(fc), 10*time.Second, 10*time.Millisecond)
+
+	reconnected := rpc.NewMockServerReplicateStream()
+	go func() {
+		// cancelled due to fc.Close() below
+		assert.ErrorIs(t, fc.AppendEntries(reconnected, 1), context.Canceled)
+		reconnected.Cancel()
+	}()
+
+	// The stale stream is cut off, and the new one serves the leader
+	assert.ErrorIs(t, <-staleDone, context.Canceled)
+	reconnected.AddRequest(createAddRequest(t, 1, 0, map[string]string{"a": "0"}, wal.InvalidOffset))
+	assert.EqualValues(t, 0, reconnected.GetResponse().Offset)
+
+	assert.NoError(t, fc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
+}
+
+// A deposed leader that still reaches the follower keeps reconnecting in its old term, and a leader that doesn't
+// send its term can't be told from it: neither cuts off the stream of the leader of the current term.
+func TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		streamTerm int64
+		err        error
+	}{
+		{"old-term", 1, constant.ErrInvalidTerm},
+		{"no-term", constant.I64NegativeOne, constant.ErrResourceConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var shardId int64
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := newTestWalFactory(t)
+
+			fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, shardId, walFactory,
+				kvFactory, nil)
+			require.NoError(t, err)
+			_, err = fc.NewTerm(&proto.NewTermRequest{Term: 2})
+			require.NoError(t, err)
+
+			current := rpc.NewMockServerReplicateStream()
+			currentDone := make(chan error, 1)
+			go func() {
+				currentDone <- fc.AppendEntries(current, 2)
+				current.Cancel()
+			}()
+			require.Eventually(t, closeChanIsNotNil(fc), 10*time.Second, 10*time.Millisecond)
+
+			stale := rpc.NewMockServerReplicateStream()
+			stale.AddRequest(createAddRequest(t, 1, 0, map[string]string{"a": "stale"}, wal.InvalidOffset))
+			assert.ErrorIs(t, fc.AppendEntries(stale, test.streamTerm), test.err)
+			stale.Cancel()
+
+			current.AddRequest(createAddRequest(t, 2, 0, map[string]string{"a": "0"}, wal.InvalidOffset))
+			select {
+			case ack := <-current.Responses:
+				assert.EqualValues(t, 0, ack.Offset)
+			case err := <-currentDone:
+				require.FailNow(t, "the stream of the current leader was cut off", "error: %v", err)
+			}
+
+			assert.NoError(t, fc.Close())
+			assert.ErrorIs(t, <-currentDone, context.Canceled)
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
+
 // A fresh follower (empty wal and db) whose first entries were lost in
 // transit receives its first append at a non-zero offset: the append must be
 // rejected and the stream must fail, so that the leader reconnects and
@@ -1255,20 +1346,20 @@ func TestFollower_RejectGapOnEmptyWal(t *testing.T) {
 	stream1 := rpc.NewMockServerReplicateStream()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- fc.AppendEntries(stream1)
+		errCh <- fc.AppendEntries(stream1, 1)
 		stream1.Cancel()
 	}()
 
 	// First-ever entry arrives at offset 5: entries 0..4 were lost
 	stream1.AddRequest(createAddRequest(t, 1, 5, map[string]string{"a": "0"}, wal.InvalidOffset))
-	assert.ErrorIs(t, <-errCh, wal.ErrInvalidNextOffset)
+	assert.ErrorIs(t, <-errCh, errs.ErrInvalidArgument)
 
 	// The leader reconnects and resends from the beginning: the follower
 	// accepts and acks the contiguous entries
 	stream2 := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream2), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream2, 1), context.Canceled)
 		stream2.Cancel()
 	}()
 
@@ -1296,7 +1387,7 @@ func TestFollowerController_DeleteShard(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -1386,7 +1477,7 @@ func TestFollower_GetStatus(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 2), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -1439,7 +1530,7 @@ func TestFollower_HandleSnapshotWithWrongTerm(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		assert.NoError(t, fc.AppendEntries(stream))
+		assert.NoError(t, fc.AppendEntries(stream, 1))
 		stream.Cancel()
 	}()
 
@@ -1691,7 +1782,7 @@ func TestFollower_SplitHashRangeFiltering(t *testing.T) {
 	// The follower should apply only the in-range operations.
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 	}()
 
@@ -1821,7 +1912,7 @@ func TestFollower_SplitReplayAfterCrashKeepsFilter(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 1, 6, map[string]string{"a": "wal-a", "d": "wal-d"}, wal.InvalidOffset))
@@ -1888,7 +1979,7 @@ func TestFollower_SplitHashRangeEndsAtNewTerm(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 2)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 2, 6, map[string]string{"a": "child-a", "d": "child-d"}, 6))
@@ -1960,7 +2051,7 @@ func TestFollower_SplitDeferredFilter(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 	}()
 	// "d" was written at offset 3, with version 3
@@ -2124,7 +2215,7 @@ func TestFollower_CrashAfterWalTrim(t *testing.T) {
 
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 	}()
 	// The entries fill a few WAL segments, and a small part of a database
@@ -2161,7 +2252,7 @@ func TestFollower_CrashAfterWalTrim(t *testing.T) {
 	require.NoError(t, err)
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 2)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 2, 21, map[string]string{"key-21": value}, 21))
@@ -2289,7 +2380,7 @@ func TestFollower_RejectedWrite(t *testing.T) {
 
 			stream := rpc.NewMockServerReplicateStream()
 			go func() {
-				_ = fc.AppendEntries(stream)
+				_ = fc.AppendEntries(stream, 1)
 				stream.Cancel()
 			}()
 
@@ -2433,7 +2524,7 @@ func TestFollower_CumulativeAcks(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	wg := concurrent.NewWaitGroup(1)
 	go func() {
-		_ = fc.AppendEntries(stream)
+		_ = fc.AppendEntries(stream, 1)
 		stream.Cancel()
 		wg.Done()
 	}()
@@ -2631,7 +2722,7 @@ func TestFollower_InstallSnapshotWhileApplyingEntries(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	for i := int64(0); i < 5; i++ {
 		stream.AddRequest(createAddRequest(t, 1, i, map[string]string{"k": fmt.Sprintf("v%d", i)}, wal.InvalidOffset))
@@ -2644,7 +2735,7 @@ func TestFollower_InstallSnapshotWhileApplyingEntries(t *testing.T) {
 
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 4})
 	<-walFactory.paused
@@ -2705,7 +2796,7 @@ func TestFollower_InstallSnapshotWhileApplyingEntries(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 1, 10, map[string]string{"k": "v10"}, 10))
@@ -2750,7 +2841,7 @@ func TestFollower_InstallSnapshotBelowAppliedEntries(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	for i := int64(0); i < 5; i++ {
 		stream.AddRequest(createAddRequest(t, 1, i, map[string]string{"k": fmt.Sprintf("v%d", i)}, wal.InvalidOffset))
@@ -2761,7 +2852,7 @@ func TestFollower_InstallSnapshotBelowAppliedEntries(t *testing.T) {
 
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 4})
 	<-walFactory.paused
@@ -2794,7 +2885,7 @@ func TestFollower_InstallSnapshotBelowAppliedEntries(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 	req := createAddRequest(t, 1, 1, map[string]string{"k": "v1"}, 0)
@@ -2828,6 +2919,8 @@ type countingWalFactory struct {
 	wal.Factory
 	sync.Mutex
 	reads map[int64]int
+	// failedReaders is the number of the next readers that fail to open
+	failedReaders atomic.Int32
 }
 
 func (f *countingWalFactory) NewWal(namespace string, shard int64, provider wal.CommitOffsetProvider) (wal.Wal, error) {
@@ -2851,6 +2944,9 @@ type countingWal struct {
 
 // NewReader is only used by the follower state applier.
 func (w *countingWal) NewReader(after int64) (wal.Reader, error) {
+	if w.factory.failedReaders.Add(-1) >= 0 {
+		return nil, errors.New("failed to open the reader")
+	}
 	r, err := w.Wal.NewReader(after)
 	if err != nil {
 		return nil, err
@@ -2903,7 +2999,7 @@ func TestFollower_AppliesReceivedEntriesWithoutReadingWal(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -2947,7 +3043,7 @@ func TestFollower_ReadsEachCommittedEntryOnce(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	for i := int64(0); i < entries; i++ {
 		stream.AddRequest(createAddRequest(t, 1, i, map[string]string{"k": fmt.Sprintf("v%d", i)}, wal.InvalidOffset))
@@ -2960,7 +3056,7 @@ func TestFollower_ReadsEachCommittedEntryOnce(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 	for i := int64(0); i < entries; i++ {
@@ -2982,6 +3078,47 @@ func TestFollower_ReadsEachCommittedEntryOnce(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+// The state applier retries an apply that failed, without waiting for the
+// leader to advertise a new commit offset.
+func TestFollowerStateApplierRetriesFailedApply(t *testing.T) {
+	fc, kvFactory, walFactory := newCountingFollower(t)
+
+	// An entry appended by a previous stream, which the state applier reads
+	// from the WAL
+	stream := rpc.NewMockServerReplicateStream()
+	appendDone := make(chan error, 1)
+	go func() {
+		appendDone <- fc.AppendEntries(stream, 1)
+	}()
+	stream.AddRequest(createAddRequest(t, 1, 0, map[string]string{"k": "v"}, wal.InvalidOffset))
+	assert.EqualValues(t, 0, stream.GetResponse().Offset)
+	close(stream.Requests)
+	assert.NoError(t, <-appendDone)
+
+	// The leader commits it once, and the first read of the WAL fails
+	walFactory.failedReaders.Store(1)
+	stream = rpc.NewMockServerReplicateStream()
+	go func() {
+		// cancelled due to fc.Close() below
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
+		stream.Cancel()
+	}()
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 0})
+	assert.Eventually(t, func() bool {
+		return fc.CommitOffset() == 0
+	}, 10*time.Second, 10*time.Millisecond)
+	// The failure was injected
+	assert.Less(t, walFactory.failedReaders.Load(), int32(0))
+
+	dbRes, err := fc.(*followerController).db.Get(&proto.GetRequest{Key: "k", IncludeValue: true})
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("v"), dbRes.Value)
+
+	assert.NoError(t, fc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
+}
+
 // The stream keeps a bounded number of entries: the state applier reads the
 // entries past the bound from the WAL, once.
 func TestFollower_ReadsEntriesPastAppendedBoundFromWal(t *testing.T) {
@@ -2990,7 +3127,7 @@ func TestFollower_ReadsEntriesPastAppendedBoundFromWal(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 
@@ -3065,7 +3202,7 @@ func TestFollower_AppliesEntriesOnceSynced(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 1, 0, map[string]string{"k": "v0"}, wal.InvalidOffset))
@@ -3101,7 +3238,7 @@ func TestFollower_AppliesEntriesReplacedAfterTruncate(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- fc.AppendEntries(stream)
+		appendDone <- fc.AppendEntries(stream, 1)
 	}()
 	for i := int64(0); i < 5; i++ {
 		stream.AddRequest(createAddRequest(t, 1, i, map[string]string{fmt.Sprintf("k%d", i): "term-1"}, wal.InvalidOffset))
@@ -3122,7 +3259,7 @@ func TestFollower_AppliesEntriesReplacedAfterTruncate(t *testing.T) {
 	stream = rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled due to fc.Close() below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 2), context.Canceled)
 		stream.Cancel()
 	}()
 	for i := int64(2); i < 5; i++ {
@@ -3216,7 +3353,7 @@ func TestFollower_NewTermWaitsForPendingSyncs(t *testing.T) {
 	stream := rpc.NewMockServerReplicateStream()
 	go func() {
 		// cancelled by the new term below
-		assert.ErrorIs(t, fc.AppendEntries(stream), context.Canceled)
+		assert.ErrorIs(t, fc.AppendEntries(stream, 1), context.Canceled)
 		stream.Cancel()
 	}()
 	stream.AddRequest(createAddRequest(t, 1, 0, map[string]string{"a": "0"}, wal.InvalidOffset))
@@ -3250,4 +3387,1068 @@ func TestFollower_NewTermWaitsForPendingSyncs(t *testing.T) {
 	assert.NoError(t, fc.Close())
 	assert.NoError(t, kvFactory.Close())
 	assert.NoError(t, walFactory.Close())
+}
+
+func TestFollowerControllerCheckpointReadsTheDatabase(t *testing.T) {
+	var shardId int64
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	walFactory := wal.NewWalFactory(&wal.FactoryOptions{BaseWalDir: t.TempDir()})
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, shardId, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+
+	checkpoint, err := fc.Checkpoint()
+	require.NoError(t, err)
+	commitOffset, term, err := database.ReadCheckpoint(checkpoint.BasePath())
+	require.NoError(t, err)
+	assert.EqualValues(t, wal.InvalidOffset, commitOffset)
+	assert.EqualValues(t, wal.InvalidTerm, term)
+	require.NoError(t, checkpoint.Close())
+
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 4})
+	require.NoError(t, err)
+	checkpoint, err = fc.Checkpoint()
+	require.NoError(t, err)
+	_, term, err = database.ReadCheckpoint(checkpoint.BasePath())
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, term, "the term is recorded in the database")
+	require.NoError(t, checkpoint.Close())
+
+	// The database is still the one of the checkpoint
+	require.NoError(t, fc.WithDatabase(checkpoint.Generation, func(dir string) error {
+		assert.Equal(t, kvFactory.DatabaseDir(constant.DefaultNamespace, shardId), dir)
+		return nil
+	}))
+	assert.ErrorIs(t, fc.WithDatabase(checkpoint.Generation+1, func(string) error { return nil }),
+		errs.ErrUnavailable, "a checkpoint of a database since replaced")
+
+	require.NoError(t, fc.Close())
+	_, err = fc.Checkpoint()
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorIs(t, fc.WithDatabase(checkpoint.Generation, func(string) error { return nil }),
+		constant.ErrResourceUnavailable)
+}
+
+func TestFollowerControllerCheckpointReturnsSnapshotError(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	snapshotErr := errors.New("snapshot failed")
+	kvFactory.setHooks(func(h *kvHooks) { h.snapshot = func() error { return snapshotErr } })
+
+	checkpoint, err := fc.Checkpoint()
+	assert.ErrorIs(t, err, snapshotErr)
+	assert.Nil(t, checkpoint)
+
+	kvFactory.setHooks(func(h *kvHooks) { h.snapshot = nil })
+	assert.NoError(t, fc.Close())
+}
+
+// A follower created with the options of a new term applies them to the
+// database it opens, before it gets the new term itself.
+func TestFollowerControllerNewFollowerControllerAppliesNewTermOptions(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	require.NoError(t, fc.Close())
+
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory,
+		&proto.NewTermOptions{EnableNotifications: false})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, fc.Term())
+	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
+	_, err = fc.(*followerController).db.ReadNextNotifications(context.Background(), 0)
+	assert.ErrorIs(t, err, errs.ErrUnavailable)
+
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	kvFactory.setHooks(func(h *kvHooks) { h.newKV = func() error { return errors.New("open failed") } })
+
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	assert.ErrorContains(t, err, "open failed")
+	assert.Nil(t, fc)
+}
+
+// A follower that can't read the state of its database fails, and closes the
+// database: a leaked database would hold the Pebble lock.
+func TestFollowerControllerNewFollowerControllerFailsOnCorruptState(t *testing.T) {
+	for _, key := range []string{"term", "commit-offset"} {
+		t.Run(key, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			kv, err := kvFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_HIERARCHICAL)
+			require.NoError(t, err)
+			batch := kv.NewWriteBatch()
+			require.NoError(t, batch.Put(constant.InternalKeyPrefix+key, []byte{0xff, 0xff}))
+			require.NoError(t, batch.Commit())
+			require.NoError(t, batch.Close())
+			require.NoError(t, kv.Close())
+
+			fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory,
+				kvFactory, nil)
+			assert.Error(t, err)
+			assert.Nil(t, fc)
+
+			kv, err = kvFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_HIERARCHICAL)
+			require.NoError(t, err, "the database was left open")
+			assert.NoError(t, kv.Close())
+		})
+	}
+}
+
+func TestFollowerControllerCloseReportsWalCloseError(t *testing.T) {
+	logs := &logCapture{}
+	defaultLogger := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	slog.SetDefault(defaultLogger)
+
+	walFactory.setHooks(func(h *walHooks) { h.close = func() error { return errors.New("close failed") } })
+	assert.ErrorContains(t, fc.Close(), "close failed")
+	assert.True(t, logs.has("Follower controller closed with error"))
+	assert.False(t, logs.has("Follower controller closed"))
+	// Closing again is a no-op
+	assert.NoError(t, fc.Close())
+}
+
+// The WAL trimming doesn't wait for a writer holding the lock of the follower:
+// it retries later.
+func TestFollowerControllerFlushDatabaseFailsWhileBusy(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	fci := fc.(*followerController)
+
+	fci.rwMutex.Lock()
+	err := fci.FlushDatabase()
+	fci.rwMutex.Unlock()
+	assert.ErrorIs(t, err, constant.ErrResourceConflict)
+	assert.NoError(t, fci.FlushDatabase())
+
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerAppendEntriesRejectsNotMember(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, fc.AppendEntries(rpc.NewMockServerReplicateStream(), 1), constant.ErrNodeIsNotMember)
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerRejectsRequestsOnceClosed(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	require.NoError(t, fc.Close())
+
+	assert.ErrorIs(t, fc.AppendEntries(rpc.NewMockServerReplicateStream(), 1), constant.ErrResourceConflict)
+	assert.ErrorIs(t, fc.InstallSnapshot(rpc.NewMockServerSendSnapshotStream()), constant.ErrResourceConflict)
+	_, err := fc.GetStatus(&proto.GetStatusRequest{})
+	assert.ErrorIs(t, err, constant.ErrResourceConflict)
+	_, err = fc.Delete(&proto.DeleteShardRequest{Term: 1})
+	assert.ErrorIs(t, err, constant.ErrResourceConflict)
+}
+
+// A request waiting for the lock of the follower while it closes is rejected
+// once it gets the lock.
+func TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		call func(fc FollowerController) error
+	}{
+		{"append-entries", func(fc FollowerController) error {
+			return fc.AppendEntries(rpc.NewMockServerReplicateStream(), 1)
+		}},
+		{"new-term", func(fc FollowerController) error {
+			_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+			return err
+		}},
+		{"truncate", func(fc FollowerController) error {
+			_, err := fc.Truncate(&proto.TruncateRequest{Term: 1, HeadEntryId: &proto.EntryId{Term: 1, Offset: 0}})
+			return err
+		}},
+		{"install-snapshot", func(fc FollowerController) error {
+			return fc.InstallSnapshot(newSnapshotStream(nil))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			fc := newFencedFollower(t, walFactory, kvFactory)
+			fci := fc.(*followerController)
+
+			fci.rwMutex.RLock()
+			callErr := make(chan error, 1)
+			go func() { callErr <- test.call(fc) }()
+			require.Eventually(t, writerIsWaiting(fci), 10*time.Second, time.Millisecond)
+			closeErr := make(chan error, 1)
+			go func() { closeErr <- fc.Close() }()
+			require.Eventually(t, fci.closed.Load, 10*time.Second, time.Millisecond)
+			fci.rwMutex.RUnlock()
+
+			assert.ErrorIs(t, <-callErr, constant.ErrResourceConflict)
+			assert.NoError(t, <-closeErr)
+		})
+	}
+}
+
+func TestFollowerControllerNewTermFailsWhenTermUpdateFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	kvFactory.setHooks(func(h *kvHooks) { h.flush = func() error { return errors.New("flush failed") } })
+	_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "flush failed")
+	assert.EqualValues(t, 1, fc.Term())
+
+	kvFactory.setHooks(func(h *kvHooks) { h.flush = nil })
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerNewTermFailsWhenWalSyncFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	walFactory.setHooks(func(h *walHooks) { h.sync = func() error { return errors.New("sync failed") } })
+	_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "sync failed")
+
+	walFactory.setHooks(func(h *walHooks) { h.sync = nil })
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerNewTermFailsWhenHeadEntryReadFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	walFactory.setHooks(func(h *walHooks) { h.newReverseReader = func() error { return errors.New("read failed") } })
+	_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "read failed")
+
+	walFactory.setHooks(func(h *walHooks) { h.newReverseReader = nil })
+	assert.NoError(t, fc.Close())
+}
+
+// A new term that waits for the lock of the follower while it gets fenced in
+// a higher term is rejected once it gets the lock.
+func TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	fci := fc.(*followerController)
+
+	fci.rwMutex.RLock()
+	newTermErr := make(chan error, 1)
+	go func() {
+		_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+		newTermErr <- err
+	}()
+	require.Eventually(t, writerIsWaiting(fci), 10*time.Second, time.Millisecond)
+	fci.term.Store(3)
+	fci.rwMutex.RUnlock()
+
+	assert.ErrorIs(t, <-newTermErr, constant.ErrInvalidTerm)
+	assert.EqualValues(t, 3, fc.Term())
+	assert.NoError(t, fc.Close())
+}
+
+// A follower that replicates from a leader is no longer fenced: it can't get
+// truncated, nor install a snapshot.
+func TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	stream := rpc.NewMockServerReplicateStream()
+	appendErr := make(chan error, 1)
+	go func() { appendErr <- fc.AppendEntries(stream, 1) }()
+	require.Eventually(t, closeChanIsNotNil(fc), 10*time.Second, 10*time.Millisecond)
+
+	_, err := fc.Truncate(&proto.TruncateRequest{Term: 1, HeadEntryId: &proto.EntryId{Term: 1, Offset: 0}})
+	assert.ErrorIs(t, err, constant.ErrResourceConflict)
+	assert.ErrorIs(t, fc.InstallSnapshot(rpc.NewMockServerSendSnapshotStream()), constant.ErrResourceConflict)
+
+	stream.Cancel()
+	assert.ErrorIs(t, <-appendErr, context.Canceled)
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerTruncateFailsWhenWalTruncateFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	walFactory.setHooks(func(h *walHooks) { h.truncateLog = func() error { return errors.New("truncate failed") } })
+	_, err := fc.Truncate(&proto.TruncateRequest{Term: 1, HeadEntryId: &proto.EntryId{Term: 1, Offset: 0}})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "truncate failed")
+
+	assert.NoError(t, fc.Close())
+}
+
+// A truncation below the commit offset would remove entries applied in the
+// database, which the follower wouldn't apply again once replaced: it refuses
+// it, and keeps its wal.
+func TestFollowerControllerTruncateRefusesBelowTheCommitOffset(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 3)
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+	require.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+	closeStream()
+
+	_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	require.NoError(t, err)
+	_, err = fc.Truncate(&proto.TruncateRequest{Term: 2, HeadEntryId: &proto.EntryId{Term: 1, Offset: 0}})
+	assert.ErrorIs(t, err, constant.ErrResourceConflict)
+	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
+	assert.EqualValues(t, 2, fc.(*followerController).wal.LastOffset())
+
+	// Up to the commit offset, it truncates
+	resp, err := fc.Truncate(&proto.TruncateRequest{Term: 2, HeadEntryId: &proto.EntryId{Term: 1, Offset: 1}})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, resp.HeadEntryId.Offset)
+	assert.EqualValues(t, 1, fc.(*followerController).wal.LastOffset())
+
+	assert.NoError(t, fc.Close())
+}
+
+// A follower fenced with a new term reports the commit offset that the leader
+// advertised, rather than the one it applied: its state applier keeps applying
+// the entries up to it, and doesn't pass it, so the new leader can truncate the
+// follower down to it.
+func TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 3)
+
+	// The state applier can't read the entries to apply yet
+	failReads := &atomic.Bool{}
+	failReads.Store(true)
+	walFactory.setHooks(func(h *walHooks) {
+		h.readNext = func() error {
+			if failReads.Load() {
+				return errors.New("read failed")
+			}
+			return nil
+		}
+	})
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+	require.Eventually(t, func() bool { return fc.(*followerController).advertisedCommitOffset.Load() == 1 },
+		10*time.Second, 10*time.Millisecond)
+	closeStream()
+
+	res, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	require.NoError(t, err)
+	require.NotNil(t, res.CommitOffset)
+	assert.EqualValues(t, 1, res.GetCommitOffset())
+	assert.EqualValues(t, wal.InvalidOffset, fc.CommitOffset())
+
+	// Fenced, it applies the entries up to the reported commit offset
+	failReads.Store(false)
+	require.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+
+	// The new leader truncates it to the reported commit offset
+	resp, err := fc.Truncate(&proto.TruncateRequest{Term: 2, HeadEntryId: &proto.EntryId{Offset: 1}})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, resp.HeadEntryId.Offset)
+	assert.EqualValues(t, 1, fc.CommitOffset())
+
+	assert.NoError(t, fc.Close())
+}
+
+// The state applier retries the committed entries that it fails to read from
+// the WAL, once the leader sends its next request.
+func TestFollowerControllerStateApplierRetriesWalReadFailures(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		err      error
+		setFault func(h *walHooks, fault func() error)
+	}{
+		{"open", errors.New("open failed"), func(h *walHooks, fault func() error) { h.newReader = fault }},
+		{"read", errors.New("read failed"), func(h *walHooks, fault func() error) { h.readNext = fault }},
+		{"reader-closed", errs.ErrAlreadyClosed, func(h *walHooks, fault func() error) { h.readNext = fault }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			fc := newReplicatingFollower(t, walFactory, kvFactory)
+			appendUncommittedEntries(t, fc, 2)
+
+			var calls atomic.Int64
+			walFactory.setHooks(func(h *walHooks) {
+				test.setFault(h, func() error {
+					if calls.Add(1) == 1 {
+						return test.err
+					}
+					return nil
+				})
+			})
+
+			stream, closeStream := openStream(t, fc)
+			stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+			require.Eventually(t, func() bool { return calls.Load() == 1 }, 10*time.Second, 10*time.Millisecond)
+			assert.EqualValues(t, wal.InvalidOffset, fc.CommitOffset())
+
+			// It retries with the next request of the leader
+			stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+			assert.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+
+			closeStream()
+			assert.NoError(t, fc.Close())
+		})
+	}
+}
+
+// A failure to close a WAL reader doesn't fail the entries applied.
+func TestFollowerControllerStateApplierIgnoresReaderCloseError(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 2)
+
+	var closes atomic.Int64
+	walFactory.setHooks(func(h *walHooks) {
+		h.closeReader = func() error {
+			closes.Add(1)
+			return errors.New("close failed")
+		}
+	})
+
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+	assert.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool { return closes.Load() == 1 }, 10*time.Second, 10*time.Millisecond)
+
+	closeStream()
+	assert.NoError(t, fc.Close())
+}
+
+// An entry that the state applier fails to apply, from the stream or from the
+// WAL, doesn't move the commit offset, and gets read again from the WAL.
+func TestFollowerControllerStateApplierRetriesEntriesFailingToApply(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+
+	var reads atomic.Int64
+	walFactory.setHooks(func(h *walHooks) {
+		h.readNext = func() error {
+			reads.Add(1)
+			return nil
+		}
+	})
+
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{
+		Term:         1,
+		Entry:        &proto.LogEntry{Term: 1, Offset: 0, Value: []byte{0xff, 0xff}},
+		CommitOffset: 0,
+	})
+	assert.EqualValues(t, 0, stream.GetResponse().Offset)
+
+	// The state applier retries with each request of the leader
+	assert.Eventually(t, func() bool {
+		stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 0})
+		return reads.Load() >= 2
+	}, 10*time.Second, 50*time.Millisecond)
+	assert.EqualValues(t, wal.InvalidOffset, fc.CommitOffset())
+
+	closeStream()
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 2)
+	fci := fc.(*followerController)
+
+	fci.rwMutex.RLock()
+	snapshotGeneration := fci.snapshotGeneration
+	reader, err := fci.wal.NewReader(0)
+	fci.rwMutex.RUnlock()
+	require.NoError(t, err)
+	assert.NoError(t, fci.processCommittedEntriesLoop(reader, snapshotGeneration, 0))
+	assert.NoError(t, reader.Close())
+	assert.EqualValues(t, wal.InvalidOffset, fc.CommitOffset())
+
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 2)
+	fci := fc.(*followerController)
+
+	fci.rwMutex.RLock()
+	snapshotGeneration := fci.snapshotGeneration
+	reader, err := fci.wal.NewReader(1)
+	fci.rwMutex.RUnlock()
+	require.NoError(t, err)
+	assert.NoError(t, fci.processCommittedEntriesLoop(reader, snapshotGeneration, 1))
+	assert.NoError(t, reader.Close())
+	assert.EqualValues(t, wal.InvalidOffset, fc.CommitOffset())
+
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerInstallSnapshotEndsOnEmptyStream(t *testing.T) {
+	for name, stream := range map[string]proto.OxiaLogReplication_SendSnapshotServer{
+		"eof": &hookSnapshotStream{
+			MockServerSendSnapshotStream: rpc.NewMockServerSendSnapshotStream(),
+			recvErr:                      io.EOF,
+		},
+		"nil-chunk": newSnapshotStream(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			fc := newFencedFollower(t, walFactory, kvFactory)
+
+			assert.NoError(t, fc.InstallSnapshot(stream))
+			// The follower is left as it was
+			assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
+			assert.EqualValues(t, 1, fc.Term())
+
+			assert.NoError(t, fc.Close())
+		})
+	}
+}
+
+func TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	err := fc.InstallSnapshot(&hookSnapshotStream{
+		MockServerSendSnapshotStream: rpc.NewMockServerSendSnapshotStream(),
+		recvErr:                      context.Canceled,
+	})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "failed to read first snapshot chunk")
+	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
+
+	assert.NoError(t, fc.Close())
+}
+
+// A snapshot install that fails leaves the follower with a database, from
+// which the leader can install the snapshot again.
+func TestFollowerControllerInstallSnapshotRecoversFromFailures(t *testing.T) {
+	chunks := snapshotChunks(t, 1)
+	require.Greater(t, len(chunks), 1)
+	failing := func() error { return errors.New("injected") }
+	failingOnce := func(call int64) func() error {
+		var calls atomic.Int64
+		return func() error {
+			if calls.Add(1) == call {
+				return errors.New("injected")
+			}
+			return nil
+		}
+	}
+	for _, test := range []struct {
+		name     string
+		walHooks walHooks
+		kvHooks  kvHooks
+		err      string
+	}{
+		{"clear-wal", walHooks{clear: failing}, kvHooks{}, "failed to clear WAL"},
+		{"new-loader", walHooks{}, kvHooks{newSnapshotLoader: failing}, "failed to create snapshot loader"},
+		{"first-chunk", walHooks{}, kvHooks{addChunk: failing}, "failed to add snapshot chunk"},
+		{"next-chunk", walHooks{}, kvHooks{addChunk: failingOnce(2)}, "failed to add snapshot chunk"},
+		{"complete", walHooks{}, kvHooks{complete: failing}, "failed to complete snapshot"},
+		{"open", walHooks{}, kvHooks{newKV: failingOnce(1)}, "failed to initialize database"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			fc := newFencedFollower(t, walFactory, kvFactory)
+
+			walFactory.setHooks(func(h *walHooks) { *h = test.walHooks })
+			kvFactory.setHooks(func(h *kvHooks) { *h = test.kvHooks })
+			err := fc.InstallSnapshot(newSnapshotStream(chunks))
+			assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+			assert.ErrorContains(t, err, test.err)
+
+			walFactory.setHooks(func(h *walHooks) { *h = walHooks{} })
+			kvFactory.setHooks(func(h *kvHooks) { *h = kvHooks{} })
+			require.NoError(t, fc.InstallSnapshot(newSnapshotStream(chunks)))
+			assert.Equal(t, proto.ServingStatus_FOLLOWER, fc.Status())
+			assert.EqualValues(t, 99, fc.CommitOffset())
+
+			assert.NoError(t, fc.Close())
+		})
+	}
+}
+
+// A follower that fails to install a snapshot, and then to re-open its
+// database, is left without a database.
+func TestFollowerControllerInstallSnapshotFailsToRecoverDatabase(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	kvFactory.setHooks(func(h *kvHooks) { h.newKV = func() error { return errors.New("open failed") } })
+	err := fc.InstallSnapshot(newSnapshotStream(snapshotChunks(t, 1)))
+	assert.ErrorContains(t, err, "failed to initialize database")
+	fci := fc.(*followerController)
+	assert.Nil(t, fci.db)
+
+	// Close needs the database: release the rest
+	fci.cancel()
+	fci.waitGroup.Wait()
+	assert.NoError(t, fci.wal.Close())
+}
+
+func TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails(t *testing.T) {
+	// The term is read when the database opens, then again by the filter
+	var termReads atomic.Int64
+	secondTermReadFails := func(key string) error {
+		if key == constant.InternalKeyPrefix+"term" && termReads.Add(1) == 2 {
+			return errors.New("read failed")
+		}
+		return nil
+	}
+	for _, test := range []struct {
+		name  string
+		hooks kvHooks
+	}{
+		{"filter", kvHooks{rangeScan: func() error { return errors.New("scan failed") }}},
+		{"record", kvHooks{flush: func() error { return errors.New("flush failed") }}},
+		{"read-term", kvHooks{get: secondTermReadFails}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			walFactory, kvFactory := newHookFactories(t)
+			fc := newFencedFollower(t, walFactory, kvFactory)
+			fc.SetSplitHashRange(splitTestHashRange, nil, 1)
+
+			kvFactory.setHooks(func(h *kvHooks) { *h = test.hooks })
+			err := fc.InstallSnapshot(newSnapshotStream(snapshotChunks(t, 1)))
+			assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+			assert.ErrorContains(t, err, "failed to filter snapshot for split")
+			assert.NotEqual(t, proto.ServingStatus_FOLLOWER, fc.Status())
+
+			kvFactory.setHooks(func(h *kvHooks) { *h = kvHooks{} })
+			assert.NoError(t, fc.Close())
+		})
+	}
+}
+
+func TestFollowerControllerInstallSnapshotFailsWhenResponseFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	stream := &hookSnapshotStream{
+		MockServerSendSnapshotStream: newSnapshotStream(snapshotChunks(t, 1)),
+		sendErr:                      errors.New("send failed"),
+	}
+	err := fc.InstallSnapshot(stream)
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "failed to send snapshot response")
+	assert.NotEqual(t, proto.ServingStatus_FOLLOWER, fc.Status())
+
+	assert.NoError(t, fc.Close())
+}
+
+func TestFollowerControllerDeleteFailsWhenCloseFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	walFactory.setHooks(func(h *walHooks) { h.close = func() error { return errors.New("close failed") } })
+	_, err := fc.Delete(&proto.DeleteShardRequest{Term: 1})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "close failed")
+}
+
+func TestFollowerControllerDeleteFailsWhenWalDeleteFails(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newFencedFollower(t, walFactory, kvFactory)
+
+	walFactory.setHooks(func(h *walHooks) { h.delete = func() error { return errors.New("delete failed") } })
+	_, err := fc.Delete(&proto.DeleteShardRequest{Term: 1})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "delete failed")
+}
+
+// The state applier logs the entries it applies at the debug level.
+func TestFollowerControllerStateApplierLogsAtDebugLevel(t *testing.T) {
+	logs := &logCapture{}
+	defaultLogger := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	walFactory, kvFactory := newHookFactories(t)
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	slog.SetDefault(defaultLogger)
+	require.NoError(t, err)
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1})
+	require.NoError(t, err)
+	_, err = fc.Truncate(&proto.TruncateRequest{
+		Term:        1,
+		HeadEntryId: &proto.EntryId{Term: 1, Offset: wal.InvalidOffset},
+	})
+	require.NoError(t, err)
+	appendUncommittedEntries(t, fc, 1)
+
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 0})
+	assert.Eventually(t, func() bool { return fc.CommitOffset() == 0 }, 10*time.Second, 10*time.Millisecond)
+	assert.True(t, logs.has("Apply committed entries"))
+	assert.True(t, logs.has("Reading entry"))
+
+	closeStream()
+	assert.NoError(t, fc.Close())
+}
+
+// newHookFactories returns a WAL factory and a database factory, which close
+// at the end of the test, and let it inject failures.
+func newHookFactories(t *testing.T) (*hookWalFactory, *hookKVFactory) {
+	t.Helper()
+	pebbleFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	walFactory := &hookWalFactory{Factory: newTestWalFactory(t)}
+	kvFactory := &hookKVFactory{Factory: pebbleFactory}
+	t.Cleanup(func() {
+		assert.NoError(t, kvFactory.Close())
+		assert.NoError(t, walFactory.Close())
+	})
+	return walFactory, kvFactory
+}
+
+// newFencedFollower returns a follower of the shard 0, fenced in the term 1.
+func newFencedFollower(t *testing.T, walFactory wal.Factory, kvFactory kvstore.Factory) FollowerController {
+	t.Helper()
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1})
+	require.NoError(t, err)
+	return fc
+}
+
+// newReplicatingFollower returns a follower of the shard 0, which follows a
+// leader of the term 1 from an empty WAL.
+func newReplicatingFollower(t *testing.T, walFactory wal.Factory, kvFactory kvstore.Factory) FollowerController {
+	t.Helper()
+	fc := newFencedFollower(t, walFactory, kvFactory)
+	_, err := fc.Truncate(&proto.TruncateRequest{
+		Term:        1,
+		HeadEntryId: &proto.EntryId{Term: 1, Offset: wal.InvalidOffset},
+	})
+	require.NoError(t, err)
+	return fc
+}
+
+// appendUncommittedEntries replicates count entries, from the offset 0, in a
+// stream that it closes: the follower reads them back from the WAL once
+// committed.
+func appendUncommittedEntries(t *testing.T, fc FollowerController, count int64) {
+	t.Helper()
+	stream := rpc.NewMockServerReplicateStream()
+	appendErr := make(chan error, 1)
+	go func() { appendErr <- fc.AppendEntries(stream, 1) }()
+	for offset := int64(0); offset < count; offset++ {
+		stream.AddRequest(createAddRequest(t, 1, offset, map[string]string{"a": fmt.Sprint(offset)}, wal.InvalidOffset))
+	}
+	for offset := int64(0); offset < count; offset++ {
+		assert.Equal(t, offset, stream.GetResponse().Offset)
+	}
+	stream.Cancel()
+	assert.ErrorIs(t, <-appendErr, context.Canceled)
+}
+
+// openStream opens a stream of the leader to the follower, and returns the
+// function that closes it.
+func openStream(t *testing.T, fc FollowerController) (*rpc.MockServerReplicateStream, func()) {
+	t.Helper()
+	stream := rpc.NewMockServerReplicateStream()
+	appendErr := make(chan error, 1)
+	go func() { appendErr <- fc.AppendEntries(stream, 1) }()
+	return stream, func() {
+		stream.Cancel()
+		assert.ErrorIs(t, <-appendErr, context.Canceled)
+	}
+}
+
+// snapshotChunks returns the chunks of a snapshot of the term, with the
+// entries up to the offset 99.
+func snapshotChunks(t *testing.T, term int64) []*proto.SnapshotChunk {
+	t.Helper()
+	snapshot := prepareTestDb(t, term)
+	var chunks []*proto.SnapshotChunk
+	for ; snapshot.Valid(); snapshot.Next() {
+		chunk, err := snapshot.Chunk()
+		require.NoError(t, err)
+		chunks = append(chunks, &proto.SnapshotChunk{
+			Term:       term,
+			Name:       chunk.Name(),
+			Content:    chunk.Content(),
+			ChunkIndex: chunk.Index(),
+			ChunkCount: chunk.TotalCount(),
+		})
+	}
+	require.NoError(t, snapshot.Close())
+	return chunks
+}
+
+// writerIsWaiting reports whether a writer waits for the lock of the follower,
+// which a reader holds: the lock then rejects new readers.
+func writerIsWaiting(fc *followerController) func() bool {
+	return func() bool {
+		if fc.rwMutex.TryRLock() {
+			fc.rwMutex.RUnlock()
+			return false
+		}
+		return true
+	}
+}
+
+func newSnapshotStream(chunks []*proto.SnapshotChunk) *rpc.MockServerSendSnapshotStream {
+	stream := rpc.NewMockServerSendSnapshotStream()
+	for _, chunk := range chunks {
+		stream.AddChunk(chunk)
+	}
+	close(stream.Chunks)
+	return stream
+}
+
+// hookSnapshotStream fails the reception of the chunks with recvErr, and the
+// response with sendErr, when set.
+type hookSnapshotStream struct {
+	*rpc.MockServerSendSnapshotStream
+	recvErr error
+	sendErr error
+}
+
+func (s *hookSnapshotStream) Recv() (*proto.SnapshotChunk, error) {
+	if s.recvErr != nil {
+		return nil, s.recvErr
+	}
+	return s.MockServerSendSnapshotStream.Recv()
+}
+
+func (s *hookSnapshotStream) SendAndClose(response *proto.SnapshotResponse) error {
+	if s.sendErr != nil {
+		return s.sendErr
+	}
+	return s.MockServerSendSnapshotStream.SendAndClose(response)
+}
+
+// walHooks inject failures in the WALs, and in their readers: a hook that
+// returns an error fails the call. The hooks of the calls that release
+// resources run after them.
+type walHooks struct {
+	sync             func() error
+	truncateLog      func() error
+	newReader        func() error
+	newReverseReader func() error
+	clear            func() error
+	close            func() error
+	delete           func() error
+	readNext         func() error
+	closeReader      func() error
+}
+
+type hookWalFactory struct {
+	wal.Factory
+	mu    sync.Mutex
+	hooks walHooks
+}
+
+func (f *hookWalFactory) setHooks(set func(h *walHooks)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set(&f.hooks)
+}
+
+func (f *hookWalFactory) getHooks() walHooks {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hooks
+}
+
+func (f *hookWalFactory) NewWal(namespace string, shard int64, provider wal.CommitOffsetProvider) (wal.Wal, error) {
+	w, err := f.Factory.NewWal(namespace, shard, provider)
+	if err != nil {
+		return nil, err
+	}
+	return &hookWal{Wal: w, factory: f}, nil
+}
+
+func runHook(hook func() error) error {
+	if hook == nil {
+		return nil
+	}
+	return hook()
+}
+
+type hookWal struct {
+	wal.Wal
+	factory *hookWalFactory
+}
+
+func (w *hookWal) Sync(ctx context.Context) error {
+	if err := runHook(w.factory.getHooks().sync); err != nil {
+		return err
+	}
+	return w.Wal.Sync(ctx)
+}
+
+func (w *hookWal) TruncateLog(lastSafeEntry int64) (int64, error) {
+	if err := runHook(w.factory.getHooks().truncateLog); err != nil {
+		return wal.InvalidOffset, err
+	}
+	return w.Wal.TruncateLog(lastSafeEntry)
+}
+
+func (w *hookWal) NewReader(after int64) (wal.Reader, error) {
+	if err := runHook(w.factory.getHooks().newReader); err != nil {
+		return nil, err
+	}
+	r, err := w.Wal.NewReader(after)
+	if err != nil {
+		return nil, err
+	}
+	return &hookReader{Reader: r, factory: w.factory}, nil
+}
+
+func (w *hookWal) NewReverseReader() (wal.Reader, error) {
+	if err := runHook(w.factory.getHooks().newReverseReader); err != nil {
+		return nil, err
+	}
+	return w.Wal.NewReverseReader()
+}
+
+func (w *hookWal) Clear() error {
+	if err := runHook(w.factory.getHooks().clear); err != nil {
+		return err
+	}
+	return w.Wal.Clear()
+}
+
+func (w *hookWal) Close() error {
+	return multierr.Append(w.Wal.Close(), runHook(w.factory.getHooks().close))
+}
+
+func (w *hookWal) Delete() error {
+	return multierr.Append(w.Wal.Delete(), runHook(w.factory.getHooks().delete))
+}
+
+type hookReader struct {
+	wal.Reader
+	factory *hookWalFactory
+}
+
+func (r *hookReader) ReadNext() (entry *proto.LogEntry, previousCrc uint32, entryCrc uint32, err error) {
+	if err = runHook(r.factory.getHooks().readNext); err != nil {
+		return nil, 0, 0, err
+	}
+	return r.Reader.ReadNext()
+}
+
+func (r *hookReader) Close() error {
+	return multierr.Append(r.Reader.Close(), runHook(r.factory.getHooks().closeReader))
+}
+
+// kvHooks inject failures in the databases, and in their snapshot loaders: a
+// hook that returns an error fails the call.
+type kvHooks struct {
+	newKV             func() error
+	newSnapshotLoader func() error
+	flush             func() error
+	snapshot          func() error
+	rangeScan         func() error
+	get               func(key string) error
+	addChunk          func() error
+	complete          func() error
+}
+
+type hookKVFactory struct {
+	kvstore.Factory
+	mu    sync.Mutex
+	hooks kvHooks
+}
+
+func (f *hookKVFactory) setHooks(set func(h *kvHooks)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set(&f.hooks)
+}
+
+func (f *hookKVFactory) getHooks() kvHooks {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hooks
+}
+
+func (f *hookKVFactory) NewKV(namespace string, shardId int64, keySorting proto.KeySortingType) (kvstore.KV, error) {
+	if err := runHook(f.getHooks().newKV); err != nil {
+		return nil, err
+	}
+	kv, err := f.Factory.NewKV(namespace, shardId, keySorting)
+	if err != nil {
+		return nil, err
+	}
+	return &hookKV{KV: kv, factory: f}, nil
+}
+
+func (f *hookKVFactory) NewSnapshotLoader(namespace string, shardId int64) (kvstore.SnapshotLoader, error) {
+	if err := runHook(f.getHooks().newSnapshotLoader); err != nil {
+		return nil, err
+	}
+	loader, err := f.Factory.NewSnapshotLoader(namespace, shardId)
+	if err != nil {
+		return nil, err
+	}
+	return &hookSnapshotLoader{SnapshotLoader: loader, factory: f}, nil
+}
+
+type hookKV struct {
+	kvstore.KV
+	factory *hookKVFactory
+}
+
+func (kv *hookKV) Flush() error {
+	if err := runHook(kv.factory.getHooks().flush); err != nil {
+		return err
+	}
+	return kv.KV.Flush()
+}
+
+func (kv *hookKV) Snapshot() (kvstore.Snapshot, error) {
+	if err := runHook(kv.factory.getHooks().snapshot); err != nil {
+		return nil, err
+	}
+	return kv.KV.Snapshot()
+}
+
+func (kv *hookKV) Get(key string, comparisonType kvstore.ComparisonType,
+	opts kvstore.IteratorOpts) (string, []byte, io.Closer, error) {
+	if hook := kv.factory.getHooks().get; hook != nil {
+		if err := hook(key); err != nil {
+			return "", nil, nil, err
+		}
+	}
+	return kv.KV.Get(key, comparisonType, opts)
+}
+
+func (kv *hookKV) RangeScan(lowerBound, upperBound string,
+	opts kvstore.IteratorOpts) (kvstore.KeyValueIterator, error) {
+	if err := runHook(kv.factory.getHooks().rangeScan); err != nil {
+		return nil, err
+	}
+	return kv.KV.RangeScan(lowerBound, upperBound, opts)
+}
+
+type hookSnapshotLoader struct {
+	kvstore.SnapshotLoader
+	factory *hookKVFactory
+}
+
+func (l *hookSnapshotLoader) AddChunk(fileName string, chunkIndex int32, chunkCount int32, content []byte) error {
+	if err := runHook(l.factory.getHooks().addChunk); err != nil {
+		return err
+	}
+	return l.SnapshotLoader.AddChunk(fileName, chunkIndex, chunkCount, content)
+}
+
+func (l *hookSnapshotLoader) Complete() error {
+	if err := runHook(l.factory.getHooks().complete); err != nil {
+		return err
+	}
+	return l.SnapshotLoader.Complete()
 }

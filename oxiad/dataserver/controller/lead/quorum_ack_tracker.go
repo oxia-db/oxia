@@ -16,20 +16,17 @@ package lead
 
 import (
 	"context"
-	"errors"
-	"io"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+	"github.com/oxia-db/oxia/oxiad/common/quorum"
+
 	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/common/concurrent"
 	"github.com/oxia-db/oxia/common/constant"
-)
-
-var (
-	ErrTooManyCursors    = errors.New("too many cursors")
-	ErrInvalidHeadOffset = errors.New("invalid head offset")
 )
 
 // QuorumAckTracker
@@ -40,7 +37,7 @@ var (
 //
 // The quorum ack tracker is also used to block until the head offset or commit offset are advanced.
 type QuorumAckTracker interface {
-	io.Closer
+	Close()
 
 	CommitOffset() int64
 
@@ -81,6 +78,10 @@ type QuorumAckTracker interface {
 
 	// Note this can go ahead of the head-offset as there can be multiple operations in flight.
 	NextOffset() int64
+
+	// PeekNextOffset returns the offset that the next call to NextOffset
+	// returns, without taking it.
+	PeekNextOffset() int64
 
 	HeadOffset() int64
 
@@ -152,9 +153,9 @@ type waitingRequest struct {
 
 func NewQuorumAckTracker(replicationFactor uint32, headOffset int64, commitOffset int64) QuorumAckTracker {
 	q := &quorumAckTracker{
-		// Ack quorum is number of follower acks that are required to consider the entry fully committed
-		// We are using RF/2 (and not RF/2 + 1) because the leader is already storing 1 copy locally
-		requiredAcks:      replicationFactor / 2,
+		// The follower acks required to commit an entry: the leader stores one
+		// copy of the majority itself
+		requiredAcks:      quorum.Majority(replicationFactor) - 1,
 		replicationFactor: replicationFactor,
 		waitingRequests:   make([]waitingRequest, 0),
 	}
@@ -253,6 +254,10 @@ func (q *quorumAckTracker) NextOffset() int64 {
 	return q.nextOffset.Add(1)
 }
 
+func (q *quorumAckTracker) PeekNextOffset() int64 {
+	return q.nextOffset.Load() + 1
+}
+
 func (q *quorumAckTracker) CommitOffset() int64 {
 	return q.commitOffset.Load()
 }
@@ -344,7 +349,7 @@ func (q *quorumAckTracker) notifyCommitOffsetAdvanced(commitOffset int64) {
 	}
 }
 
-func (q *quorumAckTracker) Close() error {
+func (q *quorumAckTracker) Close() {
 	q.Lock()
 	alreadyClosed := q.closed
 	q.closed = true
@@ -357,7 +362,6 @@ func (q *quorumAckTracker) Close() error {
 	// Wait for the callbacks goroutine to fail the pending requests and drain:
 	// once Close returns, no callback is running or will ever run.
 	<-q.callbacksDone
-	return nil
 }
 
 func (q *quorumAckTracker) NewCursorAcker(ackOffset int64) (CursorAcker, error) {
@@ -365,11 +369,11 @@ func (q *quorumAckTracker) NewCursorAcker(ackOffset int64) (CursorAcker, error) 
 	defer q.Unlock()
 
 	if uint32(q.cursorIdxGenerator) >= q.replicationFactor-1 {
-		return nil, ErrTooManyCursors
+		return nil, fmt.Errorf("%w: too many cursors", errs.ErrInvalidArgument)
 	}
 
 	if ackOffset > q.headOffset.Load() {
-		return nil, ErrInvalidHeadOffset
+		return nil, fmt.Errorf("%w: invalid head offset", errs.ErrInvalidArgument)
 	}
 
 	qa := &cursorAcker{

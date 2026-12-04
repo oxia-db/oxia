@@ -19,11 +19,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	namespacecli "github.com/oxia-db/oxia/cmd/admin/namespace/cli"
-	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/validation"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var fields namespacecli.NamespaceFields
@@ -39,8 +39,8 @@ var Cmd = &cobra.Command{
 
 func init() {
 	fields.AddFlags(Cmd)
-	_ = Cmd.MarkFlagRequired(namespacecli.InitialShardsFlagName)
-	_ = Cmd.MarkFlagRequired(namespacecli.ReplicationFactorFlagName)
+	cobra.CheckErr(Cmd.MarkFlagRequired(namespacecli.InitialShardsFlagName))
+	cobra.CheckErr(Cmd.MarkFlagRequired(namespacecli.ReplicationFactorFlagName))
 }
 
 func exec(cmd *cobra.Command, args []string) error {

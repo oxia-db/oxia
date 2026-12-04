@@ -21,6 +21,8 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -122,48 +124,40 @@ func (s *internalRpcServer) Handshake(c context.Context, req *proto.HandshakeReq
 		return nil, status.Error(codes.InvalidArgument, "instance id must not be empty")
 	}
 
-	currentInstanceID := s.manifest.GetInstanceID()
-	switch currentInstanceID {
-	case "":
-		if err := s.manifest.SetInstanceID(req.InstanceId); err != nil {
-			if errors.Is(err, manifestpkg.ErrInstanceIDMismatch) {
-				return &proto.HandshakeResponse{
-					Status:            proto.HandshakeStatus_HANDSHAKE_STATUS_MISMATCH,
-					FeaturesSupported: feature.SupportedFeatures(),
-				}, nil
-			}
-			log.Warn("Failed to bind instance id", slog.Any("error", err))
-			return nil, err
-		}
-		return &proto.HandshakeResponse{
-			Status:            proto.HandshakeStatus_HANDSHAKE_STATUS_BOUND,
-			FeaturesSupported: feature.SupportedFeatures(),
-		}, nil
-	case req.InstanceId:
-		return &proto.HandshakeResponse{
-			Status:            proto.HandshakeStatus_HANDSHAKE_STATUS_ALREADY_BOUND,
-			FeaturesSupported: feature.SupportedFeatures(),
-		}, nil
+	bound, err := s.manifest.SetInstanceID(req.InstanceId)
+	var handshakeStatus proto.HandshakeStatus
+	switch {
+	case errors.Is(err, errs.ErrFailedPrecondition):
+		handshakeStatus = proto.HandshakeStatus_HANDSHAKE_STATUS_MISMATCH
+	case err != nil:
+		log.Warn("Failed to bind instance id", slog.Any("error", err))
+		return nil, err
+	case bound:
+		handshakeStatus = proto.HandshakeStatus_HANDSHAKE_STATUS_BOUND
 	default:
-		return &proto.HandshakeResponse{
-			Status:            proto.HandshakeStatus_HANDSHAKE_STATUS_MISMATCH,
-			FeaturesSupported: feature.SupportedFeatures(),
-		}, nil
+		handshakeStatus = proto.HandshakeStatus_HANDSHAKE_STATUS_ALREADY_BOUND
 	}
+	return &proto.HandshakeResponse{
+		Status:            handshakeStatus,
+		FeaturesSupported: feature.SupportedFeatures(),
+	}, nil
 }
 
 func (s *internalRpcServer) NewTerm(c context.Context, req *proto.NewTermRequest) (*proto.NewTermResponse, error) {
 	log := s.log.With(
-		slog.Any("req", req),
+		slog.String("namespace", req.Namespace),
+		slog.Int64("shard", req.Shard),
+		slog.Int64("term", req.Term),
 		slog.String("peer", rpc.GetPeer(c)),
 	)
 
 	log.Info("Received NewTerm request")
+	log.Debug("NewTerm request", slog.Any("req", req))
 
 	// NewTerm applies to both followers and leaders
 	// First check if we have already a follower controller running
 	if follower, err := s.shardsDirector.GetFollower(req.Shard); err != nil { //nolint:revive
-		if !errors.Is(err, controller.ErrNodeIsNotFollower) {
+		if !errors.Is(err, errs.ErrShardNotMember) {
 			log.Warn(
 				"NewTerm failed: could not get follower controller",
 				slog.Any("error", err),
@@ -209,9 +203,10 @@ func (s *internalRpcServer) NewTerm(c context.Context, req *proto.NewTermRequest
 	} else {
 		log.Info(
 			"New term processing completed",
-			slog.Any("response", res),
+			slog.Any("head-entry", res.HeadEntryId),
 			slog.Int64("leaderTerm", leader.Term()),
 		)
+		log.Debug("NewTerm response", slog.Any("response", res))
 	}
 	return res, constant.IntoGrpcStatusError(err2)
 }
@@ -412,7 +407,7 @@ func (s *internalRpcServer) Replicate(srv proto.OxiaLogReplication_ReplicateServ
 		return err
 	}
 
-	err = follower.AppendEntries(srv)
+	err = follower.AppendEntries(srv, term)
 	if err != nil && !errors.Is(err, io.EOF) {
 		log.Warn(
 			"Replicate failed",
@@ -493,7 +488,7 @@ func (s *internalRpcServer) GetStatus(_ context.Context, req *proto.GetStatusReq
 		return res, constant.IntoGrpcStatusError(err)
 	}
 
-	if !errors.Is(err, controller.ErrNodeIsNotFollower) {
+	if !errors.Is(err, errs.ErrShardNotMember) {
 		return nil, constant.IntoGrpcStatusError(err)
 	}
 
