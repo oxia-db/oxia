@@ -64,9 +64,10 @@ type coordinator struct {
 	metadataFactory  *coordmetadata.Factory
 	metrics          *metric.PrometheusMetrics
 	leaderGauge      commonmetric.Gauge
+	leader           *atomic.Bool
 
-	lost    chan struct{}
-	stopErr error
+	closeLeadershipOnce sync.Once
+	closeLeadershipErr  error
 }
 
 func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) (_ Coordinator, err error) {
@@ -89,9 +90,13 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 		metricsServer        *metric.PrometheusMetrics
 	)
 	leader := &atomic.Bool{}
-	lost := make(chan struct{})
 	leaderGauge := commonmetric.NewGauge("oxia_coordinator_is_leader",
-		"Whether the coordinator holds the leadership of the cluster metadata", "", nil, leaderGaugeValue(leader, lost))
+		"Whether the coordinator holds the leadership of the cluster metadata", "", nil, func() int64 {
+			if leader.Load() {
+				return 1
+			}
+			return 0
+		})
 	defer func() {
 		if err == nil {
 			return
@@ -157,9 +162,6 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 	if err != nil {
 		return nil, err
 	}
-	if failLost, ok := failpoint.Eval[<-chan struct{}]("coordinator.leadershipLost"); ok {
-		leadershipLost = failLost
-	}
 	leader.Store(true)
 	runtime, err = coordruntime.New(ctx, metadata, rpc.NewControllerRPCProviderFactory(controllerTLS))
 	if failErr, ok := failpoint.Eval[error]("coordinator.newRuntime"); ok {
@@ -189,7 +191,7 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 		metadataFactory:  metadataFactory,
 		metrics:          metricsServer,
 		leaderGauge:      leaderGauge,
-		lost:             lost,
+		leader:           leader,
 	}
 	c.wg.Go(func() {
 		process.DoWithLabels(ctx, map[string]string{
@@ -209,20 +211,6 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 	return c, nil
 }
 
-func leaderGaugeValue(leader *atomic.Bool, lost <-chan struct{}) func() int64 {
-	return func() int64 {
-		if !leader.Load() {
-			return 0
-		}
-		select {
-		case <-lost:
-			return 0
-		default:
-			return 1
-		}
-	}
-}
-
 // startMetricsServer returns a nil server when the metrics are disabled.
 func startMetricsServer(options *commonoption.MetricOptions) (*metric.PrometheusMetrics, error) {
 	if !options.IsEnabled() {
@@ -236,19 +224,18 @@ func startMetricsServer(options *commonoption.MetricOptions) (*metric.Prometheus
 }
 
 func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
+	if failLost, ok := failpoint.Eval[<-chan struct{}]("coordinator.leadershipLost"); ok {
+		leadershipLost = failLost
+	}
 	select {
 	case <-leadershipLost:
 	case <-s.ctx.Done():
 		return
 	}
 	s.logger.Error("Coordination leadership lost: stopping the coordination and terminating to avoid a split brain")
-	s.ctxCancel()
-	s.healthServer.Shutdown()
-	s.stopErr = s.stopCoordination()
-	if s.stopErr != nil {
-		s.logger.Error("Failed to stop the coordination", slog.Any("error", s.stopErr))
+	if err := s.closeLeadership(); err != nil {
+		s.logger.Error("Failed to stop the coordination", slog.Any("error", err))
 	}
-	close(s.lost)
 	if exit, ok := failpoint.Eval[func(int)]("coordinator.exit"); ok {
 		exit(1)
 		return
@@ -257,12 +244,18 @@ func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 	os.Exit(1)
 }
 
-func (s *coordinator) stopCoordination() error {
-	return multierr.Combine(
-		s.reconciler.Close(),
-		s.runtime.Close(),
-		s.metadata.Close(),
-	)
+func (s *coordinator) closeLeadership() error {
+	s.closeLeadershipOnce.Do(func() {
+		s.ctxCancel()
+		s.leader.Store(false)
+		s.healthServer.Shutdown()
+		s.closeLeadershipErr = multierr.Combine(
+			s.reconciler.Close(),
+			s.runtime.Close(),
+			s.metadata.Close(),
+		)
+	})
+	return s.closeLeadershipErr
 }
 
 func (s *coordinator) bgOptionWatcher() {
@@ -300,14 +293,9 @@ func (s *coordinator) Close() error {
 	err := multierr.Combine(
 		s.grpcServer.Close(),
 		s.managementServer.Close(),
+		s.closeLeadership(),
+		s.metadataFactory.Close(),
 	)
-	select {
-	case <-s.lost:
-		err = multierr.Append(err, s.stopErr)
-	default:
-		err = multierr.Append(err, s.stopCoordination())
-	}
-	err = multierr.Append(err, s.metadataFactory.Close())
 	s.leaderGauge.Unregister()
 	if s.metrics != nil {
 		err = multierr.Append(err, s.metrics.Close())

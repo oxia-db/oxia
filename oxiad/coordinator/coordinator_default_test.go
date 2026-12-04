@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,7 +257,12 @@ func TestCoordinatorLeadershipLostStopsCoordinatingThenExits(t *testing.T) {
 	failpoint.Enable("coordinator.leadershipLost", (<-chan struct{})(leadershipLost))
 	t.Cleanup(func() { failpoint.Disable("coordinator.leadershipLost") })
 	exits := make(chan int, 2)
-	failpoint.Enable("coordinator.exit", func(code int) { exits <- code })
+	var c *coordinator
+	stoppedBeforeExit := &atomic.Bool{}
+	failpoint.Enable("coordinator.exit", func(code int) {
+		stoppedBeforeExit.Store(!c.leader.Load() && c.ctx.Err() != nil)
+		exits <- code
+	})
 	t.Cleanup(func() { failpoint.Disable("coordinator.exit") })
 	options := newTestOptions()
 	metricsAddress := freeAddress(t)
@@ -266,7 +272,7 @@ func TestCoordinatorLeadershipLostStopsCoordinatingThenExits(t *testing.T) {
 	}
 	server, err := New(t.Context(), commonwatch.New(options))
 	require.NoError(t, err)
-	c := server.(*coordinator)
+	c = server.(*coordinator)
 	requireLeaderGauge(t, metricsAddress, 1)
 	requireHealth(t, c, grpc_health_v1.HealthCheckResponse_SERVING)
 	require.NoError(t, c.ctx.Err())
@@ -278,13 +284,9 @@ func TestCoordinatorLeadershipLostStopsCoordinatingThenExits(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "the coordinator did not exit")
 	}
-	select {
-	case <-c.lost:
-	default:
-		require.FailNow(t, "the coordinator exited before it stopped coordinating")
-	}
+	require.True(t, stoppedBeforeExit.Load(), "the coordinator exited before it stopped coordinating")
 	require.ErrorIs(t, c.ctx.Err(), context.Canceled)
-	require.NoError(t, c.stopErr)
+	require.NoError(t, c.closeLeadership())
 	requireHealth(t, c, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
 	requireLeaderGauge(t, metricsAddress, 0)
 
