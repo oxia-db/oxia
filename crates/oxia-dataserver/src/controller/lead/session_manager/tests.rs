@@ -24,9 +24,10 @@ use crate::controller::lead::tests::{
     Write, assert_writes, count_read_failures, index_key_of, keys, new_kv, put_records, session_of,
     shadow_of,
 };
+use crate::db::Db;
 use crate::db::tests::{
-    index, notification_batch, notification_keys, put, put_statuses, puts, simulate, text,
-    write_with,
+    NAMESPACE, index, notification_batch, notification_keys, put, put_statuses, puts, simulate,
+    text, write_with,
 };
 
 /// The session of the tests.
@@ -552,6 +553,61 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
         );
         let expected = format!("invalid shadow key {}", shadow.escape_ascii());
         assert_eq!(err.to_string(), expected);
+    });
+}
+
+/// The write that deletes the key of a session fails when the scan of the
+/// session's shadow keys fails to read them, rather than leave the session's
+/// ephemeral records behind. Go makes the table of the shadow keys
+/// unreadable; the simulated filesystem fails each of the operations of the
+/// write in turn, from a cache that is empty.
+#[test]
+fn test_session_delete_shadow_keys_read_failure() {
+    simulate(async |stores| {
+        let kv = new_kv(&stores, 1, Encoder::Natural).await;
+        let session = session_of(SESSION_ID);
+        let shadows = [shadow_of(SESSION_ID, b"/a"), shadow_of(SESSION_ID, b"/b")];
+        put_records(&kv, &[(&shadows[0], b""), (&shadows[1], b"")]).await;
+        kv.flush().await.unwrap();
+        put_records(&kv, &[(&session, b"")]).await;
+        kv.close().await.unwrap();
+
+        let request = WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: session,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut failures = 0;
+        for n in 1.. {
+            let factory = stores.cold_factory();
+            let mut db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let written = write_with(
+                &mut db,
+                &request,
+                0,
+                0,
+                &mut WrapperUpdateCallback::default(),
+            )
+            .await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            match written {
+                Ok(_) => assert!(!failed, "{n}: the write ignored a failed read"),
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    failures += 1;
+                }
+            }
+            db.close().await.unwrap();
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
     });
 }
 

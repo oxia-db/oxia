@@ -75,6 +75,8 @@ fn test_apply_log_entry_invalid_bytes() {
         };
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, Error::InvalidEntry(_)), "{err}");
+        assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
+        assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
     });
 }
@@ -213,6 +215,9 @@ fn test_apply_log_entry_write_error() {
             matches!(&err, Error::Db(db::Error::CorruptedRecord { key, .. }) if key == FAILURE_KEY.as_bytes()),
             "{err}"
         );
+        // The error of the database, as it is
+        let source = std::error::Error::source(&err).unwrap();
+        assert_eq!(err.to_string(), source.to_string());
         assert_eq!(status_of(&db, FAILURE_KEY).await, Status::KEY_NOT_FOUND);
         db.close().await.unwrap();
     });
@@ -230,6 +235,7 @@ fn test_apply_log_entry_unknown_type() {
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, Error::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
+        assert!(std::error::Error::source(&err).is_none());
         db.close().await.unwrap();
     });
 }

@@ -306,6 +306,12 @@ fn test_db_open_refuses_split_child() {
             let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
                 .await
                 .unwrap_err();
+            let expected = format!(
+                "the database is a split child's, with the record {}: the splits are not \
+                 supported yet",
+                key.escape_ascii()
+            );
+            assert_eq!(err.to_string(), expected);
             assert!(
                 matches!(err, Error::SplitChild { key: found } if found == key),
                 "{err}"
@@ -936,6 +942,7 @@ fn test_db_rejected_write() {
                 ..put("s", "s")
             }]),
             sequential_key("missing sequence deltas"),
+            "write rejected: invalid sequential key: missing sequence deltas",
         ),
         (
             // The last key of the prefix is "t-"
@@ -946,6 +953,7 @@ fn test_db_rejected_write() {
                 ..put("t", "t")
             }]),
             sequential_key("a key is not part of the sequence"),
+            "write rejected: invalid sequential key: a key is not part of the sequence",
         ),
         (
             // Without an end, the range reaches the notification batches
@@ -957,9 +965,11 @@ fn test_db_rejected_write() {
             Rejection::InvalidSystemRecord {
                 key: b"__oxia/notifications/0000000000000000".to_vec(),
             },
+            "write rejected: a write reads the notification record \
+             __oxia/notifications/0000000000000000 as a record",
         ),
     ];
-    for (name, rejected, cause) in cases {
+    for (name, rejected, cause, message) in cases {
         simulate(async |stores| {
             let open = async |namespace| {
                 let mut db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
@@ -984,6 +994,7 @@ fn test_db_rejected_write() {
                 matches!(&err, Error::WriteRejected(found) if *found == cause),
                 "{name}: {err}"
             );
+            assert_eq!(err.to_string(), message, "{name}");
             assert_eq!(rejecting.read_commit_offset().await.unwrap(), 1, "{name}");
             assert_eq!(rejecting.checksum(), checksum, "{name}");
 
@@ -1497,6 +1508,36 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
     });
 }
 
+/// A put that the callback fails with a status, as the sessions fail the put
+/// of a session that doesn't exist, gets the status, writes nothing and takes
+/// no version id. The rest of the write applies. Not in the Go tests.
+#[test]
+fn test_db_process_write_put_fails_with_callback_status() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let mut callback = FakeCallback {
+            on_put: |key| match key {
+                b"a" => Ok(Status::SESSION_DOES_NOT_EXIST),
+                _ => Ok(Status::OK),
+            },
+            ..Default::default()
+        };
+        let request = puts(vec![put("a", "0"), put("b", "1")]);
+        let response = write_with(&mut db, &request, 0, 0, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(
+            put_results(&response),
+            [
+                (Status::SESSION_DOES_NOT_EXIST, None),
+                (Status::OK, Some((0, 0))),
+            ]
+        );
+        assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
+        db.close().await.unwrap();
+    });
+}
+
 /// A range deletion without an end covers the keys after its start, up to the
 /// internal keys, which it doesn't delete. Without
 /// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, it reaches the internal keys
@@ -1586,6 +1627,7 @@ fn test_db_delete_range_without_end_past_threshold() {
         let refused = matches!(err, Error::Store(kvstore::Error::Store(_)))
             && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");
+        assert!(std::error::Error::source(&err).is_some());
         assert_eq!(db.read_commit_offset().await.unwrap(), 0);
         db.close().await.unwrap();
     });
@@ -2425,6 +2467,8 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
         let rejected =
             matches!(&err, Error::UnsupportedFeatures(features) if *features == [unknown]);
         assert!(rejected, "{err}");
+        let expected = "features not supported by this binary: [Unknown(999)]";
+        assert_eq!(err.to_string(), expected);
         assert_eq!(db.features(), Features::NONE);
         db.close().await.unwrap();
 
@@ -2447,6 +2491,8 @@ fn test_db_process_control_request_rejects_unknown_type() {
             let mut db = stores.open(Encoder::Natural).await;
             let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
             assert!(matches!(err, Error::UnsupportedControlRequest), "{err}");
+            assert_eq!(err.to_string(), "unsupported control request");
+            assert!(std::error::Error::source(&err).is_none());
             assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
             db.close().await.unwrap();
         });
@@ -2567,6 +2613,7 @@ fn test_db_get_unsupported_comparison_type() {
         };
         let err = get(&db, &request).await.unwrap_err();
         assert!(matches!(err, Error::UnsupportedComparison(99)), "{err}");
+        assert_eq!(err.to_string(), "unsupported comparison type: 99");
         db.close().await.unwrap();
     });
 }
@@ -2583,6 +2630,7 @@ fn test_db_get_fails_on_corrupted_record() {
             matches!(&err, Error::CorruptedRecord { key, .. } if key == b"a"),
             "{err}"
         );
+        assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
     });
 }
