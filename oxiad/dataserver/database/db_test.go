@@ -1698,10 +1698,6 @@ func TestDBSequentialKeysTailNotOfTheSequence(t *testing.T) {
 			enabled bool
 			keys    []string
 		}{
-			// Without the feature, the puts continue the sequence from the plain
-			// key, like on the versions without it, so that the replicas apply
-			// the same keys. The plain key stays the last one: each put gets the
-			// same key.
 			{false, []string{"seq-00000000000000000006", "seq-00000000000000000006"}},
 			{true, []string{"", ""}},
 		} {
@@ -1714,8 +1710,6 @@ func TestDBSequentialKeysTailNotOfTheSequence(t *testing.T) {
 					db.EnableFeature(proto.Feature_FEATURE_SEQUENCE_LAST_KEY_SEPARATOR)
 				}
 
-				// A plain key of the sequence's form, whose value is not of 20
-				// digits: it sorts after the keys the sequence generates from it
 				_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{
 					{Key: "seq-05"},
 				}}, 0, 0, NoOpCallback)
@@ -1727,7 +1721,7 @@ func TestDBSequentialKeysTailNotOfTheSequence(t *testing.T) {
 						{Key: "seq", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{1}},
 					}}, int64(i+1), 0, NoOpCallback)
 					if err != nil {
-						assert.ErrorIs(t, err, ErrInvalidSequenceKey)
+						assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 						keys = append(keys, "")
 					} else {
 						keys = append(keys, res.Puts[0].GetKey())
@@ -1740,13 +1734,6 @@ func TestDBSequentialKeysTailNotOfTheSequence(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestIsSequenceValue(t *testing.T) {
-	assert.True(t, isSequenceValue("00000000000000000005"))
-	assert.False(t, isSequenceValue("05"))
-	assert.False(t, isSequenceValue("0000000000000000000x"))
-	assert.False(t, isSequenceValue("/0000000000000000000"))
 }
 
 func TestDB_SequenceKeyValidation(t *testing.T) {
