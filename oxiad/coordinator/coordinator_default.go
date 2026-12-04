@@ -65,9 +65,6 @@ type coordinator struct {
 	metrics          *metric.PrometheusMetrics
 	leaderGauge      commonmetric.Gauge
 	leader           *atomic.Bool
-
-	resetOnce sync.Once
-	resetErr  error
 }
 
 func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) (_ Coordinator, err error) {
@@ -245,17 +242,19 @@ func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 }
 
 func (s *coordinator) reset() error {
-	s.resetOnce.Do(func() {
-		s.ctxCancel()
-		s.leader.Store(false)
-		s.healthServer.Shutdown()
-		s.resetErr = multierr.Combine(
-			s.reconciler.Close(),
-			s.runtime.Close(),
-			s.metadata.Close(),
-		)
-	})
-	return s.resetErr
+	s.ctxCancel()
+	s.leader.Store(false)
+	s.healthServer.Shutdown()
+	if s.runtime == nil {
+		return nil
+	}
+	err := multierr.Combine(
+		s.reconciler.Close(),
+		s.runtime.Close(),
+		s.metadata.Close(),
+	)
+	s.reconciler, s.runtime, s.metadata = nil, nil, nil
+	return err
 }
 
 func (s *coordinator) bgOptionWatcher() {
