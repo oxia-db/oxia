@@ -1625,12 +1625,12 @@ func TestPebbbleFloorCeiling(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
-// A floor read sees the store at one point in time. The store holds "a", "c"
-// and "e", and a batch that puts "d" and deletes "c" commits while the floor of
-// "d" is read: the floor is "c" before the batch and "d" after it, never "a".
-// The batch commits when the read opens the sstable of the keys, which nothing
-// opened before: Pebble only opens a table it flushed to collect the stats of
-// its deletions.
+// A floor read answers at one point in time. The store holds "a", "c" and "e",
+// and a batch that puts "d" and deletes "c" commits while the floor of "d" is
+// read: the floor is "c" before the batch and "d" after it, never "a". The batch
+// commits when the exact get opens the sstable of the keys, which nothing opened
+// before: Pebble only opens a table it flushed to collect the stats of its
+// deletions. So the get misses "d", and the search that follows must find it.
 func TestPebbleGetFloorReadsOnePointInTime(t *testing.T) {
 	var kv KV
 	var armed atomic.Bool
@@ -1658,12 +1658,8 @@ func TestPebbleGetFloorReadsOnePointInTime(t *testing.T) {
 	armed.Store(true)
 	found, err := getKey(t, kv, "d", ComparisonFloor, NoInternalKeys)
 	assert.NoError(t, err)
-	assert.Equal(t, "c", found)
-	assert.False(t, armed.Load(), "the batch did not commit during the read")
-
-	found, err = getKey(t, kv, "d", ComparisonFloor, NoInternalKeys)
-	assert.NoError(t, err)
 	assert.Equal(t, "d", found)
+	assert.False(t, armed.Load(), "the batch did not commit during the read")
 }
 
 // The floor of an internal key is the key itself when it exists, even without
@@ -1701,6 +1697,18 @@ func TestPebbleGetFloorOfInternalKey(t *testing.T) {
 			assert.NoError(t, factory.Close())
 		})
 	}
+}
+
+// The exact match of a floor read doesn't read the keys below it: "e", in the
+// memtable, is found without opening the sstable of "c" and "d", which is
+// unreadable.
+func TestPebbleGetFloorExactMatchDoesNotReadLowerKeys(t *testing.T) {
+	kv := newKVWithUnreadableSST(t)
+	putAll(t, kv, "e")
+
+	found, err := getKey(t, kv, "e", ComparisonFloor, NoInternalKeys)
+	assert.NoError(t, err)
+	assert.Equal(t, "e", found)
 }
 
 // Nothing sorts below the empty key: its floor is "" itself when it exists, and
@@ -1836,9 +1844,9 @@ func TestPebbleGetAndFindLowerReadFailure(t *testing.T) {
 		comparisonType ComparisonType
 		key            string
 	}{
-		// FLOOR lands on the key itself, or on a key below it, in the unreadable
-		// sstable
+		// The exact lookup of FLOOR reads the unreadable sstable
 		{ComparisonFloor, "c"},
+		// "e" is past both sstables: the exact lookup of FLOOR reads neither
 		{ComparisonFloor, "e"},
 		{ComparisonCeiling, "c"},
 		{ComparisonLower, "e"},

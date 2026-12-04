@@ -569,10 +569,24 @@ func (p *Pebble) NewWriteBatch() WriteBatch {
 	return &PebbleBatch{p: p, b: p.db.NewIndexedBatch()}
 }
 
-// getFloor reads with one iterator, at one point in time: an exact get then a
-// lower iterator could see a batch commit between them, and return a key that
-// was the floor at neither point.
+// getFloor answers at one point in time: from the exact get or, when it misses,
+// from one iterator that searches the key and the keys below it. A batch can add
+// the key between the two reads: a search below the key alone would skip it, and
+// could return a key that was the floor at neither point.
 func (p *Pebble) getFloor(key []byte, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
+	// The exact get comes first, as it stops at the newest level that holds the
+	// key, while the iterator positions all the levels, and reads their tables
+	// of the keys below it.
+	value, closer, err = p.db.Get(key)
+	if err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return "", nil, nil, err
+	}
+
+	if err == nil {
+		// We found record with key ==
+		return p.keyEncoder.Decode(key), value, closer, nil
+	}
+
 	// There is no <= seek in Pebble: the floor is the last key below the
 	// immediate successor of the key. Unlike the empty key, that bound is never
 	// empty, which Pebble would take as no bound. It keeps the internal keys in,
