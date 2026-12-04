@@ -3626,15 +3626,9 @@ func TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot(t *testing.
 	}
 }
 
-// A leader seeded from a snapshot has an empty wal and no term to compare with the one of a follower
-// that holds entries in its wal, e.g. the member of a split child that observed the entries of the
-// parent through another path than the leader. It sends the follower a snapshot, rather than failing
-// with an invalid term at every election. A follower that is ahead of the database of the leader
-// still fails: the leader misses entries.
 func TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		// The head of the follower is of term 0. The leader's database holds the entries 0 to 9.
+		name           string
 		followerOffset int64
 		failsWith      error
 	}{
@@ -3649,7 +3643,6 @@ func TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries(t *testi
 			require.NoError(t, err)
 			walFactory := newTestWalFactory(t)
 
-			// The database holds the entries and the wal is empty, as after the installation of a snapshot
 			db, err := database.NewDB(constant.DefaultNamespace, shard, kvFactory, proto.KeySortingType_HIERARCHICAL,
 				1*time.Hour, time2.SystemClock)
 			require.NoError(t, err)
@@ -3682,7 +3675,6 @@ func TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries(t *testi
 				assert.Empty(t, rpcClient.TruncateReqs, "the follower got truncated")
 				assert.Eventually(t, func() bool { return len(rpcClient.SendSnapshotStream.Requests) > 0 },
 					10*time.Second, 10*time.Millisecond, "the follower got no snapshot")
-				// Complete a snapshot in progress: the leader waits for it to close
 				rpcClient.SendSnapshotStream.Response <- &proto.SnapshotResponse{AckOffset: 9}
 			}
 
