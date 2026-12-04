@@ -496,22 +496,32 @@ fn test_kv_get_past_internal_region_hierarchical() {
 #[test]
 fn test_kv_get_floor_reads_one_view() {
     simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        put_all(&kv, &[b"a", b"c", b"e"]).await;
-        kv.close().await.unwrap();
-
-        let floor = get_during_commit(&factory, &fs, 1, b"d", Floor, b"d", b"c").await;
+        let kv = new_cold_kv(&factory, 1, &[b"a", b"c", b"e"]).await;
+        let mut buf = GetBuf::new();
+        let get = kv.get(b"d", Floor, NO_INTERNAL_KEYS, &mut buf);
+        let (hit, waits) = run_with_disk_waits(&fs, get, async |wait| {
+            if wait == 1 {
+                put_and_delete(&kv, b"d", b"c").await;
+            }
+        })
+        .await;
+        let floor = hit.unwrap().then(|| (text(buf.key()), text(buf.value())));
         assert_eq!(floor, found("c", "v-c"));
+        assert!(waits > 0);
+        kv.close().await.unwrap();
     });
 }
 
 /// A get that lands on an internal key it leaves out reads past the internal
-/// keys at one point in time, though a batch commits while its first read
-/// waits on the disk: it reads again on a snapshot, made after the batch, and
-/// finds the key that the store has then. Two reads at two points in time find
-/// none: the first one before the batch, on the internal key, and the second
-/// one after it, past the internal keys, where the batch deleted the only key.
-/// Not in the Go tests, where one iterator makes both reads.
+/// keys at one point in time, whenever a batch commits while it waits on the
+/// disk: it finds the key past them before the batch, or the one that the
+/// batch puts, never none. The batch commits at each wait in turn. While the
+/// get's first read waits, the get then reads again on a snapshot, which has
+/// the batch. While its read on the snapshot waits, on a table made after its
+/// first read, the snapshot doesn't have the batch, and two reads of the store
+/// would: the first on an internal key, before the batch, and the second past
+/// them, after it, where the batch deleted the only key. Not in the Go tests,
+/// where one iterator makes both reads.
 #[test]
 fn test_kv_get_past_internal_keys_reads_one_view() {
     simulate(async |factory, fs| {
@@ -520,31 +530,53 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
             b"__oxia/notifications/0001",
             KEY_AFTER_INTERNAL_REGION,
         ];
-        // The comparison and its key, and the key that the batch puts, which
-        // the get finds. The batch deletes the key that the get finds before
-        // it, on the other side of the internal keys.
+        // The internal keys on both sides of the one above, in a table of
+        // their own: the read on the snapshot opens it from the disk
+        let table: [&[u8]; 2] = [b"__oxia/notifications/0000", b"__oxia/notifications/0002"];
+        // The comparison and its key, and the key that the batch puts. The
+        // batch deletes the key past the internal keys.
         let cases: [(Comparison, &[u8], &[u8]); 4] = [
             (Ceiling, b"b", b"c"),
             (Higher, b"a", b"c"),
             (Lower, KEY_AFTER_INTERNAL_REGION, b"\xff\xffy"),
             (Floor, b"\xff\xffy", b"\xff\xffy"),
         ];
-        for (shard, (comparison, key, put)) in cases.into_iter().enumerate() {
-            let delete: &[u8] = match comparison {
+        let expected = |key: &[u8]| Some((text(key), text(&[b"v-", key].concat())));
+        let mut shard = 0;
+        for (comparison, key, put) in cases {
+            let past: &[u8] = match comparison {
                 Ceiling | Higher => KEY_AFTER_INTERNAL_REGION,
                 _ => b"a",
             };
-            let kv = factory
-                .new_kv(NAMESPACE, shard as i64, Some(Encoder::Natural))
-                .await
-                .unwrap();
-            put_all(&kv, &keys).await;
-            kv.close().await.unwrap();
-
-            let found =
-                get_during_commit(&factory, &fs, shard as i64, key, comparison, put, delete).await;
-            let value = [b"v-", put].concat();
-            assert_eq!(found, Some((text(put), text(&value))), "{comparison:?}");
+            let mut batch_after_snapshot = false;
+            for n in 1.. {
+                shard += 1;
+                let kv = new_cold_kv(&factory, shard, &keys).await;
+                let mut buf = GetBuf::new();
+                let get = kv.get(key, comparison, NO_INTERNAL_KEYS, &mut buf);
+                let (hit, waits) = run_with_disk_waits(&fs, get, async |wait| {
+                    if wait == 1 {
+                        put_all(&kv, &table).await;
+                        kv.flush().await.unwrap();
+                    }
+                    if wait == n {
+                        put_and_delete(&kv, put, past).await;
+                    }
+                })
+                .await;
+                let found = hit.unwrap().then(|| (text(buf.key()), text(buf.value())));
+                let context = format!("{comparison:?}, the batch at wait {n}");
+                assert!(
+                    found == expected(past) || found == expected(put),
+                    "{context}: {found:?}"
+                );
+                batch_after_snapshot |= waits >= n && found == expected(past);
+                kv.close().await.unwrap();
+                if waits < n {
+                    break;
+                }
+            }
+            assert!(batch_after_snapshot, "{comparison:?}");
         }
     });
 }
@@ -1996,36 +2028,51 @@ fn found(key: &str, value: &str) -> Option<(String, String)> {
     Some((key.to_owned(), value.to_owned()))
 }
 
-/// Reads with `comparison` from `key`, leaving out the internal keys, from the
-/// store of `shard`, opened by a factory whose caches are empty, while a batch
-/// puts `put` and deletes `delete`: the batch commits while the read waits on
-/// its first operation of the filesystem. Returns the key and the value found.
-async fn get_during_commit(
-    factory: &Factory<SimFs>,
-    fs: &SimFs,
-    shard: i64,
-    key: &[u8],
-    comparison: Comparison,
-    put: &[u8],
-    delete: &[u8],
-) -> Option<(String, String)> {
-    let cold = Factory::new(factory.env.clone(), factory.options.clone());
-    let kv = cold.new_kv(NAMESPACE, shard, None).await.unwrap();
-    let mut buf = GetBuf::new();
-    let hit = {
-        let mut get = pin!(kv.get(key, comparison, NO_INTERNAL_KEYS, &mut buf));
-        fs.pause_at(1);
-        let poll = get.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(poll.is_pending(), "{comparison:?} didn't wait on the disk");
-        let mut batch = kv.write_batch();
-        batch.put(put, &[b"v-", put].concat()).unwrap();
-        batch.delete(delete).unwrap();
-        batch.commit().await.unwrap();
-        get.await.unwrap()
-    };
-    let found = hit.then(|| (text(buf.key()), text(buf.value())));
+/// The store of `shard`, with the natural encoding and `keys`, closed and
+/// opened again by a factory whose caches are empty: its reads wait on the
+/// disk.
+async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[u8]]) -> Kv<SimFs> {
+    let kv = factory
+        .new_kv(NAMESPACE, shard, Some(Encoder::Natural))
+        .await
+        .unwrap();
+    put_all(&kv, keys).await;
     kv.close().await.unwrap();
-    found
+    let cold = Factory::new(factory.env.clone(), factory.options.clone());
+    cold.new_kv(NAMESPACE, shard, None).await.unwrap()
+}
+
+/// Puts `put`, with the value "v-" followed by the key, and deletes `delete`,
+/// in one batch.
+async fn put_and_delete(kv: &Kv<SimFs>, put: &[u8], delete: &[u8]) {
+    let mut batch = kv.write_batch();
+    batch.put(put, &[b"v-", put].concat()).unwrap();
+    batch.delete(delete).unwrap();
+    batch.commit().await.unwrap();
+}
+
+/// Runs `future` to its end, with each of its operations of the filesystem
+/// waiting once on the disk, and runs `wait` while it waits, with the number of
+/// the wait, from 1. Returns its output, and how many times it waited.
+async fn run_with_disk_waits<T>(
+    fs: &SimFs,
+    future: impl Future<Output = T>,
+    mut wait: impl AsyncFnMut(usize),
+) -> (T, usize) {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waits = 0;
+    fs.pause_at(1);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return (output, waits);
+        }
+        waits += 1;
+        wait(waits).await;
+        // The operation that it waits on runs when it is polled again: the
+        // next one waits
+        fs.pause_at(2);
+    }
 }
 
 /// The keys from the iterator's key on.
