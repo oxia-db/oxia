@@ -106,7 +106,7 @@ func (secondaryIndexesUpdateCallbackS) OnDeleteWithEntry(batch kvstore.WriteBatc
 }
 
 const secondaryIdxSeparator = "\x01"
-const secondaryIdxSeparatorNext = "\x02"
+const secondaryIdxEntriesEnd = "\x02"
 const secondaryIdxRangePrefixFormat = secondaryIdxKeyPrefix + "/%s/%s"
 
 // secondaryIdxNameSeparator separates the index name and the secondary key in
@@ -243,7 +243,7 @@ func newSecondaryIndexIterator(db database.DB, r secondaryIndexRange) (*secondar
 		listIt.db = db
 		listIt.end = readEnd
 		listIt.endKeyEntries = indexPrefix + end + secondaryIdxSeparator
-		readEnd = indexPrefix + end + secondaryIdxSeparatorNext
+		readEnd = indexPrefix + end + secondaryIdxEntriesEnd
 	}
 	it, err := db.ListPrefix(indexPrefix, readEnd)
 	if err != nil {
@@ -498,7 +498,7 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 				if !found || !strings.Contains(rest, secondaryIdxSeparator) {
 					break
 				}
-				it.SeekGE(key[:strings.LastIndex(key, secondaryIdxSeparator)] + secondaryIdxSeparatorNext)
+				it.SeekGE(key[:strings.LastIndex(key, secondaryIdxSeparator)] + secondaryIdxEntriesEnd)
 				skipped = true
 			}
 			if skipped && it.Error() == nil && (!it.Valid() || !strings.HasPrefix(it.Key(), searchKey)) {
@@ -585,7 +585,7 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 func secondaryGetSkipEnd(indexPrefix string, req *proto.GetRequest) string {
 	switch req.ComparisonType {
 	case proto.KeyComparisonType_EQUAL, proto.KeyComparisonType_FLOOR:
-		return indexPrefix + req.Key + secondaryIdxSeparatorNext
+		return indexPrefix + req.Key + secondaryIdxEntriesEnd
 	default:
 		return ""
 	}
