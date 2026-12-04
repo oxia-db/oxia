@@ -569,9 +569,14 @@ func (p *Pebble) NewWriteBatch() WriteBatch {
 	return &PebbleBatch{p: p, b: p.db.NewIndexedBatch()}
 }
 
+// getFloor answers at one point in time: from the exact get or, when it misses,
+// from one iterator that searches the key and the keys below it. A batch can add
+// the key between the two reads: a search below the key alone would skip it, and
+// could return a key that was the floor at neither point.
 func (p *Pebble) getFloor(key []byte, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
-	// There is no <= comparison in Pebble
-	// We have to first check for == and then for <
+	// The exact get comes first, as it stops at the newest level that holds the
+	// key, while the iterator positions all the levels, and reads their tables
+	// of the keys below it.
 	value, closer, err = p.db.Get(key)
 	if err != nil && !errors.Is(err, pebble.ErrNotFound) {
 		return "", nil, nil, err
@@ -582,8 +587,32 @@ func (p *Pebble) getFloor(key []byte, itOpts IteratorOpts) (returnedKey string, 
 		return p.keyEncoder.Decode(key), value, closer, nil
 	}
 
-	// Do < search
-	return p.getLower(key, itOpts)
+	// There is no <= seek in Pebble: the floor is the last key below the
+	// immediate successor of the key. Unlike the empty key, that bound is never
+	// empty, which Pebble would take as no bound. It keeps the internal keys in,
+	// as the floor is the key itself even when it is an internal key.
+	upperBound := pebble.DefaultComparer.ImmediateSuccessor(nil, key)
+	it, err := p.db.NewIter(&pebble.IterOptions{UpperBound: upperBound})
+	if err = p.failpoints.Fail("getFloor.newIter", err); err != nil {
+		return "", nil, nil, closeFailedIter(it, err)
+	}
+
+	if !it.Last() {
+		return "", nil, nil, closeNotFound(it, pebble.ErrNotFound)
+	}
+	if !itOpts.IncludeInternalKeys && !bytes.Equal(it.Key(), key) && p.keyEncoder.IsInternalKey(it.Key()) {
+		// Jump below the internal region in a single seek. internalRegionSkipper
+		// doesn't: with the hierarchical encoder it counts on bounds that prune
+		// the region, and these keep it.
+		start, _ := p.keyEncoder.InternalKeyRange()
+		if !it.SeekLT(start) {
+			return "", nil, nil, closeNotFound(it, pebble.ErrNotFound)
+		}
+	}
+
+	returnedKey = p.keyEncoder.Decode(it.Key())
+	value, err = it.ValueAndErr()
+	return returnedKey, value, it, err
 }
 
 func (p *Pebble) getCeiling(key []byte, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
