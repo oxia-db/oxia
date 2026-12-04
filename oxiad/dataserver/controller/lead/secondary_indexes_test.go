@@ -108,6 +108,7 @@ type testFeatureChecker struct {
 	ephemeralCleanupNaturalSorting bool
 	secondaryIndexSkipUnchanged    bool
 	ephemeralSecondaryIndexCleanup bool
+	sessionShadowSkipSameSession   bool
 }
 
 func (f testFeatureChecker) IsFeatureEnabled(candidate proto.Feature) bool {
@@ -120,6 +121,8 @@ func (f testFeatureChecker) IsFeatureEnabled(candidate proto.Feature) bool {
 		return f.ephemeralCleanupNaturalSorting
 	case proto.Feature_FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED:
 		return f.secondaryIndexSkipUnchanged
+	case proto.Feature_FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION:
+		return f.sessionShadowSkipSameSession
 	default:
 		return false
 	}
@@ -1978,6 +1981,9 @@ func goldenWriteRequests(t *testing.T) []*proto.WriteRequest {
 		{Shard: shard, Puts: []*proto.PutRequest{
 			{Key: "/a", Value: []byte("a-2"), ClientIdentity: pb.String("client"), PartitionKey: partition,
 				SecondaryIndexes: index("idx", "a")},
+		}},
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "e", Value: []byte("e-2"), SessionId: session},
 		}},
 		// In the order of the op indexes, FEATURE_ORDERED_WRITES deletes "/o"
 		// before the put
