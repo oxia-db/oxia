@@ -200,11 +200,13 @@ each change (D27).
   the Go code doesn't, the queues between cores among them, so those get tests of
   their own.
   The coverage job lists the coverage of each file and each line that no test runs in
-  its summary, and posts the totals as the `coverage/rust` status of the commit, or as
-  a notice in the checks of a pull request from a fork, which can't post a status.
-  A pull request also fails when its line coverage is below the one posted on its base
-  commit (D43), measured by a pinned compiler, since the number moves between compiler
-  versions.
+  its summary, and posts the totals as a status of the commit: `coverage/rust` on main,
+  `coverage/rust/pr` on the head of a pull request. A pull request from a fork can't
+  post a status, so its totals are a notice in its checks.
+  A pull request into main also fails when its line coverage is below the one that the
+  run on main posted on its base commit (D43). If that run hasn't posted yet, the job
+  waits for it, then fails. The job's compiler is pinned, since the number moves between
+  compiler versions.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, and the ledger check. A job with both builds: the golden
   files, the bytes of a write, the mixed clusters, Maelstrom. Longer
