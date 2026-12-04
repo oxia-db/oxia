@@ -359,10 +359,6 @@ func TestDataServerControllerVerifyAfterWatchFailureDoesNotFenceAliveNode(t *tes
 	assert.NoError(t, nc.Close())
 }
 
-// A node whose watch stream broke and that answers the new watch may have restarted faster than the failure detector,
-// and lost the leaderships that were recorded for it: the shards are notified to verify their leader, without the
-// node being marked unavailable. The probe right after the break proves nothing either way: it can time out or ride
-// the connection being torn down while the node restarts, and the ping loop never crosses its threshold.
 func TestDataServerControllerHealthWatchWithRetriesNotifiesRestartWhenWatchRecovers(t *testing.T) {
 	for name, probeErr := range map[string]error{
 		"probe answers":          nil,

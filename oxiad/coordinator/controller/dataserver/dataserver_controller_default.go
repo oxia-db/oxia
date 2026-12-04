@@ -383,8 +383,6 @@ func (n *controller) healthPingWithRetries() {
 }
 
 func (n *controller) healthWatchWithRetries() {
-	// Set when the watch stream broke, until a new watch answers: the data server may have restarted in between,
-	// whatever the probe right after the break found. Confined to this goroutine.
 	broken := false
 	_ = backoff.RetryNotify(func() error {
 		n.logger.Debug("Start new health watch cycle")
@@ -457,9 +455,7 @@ func (n *controller) verifyAfterWatchFailure() {
 	epoch := n.currentStatusEpoch()
 	switch err := n.doHealthPing(epoch, healthClient); {
 	case err == nil:
-		// The node is alive, and the watch stream reset can be transient. It can also be a restart that was faster
-		// than the failure detector: the node answers again, but it lost the leaderships that the coordinator
-		// recorded for it. Notify the shards now instead of when the watch answers again, after its backoff
+		// The node is alive: the watch stream reset was transient
 		n.listener.MaybeRestarted(n.dataServer.GetIdentity())
 	case errors.Is(err, errNotServing):
 		n.logger.Warn("Data server reported it is not serving")

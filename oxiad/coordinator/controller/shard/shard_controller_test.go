@@ -540,8 +540,6 @@ func TestControllerBecameUnavailableElectsNewLeader(t *testing.T) {
 	assert.NoError(t, sc.Close())
 }
 
-// A leader that restarts faster than the failure detector answers again, but it lost its leadership: it no longer
-// leads the shard in its term, so the controller elects a new leader instead of leaving the shard without one.
 func TestControllerMaybeRestartedElectsNewLeaderWhenLeaderDoesNotLead(t *testing.T) {
 	var shard int64 = 5
 	rpc := rpctest.NewRpcProvider()
@@ -558,7 +556,6 @@ func TestControllerMaybeRestartedElectsNewLeaderWhenLeaderDoesNotLead(t *testing
 		Ensemble:         []*proto.DataServerIdentity{s1, s2, s3},
 	}, feature.NoOpSupplier, rpc, DefaultPeriodicTasksInterval)
 
-	// The controller verifies the leader that the metadata records
 	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
 	rpc.GetNode(s1).GetStatusResponse(1, proto.ServingStatus_LEADER, 0, 0)
 	rpc.GetNode(s2).ExpectGetStatusRequest(t, shard)
@@ -566,7 +563,6 @@ func TestControllerMaybeRestartedElectsNewLeaderWhenLeaderDoesNotLead(t *testing
 	rpc.GetNode(s3).ExpectGetStatusRequest(t, shard)
 	rpc.GetNode(s3).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
 
-	// The leader restarted: it answers, but with no controller for the shard any more, it fails the status request
 	rpc.GetNode(s1).NewTermResponse(1, 0, nil)
 	rpc.GetNode(s2).NewTermResponse(1, -1, nil)
 	rpc.GetNode(s3).NewTermResponse(1, -1, nil)
@@ -587,7 +583,6 @@ func TestControllerMaybeRestartedElectsNewLeaderWhenLeaderDoesNotLead(t *testing
 	assert.NoError(t, sc.Close())
 }
 
-// A watch stream that resets under load, while the leader keeps leading in its term, doesn't start an election.
 func TestControllerMaybeRestartedKeepsLeaderThatStillLeads(t *testing.T) {
 	var shard int64 = 5
 	rpc := rpctest.NewRpcProvider()
@@ -622,7 +617,43 @@ func TestControllerMaybeRestartedKeepsLeaderThatStillLeads(t *testing.T) {
 	assert.NoError(t, sc.Close())
 }
 
-// A data server that doesn't lead the shard lost no leadership of it when it restarted: the leader isn't verified.
+func TestControllerMaybeRestartedRetriesWhenTheLeaderDoesNotAnswer(t *testing.T) {
+	var shard int64 = 5
+	rpc := rpctest.NewRpcProvider()
+
+	s1 := &proto.DataServerIdentity{Public: "s1:9091", Internal: "s1:8191"}
+	s2 := &proto.DataServerIdentity{Public: "s2:9091", Internal: "s2:8191"}
+	s3 := &proto.DataServerIdentity{Public: "s3:9091", Internal: "s3:8191"}
+	metadata := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""), &proto.ClusterConfiguration{})
+	sc := newTestController(t, metadata, constant.DefaultNamespace, shard, namespaceConfig, &proto.ShardMetadata{
+		Status:           proto.ShardStatusSteadyState,
+		EnsembleCaughtUp: true,
+		Term:             1,
+		Leader:           s1,
+		Ensemble:         []*proto.DataServerIdentity{s1, s2, s3},
+	}, feature.NoOpSupplier, rpc, DefaultPeriodicTasksInterval)
+
+	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
+	rpc.GetNode(s1).GetStatusResponse(1, proto.ServingStatus_LEADER, 0, 0)
+	rpc.GetNode(s2).ExpectGetStatusRequest(t, shard)
+	rpc.GetNode(s2).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
+	rpc.GetNode(s3).ExpectGetStatusRequest(t, shard)
+	rpc.GetNode(s3).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
+
+	sc.MaybeRestarted(s1)
+	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
+	rpc.GetNode(s1).EnqueueGetStatusError(context.DeadlineExceeded)
+
+	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
+	rpc.GetNode(s1).GetStatusResponse(1, proto.ServingStatus_LEADER, 0, 0)
+
+	rpc.GetNode(s1).ExpectNoMoreNewTermRequest(t)
+	rpc.GetNode(s2).ExpectNoMoreNewTermRequest(t)
+	rpc.GetNode(s3).ExpectNoMoreNewTermRequest(t)
+	assert.EqualValues(t, 1, shardTerm(metadata, constant.DefaultNamespace, shard))
+	assert.NoError(t, sc.Close())
+}
+
 func TestControllerMaybeRestartedIgnoresDataServerThatDoesNotLead(t *testing.T) {
 	var shard int64 = 5
 	rpc := rpctest.NewRpcProvider()
@@ -654,8 +685,6 @@ func TestControllerMaybeRestartedIgnoresDataServerThatDoesNotLead(t *testing.T) 
 	assert.NoError(t, sc.Close())
 }
 
-// The restart of a data server is notified once, so it must not be dropped while the event loop is busy: the
-// notifications of many other data servers don't crowd out the one of the leader.
 func TestControllerMaybeRestartedWhileBusyIsNotDropped(t *testing.T) {
 	var shard int64 = 5
 	rpc := rpctest.NewRpcProvider()
@@ -679,11 +708,9 @@ func TestControllerMaybeRestartedWhileBusyIsNotDropped(t *testing.T) {
 	rpc.GetNode(s3).ExpectGetStatusRequest(t, shard)
 	rpc.GetNode(s3).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
 
-	// The watch of the leader reset: the event loop waits for the status of the leader
 	sc.MaybeRestarted(s1)
 	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
 
-	// Meanwhile, many other data servers answer again after their watch broke, and then the leader restarts
 	for i := range chanBufferSize {
 		sc.MaybeRestarted(&proto.DataServerIdentity{
 			Public:   fmt.Sprintf("other-%d:9091", i),

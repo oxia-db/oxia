@@ -86,13 +86,9 @@ type controller struct {
 	discoveredDataServersMu sync.Mutex
 	discoveredDataServers   map[string]*proto.DataServerIdentity
 	featuresDiscoveredOp    chan any
-	// The data servers that answer again after their health watch broke, which may have restarted and lost the
-	// leaderships recorded for them, are reported once too, and collected the same way. The event loop owns them and
-	// takes them all when dataServerRestartedOp wakes it up; MaybeRestarted only adds to them. Guarded by
-	// restartedDataServersMu.
-	restartedDataServersMu sync.Mutex
-	restartedDataServers   map[string]*proto.DataServerIdentity
-	dataServerRestartedOp  chan any
+	restartedDataServersMu  sync.Mutex
+	restartedDataServers    map[string]*proto.DataServerIdentity
+	dataServerRestartedOp   chan any
 	// termFeaturesCheckPending is set from the discovery of the features of
 	// an ensemble member until checkTermFeatures completes. It is owned by
 	// the event loop.
@@ -125,7 +121,6 @@ func (s *controller) MaybeRestarted(dataServer *proto.DataServerIdentity) {
 	s.restartedDataServersMu.Lock()
 	s.restartedDataServers[dataServer.GetNameOrDefault()] = dataServer
 	s.restartedDataServersMu.Unlock()
-	// A wake-up that is pending already covers this data server too
 	channel.PushNoBlock(s.dataServerRestartedOp, nil)
 }
 
@@ -416,8 +411,6 @@ func (s *controller) handleDataServerFailureWithRetries(failedDataServer *proto.
 	}
 }
 
-// handleDataServerRestartedWithRetries starts an election when the leader answers again but does not lead the shard
-// in its term: it restarted before the failure detector noticed, and lost the leadership that was recorded for it.
 func (s *controller) handleDataServerRestartedWithRetries() {
 	s.restartedDataServersMu.Lock()
 	restarted := s.restartedDataServers
@@ -426,7 +419,6 @@ func (s *controller) handleDataServerRestartedWithRetries() {
 
 	borrowedMeta, exists, err := s.metadataStore.GetShardStatus(s.namespace, s.shard)
 	if err != nil {
-		// The restarts are notified once: send them again to the event loop later
 		s.logger.Warn("Failed to handle the restart of the data servers, retrying later", slog.Any("error", err))
 		time.AfterFunc(time.Second, func() {
 			for _, dataServer := range restarted {
@@ -444,7 +436,14 @@ func (s *controller) handleDataServerRestartedWithRetries() {
 	}
 
 	status, err := s.getStatus(shardMeta.Leader)
-	if err == nil && status.GetStatus() == proto.ServingStatus_LEADER && status.GetTerm() == shardMeta.GetTerm() {
+	switch {
+	case err == nil && status.GetStatus() == proto.ServingStatus_LEADER && status.GetTerm() == shardMeta.GetTerm():
+		return
+	case err != nil && !errors.Is(err, constant.ErrNodeIsNotMember):
+		s.logger.Warn("Failed to check the leader that answers again, retrying later",
+			slog.Any("leader", shardMeta.Leader.GetNameOrDefault()), slog.Any("error", err))
+		leader := shardMeta.Leader
+		time.AfterFunc(time.Second, func() { s.MaybeRestarted(leader) })
 		return
 	}
 	s.logger.Info(
