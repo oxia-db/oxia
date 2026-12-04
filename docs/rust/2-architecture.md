@@ -308,7 +308,8 @@ bet on small shards.
   range deletion without an end up to the empty key, when the range holds more than 100
   records, with the natural encoding, without `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`
   and with the notifications off. Until roble writes it too, such a write fails in
-  Rust, where Go applies it.
+  Rust with an error of the store, not as a rejected write: its entry doesn't apply,
+  where Go's does.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
 the directories, the statistics and the metrics
