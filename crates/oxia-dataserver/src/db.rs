@@ -22,8 +22,9 @@
 //!
 //! Not ported yet: the range scans and the prefix iterators of the reads, the
 //! tracker of the notifications, with its cache and its trimmer, the waiters of
-//! the sequences, the term, the splits, the checkpoints, the metrics and the
-//! logs. A store that a split left with a filter is refused.
+//! the sequences, the term, the splits, the checkpoints, the metrics, and the
+//! logs other than those of the operations that a write applies. A store that
+//! a split left with a filter is refused.
 
 use std::fmt;
 use std::io::Write as _;
@@ -683,6 +684,18 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         version.session_id = put.session_id;
         set_bytes(&mut version.client_identity, put.client_identity);
         set_bytes(&mut response.key, sequential.then_some(key));
+        tracing::debug!(
+            key = %key.escape_ascii(),
+            version_id,
+            modifications_count,
+            created_timestamp = creation_timestamp,
+            modified_timestamp = self.timestamp,
+            session_id = put.session_id,
+            client_identity = put
+                .client_identity
+                .map(|identity| tracing::field::display(identity.escape_ascii())),
+            "Applied put operation"
+        );
         Ok(())
     }
 
@@ -712,6 +725,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 .await?;
             self.batch.delete(delete.key)?;
             notifications.deleted(delete.key);
+            tracing::debug!(key = %delete.key.escape_ascii(), "Applied delete operation");
             Status::OK
         } else {
             Status::KEY_NOT_FOUND
@@ -799,6 +813,11 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 key_start = key_end;
             }
         }
+        tracing::debug!(
+            key_start = %start.escape_ascii(),
+            key_end = %end.escape_ascii(),
+            "Applied delete range operation"
+        );
         response.status = Status::OK.into();
         Ok(())
     }

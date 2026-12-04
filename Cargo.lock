@@ -766,6 +766,8 @@ dependencies = [
  "oxia-proto",
  "oxia-runtime",
  "roble",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

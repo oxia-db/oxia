@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use buffa::{Message, MessageView};
@@ -2407,6 +2409,66 @@ fn test_db_process_write_allocations() {
     });
 }
 
+/// A write logs each operation that it applies, at the debug level, with Go's
+/// messages: a put with the version it gives the record, a deletion, and a
+/// range deletion.
+#[test]
+fn test_db_process_write_logs_operations_at_debug_level() {
+    // tracing caches, for each log, whether a subscriber wants it. While only
+    // one subscriber is registered, a log that first runs on the thread of
+    // another test asks that thread's, which wants none: the log would stay
+    // off here too. With a second one, each log asks the subscriber of its
+    // thread, each time it runs.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let request = WriteRequest {
+        puts: vec![
+            PutRequest {
+                session_id: Some(5),
+                client_identity: Some(b"client".to_vec()),
+                ..put("a", "v")
+            },
+            put("b", "v"),
+        ],
+        deletes: vec![delete("a")],
+        delete_ranges: vec![delete_range("b", "c")],
+        ..Default::default()
+    };
+    tracing::subscriber::with_default(subscriber, || {
+        simulate(async |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &request, 0).await.unwrap();
+            db.close().await.unwrap();
+        });
+    });
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::db: "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "DEBUG oxia_dataserver::db: Applied put operation key=a version_id=0 \
+             modifications_count=0 created_timestamp=0 modified_timestamp=0 session_id=5 \
+             client_identity=client",
+            "DEBUG oxia_dataserver::db: Applied put operation key=b version_id=1 \
+             modifications_count=0 created_timestamp=0 modified_timestamp=0",
+            "DEBUG oxia_dataserver::db: Applied delete operation key=a",
+            "DEBUG oxia_dataserver::db: Applied delete range operation key_start=b key_end=c",
+        ],
+        "{text}"
+    );
+}
+
 /// A control request whose commit fails leaves the database as it was: its
 /// features and its commit offset, and the request then applies. Go fails each
 /// of the puts into the batch too, which fail only past 4 GiB in roble. The
@@ -3338,6 +3400,28 @@ impl UpdateCallback for FakeCallback {
     ) -> Result<(), Error> {
         self.deletes += 1;
         (self.on_delete)(key)
+    }
+}
+
+/// The text that a subscriber of the tests logs: each writer that it makes
+/// appends to it.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

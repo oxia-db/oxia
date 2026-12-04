@@ -28,11 +28,13 @@ oxia-common.workspace = true
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
 roble.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 compio.workspace = true
 oxia-alloc-counter.workspace = true
 roble = { workspace = true, features = ["sim"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

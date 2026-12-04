@@ -136,6 +136,7 @@ TestNewDBFailsOnInvalidNamespace = { ported = "oxia_dataserver::db::tests::test_
 # Owed: TestNewDBFailsOnCorruptedInternalRecord, for its records of the split filters and of the notifications tracker, which come with them. test_new_db_fails_on_corrupted_internal_record checks the other records.
 TestDBProcessControlRequestRejectsUnknownType = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unknown_type" }
 TestDBProcessWriteFailsWhenDeleteRangeCallbackFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_delete_range_callback_fails" }
+TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::tests::test_db_process_write_logs_operations_at_debug_level" }
 TestDBGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_get_fails_on_corrupted_record" }
 # Owed: TestNewDBFailsWhenReadFails, for its failed read of the last notification, which comes with the tracker. test_new_db_fails_when_read_fails checks the read of the features.
 TestDBProcessControlRequestFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_fails_when_write_fails" }
