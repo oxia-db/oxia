@@ -506,9 +506,6 @@ func (*sessionManagerUpdateOperationCallbackS) OnPutWithinSession(batch kvstore.
 	if err = closer.Close(); err != nil {
 		return proto.Status_SESSION_DOES_NOT_EXIST, err
 	}
-	// The same session is overwriting its own record: the shadow key is already
-	// there. Skipping its rewrite changes the batch and so the DB checksum, so
-	// it has to be negotiated with the other replicas first.
 	if features.IsFeatureEnabled(proto.Feature_FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION) &&
 		existingEntry != nil && existingEntry.SessionId != nil && *existingEntry.SessionId == *request.SessionId {
 		return proto.Status_OK, nil

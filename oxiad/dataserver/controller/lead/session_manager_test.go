@@ -309,13 +309,10 @@ func TestSessionUpdateOperationCallbackOnPutShadowOfSameSession(t *testing.T) {
 		enabled bool
 		wantErr error
 	}{
-		// With the feature the callback leaves the shadow key alone.
 		{name: "FeatureEnabled", enabled: true},
-		// Without it the batch stays as before: the shadow key is deleted and written again.
 		{name: "FeatureDisabled", enabled: false, wantErr: shadowWriteErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Any write to the shadow key fails, so a rewrite shows up as an error.
 			writeBatch := mockWriteBatch{
 				SessionKey(SessionId(sessionId)): []byte{},
 				shadowKey:                        shadowWriteErr,
@@ -2016,10 +2013,6 @@ func (*sessionManagerKeysIterator) SeekLT(string) bool { panic("not supported") 
 
 func (*sessionManagerKeysIterator) Error() error { return nil }
 
-// Skipping the shadow key rewrite changes the write batch and so the DB
-// checksum: without the feature, a same-session overwrite must give the same
-// checksums as before, so that replicas that don't have the feature yet stay in
-// sync with the ones that do.
 func TestSessionShadowSkipSameSessionChecksum(t *testing.T) {
 	checksums := func(t *testing.T, enabled bool) []crc.Checksum {
 		t.Helper()
@@ -2051,11 +2044,9 @@ func TestSessionShadowSkipSameSessionChecksum(t *testing.T) {
 		return result
 	}
 
-	// The checksums that the same writes give on a replica without the feature.
 	before := []crc.Checksum{1532143954, 4043218309, 2541429540}
 	assert.Equal(t, before, checksums(t, false))
 
-	// The first two writes don't overwrite a record of the same session.
 	enabled := checksums(t, true)
 	assert.Equal(t, before[:2], enabled[:2])
 	assert.NotEqual(t, before[2], enabled[2])

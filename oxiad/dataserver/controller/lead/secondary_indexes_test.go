@@ -1982,6 +1982,9 @@ func goldenWriteRequests(t *testing.T) []*proto.WriteRequest {
 			{Key: "/a", Value: []byte("a-2"), ClientIdentity: pb.String("client"), PartitionKey: partition,
 				SecondaryIndexes: index("idx", "a")},
 		}},
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "e", Value: []byte("e-2"), SessionId: session},
+		}},
 		// In the order of the op indexes, FEATURE_ORDERED_WRITES deletes "/o"
 		// before the put
 		{
