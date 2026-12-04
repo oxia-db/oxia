@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/failpoint"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	"github.com/oxia-db/oxia/oxiad/coordinator"
 	coordinatoroption "github.com/oxia-db/oxia/oxiad/coordinator/option"
@@ -100,15 +101,14 @@ func TestCoordinatorStandbyStartIsCancellable(t *testing.T) {
 	assert.Nil(t, result.server)
 }
 
-// A coordinator that loses the metadata leadership stops coordinating and
-// reports the loss, and the process carries on: its health turns NOT_SERVING,
-// Close completes, and new coordinators in the same process, on the same raft
-// addresses and directories, elect a leader again.
-//
-// The coordinators share a raft group of three. The one that wins is the one
-// whose New returns; cancelling the starts of the other two shuts their raft
-// nodes down, and the winner loses the quorum.
-func TestCoordinatorLeadershipLostThenRejoins(t *testing.T) {
+func TestCoordinatorLeadershipLostStopsThenExits(t *testing.T) {
+	if !failpoint.Enabled {
+		t.Skip("needs failpoints: disabled by the disable_trap tag")
+	}
+	exits := make(chan int, 3)
+	failpoint.Enable("coordinator.exit", func(code int) { exits <- code })
+	t.Cleanup(func() { failpoint.Disable("coordinator.exit") })
+
 	addresses := mock.FreeAddresses(t, 6)
 	raftAddresses, internalAddresses := addresses[:3], addresses[3:]
 	raftDir := t.TempDir()
@@ -125,29 +125,32 @@ func TestCoordinatorLeadershipLostThenRejoins(t *testing.T) {
 	leaderIndex, leader, cancelStandbys := startRaftGroup(t, options)
 	requireHealth(t, internalAddresses[leaderIndex], grpc_health_v1.HealthCheckResponse_SERVING)
 	select {
-	case <-leader.LeadershipLost():
-		require.FailNow(t, "the leader reported a loss while it holds the quorum")
+	case code := <-exits:
+		require.FailNow(t, "the leader exited while it holds the quorum", "code: %d", code)
 	default:
 	}
 
 	cancelStandbys()
 	select {
-	case <-leader.LeadershipLost():
+	case code := <-exits:
+		assert.Equal(t, 1, code)
 	case <-time.After(time.Minute):
-		require.FailNow(t, "the leader did not report losing the leadership")
+		require.FailNow(t, "the leader did not exit after losing the leadership")
 	}
 	requireHealth(t, internalAddresses[leaderIndex], grpc_health_v1.HealthCheckResponse_NOT_SERVING)
 	requireClose(t, leader)
 
 	_, rejoined, cancelStandbys := startRaftGroup(t, options)
 	cancelStandbys()
+	select {
+	case <-exits:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the new leader did not exit after losing the leadership")
+	}
 	requireClose(t, rejoined)
+	assert.Empty(t, exits)
 }
 
-// startRaftGroup starts a coordinator for each of options, and returns the one
-// that won the election, the first whose New returns, with its index.
-// cancelStandbys cancels the starts of the others, and waits for them to
-// return.
 func startRaftGroup(t *testing.T, options []*coordinatoroption.Options) (int, coordinator.Coordinator, func()) {
 	t.Helper()
 

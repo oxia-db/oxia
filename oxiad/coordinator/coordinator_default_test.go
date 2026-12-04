@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/failpoint"
@@ -247,16 +248,16 @@ func TestCoordinatorCloseTwice(t *testing.T) {
 	require.NoError(t, server.Close())
 }
 
-// A coordinator that loses the leadership stops coordinating, and then reports
-// the loss: its gauge no longer reports the leadership, and closing it
-// completes.
-func TestCoordinatorLeadershipLostStopsCoordinating(t *testing.T) {
+func TestCoordinatorLeadershipLostStopsCoordinatingThenExits(t *testing.T) {
 	if !failpoint.Enabled {
 		t.Skip("needs failpoints: disabled by the disable_trap tag")
 	}
 	leadershipLost := make(chan struct{})
 	failpoint.Enable("coordinator.leadershipLost", (<-chan struct{})(leadershipLost))
 	t.Cleanup(func() { failpoint.Disable("coordinator.leadershipLost") })
+	exits := make(chan int, 2)
+	failpoint.Enable("coordinator.exit", func(code int) { exits <- code })
+	t.Cleanup(func() { failpoint.Disable("coordinator.exit") })
 	options := newTestOptions()
 	metricsAddress := freeAddress(t)
 	options.Observability.Metric = commonoption.MetricOptions{
@@ -265,21 +266,30 @@ func TestCoordinatorLeadershipLostStopsCoordinating(t *testing.T) {
 	}
 	server, err := New(t.Context(), commonwatch.New(options))
 	require.NoError(t, err)
+	c := server.(*coordinator)
 	requireLeaderGauge(t, metricsAddress, 1)
-	select {
-	case <-server.LeadershipLost():
-		require.FailNow(t, "the coordinator reported a loss while it leads")
-	default:
-	}
+	requireHealth(t, c, grpc_health_v1.HealthCheckResponse_SERVING)
+	require.NoError(t, c.ctx.Err())
 
 	close(leadershipLost)
 	select {
-	case <-server.LeadershipLost():
+	case code := <-exits:
+		assert.Equal(t, 1, code)
 	case <-time.After(10 * time.Second):
-		require.FailNow(t, "the coordinator did not report the loss")
+		require.FailNow(t, "the coordinator did not exit")
 	}
+	select {
+	case <-c.lost:
+	default:
+		require.FailNow(t, "the coordinator exited before it stopped coordinating")
+	}
+	require.ErrorIs(t, c.ctx.Err(), context.Canceled)
+	require.NoError(t, c.stopErr)
+	requireHealth(t, c, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
 	requireLeaderGauge(t, metricsAddress, 0)
+
 	require.NoError(t, server.Close())
+	assert.Empty(t, exits)
 }
 
 func TestCoordinatorBgLeadershipWatcherEndsOnClose(t *testing.T) {
@@ -290,7 +300,6 @@ func TestCoordinatorBgLeadershipWatcherEndsOnClose(t *testing.T) {
 	server.bgLeadershipWatcher(make(chan struct{}))
 }
 
-// freeAddress returns a local address that no listener holds.
 func freeAddress(t *testing.T) string {
 	t.Helper()
 	free, err := net.Listen("tcp", "127.0.0.1:0")
@@ -300,8 +309,6 @@ func freeAddress(t *testing.T) string {
 	return address
 }
 
-// requireLeaderGauge waits until the coordinator serving its metrics on
-// metricsAddress reports expected as whether it holds the leadership.
 func requireLeaderGauge(t *testing.T, metricsAddress string, expected int) {
 	t.Helper()
 	pattern := regexp.MustCompile(fmt.Sprintf(`(?m)^oxia_coordinator_is_leader(\{[^}]*\})? %d$`, expected))
@@ -315,6 +322,13 @@ func requireLeaderGauge(t *testing.T, metricsAddress string, expected int) {
 		require.NoError(c, err)
 		assert.Regexp(c, pattern, string(body))
 	}, 10*time.Second, 10*time.Millisecond)
+}
+
+func requireHealth(t *testing.T, c *coordinator, expected grpc_health_v1.HealthCheckResponse_ServingStatus) {
+	t.Helper()
+	response, err := c.healthServer.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, expected, response.GetStatus())
 }
 
 // newTestOptions returns the options of a coordinator on the memory metadata,

@@ -17,6 +17,7 @@ package coordinator
 import (
 	"context"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -64,11 +65,6 @@ type coordinator struct {
 	metrics          *metric.PrometheusMetrics
 	leaderGauge      commonmetric.Gauge
 
-	// lost is closed once the coordinator lost the metadata leadership and
-	// stopped coordinating, and stopErr is the error of stopping it. Owner: the
-	// leadership watcher, which writes stopErr before closing lost. Borrowers:
-	// LeadershipLost and the leader gauge, which only receive from lost, and
-	// Close, which reads stopErr once lost is closed, after waiting for the watcher.
 	lost    chan struct{}
 	stopErr error
 }
@@ -213,8 +209,6 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 	return c, nil
 }
 
-// leaderGaugeValue reports 1 while the coordinator leads: from its win until it
-// stopped coordinating on a loss, and 0 otherwise.
 func leaderGaugeValue(leader *atomic.Bool, lost <-chan struct{}) func() int64 {
 	return func() int64 {
 		if !leader.Load() {
@@ -241,30 +235,28 @@ func startMetricsServer(options *commonoption.MetricOptions) (*metric.Prometheus
 	return metric.Start(options.BindAddress, metricTLS)
 }
 
-func (s *coordinator) LeadershipLost() <-chan struct{} {
-	return s.lost
-}
-
-// bgLeadershipWatcher stops the coordination once the leadership is lost, so
-// that this coordinator can't act alongside the new leader, and then reports
-// the loss. It ends without stopping anything when the coordinator closes.
 func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 	select {
 	case <-leadershipLost:
 	case <-s.ctx.Done():
 		return
 	}
-	s.logger.Error("Coordination leadership lost: stopping to avoid a split brain")
+	s.logger.Error("Coordination leadership lost: stopping the coordination and terminating to avoid a split brain")
 	s.ctxCancel()
 	s.healthServer.Shutdown()
 	s.stopErr = s.stopCoordination()
+	if s.stopErr != nil {
+		s.logger.Error("Failed to stop the coordination", slog.Any("error", s.stopErr))
+	}
 	close(s.lost)
+	if exit, ok := failpoint.Eval[func(int)]("coordinator.exit"); ok {
+		exit(1)
+		return
+	}
+	// coverage-ignore: terminates the process
+	os.Exit(1)
 }
 
-// stopCoordination stops reconciling and coordinating the cluster, and
-// releases the metadata. The coordinator's context must be canceled first: it
-// ends the retries of the metadata writes, which would otherwise keep the
-// runtime from closing once the leadership is lost.
 func (s *coordinator) stopCoordination() error {
 	return multierr.Combine(
 		s.reconciler.Close(),
@@ -311,7 +303,6 @@ func (s *coordinator) Close() error {
 	)
 	select {
 	case <-s.lost:
-		// The leadership watcher stopped the coordination on the loss
 		err = multierr.Append(err, s.stopErr)
 	default:
 		err = multierr.Append(err, s.stopCoordination())
