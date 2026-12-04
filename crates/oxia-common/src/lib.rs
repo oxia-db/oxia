@@ -19,4 +19,5 @@ pub mod compare;
 pub mod constant;
 pub mod crc;
 pub mod feature;
+pub mod url;
 pub mod validation;

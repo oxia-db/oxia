@@ -68,7 +68,7 @@ const GO_BATCHES_DIR: &str = concat!(
 /// all of them.
 pub(super) const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
 
-const NAMESPACE: &str = "default";
+pub(crate) const NAMESPACE: &str = "default";
 
 /// roble reads every record of the databases that the Go database writes, as
 /// Pebble reads them. Each has a table in L6, which Pebble compressed, and one
@@ -2763,16 +2763,16 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
 }
 
 /// The stores of a test, on a simulated filesystem.
-struct Stores {
-    factory: Factory<SimFs>,
-    fs: SimFs,
+pub(crate) struct Stores {
+    pub(crate) factory: Factory<SimFs>,
+    pub(crate) fs: SimFs,
     env: StoreEnv<SimFs>,
     options: FactoryOptions,
 }
 
 impl Stores {
     /// Opens the database of shard 1, with `encoder`.
-    async fn open(&self, encoder: Encoder) -> Db<SimFs> {
+    pub(crate) async fn open(&self, encoder: Encoder) -> Db<SimFs> {
         Db::open(&self.factory, NAMESPACE, 1, Some(encoder))
             .await
             .unwrap()
@@ -2780,7 +2780,7 @@ impl Stores {
 
     /// A factory of its own over the same files, whose caches are empty: the
     /// reads of its stores wait on the disk, and fail when it fails.
-    fn cold_factory(&self) -> Factory<SimFs> {
+    pub(crate) fn cold_factory(&self) -> Factory<SimFs> {
         Factory::new(self.env.clone(), self.options.clone())
     }
 }
@@ -2788,7 +2788,7 @@ impl Stores {
 /// Runs `test` in a simulation, on stores with the options of Go's
 /// `NewFactoryOptionsForTest`: without a log of their own, since the data
 /// server's log holds the writes. A commit reads and writes no file.
-fn simulate<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
     simulate_stores(false, test)
 }
 
@@ -2819,7 +2819,7 @@ fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
 
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,
 /// and returns its response.
-async fn write_with(
+pub(crate) async fn write_with(
     db: &mut Db<SimFs>,
     request: &WriteRequest,
     offset: i64,
@@ -2952,7 +2952,7 @@ fn put_results(response: &WriteResponse) -> Vec<(Status, Option<(i64, i64)>)> {
 }
 
 /// The status of each put of `response`.
-fn put_statuses(response: &WriteResponse) -> Vec<Status> {
+pub(crate) fn put_statuses(response: &WriteResponse) -> Vec<Status> {
     response.puts.iter().map(|put| status(put.status)).collect()
 }
 
@@ -2975,18 +2975,18 @@ fn delete_range_statuses(response: &WriteResponse) -> Vec<Status> {
 }
 
 /// `status`, which is a known one.
-fn status(status: EnumValue<Status>) -> Status {
+pub(crate) fn status(status: EnumValue<Status>) -> Status {
     status.as_known().unwrap()
 }
 
-fn puts(puts: Vec<PutRequest>) -> WriteRequest {
+pub(crate) fn puts(puts: Vec<PutRequest>) -> WriteRequest {
     WriteRequest {
         puts,
         ..Default::default()
     }
 }
 
-fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
+pub(crate) fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
     PutRequest {
         key: key.as_ref().to_vec(),
         value: value.as_ref().to_vec(),
@@ -3053,7 +3053,7 @@ fn delete_range(start: &str, end: &str) -> DeleteRangeRequest {
 }
 
 /// The secondary index `name` of a put, with the key `key`.
-fn index(name: &str, key: &str) -> SecondaryIndex {
+pub(crate) fn index(name: &str, key: &str) -> SecondaryIndex {
     SecondaryIndex {
         index_name: name.into(),
         secondary_key: key.into(),
@@ -3079,7 +3079,7 @@ fn entry_of(value: &str) -> Vec<u8> {
 
 /// Every record of the store, internal ones included, with its value as it
 /// is stored, in the order of the store.
-async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(crate) async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut it = db
         .kv
         .range_scan(b"", b"", IteratorOpts::SHOW_INTERNAL_KEYS)
@@ -3113,13 +3113,13 @@ async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
 
 /// Polls `future` once: a read that the cache serves, and a commit without a
 /// log, complete without waiting.
-pub(super) fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
+pub(crate) fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
     pin!(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 /// The notification batch that the write at `offset` recorded, if it is
 /// stored, as Go's `readNotificationBatch`.
-async fn notification_batch(db: &Db<SimFs>, offset: i64) -> Option<NotificationBatch> {
+pub(crate) async fn notification_batch(db: &Db<SimFs>, offset: i64) -> Option<NotificationBatch> {
     let mut buf = GetBuf::new();
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let key = batch_key(offset);
@@ -3191,7 +3191,7 @@ async fn first_notification(db: &Db<SimFs>) -> i64 {
 }
 
 /// The keys of the notifications of `batch`, as text.
-fn notification_keys(batch: &NotificationBatch) -> Vec<String> {
+pub(crate) fn notification_keys(batch: &NotificationBatch) -> Vec<String> {
     batch
         .notifications
         .iter()
@@ -3376,6 +3376,6 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
 }

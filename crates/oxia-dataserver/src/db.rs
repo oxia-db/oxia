@@ -947,6 +947,18 @@ fn feature_flag_key(number: i32, key: &mut Vec<u8>) {
     write!(key, "{number:010}").expect("a Vec takes every write");
 }
 
+/// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the
+/// notification batches and of the sessions: 16 hexadecimal digits, or, for a
+/// negative value, a sign and 15 digits of its magnitude, at least.
+pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
+    let written = if value < 0 {
+        write!(out, "-{:015x}", value.unsigned_abs())
+    } else {
+        write!(out, "{value:016x}")
+    };
+    written.expect("a Vec takes every write");
+}
+
 /// The feature whose flag has the key `key`, which ends with its number in 10
 /// digits, as [`feature_flag_key`] writes it, or `None` if it ends otherwise.
 fn feature_of_flag(key: &[u8]) -> Option<EnumValue<Feature>> {
@@ -969,7 +981,10 @@ fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>,
 /// The entry of the record at `key` that a write reads. A notification batch
 /// is not an entry: a write that reads one as a record is rejected, rather
 /// than the record found damaged.
-fn decode_record<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, Error> {
+pub(crate) fn decode_record<'a>(
+    key: &[u8],
+    value: &'a [u8],
+) -> Result<StorageEntryView<'a>, Error> {
     decode_entry(key, value).map_err(|e| match e {
         Error::CorruptedRecord { key, .. } if key.starts_with(NOTIFICATIONS_PREFIX) => {
             Error::WriteRejected(Rejection::InvalidSystemRecord { key })
@@ -1050,6 +1065,13 @@ pub enum Error {
     UnsupportedControlRequest,
     /// A get with a comparison type that doesn't exist.
     UnsupportedComparison(i32),
+    /// The shadow key `key`, of an ephemeral record of a session that ends,
+    /// doesn't unescape to the key of the record: the record can't be
+    /// deleted with its session.
+    InvalidShadowKey {
+        /// The shadow key.
+        key: Vec<u8>,
+    },
     /// The write request was rejected, and recorded as applied, with no
     /// effect.
     WriteRejected(Rejection),
@@ -1085,6 +1107,9 @@ impl fmt::Display for Error {
             Error::UnsupportedComparison(comparison) => {
                 write!(f, "unsupported comparison type: {comparison}")
             }
+            Error::InvalidShadowKey { key } => {
+                write!(f, "invalid shadow key {}", key.escape_ascii())
+            }
             Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
         }
     }
@@ -1107,4 +1132,4 @@ impl From<kvstore::Error> for Error {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

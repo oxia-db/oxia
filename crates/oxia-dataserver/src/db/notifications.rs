@@ -20,7 +20,6 @@
 //! Not ported yet: the tracker, which reads the batches for the clients, its
 //! cache and its trimmer.
 
-use std::io::Write as _;
 use std::ops::Range;
 
 use buffa::EncodeSink;
@@ -34,6 +33,7 @@ use oxia_proto::io::oxia::proto::v1::NotificationType;
 use roble::Fs;
 
 use super::kvstore::{self, WriteBatch};
+use super::push_hex16;
 
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
@@ -256,17 +256,11 @@ impl Notifications {
 }
 
 /// Writes into `key` the key of the notification batch of the log entry at
-/// `offset`, as Go's `%016x` formats it: 16 hexadecimal digits, or, for a
-/// negative offset, a sign and the digits of its magnitude.
+/// `offset`, in hexadecimal (see [`push_hex16`]).
 pub(super) fn notification_key(offset: i64, key: &mut Vec<u8>) {
     key.clear();
     key.extend_from_slice(NOTIFICATIONS_PREFIX);
-    let written = if offset < 0 {
-        write!(key, "-{:015x}", offset.unsigned_abs())
-    } else {
-        write!(key, "{offset:016x}")
-    };
-    written.expect("a Vec takes every write");
+    push_hex16(offset, key);
 }
 
 #[cfg(test)]
