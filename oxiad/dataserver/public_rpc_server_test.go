@@ -37,6 +37,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/concurrent"
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/entity"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/proto/compat"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
@@ -249,11 +250,7 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 		},
 	}
 
-	finished := make(chan error, 1)
-	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	responses := make(chan *proto.WriteResponse, maxWriteStreamPendingWrites)
-	go processWriteStream(ctx, finished, stream, lc, pendingWrites, responses)
-	go sendWriteStreamResponses(ctx, finished, stream, pendingWrites, responses)
+	runWriteStream(ctx, stream, lc)
 
 	for i := 0; i < total; i++ {
 		requests <- &proto.WriteRequest{}
@@ -287,7 +284,7 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 	}
 
 	// Unblock the client: the remaining writes get submitted and every response
-	// is delivered, in completion order
+	// is delivered, in the order of the requests
 	close(sendGate)
 	for i := 0; i < extraWrites; i++ {
 		cb := receiveWithTimeout(t, writes, "leader did not receive the expected write")
@@ -299,6 +296,100 @@ func TestWriteStreamSlowClientDoesNotBlockWriteCallbacks(t *testing.T) {
 	for i := 0; i < total; i++ {
 		sent := receiveWithTimeout(t, sent, "response was not sent to the client")
 		assert.Same(t, completedResponses[i], sent)
+	}
+}
+
+func TestWriteStreamSendsNoResponseAfterAFailedWrite(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	requests := make(chan *proto.WriteRequest, 2)
+	sent := make(chan *proto.WriteResponse, 2)
+	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
+		recv: func() (*proto.WriteRequest, error) {
+			req, ok := <-requests
+			if !ok {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return req, nil
+		},
+		send: func(response *proto.WriteResponse) error {
+			sent <- response
+			return nil
+		},
+	}
+	writes := make(chan concurrent.Callback[*proto.WriteResponse], 2)
+	lc := &testLeaderController{
+		write: func(_ context.Context, _ *proto.WriteRequest, cb concurrent.Callback[*proto.WriteResponse]) {
+			writes <- cb
+		},
+	}
+
+	finished := runWriteStream(ctx, stream, lc)
+
+	requests <- &proto.WriteRequest{}
+	requests <- &proto.WriteRequest{}
+	close(requests)
+	first := receiveWithTimeout(t, writes, "leader did not receive the first write")
+	second := receiveWithTimeout(t, writes, "leader did not receive the second write")
+
+	writeErr := errors.New("write rejected")
+	first.OnCompleteError(writeErr)
+	second.OnComplete(&proto.WriteResponse{})
+
+	assert.ErrorContains(t, receiveWithTimeout(t, finished, "the stream did not end"), writeErr.Error())
+	select {
+	case response := <-sent:
+		t.Fatalf("sent the response of a write after the one that failed: %v", response)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestWriteStreamEndsAtOnceWhenAWriteFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	requests := make(chan *proto.WriteRequest, 2)
+	sent := make(chan *proto.WriteResponse, 2)
+	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
+		recv: func() (*proto.WriteRequest, error) {
+			req, ok := <-requests
+			if !ok {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return req, nil
+		},
+		send: func(response *proto.WriteResponse) error {
+			sent <- response
+			return nil
+		},
+	}
+	writes := make(chan concurrent.Callback[*proto.WriteResponse], 2)
+	lc := &testLeaderController{
+		write: func(_ context.Context, _ *proto.WriteRequest, cb concurrent.Callback[*proto.WriteResponse]) {
+			writes <- cb
+		},
+	}
+
+	finished := runWriteStream(ctx, stream, lc)
+
+	requests <- &proto.WriteRequest{}
+	requests <- &proto.WriteRequest{}
+	close(requests)
+	first := receiveWithTimeout(t, writes, "leader did not receive the first write")
+	second := receiveWithTimeout(t, writes, "leader did not receive the second write")
+
+	writeErr := errors.New("write rejected")
+	second.OnCompleteError(writeErr)
+	assert.ErrorContains(t, receiveWithTimeout(t, finished, "the stream did not end"), writeErr.Error())
+
+	first.OnComplete(&proto.WriteResponse{})
+	select {
+	case response := <-sent:
+		t.Fatalf("sent a response after a write failed: %v", response)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
@@ -618,7 +709,7 @@ func TestProcessWriteStreamStopsWhenStreamContextDone(t *testing.T) {
 	}
 
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.Empty(t, finished)
 }
 
@@ -629,7 +720,7 @@ func TestProcessWriteStreamNilRequest(t *testing.T) {
 	}
 
 	processWriteStream(context.Background(), finished, stream, &testLeaderController{}, make(chan struct{}, 1),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorContains(t, <-finished, "stream closed")
 }
 
@@ -646,21 +737,70 @@ func TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite(t *testing.T) 
 
 	// No free pending write slot
 	processWriteStream(ctx, finished, stream, &testLeaderController{}, make(chan struct{}),
-		make(chan *proto.WriteResponse, 1))
+		make(chan *entity.TWithError[*proto.WriteResponse], 1))
 	assert.ErrorIs(t, <-finished, context.Canceled)
 }
 
-func TestSendWriteStreamResponsesSendError(t *testing.T) {
+func TestWriteStreamSendError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	sendErr := errors.New("send failure")
-	finished := make(chan error, 1)
-	responses := make(chan *proto.WriteResponse, 1)
-	responses <- &proto.WriteResponse{}
+	requests := make(chan *proto.WriteRequest, 1)
 	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
+		recv: func() (*proto.WriteRequest, error) {
+			req, ok := <-requests
+			if !ok {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return req, nil
+		},
 		send: func(*proto.WriteResponse) error { return sendErr },
 	}
+	lc := &testLeaderController{
+		write: func(_ context.Context, _ *proto.WriteRequest, cb concurrent.Callback[*proto.WriteResponse]) {
+			cb.OnComplete(&proto.WriteResponse{})
+		},
+	}
 
-	sendWriteStreamResponses(context.Background(), finished, stream, make(chan struct{}, 1), responses)
-	assert.ErrorIs(t, <-finished, sendErr)
+	finished := runWriteStream(ctx, stream, lc)
+	requests <- &proto.WriteRequest{}
+	close(requests)
+	assert.ErrorContains(t, receiveWithTimeout(t, finished, "the stream did not end"), sendErr.Error())
+}
+
+func TestWriteStreamEndsWhileWaitingForAResponse(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	requests := make(chan *proto.WriteRequest, 1)
+	stream := &testStream[proto.WriteRequest, proto.WriteResponse]{
+		recv: func() (*proto.WriteRequest, error) {
+			req, ok := <-requests
+			if !ok {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return req, nil
+		},
+		send: func(*proto.WriteResponse) error {
+			require.FailNow(t, "unexpected send of a write that has no response")
+			return nil
+		},
+	}
+	submitted := make(chan struct{})
+	lc := &testLeaderController{
+		write: func(context.Context, *proto.WriteRequest, concurrent.Callback[*proto.WriteResponse]) {
+			close(submitted)
+		},
+	}
+
+	finished := runWriteStream(ctx, stream, lc)
+	requests <- &proto.WriteRequest{}
+	close(requests)
+	receiveWithTimeout(t, submitted, "leader did not receive the write")
+	cancel()
+	assert.ErrorIs(t, receiveWithTimeout(t, finished, "the stream did not end"), context.Canceled)
 }
 
 func TestPublicRpcServerWriteStreamInvalidMetadata(t *testing.T) {
@@ -1037,6 +1177,19 @@ func TestCompatPublicRpcServer(t *testing.T) {
 	assert.Equal(t, writeResponse.Puts[0].GetKey(), sequenceUpdate.HighestSequenceKey)
 }
 
+func runWriteStream(ctx context.Context, stream *testStream[proto.WriteRequest, proto.WriteResponse],
+	lc *testLeaderController) <-chan error {
+	if lc.ctx == nil {
+		lc.ctx = context.Background()
+	}
+	stream.ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(
+		constant.MetadataShardId, "0", constant.MetadataNamespace, constant.DefaultNamespace))
+	server := newTestPublicRpcServer(nil, lc)
+	finished := make(chan error, 1)
+	go func() { finished <- server.WriteStream(stream) }()
+	return finished
+}
+
 // newTestPublicRpcServer returns a server that leads shard 0 with lc, or no
 // shard if lc is nil, and logs at debug level to logs, if not nil.
 func newTestPublicRpcServer(logs *bytes.Buffer, lc lead.LeaderController) *publicRpcServer {
@@ -1116,6 +1269,8 @@ type testLeaderController struct {
 
 func (l *testLeaderController) Context() context.Context { return l.ctx }
 func (l *testLeaderController) Term() int64              { return l.term }
+func (l *testLeaderController) Namespace() string        { return constant.DefaultNamespace }
+func (l *testLeaderController) ShardID() int64           { return 0 }
 func (l *testLeaderController) IsFeatureEnabled(f proto.Feature) bool {
 	return l.isFeatureEnabled != nil && l.isFeatureEnabled(f)
 }

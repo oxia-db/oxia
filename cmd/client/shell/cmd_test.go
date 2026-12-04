@@ -30,12 +30,12 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
-	"github.com/oxia-db/oxia/common/proto"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func runShell(t *testing.T, input string) (stdout string, stderr string, err error) {

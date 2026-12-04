@@ -23,9 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
+	clientproto "github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/health"
 	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
@@ -80,7 +81,7 @@ func TestCoordinator_CloseWhileStatusWritesFail(t *testing.T) {
 		ns, err := adminClient.GetNamespace(t.Context(), constant.DefaultNamespace)
 		if assert.NoError(c, err) {
 			shard := ns.GetNamespaceStatus().GetShards()[0]
-			assert.Equal(c, proto.ShardStatusSteadyState, shard.GetStatusOrDefault())
+			assert.Equal(c, clientproto.ShardStatusSteadyState, shard.GetStatusOrDefault())
 			assert.NotNil(c, shard.GetLeader())
 		}
 	}, 30*time.Second, 50*time.Millisecond)

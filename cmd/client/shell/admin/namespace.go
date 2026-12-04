@@ -19,9 +19,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	namespacecli "github.com/oxia-db/oxia/cmd/admin/namespace/cli"
-	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/validation"
 )
 
