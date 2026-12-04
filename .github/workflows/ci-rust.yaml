@@ -67,6 +67,10 @@ jobs:
   coverage:
     name: Coverage
     runs-on: cncf-ubuntu-4-16-x86
+    permissions:
+      contents: read
+      # To post the totals as a commit status
+      statuses: write
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -76,9 +80,36 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      # Above 99% of the lines (D25). A module's unit tests are in its
-      # tests.rs, which is test code and isn't counted.
-      - run: >
+      # A module's unit tests are in its tests.rs, which is test code and
+      # isn't counted.
+      - name: Run the tests under cargo-llvm-cov
+        run: >
           cargo llvm-cov --workspace --locked
           --ignore-filename-regex '(^|/)tests\.rs$'
-          --fail-under-lines 99
+          --json --output-path target/coverage.json
+      # The coverage of each file, and each line that no test runs, in the
+      # job summary
+      - name: Summarize
+        id: summary
+        run: python3 .github/scripts/coverage-summary.py target/coverage.json
+      - name: Post the totals as a commit status
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOTALS: ${{ steps.summary.outputs.totals }}
+        run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA"
+          -f state=success -f context=coverage/rust -f description="$TOTALS"
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      # A pull request from a fork gets a read-only token, which can't post a
+      # status: the totals go in the annotations of its checks instead.
+      - name: Show the totals on a pull request from a fork
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          TOTALS: ${{ steps.summary.outputs.totals }}
+        run: echo "::notice title=Rust coverage::$TOTALS"
+      # Above 99% of the lines (D25). After the totals, so that a run that
+      # fails here has still said what the coverage was.
+      - name: Fail below 99% of the lines
+        run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under 99
