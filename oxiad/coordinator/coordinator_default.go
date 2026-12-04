@@ -64,6 +64,7 @@ type coordinator struct {
 	metadataFactory  *coordmetadata.Factory
 	metrics          *metric.PrometheusMetrics
 	leaderGauge      commonmetric.Gauge
+	leader           *atomic.Bool
 }
 
 func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) (_ Coordinator, err error) {
@@ -187,6 +188,7 @@ func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) 
 		metadataFactory:  metadataFactory,
 		metrics:          metricsServer,
 		leaderGauge:      leaderGauge,
+		leader:           leader,
 	}
 	c.wg.Go(func() {
 		process.DoWithLabels(ctx, map[string]string{
@@ -219,13 +221,40 @@ func startMetricsServer(options *commonoption.MetricOptions) (*metric.Prometheus
 }
 
 func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
+	if failLost, ok := failpoint.Eval[<-chan struct{}]("coordinator.leadershipLost"); ok {
+		leadershipLost = failLost
+	}
 	select {
 	case <-leadershipLost:
-		// coverage-ignore: terminates the process
-		s.logger.Error("Coordination leadership lost: terminating to avoid a split brain")
-		os.Exit(1)
 	case <-s.ctx.Done():
+		return
 	}
+	s.logger.Error("Coordination leadership lost: stopping the coordination and terminating to avoid a split brain")
+	if err := s.reset(); err != nil {
+		s.logger.Error("Failed to stop the coordination", slog.Any("error", err))
+	}
+	if exit, ok := failpoint.Eval[func(int)]("coordinator.exit"); ok {
+		exit(1)
+		return
+	}
+	// coverage-ignore: terminates the process
+	os.Exit(1)
+}
+
+func (s *coordinator) reset() error {
+	s.ctxCancel()
+	s.leader.Store(false)
+	s.healthServer.Shutdown()
+	if s.runtime == nil {
+		return nil
+	}
+	err := multierr.Combine(
+		s.reconciler.Close(),
+		s.runtime.Close(),
+		s.metadata.Close(),
+	)
+	s.reconciler, s.runtime, s.metadata = nil, nil, nil
+	return err
 }
 
 func (s *coordinator) bgOptionWatcher() {
@@ -263,9 +292,7 @@ func (s *coordinator) Close() error {
 	err := multierr.Combine(
 		s.grpcServer.Close(),
 		s.managementServer.Close(),
-		s.reconciler.Close(),
-		s.runtime.Close(),
-		s.metadata.Close(),
+		s.reset(),
 		s.metadataFactory.Close(),
 	)
 	s.leaderGauge.Unregister()
