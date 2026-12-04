@@ -953,6 +953,13 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return constant2.InvalidEntryId, nil
 	}
 
+	if lc.leaderElectionHeadEntryId.Term == wal.InvalidTerm &&
+		followerHeadEntryId.Offset <= lc.quorumAckTracker.CommitOffset() {
+		// The members of a split child get the parent's entries either by a snapshot, with an empty wal, or in
+		// their wal: a leader with an empty wal has no term to compare, so it sends the follower a snapshot.
+		return constant2.InvalidEntryId, nil
+	}
+
 	if followerHeadEntryId.Term == lc.leaderElectionHeadEntryId.Term &&
 		followerHeadEntryId.Offset <= lc.leaderElectionHeadEntryId.Offset {
 		// No need for truncation
@@ -1410,7 +1417,7 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 		// once the cutover completes. Head must not advance while frozen.
 		return constant.ErrNodeIsNotLeader
 	}
-	newOffset := lc.quorumAckTracker.NextOffset()
+	newOffset := lc.quorumAckTracker.PeekNextOffset()
 	walLog := lc.wal
 	tracker := lc.quorumAckTracker
 	termCtx := lc.termCtx
@@ -1442,6 +1449,12 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 	}
 	lc.marshalBuf = marshalBuf
 
+	logEntry := &proto.LogEntry{Term: term, Offset: newOffset, Value: value, Timestamp: proposal.GetTimestamp()}
+	if size, maxSize := logEntry.SizeVT(), walLog.MaxEntrySize(); size > maxSize {
+		return errors.Wrapf(errs.ErrWALEntryTooLarge, "%d bytes, larger than %d", size, maxSize)
+	}
+	tracker.NextOffset()
+
 	lc.waitGroup.Add(1) // inflight proposal
 	deferDbWrite := func(entryCrc uint32, err error) {
 		if err != nil {
@@ -1472,7 +1485,7 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 				cb.OnCompleteError(errors.Wrap(err, "oxia: failed to append to wal"))
 			}))
 	}
-	walLog.AppendAndSync(&proto.LogEntry{Term: term, Offset: newOffset, Value: value, Timestamp: proposal.GetTimestamp()}, deferDbWrite)
+	walLog.AppendAndSync(logEntry, deferDbWrite)
 	return nil
 }
 

@@ -845,6 +845,50 @@ func TestMetadataPatchDataServerUpdatesAddresses(t *testing.T) {
 	require.Len(t, loaded(t, configProvider).Value.GetServers(), 1)
 }
 
+func TestMetadataPatchDataServerRejectsNewInternalAddressOfUnnamedDataServer(t *testing.T) {
+	configProvider := newConfigProvider()
+	_, err := configProvider.Store(provider.Versioned[*commonproto.ClusterConfiguration]{
+		Value: &commonproto.ClusterConfiguration{
+			Namespaces: []*commonproto.Namespace{{Name: "default", ReplicationFactor: 1, InitialShardCount: 1}},
+			Servers: []*commonproto.DataServerIdentity{
+				{Public: "s1:6648", Internal: "s1:6649"},
+				{Name: gproto.String("s2"), Public: "s2:6648", Internal: "s2:6649"},
+			},
+			ServerMetadata: map[string]*commonproto.DataServerMetadata{"s1:6649": {Labels: map[string]string{"zone": "a"}}},
+		},
+		Version: metadataconstant.NotExists,
+	})
+	require.NoError(t, err)
+	metadata := newTestMetadata(t, newStatusProvider(), configProvider, "")
+
+	_, err = metadata.PatchDataServer(&commonproto.DataServer{
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s1:6649"), Public: "s1-new:6648", Internal: "s2"},
+	})
+	require.ErrorIs(t, err, errs.ErrFailedPrecondition)
+
+	updated, err := metadata.PatchDataServer(&commonproto.DataServer{
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s1:6649"), Public: "s1-new:6648", Internal: "s1:6649"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "s1-new:6648", updated.GetIdentity().GetPublic())
+
+	updated, err = metadata.PatchDataServer(&commonproto.DataServer{
+		Identity: &commonproto.DataServerIdentity{Name: gproto.String("s2"), Internal: "s2-new:6649"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "s2-new:6649", updated.GetIdentity().GetInternal())
+
+	config := loaded(t, configProvider).Value
+	server, found := config.GetDataServer("s1:6649")
+	require.True(t, found)
+	require.Nil(t, config.GetServers()[0].Name)
+	require.Equal(t, "s1-new:6648", server.GetIdentity().GetPublic())
+	require.Equal(t, map[string]string{"zone": "a"}, server.GetMetadata().GetLabels())
+	server, found = config.GetDataServer("s2")
+	require.True(t, found)
+	require.Equal(t, "s2-new:6649", server.GetIdentity().GetInternal())
+}
+
 // A data server without a stored status gets one, and nothing is stored when
 // the update returns false or an error.
 func TestMetadataPatchDataServerStatusCreatesMissingStatus(t *testing.T) {

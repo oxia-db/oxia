@@ -340,6 +340,10 @@ func (t *wal) pendingCloseSegmentFor(index int64) ReadWriteSegment {
 	return nil
 }
 
+func (t *wal) MaxEntrySize() int {
+	return int(t.segmentSize - codec.SupportedCodecs[0].GetHeaderSize())
+}
+
 func (t *wal) LastOffset() int64 {
 	return t.lastSyncedOffset.Load()
 }

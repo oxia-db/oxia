@@ -2645,6 +2645,82 @@ func TestLeaderController_Write(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
+	var shard int64 = 1
+
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	walFactory := newTestWalFactory(t)
+
+	lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpc.NewMockRpcClient(), walFactory, kvFactory, nil)
+	assert.NoError(t, err)
+
+	_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+	assert.NoError(t, err)
+
+	_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+		Shard:             shard,
+		Term:              1,
+		ReplicationFactor: 1,
+		FollowerMaps:      nil,
+	})
+	assert.NoError(t, err)
+
+	largeWrite := &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "large",
+			Value: make([]byte, 256*1024)}},
+	}
+
+	_, err = lc.WriteBlock(context.Background(), largeWrite)
+	assert.ErrorIs(t, err, errs.ErrWALEntryTooLarge)
+
+	res1, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "a",
+			Value: []byte("value-a")}},
+	})
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, len(res1.Puts))
+	assert.Equal(t, proto.Status_OK, res1.Puts[0].Status)
+
+	_, err = lc.WriteBlock(context.Background(), largeWrite)
+	assert.ErrorIs(t, err, errs.ErrWALEntryTooLarge)
+
+	res2, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "b",
+			Value: []byte("value-b")}},
+	})
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, len(res2.Puts))
+	assert.Equal(t, proto.Status_OK, res2.Puts[0].Status)
+
+	results, err := readAll(context.Background(), lc, &proto.ReadRequest{
+		Shard: &shard,
+		Gets:  []*proto.GetRequest{{Key: "large"}, {Key: "a", IncludeValue: true}, {Key: "b", IncludeValue: true}},
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, 3, len(results))
+	assert.Equal(t, proto.Status_KEY_NOT_FOUND, results[0].Status)
+	assert.Equal(t, []byte("value-a"), results[1].Value)
+	assert.Equal(t, []byte("value-b"), results[2].Value)
+
+	fr2, err := lc.NewTerm(&proto.NewTermRequest{
+		Shard: shard,
+		Term:  2,
+	})
+	assert.NoError(t, err)
+	AssertProtoEqual(t, &proto.EntryId{Term: 1, Offset: 1}, fr2.HeadEntryId)
+
+	assert.NoError(t, lc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
+}
+
 func TestLeaderController_NotificationsDisabled(t *testing.T) {
 	var shard int64 = 1
 
@@ -3543,6 +3619,65 @@ func TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot(t *testing.
 
 			// Complete a snapshot in progress: the leader waits for it to close
 			rpcClient.SendSnapshotStream.Response <- &proto.SnapshotResponse{AckOffset: 9}
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
+
+func TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		followerOffset int64
+		failsWith      error
+	}{
+		{name: "follower at the commit offset", followerOffset: 9},
+		{name: "follower behind the commit offset", followerOffset: 5},
+		{name: "follower ahead of the database", followerOffset: 12, failsWith: constant.ErrInvalidTerm},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var shard int64 = 1
+
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := newTestWalFactory(t)
+
+			db, err := database.NewDB(constant.DefaultNamespace, shard, kvFactory, proto.KeySortingType_HIERARCHICAL,
+				1*time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			for i := int64(0); i < 10; i++ {
+				_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "my-key", Value: []byte("")}}},
+					i, 0, database.NoOpCallback)
+				require.NoError(t, err)
+			}
+			require.NoError(t, db.UpdateTerm(0, database.TermOptions{}))
+			require.NoError(t, db.Close())
+
+			rpcClient := rpc.NewMockRpcClient()
+			lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpcClient,
+				walFactory, kvFactory, nil)
+			require.NoError(t, err)
+			_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 2})
+			require.NoError(t, err)
+			_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              2,
+				ReplicationFactor: 3,
+				FollowerMaps: map[string]*proto.EntryId{
+					"f1": {Term: 0, Offset: test.followerOffset},
+				},
+			})
+			if test.failsWith != nil {
+				assert.ErrorIs(t, err, test.failsWith)
+			} else {
+				require.NoError(t, err)
+				assert.Empty(t, rpcClient.TruncateReqs, "the follower got truncated")
+				assert.Eventually(t, func() bool { return len(rpcClient.SendSnapshotStream.Requests) > 0 },
+					10*time.Second, 10*time.Millisecond, "the follower got no snapshot")
+				rpcClient.SendSnapshotStream.Response <- &proto.SnapshotResponse{AckOffset: 9}
+			}
+
 			assert.NoError(t, lc.Close())
 			assert.NoError(t, kvFactory.Close())
 			assert.NoError(t, walFactory.Close())
@@ -5065,6 +5200,10 @@ type hookKVFactory struct {
 	snapshot func(kv kvstore.KV) (kvstore.Snapshot, error)
 	// commit fails the commit of a write batch when it returns an error
 	commit func() error
+	// committed sees the writes of each write batch that commits, in their
+	// order, before the batch commits them, which fails when it returns an
+	// error
+	committed func(batch kvstore.WriteBatch, writes []batchWrite) error
 }
 
 func (f *hookKVFactory) NewKV(namespace string, shardId int64, keySorting proto.KeySortingType) (kvstore.KV, error) {
@@ -5124,11 +5263,67 @@ func (kv *hookKV) NewWriteBatch() kvstore.WriteBatch {
 type hookWriteBatch struct {
 	kvstore.WriteBatch
 	factory *hookKVFactory
+	// writes are the writes of the batch, which the committed hook sees
+	writes []batchWrite
+}
+
+// batchWrite is a write of a write batch: the put of value at key, the delete
+// of key, or the delete of the keys from key to end.
+type batchWrite struct {
+	op    batchOp
+	key   string
+	value []byte
+	end   string
+}
+
+type batchOp int
+
+const (
+	batchPut batchOp = iota
+	batchDelete
+	batchDeleteRange
+)
+
+func (b *hookWriteBatch) Put(key string, value []byte) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchPut, key: key, value: bytes.Clone(value)})
+	}
+	return b.WriteBatch.Put(key, value)
+}
+
+func (b *hookWriteBatch) PutMarshalable(key string, m kvstore.ProtoMarshalable) error {
+	if b.factory.committed != nil {
+		value := make([]byte, m.SizeVT())
+		if _, err := m.MarshalToSizedBufferVT(value); err != nil {
+			return err
+		}
+		b.writes = append(b.writes, batchWrite{op: batchPut, key: key, value: value})
+	}
+	return b.WriteBatch.PutMarshalable(key, m)
+}
+
+func (b *hookWriteBatch) Delete(key string) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchDelete, key: key})
+	}
+	return b.WriteBatch.Delete(key)
+}
+
+func (b *hookWriteBatch) DeleteRange(lowerBound, upperBound string) error {
+	if b.factory.committed != nil {
+		b.writes = append(b.writes, batchWrite{op: batchDeleteRange, key: lowerBound, end: upperBound})
+	}
+	return b.WriteBatch.DeleteRange(lowerBound, upperBound)
 }
 
 func (b *hookWriteBatch) Commit() error {
 	if b.factory.commit != nil {
 		if err := b.factory.commit(); err != nil {
+			return err
+		}
+	}
+	if b.factory.committed != nil {
+		if err := b.factory.committed(b.WriteBatch, b.writes); err != nil {
 			return err
 		}
 	}

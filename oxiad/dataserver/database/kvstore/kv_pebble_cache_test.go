@@ -31,15 +31,8 @@ import (
 // cache.
 func fillMemTables(t *testing.T, kv KV) {
 	t.Helper()
-	value := make([]byte, 1024)
 	for i := 0; ; i++ {
-		_, _ = rand.Read(value)
-		wb := kv.NewWriteBatch()
-		for j := 0; j < 100; j++ {
-			require.NoError(t, wb.Put(fmt.Sprintf("key-%06d-%03d", i, j), value))
-		}
-		require.NoError(t, wb.Commit())
-		require.NoError(t, wb.Close())
+		writeBatch(t, kv, fmt.Sprintf("key-%06d", i))
 
 		m := kv.(*Pebble).db.Metrics()
 		if m.MemTable.Size+m.MemTable.ZombieSize >= memTableSlotSize {
@@ -47,6 +40,18 @@ func fillMemTables(t *testing.T, kv KV) {
 		}
 		require.Less(t, i, 1000, "the memtables never reached their full size")
 	}
+}
+
+func writeBatch(t *testing.T, kv KV, prefix string) {
+	t.Helper()
+	value := make([]byte, 1024)
+	_, _ = rand.Read(value)
+	wb := kv.NewWriteBatch()
+	for j := 0; j < 100; j++ {
+		require.NoError(t, wb.Put(fmt.Sprintf("%s-%03d", prefix, j), value))
+	}
+	require.NoError(t, wb.Commit())
+	require.NoError(t, wb.Close())
 }
 
 func TestPebbleMemTablesLeaveTheBlockCache(t *testing.T) {
@@ -70,6 +75,10 @@ func TestPebbleMemTablesLeaveTheBlockCache(t *testing.T) {
 			assert.NoError(t, kv.Close())
 		}
 	}()
+
+	for i := 0; i < 2*cacheSize/(100*1024); i++ {
+		writeBatch(t, kvs[0], fmt.Sprintf("extra-%06d", i))
+	}
 
 	// Reading back what a shard flushed fills the cache with its blocks
 	require.NoError(t, kvs[0].Flush())

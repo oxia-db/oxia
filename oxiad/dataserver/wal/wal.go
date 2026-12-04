@@ -113,6 +113,10 @@ type Wal interface {
 	// NewReverseReader returns a new WalReader to traverse the log from the last entry towards the beginning
 	NewReverseReader() (Reader, error)
 
+	// MaxEntrySize returns the size of the largest entry, as marshaled, that
+	// the WAL can append: an entry must fit in a segment.
+	MaxEntrySize() int
+
 	// LastOffset Return the offset of the last entry committed to the WAL
 	// Return InvalidOffset if the WAL is empty
 	LastOffset() int64

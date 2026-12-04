@@ -579,6 +579,39 @@ func TestPebbleDbConversionFailsWhenBackupCannotBeRemoved(t *testing.T) {
 	assert.NoDirExists(t, makeDbBackupPath(dbPath))
 }
 
+// A conversion that crashed left only the backup of the database: an open that
+// doesn't set the key sorting restores it, and takes the encoding from its
+// marker.
+func TestPebbleDbConversionRestoreBackupKeepsEncodingOnUnknownSorting(t *testing.T) {
+	kvFactory, err := NewPebbleKVFactory(NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, kvFactory.Close()) })
+	kv, err := kvFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_NATURAL)
+	require.NoError(t, err)
+	// The hierarchical order is "/key/a", "/key/b", "/key/a/1"
+	keys := []string{"/key/a", "/key/a/1", "/key/b"}
+	putAll(t, kv, keys...)
+	dbPath := kv.(*Pebble).dbPath
+	require.NoError(t, kv.Close())
+	backupPath := makeDbBackupPath(dbPath)
+	require.NoError(t, os.Rename(dbPath, backupPath))
+	backupDir, err := os.Stat(backupPath)
+	require.NoError(t, err)
+
+	kv, err = kvFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_UNKNOWN)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, kv.Close()) })
+
+	assert.Equal(t, compare.EncoderNatural.Name(), kv.(*Pebble).keyEncoder.Name())
+	assertMarker(t, dbPath, compare.EncoderNatural.Name())
+	assert.Equal(t, keys, scanAllKeys(t, kv, NoInternalKeys))
+	// The database is the directory of the backup, not a converted copy of it
+	restoredDir, err := os.Stat(dbPath)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(backupDir, restoredDir))
+	assert.NoDirExists(t, backupPath)
+}
+
 // A conversion that crashed left only the backup of the database, which the
 // next open fails to restore: it fails, and keeps the backup.
 func TestPebbleDbConversionFailsWhenBackupCannotBeRestored(t *testing.T) {

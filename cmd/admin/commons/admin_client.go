@@ -17,9 +17,9 @@ package commons
 import (
 	"time"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
 	"github.com/oxia-db/oxia/common/auth"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var (
