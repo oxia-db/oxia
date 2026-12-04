@@ -73,8 +73,15 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned, where the other jobs take stable, because the check below
+      # compares this run's number with the one a run on main posted, and the
+      # coverage instrumentation differs between compiler versions: across
+      # two of them, the number moves with no change to the code. A bump is
+      # deliberate: its pull request may fail that check for the compiler
+      # alone, and the runs on main after it post the new baseline.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -92,15 +99,20 @@ jobs:
       - name: Summarize
         id: summary
         run: python3 .github/scripts/coverage-summary.py target/coverage.json
+      # Under coverage/rust on main: the baseline that pull requests are
+      # measured against below. A pull request's run measures its merge with
+      # the base, not its head, so it posts under coverage/rust/pr, which
+      # leaves main's baseline alone when the head is a commit of main.
       - name: Post the totals as a commit status
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CONTEXT: ${{ github.event_name == 'push' && 'coverage/rust' || 'coverage/rust/pr' }}
           TOTALS: ${{ steps.summary.outputs.totals }}
         run: >
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA"
-          -f state=success -f context=coverage/rust -f description="$TOTALS"
+          -f state=success -f context="$CONTEXT" -f description="$TOTALS"
           -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
       # A pull request from a fork gets a read-only token, which can't post a
       # status: the totals go in the annotations of its checks instead.
@@ -113,3 +125,34 @@ jobs:
       # fails here has still said what the coverage was.
       - name: Fail below 99% of the lines
         run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under 99
+      # What a pull request into main is measured against (D43): the totals
+      # that the run on main posted as the coverage/rust status of its base
+      # commit, so nothing is stored in the repository for it. A pull request
+      # pushed right after a merge can get here before that run has posted:
+      # it waits up to ten minutes, then fails. A release branch has no such
+      # runs, so its pull requests are held to the floor alone.
+      - name: Find the coverage of the base
+        id: base
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for attempt in $(seq 30); do
+            posted=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BASE/statuses?per_page=100" \
+              --jq '[.[] | select(.context == "coverage/rust")] | first | .description // empty')
+            if [ -n "$posted" ] || [ "$attempt" = 30 ]; then break; fi
+            sleep 20
+          done
+          if [ -z "$posted" ]; then
+            echo "::error::No coverage/rust status on the base, $BASE: re-run this job once the run on main has posted it, or update the branch from main."
+            exit 1
+          fi
+          echo "posted: $posted"
+          lines=$(printf '%s' "$posted" | sed -n 's/^lines \([0-9.]*\)%.*/\1/p')
+          echo "lines=$lines" >> "$GITHUB_OUTPUT"
+      - name: Fail if the coverage dropped below the base's
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          BASE_LINES: ${{ steps.base.outputs.lines }}
+        run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under "$BASE_LINES"
