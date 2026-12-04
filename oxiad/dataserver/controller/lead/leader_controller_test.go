@@ -2645,9 +2645,6 @@ func TestLeaderController_Write(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
-// A write that doesn't fit in a wal segment fails without being appended. Its
-// offset must go to the next write: the wal only takes the entry that follows
-// its last one, so a skipped offset would fail every write after it.
 func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
 	var shard int64 = 1
 
@@ -2669,7 +2666,6 @@ func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	// The segments of the test wal are 128 KiB
 	largeWrite := &proto.WriteRequest{
 		Shard: &shard,
 		Puts: []*proto.PutRequest{{
@@ -2677,9 +2673,8 @@ func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
 			Value: make([]byte, 256*1024)}},
 	}
 
-	// As the first write of the shard
 	_, err = lc.WriteBlock(context.Background(), largeWrite)
-	assert.ErrorIs(t, err, wal.ErrSegmentFull)
+	assert.ErrorIs(t, err, errs.ErrWALSegmentFull)
 
 	res1, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
 		Shard: &shard,
@@ -2691,9 +2686,8 @@ func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
 	assert.EqualValues(t, 1, len(res1.Puts))
 	assert.Equal(t, proto.Status_OK, res1.Puts[0].Status)
 
-	// And after other entries
 	_, err = lc.WriteBlock(context.Background(), largeWrite)
-	assert.ErrorIs(t, err, wal.ErrSegmentFull)
+	assert.ErrorIs(t, err, errs.ErrWALSegmentFull)
 
 	res2, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
 		Shard: &shard,
@@ -2715,7 +2709,6 @@ func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
 	assert.Equal(t, []byte("value-a"), results[1].Value)
 	assert.Equal(t, []byte("value-b"), results[2].Value)
 
-	// The two writes took the offsets 0 and 1
 	fr2, err := lc.NewTerm(&proto.NewTermRequest{
 		Shard: shard,
 		Term:  2,
@@ -4425,12 +4418,11 @@ func TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFa
 		t.Run(failure, func(t *testing.T) {
 			failing := &atomic.Bool{}
 			kvFactory, walFactory := newHookFactories(t)
-			walFactory.appendAndSync = func(w wal.Wal, entry *proto.LogEntry, callback func(entryCrc uint32, err error)) {
+			walFactory.appendAndSync = func(w wal.Wal, entry *proto.LogEntry, callback func(entryCrc uint32, err error)) error {
 				if failure == "append" && failing.Load() {
-					callback(0, errInjected)
-					return
+					return errInjected
 				}
-				w.AppendAndSync(entry, callback)
+				return w.AppendAndSync(entry, callback)
 			}
 			options := &proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL, EnableNotifications: true}
 			lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, 1, rpc.NewMockRpcClient(),
@@ -4746,9 +4738,8 @@ func TestLeaderControllerRangeScanStopsOnError(t *testing.T) {
 }
 
 func TestLeaderControllerWriteFailsWhenTheWalAppendFails(t *testing.T) {
-	walFactory := &hookWalFactory{appendAndSync: func(_ wal.Wal, _ *proto.LogEntry,
-		callback func(entryCrc uint32, err error)) {
-		callback(0, errInjected)
+	walFactory := &hookWalFactory{appendAndSync: func(wal.Wal, *proto.LogEntry, func(uint32, error)) error {
+		return errInjected
 	}}
 	lc := newHookedLeaderController(t, rpc.NewMockRpcClient(), &hookKVFactory{}, walFactory)
 	becomeTestLeader(t, lc, 1, 1, nil)
@@ -5295,7 +5286,7 @@ type hookWalFactory struct {
 	newReverseReader func(w wal.Wal) (wal.Reader, error)
 	sync             func(ctx context.Context, w wal.Wal) error
 	append           func(w wal.Wal, entry *proto.LogEntry) error
-	appendAndSync    func(w wal.Wal, entry *proto.LogEntry, callback func(entryCrc uint32, err error))
+	appendAndSync    func(w wal.Wal, entry *proto.LogEntry, callback func(entryCrc uint32, err error)) error
 	close            func(w wal.Wal) error
 	delete           func(w wal.Wal) error
 }
@@ -5341,12 +5332,11 @@ func (w *hookWal) Append(entry *proto.LogEntry) error {
 	return w.Wal.Append(entry)
 }
 
-func (w *hookWal) AppendAndSync(entry *proto.LogEntry, callback func(entryCrc uint32, err error)) {
+func (w *hookWal) AppendAndSync(entry *proto.LogEntry, callback func(entryCrc uint32, err error)) error {
 	if w.factory.appendAndSync != nil {
-		w.factory.appendAndSync(w.Wal, entry, callback)
-		return
+		return w.factory.appendAndSync(w.Wal, entry, callback)
 	}
-	w.Wal.AppendAndSync(entry, callback)
+	return w.Wal.AppendAndSync(entry, callback)
 }
 
 func (w *hookWal) Close() error {

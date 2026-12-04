@@ -1474,10 +1474,6 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 	}
 	logEntry := &proto.LogEntry{Term: term, Offset: newOffset, Value: value, Timestamp: proposal.GetTimestamp()}
 	if err := walLog.AppendAndSync(logEntry, deferDbWrite); err != nil {
-		// The entry is not in the wal, e.g. because it doesn't fit in a
-		// segment. Give its offset back: the wal only takes the entry that
-		// follows its last one, so it would reject every proposal after a
-		// skipped offset, until the term ends.
 		tracker.ReleaseOffset(newOffset)
 		timer.DoneCtx(ctx)
 		lc.waitGroup.Done()
