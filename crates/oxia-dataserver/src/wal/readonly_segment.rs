@@ -1,0 +1,176 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A segment that the log no longer appends to, as `readonly_segment.go` is in
+//! Go, read through the filesystem where Go maps it.
+
+use std::path::Path;
+
+use roble::{Access, Disk, Fs};
+
+use super::Error;
+use super::codec::Record;
+use super::segment_config::{SegmentConfig, io_error, read_exact};
+
+/// A segment that the log no longer appends to: its records, found through
+/// its index file, each read from the file when it is asked for.
+#[derive(Debug)]
+pub struct ReadOnlySegment<F: Fs> {
+    fs: F,
+    config: SegmentConfig,
+    disk: F::Disk,
+    /// The position of each record.
+    index: Vec<u8>,
+    /// Where the last record ends.
+    end: u32,
+    last_offset: i64,
+    last_crc: u32,
+}
+
+impl<F: Fs> ReadOnlySegment<F> {
+    /// Opens the segment of `base_offset` in `base_path`.
+    ///
+    /// Its index file gives the positions of its records. When the file is
+    /// missing or corrupted, as a crash between the rollover of a segment and
+    /// its close leaves it, the index is rebuilt from the segment, and written
+    /// again: a failure to write it leaves the next open to rebuild it again.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::EmptySegment`]: the segment holds no record. The log
+    ///   discards such a segment at its end: a crash lost its records before
+    ///   they were synced, and acknowledged.
+    /// - [`Error::Recovery`]: the rebuilt index found a corrupted record.
+    /// - [`Error::Record`]: the last record is corrupted.
+    pub async fn open(fs: F, base_path: &Path, base_offset: i64) -> Result<Self, Error> {
+        let config = SegmentConfig::new(&fs, base_path, base_offset).await?;
+        let disk = fs
+            .open(&config.txn_path, Access::ReadOnly)
+            .await
+            .map_err(io_error(
+                "failed to open segment txn file",
+                &config.txn_path,
+            ))?;
+        match Self::load(&fs, &config, &disk).await {
+            Ok((index, end, last_offset, last_crc)) => Ok(ReadOnlySegment {
+                fs,
+                config,
+                disk,
+                index,
+                end,
+                last_offset,
+                last_crc,
+            }),
+            Err(e) => {
+                let _ = disk.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn load(
+        fs: &F,
+        config: &SegmentConfig,
+        disk: &F::Disk,
+    ) -> Result<(Vec<u8>, u32, i64, u32), Error> {
+        let path = &config.txn_path;
+        let len = disk
+            .len()
+            .await
+            .map_err(io_error("failed to stat segment txn file", path))?;
+        let index = match config.read_index(fs).await? {
+            Some(index) => index,
+            None => {
+                let mut index = Vec::new();
+                config.recover_index(disk, len, None, &mut index).await?;
+                if !index.is_empty() {
+                    // Rebuilt again at the next open when it can't be written
+                    let _ = config.write_index(fs, &index).await;
+                }
+                index
+            }
+        };
+        if index.is_empty() {
+            return Err(Error::EmptySegment { path: path.clone() });
+        }
+        let last_offset = config.base_offset + (index.len() / 4) as i64 - 1;
+
+        // The last record, whose end the index doesn't hold, and whose CRC
+        // the next segment's first record chains after
+        let header_size = config.codec.header_size();
+        let (position, _) = config.span(&index, 0, last_offset);
+        let header = read_exact(disk, u64::from(position), header_size)
+            .await
+            .map_err(io_error("failed to read segment txn file", path))?;
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let len = header_size.saturating_add(size);
+        let mut buf = Vec::new();
+        let record = config
+            .read_at(disk, position, len, last_offset, &mut buf)
+            .await?;
+        let last_crc = record.payload_crc;
+        Ok((index, position + len, last_offset, last_crc))
+    }
+
+    /// The entry of the segment's first record.
+    pub fn base_offset(&self) -> i64 {
+        self.config.base_offset
+    }
+
+    /// The entry of the segment's last record.
+    pub fn last_offset(&self) -> i64 {
+        self.last_offset
+    }
+
+    /// The CRC of the last record, which the next segment's first record
+    /// chains after.
+    pub fn last_crc(&self) -> u32 {
+        self.last_crc
+    }
+
+    /// The record of entry `offset`, read from the file into `buf`. Once
+    /// `buf` is large enough, it allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::OffsetOutOfRange`]: the entry isn't in the segment.
+    /// - [`Error::Record`]: its record is corrupted.
+    /// - [`Error::Io`]: the file couldn't be read.
+    pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+        self.config.check_offset(offset, self.last_offset)?;
+        let (position, len) = self.config.span(&self.index, self.end, offset);
+        self.config
+            .read_at(&self.disk, position, len, offset, buf)
+            .await
+    }
+
+    /// Closes the file.
+    pub async fn close(self) -> Result<(), Error> {
+        self.disk.close().await.map_err(io_error(
+            "failed to close segment txn file",
+            &self.config.txn_path,
+        ))
+    }
+
+    /// Closes the segment, and removes its files, index first.
+    pub async fn delete(self) -> Result<(), Error> {
+        let fs = self.fs.clone();
+        let config = self.config.clone();
+        let closed = self.close().await;
+        closed.and(config.remove_files(&fs).await)
+    }
+}
+
+#[cfg(test)]
+mod tests;
