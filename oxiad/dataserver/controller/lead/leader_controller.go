@@ -953,6 +953,13 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return constant2.InvalidEntryId, nil
 	}
 
+	if lc.leaderElectionHeadEntryId.Term == wal.InvalidTerm &&
+		followerHeadEntryId.Offset <= lc.quorumAckTracker.CommitOffset() {
+		// The members of a split child get the parent's entries either by a snapshot, with an empty wal, or in
+		// their wal: a leader with an empty wal has no term to compare, so it sends the follower a snapshot.
+		return constant2.InvalidEntryId, nil
+	}
+
 	if followerHeadEntryId.Term == lc.leaderElectionHeadEntryId.Term &&
 		followerHeadEntryId.Offset <= lc.leaderElectionHeadEntryId.Offset {
 		// No need for truncation
