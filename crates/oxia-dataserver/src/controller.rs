@@ -17,3 +17,4 @@
 //! Not ported yet: the leader and follower controllers.
 
 pub mod lead;
+pub mod statemachine;

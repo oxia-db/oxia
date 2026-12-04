@@ -66,7 +66,7 @@ const GO_BATCHES_DIR: &str = concat!(
 /// The features that the releases enable, with which the Go database wrote the
 /// lists of batches: none before 0.16, the DB checksum in 0.16 and 0.17, and
 /// all of them.
-pub(super) const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
+pub(crate) const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -2794,7 +2794,7 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
 
 /// Runs `test` in a simulation, on stores that keep a log of their writes: a
 /// failure of the filesystem fails a commit.
-fn simulate_with_wal<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
+pub(crate) fn simulate_with_wal<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
     simulate_stores(true, test)
 }
 
@@ -2865,7 +2865,7 @@ async fn enable_features(
 }
 
 /// The control request that enables `features`.
-fn feature_enable(features: &[Feature]) -> ControlRequest {
+pub(crate) fn feature_enable(features: &[Feature]) -> ControlRequest {
     let features = features.iter().map(|&feature| feature.into()).collect();
     ControlRequest {
         value: FeatureEnableRequest {
@@ -2878,7 +2878,7 @@ fn feature_enable(features: &[Feature]) -> ControlRequest {
 }
 
 /// Reads what `request` asks for.
-async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, Error> {
+pub(crate) async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, Error> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();
@@ -2887,7 +2887,7 @@ async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, Error>
 }
 
 /// The request of the record of `key`, with its value.
-fn get_value(key: &str) -> GetRequest {
+pub(crate) fn get_value(key: &str) -> GetRequest {
     GetRequest {
         key: key.into(),
         include_value: true,
@@ -2905,7 +2905,7 @@ fn get_by(key: &str, comparison: KeyComparisonType) -> GetRequest {
 }
 
 /// The status of the record of `key`.
-async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
+pub(crate) async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
     let response = get(db, &get_by(key, KeyComparisonType::EQUAL))
         .await
         .unwrap();
@@ -3210,7 +3210,7 @@ fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<&'a 
 
 /// A callback that runs the hooks of a test, and otherwise does nothing, as
 /// the no-op callback.
-struct FakeCallback {
+pub(crate) struct FakeCallback {
     validate_put: fn(&PutRequestView<'_>, Features) -> Status,
     on_put: fn(&[u8]) -> Result<Status, Error>,
     on_delete: fn(&[u8]) -> Result<(), Error>,
@@ -3230,14 +3230,14 @@ impl Default for FakeCallback {
 }
 
 /// The key that Go's `FailureCallback` fails the writes of.
-const FAILURE_KEY: &str = "failure";
+pub(crate) const FAILURE_KEY: &str = "failure";
 
 impl FakeCallback {
     /// The callback of Go's `FailureCallback`: it fails the puts with a
     /// secondary index whose name has a "/", once the feature that validates
     /// the names is enabled, and the puts and the deletions of
     /// [`FAILURE_KEY`].
-    fn failure() -> Self {
+    pub(crate) fn failure() -> Self {
         FakeCallback {
             validate_put: |put, features| {
                 let invalid = put
@@ -3346,7 +3346,7 @@ fn go_records(shard: usize) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
 
 /// The log entries and the batches of the list `name` that the Go database
 /// wrote: each entry, with the batch that the database commits as it applies it.
-pub(super) fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     fs::read_to_string(Path::new(GO_BATCHES_DIR).join(name))
         .unwrap()
         .lines()
