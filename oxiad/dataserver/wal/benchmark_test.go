@@ -136,9 +136,7 @@ func Benchmark_Wal_Append_with_Tailing_Readers(b *testing.B) {
 				b.SetBytes(int64(size))
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					if err := wal.AppendAndSync(&proto.LogEntry{Term: 1, Offset: int64(i), Value: value}, func(uint32, error) {}); err != nil {
-						b.Fatal(err)
-					}
+					wal.AppendAndSync(&proto.LogEntry{Term: 1, Offset: int64(i), Value: value}, func(uint32, error) {})
 				}
 				b.StopTimer()
 				stop.Store(true)

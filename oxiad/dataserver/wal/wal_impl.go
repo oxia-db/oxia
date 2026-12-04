@@ -340,6 +340,10 @@ func (t *wal) pendingCloseSegmentFor(index int64) ReadWriteSegment {
 	return nil
 }
 
+func (t *wal) MaxEntrySize() int {
+	return int(t.segmentSize - codec.SupportedCodecs[0].GetHeaderSize())
+}
+
 func (t *wal) LastOffset() int64 {
 	return t.lastSyncedOffset.Load()
 }
@@ -502,11 +506,12 @@ func (t *wal) appendAsync0(entry *proto.LogEntry, previousCrc *uint32) error {
 	return nil
 }
 
-func (t *wal) AppendAndSync(entry *proto.LogEntry, callback func(entryCrc uint32, err error)) error {
+func (t *wal) AppendAndSync(entry *proto.LogEntry, callback func(entryCrc uint32, err error)) {
 	t.Lock()
 	if err := t.appendAsync0(entry, nil); err != nil {
 		t.Unlock()
-		return err
+		callback(0, err)
+		return
 	}
 	entryCrc := t.currentSegment.LastCrc()
 	t.Unlock()
@@ -517,7 +522,6 @@ func (t *wal) AppendAndSync(entry *proto.LogEntry, callback func(entryCrc uint32
 	t.doSync(func(err error) {
 		callback(entryCrc, err)
 	})
-	return nil
 }
 
 func (t *wal) rolloverSegment() error {

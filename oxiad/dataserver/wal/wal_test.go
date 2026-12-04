@@ -1874,10 +1874,11 @@ func TestWalAppendAndSyncReportsAppendFailure(t *testing.T) {
 	f, w := createWal(t)
 	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
 
-	err := w.AppendAndSync(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")}, func(uint32, error) {
-		assert.Fail(t, "the callback of a failed append must not be invoked")
+	done := make(chan error, 1)
+	w.AppendAndSync(&proto.LogEntry{Term: 1, Offset: 5, Value: []byte("v")}, func(_ uint32, err error) {
+		done <- err
 	})
-	assert.ErrorIs(t, err, errs.ErrInvalidArgument)
+	assert.ErrorIs(t, <-done, errs.ErrInvalidArgument)
 	assert.EqualValues(t, 0, w.LastOffset())
 
 	assert.NoError(t, w.Close())
@@ -2782,4 +2783,25 @@ func readFiles(t *testing.T, dir string) map[string][]byte {
 		return err
 	}))
 	return files
+}
+
+func TestWalMaxEntrySize(t *testing.T) {
+	f, w := newSmallWal(t)
+	entryOfSize := func(offset int64, size int) *proto.LogEntry {
+		entry := &proto.LogEntry{Term: 1, Offset: offset}
+		for entry.SizeVT() < size {
+			entry.Value = append(entry.Value, 'v')
+		}
+		require.Equal(t, size, entry.SizeVT())
+		return entry
+	}
+
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+	require.NoError(t, w.Append(entryOfSize(1, w.MaxEntrySize())))
+	require.NoError(t, w.Append(entryOfSize(2, w.MaxEntrySize())))
+	assert.ErrorIs(t, w.Append(entryOfSize(3, w.MaxEntrySize()+1)), errs.ErrWALSegmentFull)
+	assert.EqualValues(t, 2, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
 }
