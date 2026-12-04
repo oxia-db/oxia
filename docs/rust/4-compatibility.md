@@ -273,7 +273,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | Notifications | One batch per write, sorted by key, the last operation of each key kept. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
-| Features | Features 1 to 9 each change the bytes of a write's batch, and 10 does on the child of a split. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
+| Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
 
 **Batches outside the checksum** are not chained: control requests, rejected writes, the
 term and its options, the split filters, and the trimming of old notifications. Those

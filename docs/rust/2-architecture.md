@@ -304,8 +304,11 @@ bet on small shards.
 - The statistics of a scan, its seeks and its steps, which the test of the prefix
   iterator that seeks over the keys between its ranges counts.
 - A range deletion whose start isn't below its end, which roble's batch refuses and
-  Pebble's writes. Whether the Go database writes one, which would make the bytes of
-  the batch differ, is settled when the `db` module builds the batches.
+  Pebble's writes, to delete nothing. The Go database writes one from the start of a
+  range deletion without an end up to the empty key, when the range holds more than 100
+  records, with the natural encoding, without `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`
+  and with the notifications off. Until roble writes it too, such a write fails in
+  Rust, where Go applies it.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
 the directories, the statistics and the metrics

@@ -270,6 +270,23 @@ scan's seeks and steps allocate nothing, but a get that reads past the internal 
 on a snapshot. What roble allocates elsewhere, and what else it owes, is in
 [architecture](2-architecture.md) §5.
 
+**The bytes of a write: the same.** The `db` module applies the writes and the control
+requests as the Go database does, with the callback that keeps the shadow keys of the
+sessions and the entries of the secondary indexes in step with the records, and
+`controller::statemachine` applies the entries of the log to it. On the entries of Go's
+golden lists, with either key encoding and the features of each release, each batch
+that roble commits is the one that the Go database commits, byte for byte, but for the
+sequence number that the commit gives it: its records, its notifications, and the
+records of the commit offset, the last version id and the checksum, which chains the
+bytes of the batches and so must be the same on every replica. Once its buffers have
+grown, a write allocates nothing of its own: it encodes the records and the
+notifications into the batch, from the views of the request. What allocates is the
+decoding of the views (above), and the reads of a batch, which return their values in
+buffers of their own. One range deletion that Go writes, roble refuses
+([architecture](2-architecture.md) §5). Left for later are the proposals of the leader,
+the notifications tracker, the waiters of the sequences, the range scans, the term and
+the splits.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
