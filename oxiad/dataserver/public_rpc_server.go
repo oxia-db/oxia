@@ -41,6 +41,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/concurrent"
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/entity"
 	"github.com/oxia-db/oxia/common/process"
 	"github.com/oxia-db/oxia/common/rpc"
 
@@ -164,7 +165,7 @@ func (s *publicRpcServer) Write(ctx context.Context, write *proto.WriteRequest) 
 }
 
 func processWriteStream(streamCtx context.Context, finished chan<- error, stream proto.OxiaClient_WriteStreamServer,
-	lc lead.LeaderController, pendingWrites chan<- struct{}, responses chan<- *proto.WriteResponse) {
+	lc lead.LeaderController, pendingWrites chan<- struct{}, responses chan<- *entity.TWithError[*proto.WriteResponse]) {
 	for {
 		if streamCtx.Err() != nil {
 			return
@@ -197,26 +198,11 @@ func processWriteStream(streamCtx context.Context, finished chan<- error, stream
 				// hand the response off to the sender goroutine instead of calling
 				// stream.Send here, where a slow client would stall the whole shard.
 				// The push cannot block (see maxWriteStreamPendingWrites).
-				responses <- t
+				responses <- &entity.TWithError[*proto.WriteResponse]{T: t}
 			}, func(err error) {
+				responses <- &entity.TWithError[*proto.WriteResponse]{Err: err}
 				channel.PushNoBlock(finished, err)
 			}))
-	}
-}
-
-func sendWriteStreamResponses(streamCtx context.Context, finished chan<- error, stream proto.OxiaClient_WriteStreamServer,
-	pendingWrites <-chan struct{}, responses <-chan *proto.WriteResponse) {
-	for {
-		select {
-		case response := <-responses:
-			if err := stream.Send(response); err != nil {
-				channel.PushNoBlock(finished, err)
-				return
-			}
-			<-pendingWrites
-		case <-streamCtx.Done():
-			return
-		}
 	}
 }
 
@@ -252,7 +238,7 @@ func (s *publicRpcServer) WriteStream(stream proto.OxiaClient_WriteStreamServer)
 
 	finished := make(chan error, 1)
 	pendingWrites := make(chan struct{}, maxWriteStreamPendingWrites)
-	responses := make(chan *proto.WriteResponse, maxWriteStreamPendingWrites)
+	responses := make(chan *entity.TWithError[*proto.WriteResponse], maxWriteStreamPendingWrites)
 	go process.DoWithLabels(
 		streamCtx,
 		map[string]string{
@@ -272,7 +258,21 @@ func (s *publicRpcServer) WriteStream(stream proto.OxiaClient_WriteStreamServer)
 			"shard":     fmt.Sprintf("%d", lc.ShardID()),
 		},
 		func() {
-			sendWriteStreamResponses(streamCtx, finished, stream, pendingWrites, responses)
+			for {
+				select {
+				case response := <-responses:
+					if response.Err != nil {
+						return
+					}
+					if err := stream.Send(response.T); err != nil {
+						channel.PushNoBlock(finished, err)
+						return
+					}
+					<-pendingWrites
+				case <-streamCtx.Done():
+					return
+				}
+			}
 		},
 	)
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
 	"github.com/oxia-db/oxia/cmd/client/del"
 	"github.com/oxia-db/oxia/cmd/client/deleterange"
@@ -30,7 +31,6 @@ import (
 	"github.com/oxia-db/oxia/cmd/client/notifications"
 	"github.com/oxia-db/oxia/cmd/client/put"
 	"github.com/oxia-db/oxia/cmd/client/rangescan"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var (

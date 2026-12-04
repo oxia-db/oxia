@@ -37,8 +37,8 @@ import (
 
 	"github.com/oxia-db/oxia/common/constant"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/security"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func getPeerTLSOption() (*security.TLSOptions, error) {

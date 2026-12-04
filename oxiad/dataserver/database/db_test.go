@@ -15,6 +15,7 @@
 package database
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,7 +24,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	stdtime "time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +40,7 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal"
 
+	"github.com/oxia-db/oxia/common/compare"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/time"
 
@@ -181,6 +185,64 @@ func TestDBSimple(t *testing.T) {
 
 	assert.NoError(t, db.Close())
 	assert.NoError(t, factory.Close())
+}
+
+var updateGolden = flag.Bool("update", false, "write the databases of testdata from the database")
+
+// The time of the first entry of the golden databases, in milliseconds:
+// 2026-01-01T00:00:00Z.
+const goldenTimestamp uint64 = 1_767_225_600_000
+
+// The shards of the golden databases: shard 0 sorts its keys hierarchically,
+// and shard 1 naturally.
+var goldenShards = []struct {
+	keySorting proto.KeySortingType
+	encoder    compare.Encoder
+}{
+	{proto.KeySortingType_HIERARCHICAL, compare.EncoderHierarchical},
+	{proto.KeySortingType_NATURAL, compare.EncoderNatural},
+}
+
+// TestDBGolden checks the databases that the shards write against the
+// committed ones that the Rust port is tested with (crates/oxia-dataserver), so
+// that their records can't drift from what the Go code writes. Every shard
+// applies the same entries, with every feature enabled, and is flushed after
+// the second and the third: Pebble compacts those two tables into one in the
+// last level, below the table of the closing flush, which shadows some of their
+// records. Pebble's files differ from one run to the next, e.g. by the creation
+// time of each table in the MANIFEST, so the test compares the records that
+// Pebble reads back, which testdata lists beside the databases. Regenerate
+// them with:
+//
+//	go test ./oxiad/dataserver/database -run TestDBGolden -update
+func TestDBGolden(t *testing.T) {
+	options := kvstore.NewFactoryOptionsForTest(t)
+	factory, err := kvstore.NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	// At the time of the first entry, no notification is past the retention:
+	// the trimming deletes none
+	clock := &time.MockedClock{}
+	clock.Set(int64(goldenTimestamp))
+	for shard, golden := range goldenShards {
+		db, err := NewDB(constant.DefaultNamespace, int64(shard), factory, golden.keySorting, stdtime.Hour, clock)
+		require.NoError(t, err)
+		for offset, entry := range goldenEntries() {
+			timestamp := goldenTimestamp + uint64(offset)
+			if entry.control != nil {
+				_, err = db.ProcessControlRequest(entry.control, int64(offset), timestamp, NoOpCallback)
+			} else {
+				_, err = db.ProcessWrite(entry.write, int64(offset), timestamp, NoOpCallback)
+			}
+			require.NoError(t, err)
+			if entry.flush {
+				require.NoError(t, db.Flush())
+			}
+		}
+		require.NoError(t, db.Close())
+	}
+	require.NoError(t, factory.Close())
+
+	checkGoldenDatabases(t, filepath.Join(options.DataDir, constant.DefaultNamespace))
 }
 
 func TestDBSameKeyMutations(t *testing.T) {
@@ -1310,6 +1372,25 @@ func TestDB_FloorCeiling(t *testing.T) {
 	getRes, err = db.Get(&proto.GetRequest{Key: "e", ComparisonType: proto.KeyComparisonType_LOWER})
 	assert.NoError(t, err)
 	assert.Equal(t, "d", getRes.GetKey())
+
+	assert.NoError(t, db.Close())
+	assert.NoError(t, factory.Close())
+}
+
+func TestDBGetUnsupportedComparisonType(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_HIERARCHICAL, 0, time.SystemClock)
+	assert.NoError(t, err)
+
+	_, err = db.ProcessWrite(&proto.WriteRequest{
+		Puts: []*proto.PutRequest{{Key: "a", Value: []byte("0")}},
+	}, 0, 0, NoOpCallback)
+	assert.NoError(t, err)
+
+	getRes, err := db.Get(&proto.GetRequest{Key: "a", ComparisonType: proto.KeyComparisonType(99)})
+	assert.Error(t, err)
+	assert.Nil(t, getRes)
 
 	assert.NoError(t, db.Close())
 	assert.NoError(t, factory.Close())
@@ -3334,4 +3415,94 @@ func (f *hookedKVFactory) NewKV(namespace string, shardId int64, keySorting prot
 
 func failingMarshal[T any](T) ([]byte, error) {
 	return nil, errInjected
+}
+
+// goldenEntry is an entry that the shards of the golden databases apply: a
+// control request or a write request, after which the database is flushed if
+// flush is set.
+type goldenEntry struct {
+	control *proto.ControlRequest
+	write   *proto.WriteRequest
+	flush   bool
+}
+
+// goldenEntries returns the entries of the golden databases, in the order of
+// their offsets. The last two are left to the closing flush, whose table
+// shadows records of the earlier ones: an overwrite of "/a", the deletion of
+// "/a/b", and the deletion of a range of more keys than are deleted one by one.
+func goldenEntries() []goldenEntry {
+	put := func(key, value string) *proto.PutRequest {
+		return &proto.PutRequest{Key: key, Value: []byte(value)}
+	}
+	ranged := make([]*proto.PutRequest, DeleteRangeThreshold+1)
+	for i := range ranged {
+		ranged[i] = put(fmt.Sprintf("/range/%03d", i), fmt.Sprintf("range-%d", i))
+	}
+	return []goldenEntry{
+		{control: &proto.ControlRequest{Value: &proto.ControlRequest_FeatureEnable{
+			FeatureEnable: &proto.FeatureEnableRequest{Features: feature.SupportedFeatures()},
+		}}},
+		{write: &proto.WriteRequest{Puts: []*proto.PutRequest{
+			put("/a", "a-1"),
+			put("/a/b", "a/b"),
+			{Key: "/a/b/c", Value: []byte("a/b/c"), PartitionKey: pb.String("p"), ClientIdentity: pb.String("client")},
+			put("/a//", "a//"),
+			put("b", "b"),
+			// Not valid UTF-8: a key can be any bytes
+			put("/\x80", "invalid"),
+			{Key: "/seq", Value: []byte("seq"), PartitionKey: pb.String("p"), SequenceKeyDelta: []uint64{1}},
+		}}, flush: true},
+		{write: &proto.WriteRequest{Puts: ranged}, flush: true},
+		{write: &proto.WriteRequest{
+			Puts:         []*proto.PutRequest{put("/a", "a-2")},
+			Deletes:      []*proto.DeleteRequest{{Key: "/a/b"}},
+			DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "/range/", EndExclusive: "/range/~"}},
+		}},
+		{write: &proto.WriteRequest{Puts: []*proto.PutRequest{put("/c", "c")}}},
+	}
+}
+
+// checkGoldenDatabases checks the records of the databases in dir, the
+// namespace of the golden databases, against the committed lists, and the
+// committed databases against them too.
+func checkGoldenDatabases(t *testing.T, dir string) {
+	t.Helper()
+	committedDir := filepath.Join("testdata", constant.DefaultNamespace)
+	if *updateGolden {
+		require.NoError(t, os.RemoveAll(committedDir))
+		require.NoError(t, os.CopyFS(committedDir, os.DirFS(dir)))
+	}
+	for shard, golden := range goldenShards {
+		name := fmt.Sprintf("shard-%d", shard)
+		records := listRecords(t, filepath.Join(dir, name), golden.encoder)
+		list := filepath.Join("testdata", name+".records")
+		if *updateGolden {
+			require.NoError(t, os.WriteFile(list, []byte(records), 0o600))
+		}
+		committed, err := os.ReadFile(list)
+		require.NoError(t, err)
+		assert.Equal(t, string(committed), records, "regenerate with -update")
+		assert.Equal(t, string(committed), listRecords(t, filepath.Join(committedDir, name), golden.encoder))
+	}
+}
+
+// listRecords lists the records of the database in dir as Pebble reads them,
+// from a copy, so that opening it changes nothing in dir: a line per record,
+// with its key as stored, its key as encoder decodes it, and its value, in
+// hexadecimal.
+func listRecords(t *testing.T, dir string, encoder compare.Encoder) string {
+	t.Helper()
+	cp := t.TempDir()
+	require.NoError(t, os.CopyFS(cp, os.DirFS(dir)))
+	db, err := pebble.Open(cp, &pebble.Options{ReadOnly: true})
+	require.NoError(t, err)
+	it, err := db.NewIter(nil)
+	require.NoError(t, err)
+	var records strings.Builder
+	for valid := it.First(); valid; valid = it.Next() {
+		fmt.Fprintf(&records, "%x %x %x\n", it.Key(), encoder.Decode(it.Key()), it.Value())
+	}
+	require.NoError(t, it.Close())
+	require.NoError(t, db.Close())
+	return records.String()
 }

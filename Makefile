@@ -70,7 +70,6 @@ test: build
 	 ./cmd/...     \
 	 ./common/...  \
 	 ./dev/...     \
-	 ./oxia/...    \
 	 ./oxiad/...   \
 	 ./tests/...
 	go run ./dev/coverignore -trim github.com/oxia-db/oxia/ coverage.out

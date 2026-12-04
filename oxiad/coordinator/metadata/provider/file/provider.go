@@ -228,7 +228,8 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 	}
 
 	newVersion := metadatacommon.NextVersion(existingVersion)
-	newContent, err := m.codec.MarshalYAML(snapshot.Value)
+	value := m.codec.Clone(snapshot.Value)
+	newContent, err := m.codec.MarshalYAML(value)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 	m.version = newVersion
 	m.hasDocument = true
 	return &provider.Versioned[T]{
-		Value:   m.codec.Clone(snapshot.Value),
+		Value:   value,
 		Version: newVersion,
 	}, nil
 }

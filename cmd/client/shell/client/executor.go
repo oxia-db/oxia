@@ -21,8 +21,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 type Executor struct {
