@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -1624,6 +1625,84 @@ func TestPebbbleFloorCeiling(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+// A floor read sees the store at one point in time. The store holds "a", "c"
+// and "e", and a batch that puts "d" and deletes "c" commits while the floor of
+// "d" is read: the floor is "c" before the batch and "d" after it, never "a".
+// The batch commits when the read opens the sstable of the keys, which nothing
+// opened before: Pebble only opens a table it flushed to collect the stats of
+// its deletions.
+func TestPebbleGetFloorReadsOnePointInTime(t *testing.T) {
+	var kv KV
+	var armed atomic.Bool
+	options := NewFactoryOptionsForTest(t)
+	options.FS = errorfs.Wrap(vfs.Default, errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if op.Kind == errorfs.OpOpen && filepath.Ext(op.Path) == ".sst" && armed.CompareAndSwap(true, false) {
+			wb := kv.NewWriteBatch()
+			assert.NoError(t, wb.Put("d", []byte("v-d")))
+			assert.NoError(t, wb.Delete("c"))
+			assert.NoError(t, wb.Commit())
+			assert.NoError(t, wb.Close())
+		}
+		return nil
+	}))
+	factory, err := NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, factory.Close()) })
+	kv, err = factory.NewKV(constant.DefaultNamespace, 1, proto.KeySortingType_NATURAL)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, kv.Close()) })
+
+	putAll(t, kv, "a", "c", "e")
+	require.NoError(t, kv.Flush())
+
+	armed.Store(true)
+	found, err := getKey(t, kv, "d", ComparisonFloor, NoInternalKeys)
+	assert.NoError(t, err)
+	assert.Equal(t, "c", found)
+	assert.False(t, armed.Load(), "the batch did not commit during the read")
+
+	found, err = getKey(t, kv, "d", ComparisonFloor, NoInternalKeys)
+	assert.NoError(t, err)
+	assert.Equal(t, "d", found)
+}
+
+// The floor of an internal key is the key itself when it exists, even without
+// the internal keys, which are only skipped below it.
+func TestPebbleGetFloorOfInternalKey(t *testing.T) {
+	const notFound = "<not found>"
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			factory, err := NewPebbleKVFactory(NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			kv, err := factory.NewKV(constant.DefaultNamespace, 1, keySorting)
+			require.NoError(t, err)
+
+			lookup := func(key string, opts IteratorOpts) string {
+				found, err := getKey(t, kv, key, ComparisonFloor, opts)
+				if errors.Is(err, errs.ErrDBKeyNotFound) {
+					return notFound
+				}
+				assert.NoError(t, err)
+				return found
+			}
+
+			putAll(t, kv, "__oxia/notifications/0001", "__oxia/notifications/0003")
+			assert.Equal(t, "__oxia/notifications/0001", lookup("__oxia/notifications/0001", NoInternalKeys))
+			assert.Equal(t, notFound, lookup("__oxia/notifications/0002", NoInternalKeys))
+			assert.Equal(t, "__oxia/notifications/0001", lookup("__oxia/notifications/0002", ShowInternalKeys))
+
+			putAll(t, kv, "a")
+			assert.Equal(t, "__oxia/notifications/0001", lookup("__oxia/notifications/0001", NoInternalKeys))
+			assert.Equal(t, "a", lookup("__oxia/notifications/0002", NoInternalKeys))
+			assert.Equal(t, "__oxia/notifications/0001", lookup("__oxia/notifications/0002", ShowInternalKeys))
+
+			assert.NoError(t, kv.Close())
+			assert.NoError(t, factory.Close())
+		})
+	}
+}
+
 // Nothing sorts below the empty key: its floor is "" itself when it exists, and
 // its lower is never found.
 func TestPebbleGetEmptyKey(t *testing.T) {
@@ -1757,9 +1836,9 @@ func TestPebbleGetAndFindLowerReadFailure(t *testing.T) {
 		comparisonType ComparisonType
 		key            string
 	}{
-		// The exact lookup of FLOOR reads the unreadable sstable
+		// FLOOR lands on the key itself, or on a key below it, in the unreadable
+		// sstable
 		{ComparisonFloor, "c"},
-		// "e" is past both sstables: the exact lookup of FLOOR reads neither
 		{ComparisonFloor, "e"},
 		{ComparisonCeiling, "c"},
 		{ComparisonLower, "e"},
@@ -2308,7 +2387,7 @@ func TestPebbleGetFailsWhenIteratorCannotBeCreated(t *testing.T) {
 	}{
 		{"ceiling", "getCeiling.newIter", ComparisonCeiling},
 		{"lower", "getLower.newIter", ComparisonLower},
-		{"floor", "getLower.newIter", ComparisonFloor},
+		{"floor", "getFloor.newIter", ComparisonFloor},
 		{"higher", "getHigher.newIter", ComparisonHigher},
 	} {
 		t.Run(test.name, func(t *testing.T) {
