@@ -17,10 +17,11 @@ package mock
 import (
 	"testing"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	commonproto "github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
@@ -39,9 +40,10 @@ func NewCoordinator(t *testing.T, configProvider provider.Provider[*commonproto.
 		assert.NoError(t, metadata.Close())
 		assert.NoError(t, metadataFactory.Close())
 	})
-	coordinatorInstance, err := coordruntime.New(metadata, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance, err := coordruntime.New(t.Context(), metadata, rpc2.NewControllerRPCProviderFactory(nil))
 	assert.NoError(t, err)
-	reconciler := coordreconciler.New(t.Context(), coordinatorInstance)
+	reconciler, err := coordreconciler.New(t.Context(), coordinatorInstance)
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.NoError(t, reconciler.Close())
 	})

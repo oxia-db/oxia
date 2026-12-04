@@ -21,8 +21,12 @@ import (
 	"path"
 	"testing"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 )
 
 func TestV1_GetHeaderSize(t *testing.T) {
@@ -51,7 +55,7 @@ func TestV1_BreakingPoint_SizeOverflow(t *testing.T) {
 	binary.BigEndian.PutUint32(buf, math.MaxUint32)
 
 	_, _, _, err := v1.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 }
 
 func TestV1_BreakingPoint_PartialHeader(t *testing.T) {
@@ -61,7 +65,7 @@ func TestV1_BreakingPoint_PartialHeader(t *testing.T) {
 
 	// an offset with fewer than HeaderSize bytes behind it has no readable header
 	_, _, _, err := v1.ReadHeaderWithValidation(buf, uint32(len(buf))-1)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 }
 
 func TestV1_RecoverIndexWithSizeOverflow(t *testing.T) {
@@ -87,9 +91,9 @@ func TestV1_WriteReadIndex(t *testing.T) {
 		binary.BigEndian.PutUint32(indexBuf[i*4:], uint32(i))
 	}
 	p := path.Join(dir, fileName+v1.GetIdxExtension())
-	err := v1.WriteIndex(p, indexBuf)
+	err := v1.WriteIndex(vfs.OSFS{}, p, indexBuf)
 	assert.NoError(t, err)
-	index, err := v1.ReadIndex(p)
+	index, err := v1.ReadIndex(vfs.OSFS{}, p)
 	assert.NoError(t, err)
 	for i := 0; i < elementsNum; i++ {
 		idx := ReadInt(index, uint32(i*4))
@@ -99,10 +103,10 @@ func TestV1_WriteReadIndex(t *testing.T) {
 
 func TestV1_ReadEmptyIndex(t *testing.T) {
 	p := path.Join(t.TempDir(), "empty-index"+v1.GetIdxExtension())
-	assert.NoError(t, v1.WriteIndex(p, nil))
+	assert.NoError(t, v1.WriteIndex(vfs.OSFS{}, p, nil))
 
-	_, err := v1.ReadIndex(p)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	_, err := v1.ReadIndex(vfs.OSFS{}, p)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV1_RecoverIndex(t *testing.T) {
@@ -132,4 +136,26 @@ func TestV1_RecoverIndex(t *testing.T) {
 		assert.NoError(t, err)
 		assert.EqualValues(t, payloads[i], payload)
 	}
+}
+
+func TestV1ReadRecordWithValidationRejectsTruncatedHeader(t *testing.T) {
+	_, _, _, err := v1.ReadRecordWithValidation(make([]byte, 2), 0)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
+}
+
+func TestV1WriteIndexFailsWhenDirectoryIsMissing(t *testing.T) {
+	p := path.Join(t.TempDir(), "missing", "0"+v1.GetIdxExtension())
+
+	err := v1.WriteIndex(vfs.OSFS{}, p, []byte{0, 0, 0, 1})
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestV1ReadIndexFailsWhenFileIsMissing(t *testing.T) {
+	_, err := v1.ReadIndex(vfs.OSFS{}, path.Join(t.TempDir(), "0"+v1.GetIdxExtension()))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestV1ReadIndexFailsWhenPathIsDirectory(t *testing.T) {
+	_, err := v1.ReadIndex(vfs.OSFS{}, t.TempDir())
+	assert.ErrorContains(t, err, "failed to read segment index file")
 }

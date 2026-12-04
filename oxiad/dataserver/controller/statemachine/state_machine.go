@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database"
 )
 
@@ -37,7 +38,9 @@ func ApplyLogEntry(db database.DB, entry *proto.LogEntry, updateOperationCallbac
 	//   - entry.Value is a private heap buffer: the segment codec copies
 	//     every record out of the mmap, and the WAL reader aliases
 	//     entry.Value into that copy, so the buffer is never mutated,
-	//     recycled, or unmapped behind the aliases.
+	//     recycled, or unmapped behind the aliases. The entries a follower
+	//     applies as it received them from the leader are private as well:
+	//     the gRPC codec copies their Value out of the message buffer.
 	//   - Everything ProcessWrite/ProcessControlRequest persists is copied
 	//     (Pebble batch arena, sealed notifications) before returning, and
 	//     nothing retains the aliased strings past the call.
@@ -60,11 +63,20 @@ func ApplyLogEntry(db database.DB, entry *proto.LogEntry, updateOperationCallbac
 			Checksum: meta.Checksum,
 		}, nil
 	case *proto.LogEntryValue_Requests:
+		// A split child that holds all the records of its parent applies the
+		// parent's entries as the parent applied them
+		splitFilter := db.DeferredSplitFilter()
+		parentEntry := splitFilter != nil && entry.Term <= splitFilter.ParentTerm
 		for _, writeRequest := range logEntryValue.GetRequests().Writes {
+			var err error
+			if parentEntry {
+				_, err = db.ProcessSplitParentWrite(writeRequest, entry.Offset, entry.Timestamp, updateOperationCallback)
+			} else {
+				_, err = db.ProcessWrite(writeRequest, entry.Offset, entry.Timestamp, updateOperationCallback)
+			}
 			// A rejected request has no effect, as on the leader, which answered
 			// the client with the error: the entry is applied all the same
-			if _, err := db.ProcessWrite(writeRequest, entry.Offset, entry.Timestamp, updateOperationCallback); err != nil &&
-				!errors.Is(err, database.ErrWriteRejected) {
+			if err != nil && !errors.Is(err, errs.ErrDBWriteRejected) {
 				return ApplyResponse{}, err
 			}
 		}
@@ -111,7 +123,7 @@ func ApplyLogEntryWithSplitFilter(
 				filtered = &proto.WriteRequest{Shard: writeRequest.Shard}
 			}
 			if _, err := db.ProcessWrite(filtered, entry.Offset, entry.Timestamp, updateOperationCallback); err != nil &&
-				!errors.Is(err, database.ErrWriteRejected) {
+				!errors.Is(err, errs.ErrDBWriteRejected) {
 				return ApplyResponse{}, err
 			}
 		}

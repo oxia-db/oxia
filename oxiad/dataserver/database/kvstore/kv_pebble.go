@@ -23,8 +23,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/bloom"
@@ -33,6 +37,7 @@ import (
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
 
+	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/oxiad/common/crc"
 
 	"github.com/oxia-db/oxia/common/proto"
@@ -55,23 +60,57 @@ func AbbreviatedKeyDisableSlash(key []byte) uint64 {
 
 var (
 	OxiaSlashSpanComparer = &pebble.Comparer{
-		Compare:            compare.CompareWithSlash,
-		Equal:              pebble.DefaultComparer.Equal,
-		AbbreviatedKey:     AbbreviatedKeyDisableSlash,
-		FormatKey:          pebble.DefaultComparer.FormatKey,
-		FormatValue:        pebble.DefaultComparer.FormatValue,
-		Separator:          pebble.DefaultComparer.Separator,
-		Split:              pebble.DefaultComparer.Split,
-		Successor:          pebble.DefaultComparer.Successor,
-		ImmediateSuccessor: pebble.DefaultComparer.ImmediateSuccessor,
-		Name:               "oxia-slash-spans",
+		Compare:              compare.CompareWithSlash,
+		Equal:                pebble.DefaultComparer.Equal,
+		AbbreviatedKey:       AbbreviatedKeyDisableSlash,
+		FormatKey:            pebble.DefaultComparer.FormatKey,
+		FormatValue:          pebble.DefaultComparer.FormatValue,
+		Separator:            pebble.DefaultComparer.Separator,
+		Split:                func([]byte) int { return 0 },
+		ComparePointSuffixes: compare.CompareWithSlash,
+		CompareRangeSuffixes: compare.CompareWithSlash,
+		Successor:            pebble.DefaultComparer.Successor,
+		ImmediateSuccessor:   pebble.DefaultComparer.ImmediateSuccessor,
+		Name:                 "oxia-slash-spans",
 	}
+)
+
+const (
+	// memTableSize is the Pebble default, set explicitly because the memtable
+	// slots of the cache are sized after it.
+	memTableSize = 4 * 1024 * 1024
+
+	// memTableSlotSize is the cache space that the memtables of a shard
+	// reserve once they have grown to full size: the mutable memtable, and
+	// the flushed one that Pebble keeps to recycle.
+	memTableSlotSize = 2 * memTableSize
+
+	// maxMemTableSlots is how many open shards get the space of their
+	// memtables on top of the configured cache size. A free slot costs no
+	// memory. Past that many shards, the memtables of the others take their
+	// space from the blocks.
+	maxMemTableSlots = 1024
 )
 
 type PebbleFactory struct {
 	dataDir string
 	cache   *pebble.Cache
 	options *FactoryOptions
+
+	// memTableSlots holds the release of the placeholder reservation of each
+	// free memtable slot
+	memTableSlotsLock sync.Mutex
+	memTableSlots     []func()
+
+	// snapshotCounter names the snapshot directories, across every database
+	// the factory opens: a database reopened on the same shard must not
+	// reuse the path of a snapshot a caller still holds
+	snapshotCounter atomic.Int64
+
+	// generations counts the replacements of the database of each shard,
+	// see Factory.DatabaseGeneration
+	generationsLock sync.Mutex
+	generations     map[string]uint64
 
 	gaugeCacheSize metric.Gauge
 }
@@ -82,11 +121,22 @@ func NewPebbleKVFactory(options *FactoryOptions) (Factory, error) {
 	}
 	options.EnsureDefaults()
 
-	blockCache := pebble.NewCache(options.CacheSizeMB * 1024 * 1024)
+	// Pebble reserves the memory of the memtables in the block cache, so that
+	// the cache bounds both. The shards share the cache: with enough of them,
+	// their memtables would leave no room for the blocks. So the cache gets a
+	// slot for the memtables of each shard on top of the configured size, and
+	// each free slot is held by a placeholder reservation, which a shard
+	// releases while it is open. The blocks keep the configured size.
+	blockCache := pebble.NewCache(options.CacheSizeMB*1024*1024 + maxMemTableSlots*memTableSlotSize)
+	memTableSlots := make([]func(), maxMemTableSlots)
+	for i := range memTableSlots {
+		memTableSlots[i] = blockCache.Reserve(memTableSlotSize)
+	}
 
 	pf := &PebbleFactory{
-		dataDir: options.DataDir,
-		options: options,
+		dataDir:       options.DataDir,
+		options:       options,
+		memTableSlots: memTableSlots,
 
 		// Share a single cache instance across the databases for all the shards
 		cache: blockCache,
@@ -109,7 +159,7 @@ func NewPebbleKVFactory(options *FactoryOptions) (Factory, error) {
 // The snapshots are left behind by a previous run: the "snapshots" name is
 // reserved, so nothing else can be in there.
 func (p *PebbleFactory) cleanupSnapshots() error {
-	return os.RemoveAll(filepath.Join(p.dataDir, validation.KeywordNamespaceSnapshots))
+	return p.options.FS.RemoveAll(filepath.Join(p.dataDir, validation.KeywordNamespaceSnapshots))
 }
 
 func (p *PebbleFactory) Close() error {
@@ -118,36 +168,77 @@ func (p *PebbleFactory) Close() error {
 	return nil
 }
 
+// takeMemTableSlot releases a placeholder reservation, to make room for the
+// memtables of a shard. It returns false when every slot is taken.
+func (p *PebbleFactory) takeMemTableSlot() bool {
+	p.memTableSlotsLock.Lock()
+	defer p.memTableSlotsLock.Unlock()
+	n := len(p.memTableSlots)
+	if n == 0 {
+		return false
+	}
+	p.memTableSlots[n-1]()
+	p.memTableSlots = p.memTableSlots[:n-1]
+	return true
+}
+
+// returnMemTableSlot holds a slot with a placeholder reservation again, once
+// the memtables of the shard that had it are freed.
+func (p *PebbleFactory) returnMemTableSlot() {
+	p.memTableSlotsLock.Lock()
+	defer p.memTableSlotsLock.Unlock()
+	p.memTableSlots = append(p.memTableSlots, p.cache.Reserve(memTableSlotSize))
+}
+
 func (p *PebbleFactory) NewKV(namespace string, shardId int64, keySorting proto.KeySortingType) (KV, error) {
-	return newKVPebble(p, namespace, shardId, keySorting, p.options.KvTrap)
+	return newKVPebble(p, namespace, shardId, keySorting, p.options.Failpoints)
 }
 
 func (p *PebbleFactory) NewSnapshotLoader(namespace string, shardId int64) (SnapshotLoader, error) {
-	return newPebbleSnapshotLoader(p, vfs.Default, namespace, shardId)
+	return newPebbleSnapshotLoader(p, p.options.FS, namespace, shardId)
 }
 
-func (p *PebbleFactory) getKVPath(namespace string, shard int64) string {
-	if namespace == "" {
-		slog.Warn(
-			"Missing namespace when getting KV path",
-			slog.Int64("shard", shard),
-		)
-		os.Exit(1)
-	}
+func (p *PebbleFactory) DatabaseDir(namespace string, shardId int64) string {
+	return p.getKVPath(namespace, shardId)
+}
 
+func (p *PebbleFactory) DatabaseGeneration(namespace string, shardId int64) uint64 {
+	p.generationsLock.Lock()
+	defer p.generationsLock.Unlock()
+	return p.generations[generationKey(namespace, shardId)]
+}
+
+// databaseReplaced records that the database of a shard is being replaced
+// or deleted.
+func (p *PebbleFactory) databaseReplaced(namespace string, shardId int64) {
+	p.generationsLock.Lock()
+	defer p.generationsLock.Unlock()
+	if p.generations == nil {
+		p.generations = map[string]uint64{}
+	}
+	p.generations[generationKey(namespace, shardId)]++
+}
+
+func generationKey(namespace string, shardId int64) string {
+	return fmt.Sprintf("%s/%d", namespace, shardId)
+}
+
+// getKVPath returns the directory of the shard. The namespace must have passed
+// validation.ValidateNamespace, which keeps the path inside the data directory.
+func (p *PebbleFactory) getKVPath(namespace string, shard int64) string {
 	return filepath.Join(p.dataDir, namespace, fmt.Sprint("shard-", shard))
 }
 
 type Pebble struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	factory         *PebbleFactory
-	namespace       string
-	shardId         int64
-	dbPath          string
-	db              *pebble.DB
-	snapshotCounter atomic.Int64
-	writeOptions    *pebble.WriteOptions
+	ctx          context.Context
+	cancel       context.CancelFunc
+	factory      *PebbleFactory
+	namespace    string
+	shardId      int64
+	dbPath       string
+	db           *pebble.DB
+	writeOptions *pebble.WriteOptions
+	memTableSlot bool
 
 	keyEncoder compare.Encoder
 
@@ -166,24 +257,34 @@ type Pebble struct {
 	batchSizeHisto  metric.Histogram
 	batchCountHisto metric.Histogram
 
-	kvTrap *KvTrap
+	memTableStalls  metric.Counter
+	l0Stalls        metric.Counter
+	writeStallTime  metric.Counter
+	writeStallStart atomic.Int64
+
+	failpoints *failpoint.Failpoints
 }
 
-func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySorting proto.KeySortingType, trap *KvTrap) (KV, error) {
+func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySorting proto.KeySortingType, failpoints *failpoint.Failpoints) (KV, error) {
 	if err := validation.ValidateNamespace(namespace); err != nil {
 		return nil, err
 	}
 
 	ctx, cancelFunc := context.WithCancel(context.Background())
 	labels := metric.LabelsForShard(namespace, shardId)
+	stallLabels := func(reason string) map[string]any {
+		l := metric.LabelsForShard(namespace, shardId)
+		l["reason"] = reason
+		return l
+	}
 	pb := &Pebble{
-		ctx:       ctx,
-		cancel:    cancelFunc,
-		factory:   factory,
-		namespace: namespace,
-		shardId:   shardId,
-		dbPath:    factory.getKVPath(namespace, shardId),
-		kvTrap:    trap,
+		ctx:        ctx,
+		cancel:     cancelFunc,
+		factory:    factory,
+		namespace:  namespace,
+		shardId:    shardId,
+		dbPath:     factory.getKVPath(namespace, shardId),
+		failpoints: failpoints,
 
 		batchCommitLatency: metric.NewLatencyHistogram("oxia_server_kv_batch_commit_latency",
 			"The latency for committing a batch into the database", labels),
@@ -206,6 +307,25 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 			"The size in bytes for a given batch", labels),
 		batchCountHisto: metric.NewCountHistogram("oxia_server_kv_batch_count",
 			"The number of operations in a given batch", labels),
+
+		memTableStalls: metric.NewCounter("oxia_server_kv_pebble_write_stalls",
+			"The number of times Pebble stopped the writes", "count", stallLabels("memtable")),
+		l0Stalls: metric.NewCounter("oxia_server_kv_pebble_write_stalls",
+			"The number of times Pebble stopped the writes", "count", stallLabels("l0")),
+		writeStallTime: metric.NewCounter("oxia_server_kv_pebble_write_stall_time",
+			"The time during which Pebble kept the writes stopped", metric.Milliseconds, labels),
+	}
+
+	log := slog.With(
+		slog.String("component", "pebble"),
+		slog.String("namespace", namespace),
+		slog.Int64("shard", shardId),
+	)
+	pebbleConv := newPebbleDbConversion(log, factory.options.FS, pb.dbPath, pb.failpoints)
+	// Before choosing the encoder: without a key sorting, it comes from the
+	// marker of the database
+	if err := pebbleConv.restoreBackup(); err != nil {
+		return nil, errors.Wrap(err, "failed to convert db")
 	}
 
 	var err error
@@ -213,9 +333,12 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 		return nil, err
 	}
 
+	// A point read that misses the block cache reads and decompresses a whole
+	// block: 16 KiB blocks cost a fraction of the 64 KiB ones, and take about
+	// the same disk space
 	levelOptions := [7]pebble.LevelOptions{}
 	levelOptions[0] = pebble.LevelOptions{
-		BlockSize: 64 * 1024,
+		BlockSize: 16 * 1024,
 		Compression: func() *sstable.CompressionProfile {
 			return sstable.NoCompression
 		},
@@ -224,29 +347,30 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 
 	for i := 1; i < len(levelOptions); i++ {
 		levelOptions[i] = pebble.LevelOptions{
-			BlockSize: 64 * 1024,
+			BlockSize: 16 * 1024,
+			// Snappy rather than zstd: compactions take half the CPU, and a
+			// block cache miss decompresses faster, for about a quarter more
+			// disk space
 			Compression: func() *sstable.CompressionProfile {
-				return sstable.GoodCompression
+				return sstable.SnappyCompression
 			},
 			FilterPolicy: bloom.FilterPolicy(10),
 		}
 	}
 
-	log := slog.With(
-		slog.String("component", "pebble"),
-		slog.Int64("shard", shardId),
-	)
 	pbOptions := &pebble.Options{
-		Cache:      factory.cache,
-		Levels:     levelOptions,
-		FS:         vfs.Default,
-		DisableWAL: !factory.options.UseWAL,
-		Logger:     &pebbleLogger{log},
+		Cache:        factory.cache,
+		MemTableSize: memTableSize,
+		Levels:       levelOptions,
+		FS:           factory.options.FS,
+		DisableWAL:   !factory.options.UseWAL,
+		Logger:       &pebbleLogger{log},
+		// Pebble fills in the events left out, as it does without a listener
+		EventListener: pb.writeStallListener(),
 
 		FormatMajorVersion: pebble.FormatVirtualSSTables,
 	}
 
-	pebbleConv := newPebbleDbConversion(log, pb.dbPath, pb.kvTrap)
 	if err := pebbleConv.checkConvertDB(pb.keyEncoder); err != nil {
 		return nil, errors.Wrap(err, "failed to convert db")
 	}
@@ -255,8 +379,12 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 		return nil, errors.Wrap(err, "failed to create marker")
 	}
 
+	pb.memTableSlot = factory.takeMemTableSlot()
 	db, err := pebble.Open(pb.dbPath, pbOptions)
 	if err != nil {
+		if pb.memTableSlot {
+			factory.returnMemTableSlot()
+		}
 		return nil, errors.Wrapf(err, "failed to open database at %s", pb.dbPath)
 	}
 
@@ -304,6 +432,11 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 			"The estimated number of bytes that need to be compacted",
 			metric.Bytes, labels, func() int64 {
 				return int64(pb.dbMetrics().Compact.EstimatedDebt)
+			}),
+		metric.NewGauge("oxia_server_kv_pebble_l0_sublevels",
+			"The number of sublevels in L0: Pebble stops the writes at 12",
+			"count", labels, func() int64 {
+				return int64(pb.dbMetrics().Levels[0].Sublevels)
 			}),
 		metric.NewGauge("oxia_server_kv_pebble_flush_total",
 			"The total number of db flushes",
@@ -374,6 +507,28 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 	return pb, nil
 }
 
+// writeStallListener counts the write stalls of the db, and the time they
+// last. Pebble stops the writes when its memtables are full while the previous
+// one is still being flushed, or when L0 has too many sublevels.
+func (p *Pebble) writeStallListener() *pebble.EventListener {
+	return &pebble.EventListener{
+		WriteStallBegin: func(info pebble.WriteStallBeginInfo) {
+			p.writeStallStart.Store(time.Now().UnixNano())
+			// "L0 file count limit exceeded" or "memtable count limit reached"
+			if strings.HasPrefix(info.Reason, "L0") {
+				p.l0Stalls.Inc()
+			} else {
+				p.memTableStalls.Inc()
+			}
+		},
+		WriteStallEnd: func() {
+			if start := p.writeStallStart.Swap(0); start != 0 {
+				p.writeStallTime.Add(int(time.Since(time.Unix(0, start)).Milliseconds()))
+			}
+		},
+	}
+}
+
 func (p *Pebble) Close() error {
 	select {
 	case <-p.ctx.Done():
@@ -384,14 +539,18 @@ func (p *Pebble) Close() error {
 			g.Unregister()
 		}
 
-		if err := p.db.Flush(); err != nil {
-			return err
+		err := multierr.Append(
+			p.failpoints.Fail("close.flush", p.db.Flush()),
+			p.db.Close())
+		if p.memTableSlot {
+			p.factory.returnMemTableSlot()
 		}
-		return p.db.Close()
+		return err
 	}
 }
 
 func (p *Pebble) Delete() error {
+	p.factory.databaseReplaced(p.namespace, p.shardId)
 	return multierr.Combine(
 		p.Close(),
 		os.RemoveAll(p.factory.getKVPath(p.namespace, p.shardId)),
@@ -429,8 +588,8 @@ func (p *Pebble) getFloor(key []byte, itOpts IteratorOpts) (returnedKey string, 
 
 func (p *Pebble) getCeiling(key []byte, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
 	it, err := p.db.NewIter(newIterOptions(p.keyEncoder, itOpts, key, nil))
-	if err != nil {
-		return "", nil, nil, err
+	if err = p.failpoints.Fail("getCeiling.newIter", err); err != nil {
+		return "", nil, nil, closeFailedIter(it, err)
 	}
 	skipper := newInternalRegionSkipper(p.keyEncoder, itOpts)
 
@@ -453,8 +612,8 @@ func (p *Pebble) getLower(key []byte, itOpts IteratorOpts) (returnedKey string, 
 	}
 
 	it, err := p.db.NewIter(newIterOptions(p.keyEncoder, itOpts, nil, key))
-	if err != nil {
-		return "", nil, nil, err
+	if err = p.failpoints.Fail("getLower.newIter", err); err != nil {
+		return "", nil, nil, closeFailedIter(it, err)
 	}
 	skipper := newInternalRegionSkipper(p.keyEncoder, itOpts)
 
@@ -471,8 +630,8 @@ func (p *Pebble) getLower(key []byte, itOpts IteratorOpts) (returnedKey string, 
 
 func (p *Pebble) getHigher(key []byte, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
 	it, err := p.db.NewIter(newIterOptions(p.keyEncoder, itOpts, key, nil))
-	if err != nil {
-		return "", nil, nil, err
+	if err = p.failpoints.Fail("getHigher.newIter", err); err != nil {
+		return "", nil, nil, closeFailedIter(it, err)
 	}
 	skipper := newInternalRegionSkipper(p.keyEncoder, itOpts)
 
@@ -503,6 +662,15 @@ func closeNotFound(it *pebble.Iterator, notFound error) error {
 	return notFound
 }
 
+// closeFailedIter closes the iterator that a failed call returned anyway, if
+// any.
+func closeFailedIter(it *pebble.Iterator, err error) error {
+	if it == nil {
+		return err
+	}
+	return multierr.Append(err, it.Close())
+}
+
 func (p *Pebble) Get(key string, comparisonType ComparisonType, itOpts IteratorOpts) (returnedKey string, value []byte, closer io.Closer, err error) {
 	timer := p.readLatency.Timer()
 	defer timer.Done()
@@ -529,7 +697,7 @@ func (p *Pebble) Get(key string, comparisonType ComparisonType, itOpts IteratorO
 
 	switch {
 	case errors.Is(err, pebble.ErrNotFound):
-		err = ErrKeyNotFound
+		err = errs.ErrDBKeyNotFound
 	case err != nil:
 		p.readErrors.Inc()
 	default:
@@ -542,12 +710,22 @@ func (p *Pebble) KeyRangeScan(lowerBound, upperBound string, opts IteratorOpts) 
 	return p.RangeScan(lowerBound, upperBound, opts)
 }
 
-func (p *Pebble) KeyPrefixIterator(prefix string) (KeyIterator, error) {
+func (p *Pebble) KeyPrefixIterator(prefix, end string) (PrefixIterator, error) {
 	ranges := p.keyEncoder.PrefixRanges(prefix)
 	lower, upper := ranges.Bounds()
+	if end != "" {
+		// Pebble needs the bounds in order: an end before the keys with the
+		// prefix leaves none
+		encodedEnd := p.keyEncoder.Encode(end)
+		if bytes.Compare(encodedEnd, lower) < 0 {
+			upper = lower
+		} else if upper == nil || bytes.Compare(encodedEnd, upper) < 0 {
+			upper = encodedEnd
+		}
+	}
 	pbit, err := p.db.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
-	if err != nil {
-		return nil, err
+	if err = p.failpoints.Fail("keyPrefixIterator.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
 	}
 
 	return &PebblePrefixIterator{p: p, pi: pbit, ranges: ranges}, nil
@@ -562,8 +740,8 @@ func (p *Pebble) KeyRangeScanReverse(lowerBound, upperBound string, itOpts Itera
 		ub = p.keyEncoder.Encode(upperBound)
 	}
 	pbit, err := p.db.NewIter(newIterOptions(p.keyEncoder, itOpts, lb, ub))
-	if err != nil {
-		return nil, err
+	if err = p.failpoints.Fail("keyRangeScanReverse.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
 	}
 	skipper := newInternalRegionSkipper(p.keyEncoder, itOpts)
 	if pbit.Last() {
@@ -577,13 +755,21 @@ func (p *Pebble) RangeScan(lowerBound, upperBound string, itOpts IteratorOpts) (
 	if lowerBound != "" {
 		lb = p.keyEncoder.Encode(lowerBound)
 	}
-	if upperBound != "" {
+	switch {
+	case itOpts.IncludeUpperBound:
+		// The smallest key above the upper bound. Appending to the key, rather
+		// than to the encoded key, wouldn't do: with the hierarchical sorting,
+		// a key ending in "//" would move to the next level.
+		ub = append(bytes.Clone(p.keyEncoder.Encode(upperBound)), 0)
+	case upperBound != "":
 		ub = p.keyEncoder.Encode(upperBound)
+	default:
+		// No upper bound
 	}
 
 	pbit, err := p.db.NewIter(newIterOptions(p.keyEncoder, itOpts, lb, ub))
-	if err != nil {
-		return nil, err
+	if err = p.failpoints.Fail("rangeScan.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
 	}
 
 	skipper := newInternalRegionSkipper(p.keyEncoder, itOpts)
@@ -591,6 +777,82 @@ func (p *Pebble) RangeScan(lowerBound, upperBound string, itOpts IteratorOpts) (
 		skipper.forward(pbit)
 	}
 	return &PebbleIterator{p, pbit, skipper}, nil
+}
+
+func (p *Pebble) Seek(key string, comparisonType ComparisonType) (KeyValueIterator, error) {
+	p.readCount.Inc()
+	k := p.keyEncoder.Encode(key)
+	var lower, upper []byte
+	switch comparisonType {
+	case ComparisonCeiling, ComparisonHigher:
+		lower = k
+	case ComparisonFloor:
+		// The smallest key above k
+		upper = append(bytes.Clone(k), 0)
+	case ComparisonLower:
+		if len(k) == 0 {
+			// Nothing sorts below the empty key, and it can't be the upper
+			// bound either (see getLower)
+			return nil, errs.ErrDBKeyNotFound
+		}
+		upper = k
+	default:
+		return nil, errors.Errorf("unsupported comparison type: %v", comparisonType)
+	}
+
+	pbit, err := p.db.NewIter(newIterOptions(p.keyEncoder, NoInternalKeys, lower, upper))
+	if err = p.failpoints.Fail("seek.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
+	}
+	it := &PebbleIterator{p, pbit, newInternalRegionSkipper(p.keyEncoder, NoInternalKeys)}
+	switch comparisonType {
+	case ComparisonCeiling:
+		_ = pbit.First() && it.skipper.forward(pbit)
+	case ComparisonHigher:
+		// The lower bound is inclusive: step over the key itself
+		if pbit.First() && it.skipper.forward(pbit) && bytes.Equal(pbit.Key(), k) {
+			it.Next()
+		}
+	default:
+		_ = pbit.Last() && it.skipper.backward(pbit)
+	}
+	return it, nil
+}
+
+func (p *Pebble) Scan(start []byte, visit func(key string, value []byte) (bool, error)) ([]byte, error) {
+	pbit, err := p.db.NewIter(newIterOptions(p.keyEncoder, NoInternalKeys, start, nil))
+	if err = p.failpoints.Fail("scan.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
+	}
+	skipper := newInternalRegionSkipper(p.keyEncoder, NoInternalKeys)
+	for valid := pbit.First() && skipper.forward(pbit); valid; valid = pbit.Next() && skipper.forward(pbit) {
+		value, err := pbit.ValueAndErr()
+		if err != nil {
+			return nil, multierr.Append(err, pbit.Close())
+		}
+		more, err := visit(p.keyEncoder.Decode(pbit.Key()), value)
+		if err != nil {
+			return nil, multierr.Append(err, pbit.Close())
+		}
+		if more {
+			continue
+		}
+		// The smallest key above the last one visited, if that wasn't the last
+		next := append(bytes.Clone(pbit.Key()), 0)
+		if !pbit.Next() || !skipper.forward(pbit) {
+			next = nil
+		}
+		// The iteration also stops when a read fails
+		if err := multierr.Append(pbit.Error(), pbit.Close()); err != nil {
+			return nil, err
+		}
+		return next, nil
+	}
+
+	if err := multierr.Append(pbit.Error(), pbit.Close()); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
 func (p *Pebble) CompareKeys(a, b string) int {
@@ -667,8 +929,8 @@ func (b *PebbleBatch) RangeScan(lowerBound, upperBound string) (KeyValueIterator
 		LowerBound: lb,
 		UpperBound: ub,
 	})
-	if err != nil {
-		return nil, err
+	if err = b.p.failpoints.Fail("batchRangeScan.newIter", err); err != nil {
+		return nil, closeFailedIter(pbit, err)
 	}
 	pbit.SeekGE(lb)
 	return &PebbleIterator{b.p, pbit, internalRegionSkipper{}}, nil
@@ -706,7 +968,7 @@ func (b *PebbleBatch) closeGetIter() error {
 }
 
 func (b *PebbleBatch) Put(key string, value []byte) error {
-	err := b.b.Set(b.p.keyEncoder.Encode(key), value, b.p.writeOptions)
+	err := b.p.failpoints.Fail("batchPut.set", b.b.Set(b.p.keyEncoder.Encode(key), value, b.p.writeOptions))
 	if err != nil {
 		b.p.writeErrors.Inc()
 	}
@@ -728,7 +990,7 @@ func (b *PebbleBatch) PutMarshalable(key string, m ProtoMarshalable) error {
 		b.p.writeErrors.Inc()
 		return errors.Errorf("kv: marshaled size %d does not match the reserved record size %d", n, len(op.Value))
 	}
-	if err := op.Finish(); err != nil {
+	if err := b.p.failpoints.Fail("batchPutMarshalable.finish", op.Finish()); err != nil {
 		b.p.writeErrors.Inc()
 		return err
 	}
@@ -736,7 +998,7 @@ func (b *PebbleBatch) PutMarshalable(key string, m ProtoMarshalable) error {
 }
 
 func (b *PebbleBatch) Delete(key string) error {
-	err := b.b.Delete(b.p.keyEncoder.Encode(key), b.p.writeOptions)
+	err := b.p.failpoints.Fail("batchDelete.delete", b.b.Delete(b.p.keyEncoder.Encode(key), b.p.writeOptions))
 	if err != nil {
 		b.p.writeErrors.Inc()
 	}
@@ -749,7 +1011,7 @@ func (b *PebbleBatch) Get(key string) ([]byte, io.Closer, error) {
 		b.gotOne = true
 		value, closer, err := b.b.Get(encodedKey)
 		if errors.Is(err, pebble.ErrNotFound) {
-			err = ErrKeyNotFound
+			err = errs.ErrDBKeyNotFound
 		} else if err != nil {
 			b.p.readErrors.Inc()
 		}
@@ -757,9 +1019,9 @@ func (b *PebbleBatch) Get(key string) ([]byte, io.Closer, error) {
 	}
 	if b.getIter == nil {
 		it, err := b.b.NewIter(&getIterOptions)
-		if err != nil {
+		if err = b.p.failpoints.Fail("batchGet.newIter", err); err != nil {
 			b.p.readErrors.Inc()
-			return nil, nil, err
+			return nil, nil, closeFailedIter(it, err)
 		}
 		b.getIter = it
 	} else {
@@ -774,7 +1036,7 @@ func (b *PebbleBatch) Get(key string) ([]byte, io.Closer, error) {
 			b.p.readErrors.Inc()
 			return nil, nil, err
 		}
-		return nil, nil, ErrKeyNotFound
+		return nil, nil, errs.ErrDBKeyNotFound
 	}
 	value, err := b.getIter.ValueAndErr()
 	if err != nil {
@@ -788,12 +1050,12 @@ func (b *PebbleBatch) FindLower(key string) (lowerKey string, err error) {
 	it, err := b.b.NewIter(&pebble.IterOptions{
 		UpperBound: b.p.keyEncoder.Encode(key),
 	})
-	if err != nil {
-		return "", err
+	if err = b.p.failpoints.Fail("batchFindLower.newIter", err); err != nil {
+		return "", closeFailedIter(it, err)
 	}
 
 	if !it.Last() {
-		return "", closeNotFound(it, ErrKeyNotFound)
+		return "", closeNotFound(it, errs.ErrDBKeyNotFound)
 	}
 
 	lowerKey = b.p.keyEncoder.Decode(it.Key())
@@ -911,10 +1173,26 @@ type PebblePrefixIterator struct {
 	pi     *pebble.Iterator
 	ranges compare.PrefixRanges
 	valid  bool
+	// lookupIter serves the lookups, from the first one on: a clone of pi,
+	// which reads at the same sequence number. A Get builds a whole iterator
+	// stack for every key, while seeking an existing iterator costs a fraction
+	// of it.
+	lookupIter *pebble.Iterator
+	// lookupKey holds the encoded key of a lookup, and is reused by the next
+	// one: Pebble keeps no reference to the key of a seek once it returns.
+	lookupKey []byte
 }
 
+// lookupIterOptions has no bounds: the clone would keep the ones of pi, and a
+// seek to a key outside of them fails.
+var lookupIterOptions = pebble.IterOptions{}
+
 func (p *PebblePrefixIterator) Close() error {
-	return p.pi.Close()
+	var err error
+	if p.lookupIter != nil {
+		err = p.lookupIter.Close()
+	}
+	return multierr.Append(err, p.pi.Close())
 }
 
 func (p *PebblePrefixIterator) Valid() bool {
@@ -949,6 +1227,33 @@ func (p *PebblePrefixIterator) Error() error {
 	return p.pi.Error()
 }
 
+func (p *PebblePrefixIterator) Lookup(key string) ([]byte, error) {
+	if p.lookupIter == nil {
+		it, err := p.pi.Clone(pebble.CloneOptions{IterOptions: &lookupIterOptions})
+		if err = p.p.failpoints.Fail("prefixIteratorLookup.clone", err); err != nil {
+			p.p.readErrors.Inc()
+			return nil, closeFailedIter(it, err)
+		}
+		p.lookupIter = it
+	}
+
+	// The comparer splits no suffix off: the prefix is the whole key, and the
+	// seek skips the tables whose bloom filter doesn't have it
+	p.lookupKey = p.p.keyEncoder.AppendEncode(p.lookupKey[:0], key)
+	if !p.lookupIter.SeekPrefixGE(p.lookupKey) || !bytes.Equal(p.lookupIter.Key(), p.lookupKey) {
+		if err := p.lookupIter.Error(); err != nil {
+			p.p.readErrors.Inc()
+			return nil, err
+		}
+		return nil, errs.ErrDBKeyNotFound
+	}
+	value, err := p.lookupIter.ValueAndErr()
+	if err != nil {
+		p.p.readErrors.Inc()
+	}
+	return value, err
+}
+
 // forward moves the iterator from a key between two ranges to the start of
 // the next one.
 func (p *PebblePrefixIterator) forward() bool {
@@ -972,9 +1277,9 @@ func (p *PebblePrefixIterator) backward() bool {
 }
 
 // pebbleSnapshotLoader writes the snapshot files through fs, which is
-// vfs.Default in production. It is a vfs.FS rather than plain os calls so
-// that the tests can install a snapshot on vfs.NewCrashableMem, which
-// simulates a machine crash by keeping only what was synced.
+// FactoryOptions.FS. The tests also install a snapshot on
+// vfs.NewCrashableMem, which simulates a machine crash by keeping only what
+// was synced.
 type pebbleSnapshotLoader struct {
 	pf        *PebbleFactory
 	namespace string
@@ -998,6 +1303,9 @@ func newPebbleSnapshotLoader(pf *PebbleFactory, fs vfs.FS, namespace string, sha
 		dbPath:    pf.getKVPath(namespace, shard),
 	}
 
+	// The database is replaced from here on, whether or not the install
+	// completes
+	pf.databaseReplaced(namespace, shard)
 	if err := fs.RemoveAll(sl.dbPath); err != nil {
 		return nil, errors.Wrap(err, "failed to remove existing database")
 	}

@@ -19,14 +19,15 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/oxia-db/oxia-client-go/proto"
+	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
 	cmdparse "github.com/oxia-db/oxia/cmd/common/parse"
-	"github.com/oxia-db/oxia/common/proto"
 )
 
 func (e Executor) dataServer(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: admin dataserver list|get|create|patch|delete")
+		return errors.New("usage: admin dataserver list|get|create|patch|delete|drained")
 	}
 
 	switch args[0] {
@@ -40,6 +41,8 @@ func (e Executor) dataServer(args []string) error {
 		return e.dataServerPatch(args)
 	case "delete", "del":
 		return e.dataServerDelete(args)
+	case "drained":
+		return e.dataServerDrained(args)
 	default:
 		return fmt.Errorf("unknown admin dataserver command %q", args[0])
 	}
@@ -95,7 +98,7 @@ func (e Executor) dataServerCreate(args []string) error {
 
 func (e Executor) parseDataServerCreateCommand(args []string) (string, *proto.DataServer, error) {
 	const usage = "admin dataserver create [--output FORMAT] --public ADDRESS --internal ADDRESS [--label KEY=VALUE] NAME"
-	flags := e.newFlagSet("dataserver-create")
+	flags, outputFormat := e.newFlagSet("dataserver-create")
 
 	var (
 		publicAddress   string
@@ -128,12 +131,11 @@ func (e Executor) parseDataServerCreateCommand(args []string) (string, *proto.Da
 	if err != nil {
 		return "", nil, err
 	}
-	outputFormat, err := adminOutputFormat(flags)
-	if err != nil {
+	if err := admincommons.ValidateOutputFormat(*outputFormat); err != nil {
 		return "", nil, err
 	}
 
-	return outputFormat, &proto.DataServer{
+	return *outputFormat, &proto.DataServer{
 		Identity: &proto.DataServerIdentity{
 			Name:     &name,
 			Public:   publicAddress,
@@ -163,7 +165,7 @@ func (e Executor) dataServerPatch(args []string) error {
 
 func (e Executor) parseDataServerPatchCommand(args []string) (string, *proto.DataServer, error) {
 	const usage = "admin dataserver patch [--output FORMAT] [--public ADDRESS] [--internal ADDRESS] [--label KEY=VALUE] NAME"
-	flags := e.newFlagSet("dataserver-patch")
+	flags, outputFormat := e.newFlagSet("dataserver-patch")
 
 	var (
 		publicAddress   string
@@ -207,8 +209,7 @@ func (e Executor) parseDataServerPatchCommand(args []string) (string, *proto.Dat
 		}
 		metadata = &proto.DataServerMetadata{Labels: parsedLabels}
 	}
-	outputFormat, err := adminOutputFormat(flags)
-	if err != nil {
+	if err := admincommons.ValidateOutputFormat(*outputFormat); err != nil {
 		return "", nil, err
 	}
 
@@ -224,7 +225,7 @@ func (e Executor) parseDataServerPatchCommand(args []string) (string, *proto.Dat
 	if internalChanged {
 		dataServer.Identity.Internal = internalAddress
 	}
-	return outputFormat, dataServer, nil
+	return *outputFormat, dataServer, nil
 }
 
 func (e Executor) dataServerDelete(args []string) error {
@@ -241,4 +242,20 @@ func (e Executor) dataServerDelete(args []string) error {
 		return err
 	}
 	return dataservercli.WriteDataServer(e.Out, outputFormat, deleted)
+}
+
+func (e Executor) dataServerDrained(args []string) error {
+	const usage = "usage: admin dataserver drained NAME"
+	if len(args) != 2 {
+		return errors.New(usage)
+	}
+	name := strings.TrimSpace(args[1])
+	if name == "" {
+		return errors.New("data server name must not be empty")
+	}
+	admin, err := e.Client()
+	if err != nil {
+		return err
+	}
+	return admin.DrainedDataServer(e.Ctx, name)
 }

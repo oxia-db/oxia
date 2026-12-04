@@ -15,25 +15,32 @@
 package database
 
 import (
+	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	stdtime "time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/oxia-db/oxia/oxiad/common/crc"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 	"github.com/oxia-db/oxia/oxiad/common/feature"
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/database/kvstore"
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal"
 
+	"github.com/oxia-db/oxia/common/compare"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/time"
 
@@ -180,6 +187,64 @@ func TestDBSimple(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+var updateGolden = flag.Bool("update", false, "write the databases of testdata from the database")
+
+// The time of the first entry of the golden databases, in milliseconds:
+// 2026-01-01T00:00:00Z.
+const goldenTimestamp uint64 = 1_767_225_600_000
+
+// The shards of the golden databases: shard 0 sorts its keys hierarchically,
+// and shard 1 naturally.
+var goldenShards = []struct {
+	keySorting proto.KeySortingType
+	encoder    compare.Encoder
+}{
+	{proto.KeySortingType_HIERARCHICAL, compare.EncoderHierarchical},
+	{proto.KeySortingType_NATURAL, compare.EncoderNatural},
+}
+
+// TestDBGolden checks the databases that the shards write against the
+// committed ones that the Rust port is tested with (crates/oxia-dataserver), so
+// that their records can't drift from what the Go code writes. Every shard
+// applies the same entries, with every feature enabled, and is flushed after
+// the second and the third: Pebble compacts those two tables into one in the
+// last level, below the table of the closing flush, which shadows some of their
+// records. Pebble's files differ from one run to the next, e.g. by the creation
+// time of each table in the MANIFEST, so the test compares the records that
+// Pebble reads back, which testdata lists beside the databases. Regenerate
+// them with:
+//
+//	go test ./oxiad/dataserver/database -run TestDBGolden -update
+func TestDBGolden(t *testing.T) {
+	options := kvstore.NewFactoryOptionsForTest(t)
+	factory, err := kvstore.NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	// At the time of the first entry, no notification is past the retention:
+	// the trimming deletes none
+	clock := &time.MockedClock{}
+	clock.Set(int64(goldenTimestamp))
+	for shard, golden := range goldenShards {
+		db, err := NewDB(constant.DefaultNamespace, int64(shard), factory, golden.keySorting, stdtime.Hour, clock)
+		require.NoError(t, err)
+		for offset, entry := range goldenEntries() {
+			timestamp := goldenTimestamp + uint64(offset)
+			if entry.control != nil {
+				_, err = db.ProcessControlRequest(entry.control, int64(offset), timestamp, NoOpCallback)
+			} else {
+				_, err = db.ProcessWrite(entry.write, int64(offset), timestamp, NoOpCallback)
+			}
+			require.NoError(t, err)
+			if entry.flush {
+				require.NoError(t, db.Flush())
+			}
+		}
+		require.NoError(t, db.Close())
+	}
+	require.NoError(t, factory.Close())
+
+	checkGoldenDatabases(t, filepath.Join(options.DataDir, constant.DefaultNamespace))
+}
+
 func TestDBSameKeyMutations(t *testing.T) {
 	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
 	assert.NoError(t, err)
@@ -283,6 +348,36 @@ func TestDBSameKeyMutations(t *testing.T) {
 	assert.Equal(t, proto.Status_KEY_NOT_FOUND, getRes.Status)
 	assert.Nil(t, getRes.Version)
 	assert.Nil(t, getRes.Value)
+
+	assert.NoError(t, db.Close())
+	assert.NoError(t, factory.Close())
+}
+
+func TestDBGetClientIdentity(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+	assert.NoError(t, err)
+
+	res, err := db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
+		Key:              "k",
+		Value:            []byte("v"),
+		PartitionKey:     pb.String("pk"),
+		ClientIdentity:   pb.String("client-1"),
+		SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "s"}},
+	}}}, 0, 0, NoOpCallback)
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_OK, res.Puts[0].Status)
+
+	withValue, err := db.Get(&proto.GetRequest{Key: "k", IncludeValue: true})
+	assert.NoError(t, err)
+	assert.Equal(t, "v", string(withValue.Value))
+	assert.Equal(t, "client-1", withValue.Version.GetClientIdentity())
+
+	withoutValue, err := db.Get(&proto.GetRequest{Key: "k"})
+	assert.NoError(t, err)
+	assert.Nil(t, withoutValue.Value)
+	assert.Equal(t, "client-1", withoutValue.Version.GetClientIdentity())
 
 	assert.NoError(t, db.Close())
 	assert.NoError(t, factory.Close())
@@ -541,7 +636,7 @@ func TestDB_RejectedWrite(t *testing.T) {
 			PartitionKey:     pb.String("s"),
 			SequenceKeyDelta: []uint64{1},
 		}}},
-		cause: ErrMissingSequenceDeltas,
+		cause: errs.ErrDBInvalidSequentialKey,
 	}, {
 		// The last key of the prefix is "t-"
 		name: "invalid-sequence-key",
@@ -551,14 +646,14 @@ func TestDB_RejectedWrite(t *testing.T) {
 			PartitionKey:     pb.String("t"),
 			SequenceKeyDelta: []uint64{1},
 		}}},
-		cause: ErrInvalidSequenceKey,
+		cause: errs.ErrDBInvalidSequentialKey,
 	}, {
 		// Without an end, the range reaches the notification records
 		name: "delete-range-without-end",
 		rejected: &proto.WriteRequest{DeleteRanges: []*proto.DeleteRangeRequest{{
 			StartInclusive: "a",
 		}}},
-		cause: ErrNotificationRecord,
+		cause: errs.ErrDBInvalidSystemRecord,
 	}} {
 		t.Run(test.name, func(t *testing.T) {
 			newDB := func() DB {
@@ -580,7 +675,7 @@ func TestDB_RejectedWrite(t *testing.T) {
 			checksum := rejecting.ReadChecksum()
 
 			_, err := rejecting.ProcessWrite(test.rejected, 1, 101, NoOpCallback)
-			assert.ErrorIs(t, err, ErrWriteRejected)
+			assert.ErrorIs(t, err, errs.ErrDBWriteRejected)
 			assert.ErrorIs(t, err, test.cause)
 			commitOffset, err := rejecting.ReadCommitOffset()
 			require.NoError(t, err)
@@ -651,7 +746,7 @@ func TestDB_FailedWriteIsNotRejected(t *testing.T) {
 
 			_, err = db.ProcessWrite(test.request, 1, 0, test.callback)
 			assert.ErrorContains(t, err, test.cause)
-			assert.NotErrorIs(t, err, ErrWriteRejected)
+			assert.NotErrorIs(t, err, errs.ErrDBWriteRejected)
 
 			commitOffset, err := db.ReadCommitOffset()
 			require.NoError(t, err)
@@ -668,7 +763,7 @@ type failingCallback struct {
 	err error
 }
 
-func (c *failingCallback) OnPut(kvstore.WriteBatch, *Notifications, *proto.PutRequest, *proto.StorageEntry) (proto.Status, error) {
+func (c *failingCallback) OnPut(kvstore.WriteBatch, *Notifications, *proto.PutRequest, *proto.StorageEntry, feature.Checker) (proto.Status, error) {
 	return proto.Status_OK, c.err
 }
 
@@ -730,6 +825,7 @@ func TestDB_EnabledFeaturePersistence(t *testing.T) {
 		proto.Feature_FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING,
 		proto.Feature_FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
 		proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION,
+		proto.Feature_FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
 	} {
 		t.Run(enabledFeature.String(), func(t *testing.T) {
 			factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
@@ -1281,6 +1377,25 @@ func TestDB_FloorCeiling(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+func TestDBGetUnsupportedComparisonType(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_HIERARCHICAL, 0, time.SystemClock)
+	assert.NoError(t, err)
+
+	_, err = db.ProcessWrite(&proto.WriteRequest{
+		Puts: []*proto.PutRequest{{Key: "a", Value: []byte("0")}},
+	}, 0, 0, NoOpCallback)
+	assert.NoError(t, err)
+
+	getRes, err := db.Get(&proto.GetRequest{Key: "a", ComparisonType: proto.KeyComparisonType(99)})
+	assert.Error(t, err)
+	assert.Nil(t, getRes)
+
+	assert.NoError(t, db.Close())
+	assert.NoError(t, factory.Close())
+}
+
 func TestDB_SequentialKeys(t *testing.T) {
 	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
 	assert.NoError(t, err)
@@ -1292,7 +1407,7 @@ func TestDB_SequentialKeys(t *testing.T) {
 		Value:            []byte("0"),
 		SequenceKeyDelta: []uint64{3},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrMissingPartitionKey)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
 		Key:              "a",
@@ -1300,7 +1415,7 @@ func TestDB_SequentialKeys(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{0},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceDeltaIsZero)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	resp, err := db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
 		Key:               "a",
@@ -1350,7 +1465,7 @@ func TestDB_SequentialKeys(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{2},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrMissingSequenceDeltas)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	// Put bad existing suffix
 	_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
@@ -1455,7 +1570,7 @@ func TestDB_SequentialKeysOverflow(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{maxSequence},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceOverflow)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	// Seed a small sequence, then a huge delta that would wrap uint64 back onto
 	// an earlier key must be rejected instead of silently overwriting it.
@@ -1474,7 +1589,7 @@ func TestDB_SequentialKeysOverflow(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{maxSequence},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceOverflow)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
 		Key:              "b",
@@ -1482,7 +1597,7 @@ func TestDB_SequentialKeysOverflow(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{maxSequence - 5},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceOverflow)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	// The rejected puts left the tail untouched: a normal delta keeps advancing
 	// from 5, so no earlier entry was clobbered.
@@ -1511,7 +1626,7 @@ func TestDB_SequentialKeysOverflow(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{1, maxSequence},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceOverflow)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
 		Key:              "c",
@@ -1519,7 +1634,7 @@ func TestDB_SequentialKeysOverflow(t *testing.T) {
 		PartitionKey:     pb.String("x"),
 		SequenceKeyDelta: []uint64{1, maxSequence - 4},
 	}}}, 0, 0, NoOpCallback)
-	assert.ErrorIs(t, err, ErrSequenceOverflow)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	assert.NoError(t, db.Close())
 	assert.NoError(t, factory.Close())
@@ -1562,7 +1677,7 @@ func TestDB_SequenceTailSharedPrefix(t *testing.T) {
 						{Key: prefix, PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{1}},
 					}}, 0, 0, NoOpCallback)
 					if err != nil {
-						assert.ErrorIs(t, err, ErrInvalidSequenceKey)
+						assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 						keys = append(keys, "")
 					} else {
 						keys = append(keys, res.Puts[0].GetKey())
@@ -1583,13 +1698,13 @@ func TestDB_SequenceKeyValidation(t *testing.T) {
 		put         *proto.PutRequest
 		expectedErr error
 	}{
-		{"missing partition key", &proto.PutRequest{Key: "a", SequenceKeyDelta: []uint64{1}}, ErrMissingPartitionKey},
+		{"missing partition key", &proto.PutRequest{Key: "a", SequenceKeyDelta: []uint64{1}}, errs.ErrDBInvalidSequentialKey},
 		{"first delta is zero", &proto.PutRequest{Key: "a", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{0}},
-			ErrSequenceDeltaIsZero},
+			errs.ErrDBInvalidSequentialKey},
 		{"overflow", &proto.PutRequest{Key: "max", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{2}},
-			ErrSequenceOverflow},
+			errs.ErrDBInvalidSequentialKey},
 		{"not a sequence key", &proto.PutRequest{Key: "plain", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{1}},
-			ErrInvalidSequenceKey},
+			errs.ErrDBInvalidSequentialKey},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
@@ -1618,7 +1733,7 @@ func TestDB_SequenceKeyValidation(t *testing.T) {
 				test.put,
 				{Key: "valid", Value: []byte("0")},
 			}}, 1, 0, NoOpCallback)
-			assert.ErrorIs(t, err, ErrWriteRejected)
+			assert.ErrorIs(t, err, errs.ErrDBWriteRejected)
 			assert.ErrorIs(t, err, test.expectedErr)
 			assert.Equal(t, keys, keyIteratorToSlice(db.List(&proto.ListRequest{})))
 
@@ -1675,8 +1790,8 @@ func TestDB_SequenceKeyMissingDeltas(t *testing.T) {
 
 	// Without the feature, the whole write request is rejected
 	_, err = put(1, 1)
-	assert.ErrorIs(t, err, ErrWriteRejected)
-	assert.ErrorIs(t, err, ErrMissingSequenceDeltas)
+	assert.ErrorIs(t, err, errs.ErrDBWriteRejected)
+	assert.ErrorIs(t, err, errs.ErrDBInvalidSequentialKey)
 
 	db.EnableFeature(proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION)
 	key, err = put(2, 1)
@@ -1767,6 +1882,40 @@ func TestDBRangeScan(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+func TestDBRangeScanWithoutValues(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, db.Close())
+		assert.NoError(t, factory.Close())
+	}()
+
+	_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{
+		{Key: "a", Value: []byte("0")},
+		{Key: "b", Value: []byte("1")},
+	}}, wal.InvalidOffset, now(), NoOpCallback)
+	require.NoError(t, err)
+
+	it, err := db.RangeScan(&proto.RangeScanRequest{StartInclusive: "a", EndExclusive: "c", IncludeValues: new(false)})
+	require.NoError(t, err)
+	var records []*proto.GetResponse
+	for ; it.Valid(); it.Next() {
+		record, err := it.Value()
+		require.NoError(t, err)
+		records = append(records, record)
+	}
+	require.NoError(t, it.Close())
+
+	require.Len(t, records, 2)
+	for i, key := range []string{"a", "b"} {
+		assert.Equal(t, key, records[i].GetKey())
+		assert.Nil(t, records[i].Value)
+		assert.Equal(t, int64(i), records[i].GetVersion().GetVersionId())
+	}
+}
+
 func TestDb_versionId(t *testing.T) {
 	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
 	assert.NoError(t, err)
@@ -1832,7 +1981,7 @@ func (FailureCallback) ValidatePut(req *proto.PutRequest, features feature.Check
 	return proto.Status_OK
 }
 
-func (f FailureCallback) OnPut(_ kvstore.WriteBatch, _ *Notifications, req *proto.PutRequest, _ *proto.StorageEntry) (proto.Status, error) {
+func (f FailureCallback) OnPut(_ kvstore.WriteBatch, _ *Notifications, req *proto.PutRequest, _ *proto.StorageEntry, _ feature.Checker) (proto.Status, error) {
 	if req.Key == FailureCallbackKey {
 		return proto.Status_SESSION_DOES_NOT_EXIST, errors.New("failure injection")
 	}
@@ -2006,13 +2155,46 @@ func TestDB_SequentialKeysNotificationRejectedWrite(t *testing.T) {
 		}},
 	}} {
 		_, err = db.ProcessWrite(request, int64(offset)+1, 0, NoOpCallback)
-		assert.ErrorIs(t, err, ErrWriteRejected)
+		assert.ErrorIs(t, err, errs.ErrDBWriteRejected)
 		assert.Empty(t, sw.Ch())
 	}
 
 	assert.NoError(t, sw.Close())
 	assert.NoError(t, db.Close())
 	assert.NoError(t, factory.Close())
+}
+
+// A subscription to the updates of a sequence starts from its highest key. The
+// sequence takes values up to the max of a uint64, so the read of its highest
+// key covers that whole range: a subscriber of a sequence past the max of an
+// int64 gets its highest key, not the highest one below that bound.
+func TestDBGetSequenceUpdatesAboveMaxInt64(t *testing.T) {
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			db, err := NewDB(constant.DefaultNamespace, 1, factory, keySorting, 0, time.SystemClock)
+			require.NoError(t, err)
+
+			for _, delta := range []uint64{5, 1 << 63} {
+				_, err = db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
+					Key:              "a",
+					Value:            []byte("0"),
+					PartitionKey:     pb.String("x"),
+					SequenceKeyDelta: []uint64{delta},
+				}}}, 0, 0, NoOpCallback)
+				require.NoError(t, err)
+			}
+
+			sw, err := db.GetSequenceUpdates("a")
+			require.NoError(t, err)
+			assert.Equal(t, fmt.Sprintf("a-%020d", uint64(5+1<<63)), <-sw.Ch())
+
+			assert.NoError(t, sw.Close())
+			assert.NoError(t, db.Close())
+			assert.NoError(t, factory.Close())
+		})
+	}
 }
 
 func TestDB_OverrideVersionId(t *testing.T) {
@@ -2441,7 +2623,7 @@ func TestApplyPutDetachesRequestValue(t *testing.T) {
 		err := d.applyPut(batch, &atomic.Int64{}, nil, &proto.PutRequest{
 			Key:   "key",
 			Value: payload[:len("value")],
-		}, 0, NoOpCallback, false, &proto.PutResponse{}, &proto.Version{})
+		}, 0, NoOpCallback, false, &proto.PutResponse{}, &proto.Version{}, nil)
 		assert.NoError(t, err)
 		assert.NoError(t, batch.Close())
 
@@ -2454,4 +2636,873 @@ func TestApplyPutDetachesRequestValue(t *testing.T) {
 
 	assert.NoError(t, testDB.Close())
 	assert.NoError(t, factory.Close())
+}
+
+func TestNewDBFailsOnInvalidNamespace(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, factory.Close()) })
+
+	_, err = NewDB("../escape", 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+	assert.ErrorContains(t, err, "path traversal")
+}
+
+// The database refuses to open on an internal record that it cannot read back,
+// rather than serving the shard from a wrong state.
+func TestNewDBFailsOnCorruptedInternalRecord(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		key         string
+		value       []byte
+		errContains string
+	}{
+		{"last-version-id", commitLastVersionIdKey, []byte{0xff}, "failed to Deserialize storage entry"},
+		{"checksum", commitChecksumKey, marshalEntry(t, "abc"), "expected integer"},
+		{"negative-feature", featureFlagKeyPrefix + "/-1", marshalEntry(t, "-1"), "invalid feature flag key"},
+		{"unpadded-feature", featureFlagKeyPrefix + "/1", marshalEntry(t, "1"), "invalid feature flag key"},
+		{"split-filter-entry", splitFilterKey, []byte{0xff}, "failed to Deserialize storage entry"},
+		{"split-filter", splitFilterKey, marshalEntry(t, "{"), "invalid split filter"},
+		{"deferred-split-filter-entry", deferredSplitFilterKey, []byte{0xff}, "failed to Deserialize storage entry"},
+		{"deferred-split-filter", deferredSplitFilterKey, marshalEntry(t, "{"), "invalid deferred split filter"},
+		{"inherited-notifications-entry", inheritedNotificationsKey, []byte{0xff}, "failed to Deserialize storage entry"},
+		{"inherited-notifications", inheritedNotificationsKey, marshalEntry(t, "{"), "invalid inherited notifications"},
+		{"notification-key", notificationsPrefix + "/!", marshalEntry(t, ""), "failed to read last notification offset"},
+		{"trimmed-notifications", trimmedNotificationsKey, marshalEntry(t, "abc"),
+			"failed to read trimmed notifications offset"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, factory.Close()) })
+			db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+			require.NoError(t, err)
+			putRawKey(t, db.RawKV(), test.key, test.value)
+			require.NoError(t, db.Close())
+
+			_, err = NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+			assert.ErrorContains(t, err, test.errContains)
+
+			// The failed open released the store
+			kv, err := factory.NewKV(constant.DefaultNamespace, 1, proto.KeySortingType_NATURAL)
+			require.NoError(t, err)
+			assert.NoError(t, kv.Close())
+		})
+	}
+}
+
+func TestDBProcessControlRequestRejectsUnknownType(t *testing.T) {
+	db := newNotificationsTestDB(t)
+
+	_, err := db.ProcessControlRequest(&proto.ControlRequest{}, 0, 0, NoOpCallback)
+	assert.ErrorContains(t, err, "unknown control request type")
+	commitOffset, err := db.ReadCommitOffset()
+	require.NoError(t, err)
+	assert.EqualValues(t, -1, commitOffset)
+}
+
+func TestDBProcessWriteFailsWhenDeleteRangeCallbackFails(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	_, err := db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{
+		{Key: FailureCallbackKey, Value: []byte("v")},
+	}}, 0, 0, NoOpCallback)
+	require.NoError(t, err)
+
+	_, err = db.ProcessWrite(&proto.WriteRequest{DeleteRanges: []*proto.DeleteRangeRequest{
+		{StartInclusive: "a", EndExclusive: "z"},
+	}}, 1, 0, FailureCallback{})
+	assert.ErrorContains(t, err, "failed to callback on delete range")
+
+	res, err := db.Get(&proto.GetRequest{Key: FailureCallbackKey})
+	require.NoError(t, err)
+	assert.Equal(t, proto.Status_OK, res.Status)
+}
+
+func TestDBProcessWriteLogsOperationsAtDebugLevel(t *testing.T) {
+	testDB := newNotificationsTestDB(t)
+	var logs strings.Builder
+	testDB.(*db).log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	_, err := testDB.ProcessWrite(&proto.WriteRequest{
+		Puts:         []*proto.PutRequest{{Key: "a", Value: []byte("v")}, {Key: "b", Value: []byte("v")}},
+		Deletes:      []*proto.DeleteRequest{{Key: "a"}},
+		DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "b", EndExclusive: "c"}},
+	}, 0, 0, NoOpCallback)
+	require.NoError(t, err)
+
+	assert.Contains(t, logs.String(), "Applied put operation")
+	assert.Contains(t, logs.String(), "Applied delete operation")
+	assert.Contains(t, logs.String(), "Applied delete range operation")
+}
+
+func TestDBGetFailsOnCorruptedRecord(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	putRawKey(t, db.RawKV(), "a", []byte{0xff})
+
+	_, err := db.Get(&proto.GetRequest{Key: "a", IncludeValue: true})
+	assert.ErrorContains(t, err, "failed to Deserialize storage entry")
+}
+
+// The notifications are not storage entries: a scan of the internal keys
+// returns them as they are stored.
+func TestDBRangeScanReturnsNotificationsAsStored(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	_, err := db.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "a", Value: []byte("v")}}},
+		0, 0, NoOpCallback)
+	require.NoError(t, err)
+	stored := dumpKV(t, db)
+
+	it, err := db.RangeScan(&proto.RangeScanRequest{
+		StartInclusive:      notificationsPrefix + "/",
+		EndExclusive:        notificationsPrefix + "0",
+		IncludeInternalKeys: true,
+	})
+	require.NoError(t, err)
+	var count int
+	for ; it.Valid(); it.Next() {
+		res, err := it.Value()
+		require.NoError(t, err)
+		assert.Equal(t, stored[res.GetKey()], string(res.Value))
+		count++
+	}
+	assert.NoError(t, it.Close())
+	assert.Equal(t, 1, count)
+}
+
+func TestDBRangeScanFailsOnCorruptedRecord(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	putRawKey(t, db.RawKV(), "a", []byte{0xff})
+
+	it, err := db.RangeScan(&proto.RangeScanRequest{StartInclusive: "a", EndExclusive: "b"})
+	require.NoError(t, err)
+	require.True(t, it.Valid())
+	_, err = it.Value()
+	assert.ErrorContains(t, err, "failed to Deserialize storage entry")
+	assert.NoError(t, it.Close())
+}
+
+func TestDBReadTermWithoutOptions(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	putRawKey(t, db.RawKV(), termKey, marshalEntry(t, "5"))
+
+	term, options, err := db.ReadTerm()
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, term)
+	assert.Equal(t, TermOptions{}, options)
+}
+
+func TestDBReadTermFailsOnCorruptedRecords(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		records map[string][]byte
+	}{
+		{"term", map[string][]byte{termKey: marshalEntry(t, "abc")}},
+		{"options-entry", map[string][]byte{termKey: marshalEntry(t, "5"), termOptionsKey: {0xff}}},
+		{"options-json", map[string][]byte{termKey: marshalEntry(t, "5"), termOptionsKey: marshalEntry(t, "{")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := newNotificationsTestDB(t)
+			for key, value := range test.records {
+				putRawKey(t, db.RawKV(), key, value)
+			}
+
+			term, _, err := db.ReadTerm()
+			assert.Error(t, err)
+			assert.Equal(t, wal.InvalidTerm, term)
+		})
+	}
+}
+
+// Opening a database releases its store when it fails to read the state of
+// the shard: the next open gets it.
+func TestNewDBFailsWhenReadFails(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		op   string
+		key  string
+	}{
+		{"feature-flags", opKeyRangeScan, featureFlagKeyPrefix + "/"},
+		{"last-notification", opGet, lastNotificationKey},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pebbleFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, pebbleFactory.Close()) })
+			kv := &hookedKV{}
+			kv.failOn(test.op, test.key)
+			retention := 12 * maxNotificationTrimmingInterval
+
+			_, err = NewDB(constant.DefaultNamespace, 1, &hookedKVFactory{Factory: pebbleFactory, kv: kv},
+				proto.KeySortingType_NATURAL, retention, time.SystemClock)
+			assert.ErrorIs(t, err, errInjected)
+
+			d, err := NewDB(constant.DefaultNamespace, 1, pebbleFactory, proto.KeySortingType_NATURAL, retention,
+				time.SystemClock)
+			require.NoError(t, err)
+			assert.NoError(t, d.Close())
+		})
+	}
+}
+
+func TestDBProcessControlRequestFailsWhenWriteFails(t *testing.T) {
+	checksum := proto.Feature_FEATURE_DB_CHECKSUM
+	for _, test := range []struct {
+		name string
+		op   string
+		key  string
+	}{
+		{"commit-offset", opBatchPutMarshalable, commitOffsetKey},
+		{"feature-flag", opBatchPutMarshalable, featureFlagKey(checksum)},
+		{"commit", opBatchCommit, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			kv.failOn(test.op, test.key)
+
+			_, err := d.ProcessControlRequest(&proto.ControlRequest{Value: &proto.ControlRequest_FeatureEnable{
+				FeatureEnable: &proto.FeatureEnableRequest{Features: []proto.Feature{checksum}},
+			}}, 0, 0, NoOpCallback)
+			assert.ErrorIs(t, err, errInjected)
+			assert.False(t, d.IsFeatureEnabled(checksum))
+			assertCommitOffset(t, d, kv, -1)
+		})
+	}
+}
+
+func TestDBProcessWriteFailsWhenWriteFails(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		op   string
+		key  string
+	}{
+		{"record", opBatchPutMarshalable, "a"},
+		{"commit-offset", opBatchPutMarshalable, commitOffsetKey},
+		{"last-version-id", opBatchPutMarshalable, commitLastVersionIdKey},
+		{"notifications", opBatchPutMarshalable, notificationKey(1)},
+		{"checksum", opBatchPutMarshalable, commitChecksumKey},
+		{"commit", opBatchCommit, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			_, err := d.ProcessControlRequest(&proto.ControlRequest{Value: &proto.ControlRequest_FeatureEnable{
+				FeatureEnable: &proto.FeatureEnableRequest{Features: []proto.Feature{proto.Feature_FEATURE_DB_CHECKSUM}},
+			}}, 0, 0, NoOpCallback)
+			require.NoError(t, err)
+			checksum := d.ReadChecksum()
+			kv.failOn(test.op, test.key)
+
+			_, err = d.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "a", Value: []byte("v")}}},
+				1, 0, NoOpCallback)
+			assert.ErrorIs(t, err, errInjected)
+			assert.Equal(t, checksum, d.ReadChecksum())
+			assertCommitOffset(t, d, kv, 0)
+			assert.False(t, keyExists(t, d.kv, "a"))
+		})
+	}
+}
+
+// A rejected write is recorded as applied, with no effect: the failure to
+// record it fails the write.
+func TestDBProcessWriteFailsWhenRejectedWriteFailsToBeRecorded(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		op   string
+		key  string
+	}{
+		{"commit-offset", opBatchPutMarshalable, commitOffsetKey},
+		{"commit", opBatchCommit, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			kv.failOn(test.op, test.key)
+
+			// A sequential put without a partition key is rejected
+			_, err := d.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{
+				Key: "a", Value: []byte("v"), SequenceKeyDelta: []uint64{1},
+			}}}, 0, 0, NoOpCallback)
+			assert.ErrorIs(t, err, errInjected)
+			assert.NotErrorIs(t, err, errs.ErrDBWriteRejected)
+			assertCommitOffset(t, d, kv, -1)
+		})
+	}
+}
+
+func TestDBProcessWriteDeleteFailsWhenWriteFails(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	putStorageEntry(t, d.kv, "a", nil)
+	kv.failOn(opBatchDelete, "a")
+
+	_, err := d.ProcessWrite(&proto.WriteRequest{Deletes: []*proto.DeleteRequest{{Key: "a"}}}, 0, 0, NoOpCallback)
+	assert.ErrorIs(t, err, errInjected)
+	assert.True(t, keyExists(t, d.kv, "a"))
+}
+
+func TestDBProcessWriteDeleteRangeFailsWhenStorageFails(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		op   string
+		key  string
+	}{
+		{"scan", opBatchRangeScan, ""},
+		{"value", opValue, "b"},
+		{"close", opIteratorClose, ""},
+		{"delete", opBatchDelete, "b"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			putStorageEntry(t, d.kv, "a", nil)
+			putStorageEntry(t, d.kv, "b", nil)
+			kv.failOn(test.op, test.key)
+
+			_, err := d.ProcessWrite(&proto.WriteRequest{DeleteRanges: []*proto.DeleteRangeRequest{{
+				StartInclusive: "a", EndExclusive: "c",
+			}}}, 0, 0, NoOpCallback)
+			assert.ErrorIs(t, err, errInjected)
+			assert.True(t, keyExists(t, d.kv, "a"))
+			assert.True(t, keyExists(t, d.kv, "b"))
+		})
+	}
+}
+
+func TestDBListFailsWhenScanFails(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	// A child that holds records it doesn't keep scans their values
+	setLeftChildFilter(t, d)
+	kv.failOn(opRangeScan, "")
+
+	_, err := d.List(&proto.ListRequest{})
+	assert.ErrorIs(t, err, errInjected)
+}
+
+func TestDBKeyPrefixIteratorFailsWhenScanFails(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	kv.failOn(opKeyPrefixIterator, "")
+
+	_, err := d.KeyPrefixIterator("a", "")
+	assert.ErrorIs(t, err, errInjected)
+	_, err = d.ListPrefix("a", "")
+	assert.ErrorIs(t, err, errInjected)
+}
+
+func TestDBUpdateTermFailsWhenWriteFails(t *testing.T) {
+	for _, key := range []string{termKey, termOptionsKey} {
+		t.Run(key, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			kv.failOn(opBatchPutMarshalable, key)
+
+			err := d.UpdateTerm(5, TermOptions{NotificationsEnabled: true})
+			assert.ErrorIs(t, err, errInjected)
+			kv.failure.Store(nil)
+			term, _, err := d.ReadTerm()
+			require.NoError(t, err)
+			assert.Equal(t, wal.InvalidTerm, term)
+		})
+	}
+}
+
+func TestDBUpdateTermFailsWhenMarshalFails(t *testing.T) {
+	d, _ := newHookedTestDB(t)
+	d.marshalJSON = failingMarshal[any]
+
+	err := d.UpdateTerm(5, TermOptions{NotificationsEnabled: true})
+	assert.ErrorIs(t, err, errInjected)
+	term, _, err := d.ReadTerm()
+	require.NoError(t, err)
+	assert.Equal(t, wal.InvalidTerm, term)
+}
+
+func TestDBProcessWriteFailsWhenNotificationsMarshalFails(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	cacheNotifications(t, d)
+	d.marshalNotifications = failingMarshal[*proto.NotificationBatch]
+
+	_, err := d.ProcessWrite(&proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "a", Value: []byte("v")}}},
+		0, 0, NoOpCallback)
+	assert.ErrorIs(t, err, errInjected)
+	assert.False(t, keyExists(t, kv, "a"))
+}
+
+func TestDBGetSequenceUpdatesFailsWhenScanFails(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	kv.failOn(opKeyRangeScanReverse, "")
+
+	sw, err := d.GetSequenceUpdates("a")
+	assert.ErrorIs(t, err, errInjected)
+	assert.Nil(t, sw)
+	assert.Empty(t, d.sequenceWaiterTracker.(*sequenceWaiterTracker).waiters)
+}
+
+func TestGetStorageEntryMetadataFailsWhenReleaseFails(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value []byte
+	}{
+		{"entry", marshalEntry(t, "v")},
+		// The failure to release the read is a storage failure, which doesn't
+		// reject the request as a notification record would
+		{"corrupted-entry", []byte{0xff}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, kv := newHookedTestDB(t)
+			putRawKey(t, d.kv, "a", test.value)
+			kv.failOn(opBatchGetClose, "a")
+			batch := d.kv.NewWriteBatch()
+			defer batch.Close()
+
+			se, err := GetStorageEntryMetadata(batch, "a")
+			assert.ErrorIs(t, err, errInjected)
+			assert.Nil(t, se)
+		})
+	}
+}
+
+// assertCommitOffset asserts that the commit offset of the database d, over
+// kv, is expected.
+func assertCommitOffset(t *testing.T, d DB, kv *hookedKV, expected int64) {
+	t.Helper()
+	kv.failure.Store(nil)
+	offset, err := d.ReadCommitOffset()
+	require.NoError(t, err)
+	assert.Equal(t, expected, offset)
+}
+
+// marshalEntry returns the stored bytes of a storage entry holding value.
+func marshalEntry(t *testing.T, value string) []byte {
+	t.Helper()
+	b, err := (&proto.StorageEntry{Value: []byte(value)}).MarshalVT()
+	require.NoError(t, err)
+	return b
+}
+
+// newHookedTestDB returns a database over a hookedKV, which all its components
+// read and write through, and whose notifications trimmer stays idle.
+func newHookedTestDB(t *testing.T) (*db, *hookedKV) {
+	t.Helper()
+	pebbleFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, pebbleFactory.Close()) })
+	kv := &hookedKV{}
+	d, err := NewDB(constant.DefaultNamespace, 1, &hookedKVFactory{Factory: pebbleFactory, kv: kv},
+		proto.KeySortingType_NATURAL, 12*maxNotificationTrimmingInterval, time.SystemClock)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		kv.failure.Store(nil)
+		assert.NoError(t, d.Close())
+	})
+	return d.(*db), kv
+}
+
+// errInjected is the failure that hookedKV injects.
+var errInjected = errors.New("injected failure")
+
+// The calls of hookedKV, and of the write batches, iterators and closers it
+// returns, that a test can make fail.
+const (
+	opGet                 = "Get"
+	opGetClose            = "Get.Close"
+	opKeyRangeScan        = "KeyRangeScan"
+	opKeyRangeScanReverse = "KeyRangeScanReverse"
+	opKeyIteratorClose    = "KeyIterator.Close"
+	opKeyPrefixIterator   = "KeyPrefixIterator"
+	opRangeScan           = "RangeScan"
+	opFlush               = "Flush"
+	opLookup              = "Lookup"
+	opValue               = "Value"
+	opIteratorError       = "Error"
+	opIteratorClose       = "Close"
+	opBatchPut            = "Batch.Put"
+	opBatchPutMarshalable = "Batch.PutMarshalable"
+	opBatchDelete         = "Batch.Delete"
+	opBatchDeleteRange    = "Batch.DeleteRange"
+	opBatchGetClose       = "Batch.Get.Close"
+	opBatchRangeScan      = "Batch.RangeScan"
+	opBatchCommit         = "Batch.Commit"
+	opBatchClose          = "Batch.Close"
+)
+
+// kvFailure makes the calls of op fail with err: the ones on key, or all of
+// them if key is empty.
+type kvFailure struct {
+	op  string
+	key string
+	err error
+}
+
+// hookedKV wraps a KV, along with the write batches, iterators and closers it
+// returns: a call fails with the failure that the test injects for it, after
+// the call is made if it returns something to release. afterRangeScan runs
+// once the next RangeScan created its iterator. scanBounds, if set, returns
+// the bounds that KeyRangeScan and KeyRangeScanReverse scan instead.
+type hookedKV struct {
+	kvstore.KV
+	afterRangeScan func()
+	scanBounds     func(op, lowerBound, upperBound string) (string, string)
+	failure        atomic.Pointer[kvFailure]
+	failures       atomic.Int64
+}
+
+// failOn makes the calls of op on key, or on any key if empty, fail with
+// errInjected.
+func (kv *hookedKV) failOn(op, key string) {
+	kv.failWith(op, key, errInjected)
+}
+
+func (kv *hookedKV) failWith(op, key string, err error) {
+	kv.failure.Store(&kvFailure{op: op, key: key, err: err})
+}
+
+// injected returns the failure of the call of op on key, or nil.
+func (kv *hookedKV) injected(op, key string) error {
+	if f := kv.failure.Load(); f != nil && f.op == op && (f.key == "" || f.key == key) {
+		kv.failures.Add(1)
+		return f.err
+	}
+	return nil
+}
+
+func (kv *hookedKV) NewWriteBatch() kvstore.WriteBatch {
+	return &hookedWriteBatch{WriteBatch: kv.KV.NewWriteBatch(), kv: kv}
+}
+
+func (kv *hookedKV) Get(key string, comparisonType kvstore.ComparisonType, opts kvstore.IteratorOpts) (
+	string, []byte, io.Closer, error) {
+	if err := kv.injected(opGet, key); err != nil {
+		return "", nil, nil, err
+	}
+	storedKey, value, closer, err := kv.KV.Get(key, comparisonType, opts)
+	if err != nil {
+		return storedKey, value, closer, err
+	}
+	return storedKey, value, &hookedCloser{Closer: closer, err: kv.injected(opGetClose, storedKey)}, nil
+}
+
+func (kv *hookedKV) KeyRangeScan(lowerBound, upperBound string, opts kvstore.IteratorOpts) (
+	kvstore.KeyIterator, error) {
+	if err := kv.injected(opKeyRangeScan, lowerBound); err != nil {
+		return nil, err
+	}
+	if kv.scanBounds != nil {
+		lowerBound, upperBound = kv.scanBounds(opKeyRangeScan, lowerBound, upperBound)
+	}
+	it, err := kv.KV.KeyRangeScan(lowerBound, upperBound, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedKeyIterator{KeyIterator: it, kv: kv}, nil
+}
+
+func (kv *hookedKV) KeyRangeScanReverse(lowerBound, upperBound string, opts kvstore.IteratorOpts) (
+	kvstore.ReverseKeyIterator, error) {
+	if err := kv.injected(opKeyRangeScanReverse, lowerBound); err != nil {
+		return nil, err
+	}
+	if kv.scanBounds != nil {
+		lowerBound, upperBound = kv.scanBounds(opKeyRangeScanReverse, lowerBound, upperBound)
+	}
+	it, err := kv.KV.KeyRangeScanReverse(lowerBound, upperBound, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedReverseKeyIterator{ReverseKeyIterator: it, kv: kv}, nil
+}
+
+func (kv *hookedKV) KeyPrefixIterator(prefix, end string) (kvstore.PrefixIterator, error) {
+	if err := kv.injected(opKeyPrefixIterator, prefix); err != nil {
+		return nil, err
+	}
+	it, err := kv.KV.KeyPrefixIterator(prefix, end)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedPrefixIterator{PrefixIterator: it, kv: kv}, nil
+}
+
+func (kv *hookedKV) RangeScan(lowerBound, upperBound string, opts kvstore.IteratorOpts) (
+	kvstore.KeyValueIterator, error) {
+	if err := kv.injected(opRangeScan, lowerBound); err != nil {
+		return nil, err
+	}
+	it, err := kv.KV.RangeScan(lowerBound, upperBound, opts)
+	if hook := kv.afterRangeScan; hook != nil {
+		kv.afterRangeScan = nil
+		hook()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &hookedKeyValueIterator{KeyValueIterator: it, kv: kv}, nil
+}
+
+func (kv *hookedKV) Seek(key string, comparisonType kvstore.ComparisonType) (kvstore.KeyValueIterator, error) {
+	it, err := kv.KV.Seek(key, comparisonType)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedKeyValueIterator{KeyValueIterator: it, kv: kv}, nil
+}
+
+func (kv *hookedKV) Flush() error {
+	if err := kv.injected(opFlush, ""); err != nil {
+		return err
+	}
+	return kv.KV.Flush()
+}
+
+// hookedWriteBatch is a write batch of hookedKV.
+type hookedWriteBatch struct {
+	kvstore.WriteBatch
+	kv *hookedKV
+}
+
+func (b *hookedWriteBatch) Put(key string, value []byte) error {
+	if err := b.kv.injected(opBatchPut, key); err != nil {
+		return err
+	}
+	return b.WriteBatch.Put(key, value)
+}
+
+func (b *hookedWriteBatch) PutMarshalable(key string, m kvstore.ProtoMarshalable) error {
+	if err := b.kv.injected(opBatchPutMarshalable, key); err != nil {
+		return err
+	}
+	return b.WriteBatch.PutMarshalable(key, m)
+}
+
+func (b *hookedWriteBatch) Delete(key string) error {
+	if err := b.kv.injected(opBatchDelete, key); err != nil {
+		return err
+	}
+	return b.WriteBatch.Delete(key)
+}
+
+func (b *hookedWriteBatch) DeleteRange(lowerBound, upperBound string) error {
+	if err := b.kv.injected(opBatchDeleteRange, lowerBound); err != nil {
+		return err
+	}
+	return b.WriteBatch.DeleteRange(lowerBound, upperBound)
+}
+
+func (b *hookedWriteBatch) Get(key string) ([]byte, io.Closer, error) {
+	value, closer, err := b.WriteBatch.Get(key)
+	if err != nil {
+		return value, closer, err
+	}
+	return value, &hookedCloser{Closer: closer, err: b.kv.injected(opBatchGetClose, key)}, nil
+}
+
+func (b *hookedWriteBatch) RangeScan(lowerBound, upperBound string) (kvstore.KeyValueIterator, error) {
+	if err := b.kv.injected(opBatchRangeScan, lowerBound); err != nil {
+		return nil, err
+	}
+	it, err := b.WriteBatch.RangeScan(lowerBound, upperBound)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedKeyValueIterator{KeyValueIterator: it, kv: b.kv}, nil
+}
+
+func (b *hookedWriteBatch) Commit() error {
+	if err := b.kv.injected(opBatchCommit, ""); err != nil {
+		return err
+	}
+	return b.WriteBatch.Commit()
+}
+
+func (b *hookedWriteBatch) Close() error {
+	err := b.WriteBatch.Close()
+	if injected := b.kv.injected(opBatchClose, ""); injected != nil {
+		return injected
+	}
+	return err
+}
+
+// hookedKeyIterator is a key iterator of hookedKV.
+type hookedKeyIterator struct {
+	kvstore.KeyIterator
+	kv *hookedKV
+}
+
+func (it *hookedKeyIterator) Close() error {
+	err := it.KeyIterator.Close()
+	if injected := it.kv.injected(opKeyIteratorClose, ""); injected != nil {
+		return injected
+	}
+	return err
+}
+
+// hookedReverseKeyIterator is a reverse key iterator of hookedKV.
+type hookedReverseKeyIterator struct {
+	kvstore.ReverseKeyIterator
+	kv *hookedKV
+}
+
+func (it *hookedReverseKeyIterator) Close() error {
+	err := it.ReverseKeyIterator.Close()
+	if injected := it.kv.injected(opKeyIteratorClose, ""); injected != nil {
+		return injected
+	}
+	return err
+}
+
+// hookedKeyValueIterator is an iterator of hookedKV.
+type hookedKeyValueIterator struct {
+	kvstore.KeyValueIterator
+	kv *hookedKV
+}
+
+func (it *hookedKeyValueIterator) Value() ([]byte, error) {
+	if err := it.kv.injected(opValue, it.Key()); err != nil {
+		return nil, err
+	}
+	return it.KeyValueIterator.Value()
+}
+
+func (it *hookedKeyValueIterator) Error() error {
+	if err := it.kv.injected(opIteratorError, ""); err != nil {
+		return err
+	}
+	return it.KeyValueIterator.Error()
+}
+
+func (it *hookedKeyValueIterator) Close() error {
+	err := it.KeyValueIterator.Close()
+	if injected := it.kv.injected(opIteratorClose, ""); injected != nil {
+		return injected
+	}
+	return err
+}
+
+// hookedPrefixIterator is a prefix iterator of hookedKV.
+type hookedPrefixIterator struct {
+	kvstore.PrefixIterator
+	kv *hookedKV
+}
+
+func (it *hookedPrefixIterator) Lookup(key string) ([]byte, error) {
+	if err := it.kv.injected(opLookup, key); err != nil {
+		return nil, err
+	}
+	return it.PrefixIterator.Lookup(key)
+}
+
+// hookedCloser releases a read of hookedKV, and then fails with err, if set.
+type hookedCloser struct {
+	io.Closer
+	err error
+}
+
+func (c *hookedCloser) Close() error {
+	err := c.Closer.Close()
+	if c.err != nil {
+		return c.err
+	}
+	return err
+}
+
+// hookedKVFactory opens the KV of a database with the factory, wrapped in kv.
+type hookedKVFactory struct {
+	kvstore.Factory
+	kv *hookedKV
+}
+
+func (f *hookedKVFactory) NewKV(namespace string, shardId int64, keySorting proto.KeySortingType) (kvstore.KV, error) {
+	kv, err := f.Factory.NewKV(namespace, shardId, keySorting)
+	if err != nil {
+		return nil, err
+	}
+	f.kv.KV = kv
+	return f.kv, nil
+}
+
+func failingMarshal[T any](T) ([]byte, error) {
+	return nil, errInjected
+}
+
+// goldenEntry is an entry that the shards of the golden databases apply: a
+// control request or a write request, after which the database is flushed if
+// flush is set.
+type goldenEntry struct {
+	control *proto.ControlRequest
+	write   *proto.WriteRequest
+	flush   bool
+}
+
+// goldenEntries returns the entries of the golden databases, in the order of
+// their offsets. The last two are left to the closing flush, whose table
+// shadows records of the earlier ones: an overwrite of "/a", the deletion of
+// "/a/b", and the deletion of a range of more keys than are deleted one by one.
+func goldenEntries() []goldenEntry {
+	put := func(key, value string) *proto.PutRequest {
+		return &proto.PutRequest{Key: key, Value: []byte(value)}
+	}
+	ranged := make([]*proto.PutRequest, DeleteRangeThreshold+1)
+	for i := range ranged {
+		ranged[i] = put(fmt.Sprintf("/range/%03d", i), fmt.Sprintf("range-%d", i))
+	}
+	return []goldenEntry{
+		{control: &proto.ControlRequest{Value: &proto.ControlRequest_FeatureEnable{
+			FeatureEnable: &proto.FeatureEnableRequest{Features: feature.SupportedFeatures()},
+		}}},
+		{write: &proto.WriteRequest{Puts: []*proto.PutRequest{
+			put("/a", "a-1"),
+			put("/a/b", "a/b"),
+			{Key: "/a/b/c", Value: []byte("a/b/c"), PartitionKey: pb.String("p"), ClientIdentity: pb.String("client")},
+			put("/a//", "a//"),
+			put("b", "b"),
+			// Not valid UTF-8: a key can be any bytes
+			put("/\x80", "invalid"),
+			{Key: "/seq", Value: []byte("seq"), PartitionKey: pb.String("p"), SequenceKeyDelta: []uint64{1}},
+		}}, flush: true},
+		{write: &proto.WriteRequest{Puts: ranged}, flush: true},
+		{write: &proto.WriteRequest{
+			Puts:         []*proto.PutRequest{put("/a", "a-2")},
+			Deletes:      []*proto.DeleteRequest{{Key: "/a/b"}},
+			DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "/range/", EndExclusive: "/range/~"}},
+		}},
+		{write: &proto.WriteRequest{Puts: []*proto.PutRequest{put("/c", "c")}}},
+	}
+}
+
+// checkGoldenDatabases checks the records of the databases in dir, the
+// namespace of the golden databases, against the committed lists, and the
+// committed databases against them too.
+func checkGoldenDatabases(t *testing.T, dir string) {
+	t.Helper()
+	committedDir := filepath.Join("testdata", constant.DefaultNamespace)
+	if *updateGolden {
+		require.NoError(t, os.RemoveAll(committedDir))
+		require.NoError(t, os.CopyFS(committedDir, os.DirFS(dir)))
+	}
+	for shard, golden := range goldenShards {
+		name := fmt.Sprintf("shard-%d", shard)
+		records := listRecords(t, filepath.Join(dir, name), golden.encoder)
+		list := filepath.Join("testdata", name+".records")
+		if *updateGolden {
+			require.NoError(t, os.WriteFile(list, []byte(records), 0o600))
+		}
+		committed, err := os.ReadFile(list)
+		require.NoError(t, err)
+		assert.Equal(t, string(committed), records, "regenerate with -update")
+		assert.Equal(t, string(committed), listRecords(t, filepath.Join(committedDir, name), golden.encoder))
+	}
+}
+
+// listRecords lists the records of the database in dir as Pebble reads them,
+// from a copy, so that opening it changes nothing in dir: a line per record,
+// with its key as stored, its key as encoder decodes it, and its value, in
+// hexadecimal.
+func listRecords(t *testing.T, dir string, encoder compare.Encoder) string {
+	t.Helper()
+	cp := t.TempDir()
+	require.NoError(t, os.CopyFS(cp, os.DirFS(dir)))
+	db, err := pebble.Open(cp, &pebble.Options{ReadOnly: true})
+	require.NoError(t, err)
+	it, err := db.NewIter(nil)
+	require.NoError(t, err)
+	var records strings.Builder
+	for valid := it.First(); valid; valid = it.Next() {
+		fmt.Fprintf(&records, "%x %x %x\n", it.Key(), encoder.Decode(it.Key()), it.Value())
+	}
+	require.NoError(t, it.Close())
+	require.NoError(t, db.Close())
+	return records.String()
 }

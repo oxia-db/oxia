@@ -27,13 +27,13 @@ concurrency:
 
 env:
   GO_LICENSE_VERSION: "latest"
-  GOLANGCI_LINT_VERSION: "v2.13.2"
+  GOLANGCI_LINT_VERSION: "v2.14.0"
 
 jobs:
   # Build and test to ensure release is stable
   build-test:
     name: Build & Test
-    runs-on: cncf-ubuntu-8-32-x86
+    runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
     steps:
@@ -78,7 +78,7 @@ jobs:
   # Build cross-platform binaries
   build-binaries:
     name: Build Binaries
-    runs-on: cncf-ubuntu-8-32-x86
+    runs-on: cncf-ubuntu-16-64-x86
     needs: build-test
     permissions:
       contents: write
@@ -128,7 +128,7 @@ jobs:
   # Build and publish Docker image
   publish-docker:
     name: Publish Docker Image
-    runs-on: cncf-ubuntu-8-32-x86
+    runs-on: cncf-ubuntu-16-64-x86
     needs: build-test
     permissions:
       contents: read
@@ -203,8 +203,9 @@ jobs:
             cd ..
           done
 
+      # Releases are immutable: upload the assets to a draft, then publish it
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
@@ -212,9 +213,14 @@ jobs:
             release-assets/*
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          draft: false
+          draft: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Release
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Clean up RC tags and releases when an official release is published
   cleanup-rc-tags:

@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/time/rate"
 
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 )
 
@@ -59,7 +59,7 @@ loop:
 	assert.NoError(t, err)
 
 	assert.Eventually(t, func() bool {
-		keys, err := syncClient.List(context.Background(), "/session-leak/", "/session-leak//")
+		keys, err := syncClient.List(context.Background(), "/session-leak/", "/session-leak//") //nolint:staticcheck
 		return assert.NoError(t, err) && assert.Empty(t, keys)
 	}, 10*time.Second, 1*time.Second)
 }

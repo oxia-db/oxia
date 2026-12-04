@@ -15,6 +15,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -27,6 +28,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oxia-db/oxia/common/failpoint"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/pkg/errors"
 )
@@ -34,15 +38,6 @@ import (
 const (
 	DefaultUserNameCalm         = "sub"
 	AllowedAudienceDefaultValue = ""
-)
-
-var (
-	ErrEmptyIssueURL         = errors.New("empty issue URL")
-	ErrEmptyAllowedAudiences = errors.New("empty allowed audiences")
-	ErrUnknownIssuer         = errors.New("unknown issuer")
-	ErrUserNameNotFound      = errors.New("username not found")
-	ErrForbiddenAudience     = errors.New("forbidden audience")
-	ErrNoPublicKeysFound     = errors.New("no public keys found in file")
 )
 
 // IssuerConfig holds per-issuer OIDC configuration.
@@ -65,19 +60,19 @@ type OIDCOptions struct {
 func (op *OIDCOptions) Validate() error {
 	// Support both old and new formats
 	if len(op.Issuers) == 0 && op.AllowedIssueURLs == "" {
-		return ErrEmptyIssueURL
+		return errors.Wrap(errs.ErrInvalidArgument, "empty issuer URL")
 	}
 	// If using legacy format, validate it
 	if op.AllowedIssueURLs != "" && op.AllowedAudiences == "" {
-		return ErrEmptyAllowedAudiences
+		return errors.Wrap(errs.ErrInvalidArgument, "empty allowed audiences")
 	}
 	// If using new format, validate each issuer config
 	for issuerURL, config := range op.Issuers {
 		if issuerURL == "" {
-			return ErrEmptyIssueURL
+			return errors.Wrap(errs.ErrInvalidArgument, "empty issuer URL")
 		}
 		if config.AllowedAudiences == "" {
-			return errors.Wrapf(ErrEmptyAllowedAudiences, "for issuer %s", issuerURL)
+			return errors.Wrapf(errs.ErrInvalidArgument, "empty allowed audiences for issuer %s", issuerURL)
 		}
 	}
 	return nil
@@ -109,57 +104,63 @@ type OIDCProvider struct {
 	allowedAudiences map[string]string
 
 	providers map[string]*ProviderWithVerifier
-}
 
-func (*OIDCProvider) AcceptParamType() string {
-	return ProviderParamTypeToken
+	verifiedTokens tokenCache
+
+	failpoints *failpoint.Failpoints
 }
 
 func (p *OIDCProvider) Authenticate(ctx context.Context, param any) (string, error) {
 	token, ok := param.(string)
 	if !ok {
-		return "", ErrUnMatchedAuthenticationParamType
+		return "", errors.Wrap(errs.ErrInvalidArgument, "unmatched authentication parameter type")
+	}
+	now := time.Now()
+	if userName, ok := p.verifiedTokens.get(token, now); ok {
+		return userName, nil
 	}
 	tokenParts := strings.Split(token, ".")
 	if len(tokenParts) != 3 {
-		return "", ErrMalformedToken
+		return "", errors.Wrap(errs.ErrUnauthenticated, "malformed token")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(tokenParts[1])
 	if err != nil {
 		return "", err
 	}
-	unsecureJwtPayload := &struct {
-		Issuer string `json:"iss"`
-	}{}
-	if err = json.Unmarshal(payload, unsecureJwtPayload); err != nil {
+	// Only the issuer is read from this payload, to pick the verifier, which
+	// checks it again: the other claims are read from the verified token
+	rawClaims := map[string]json.RawMessage{}
+	if err = json.Unmarshal(payload, &rawClaims); err != nil {
 		return "", err
 	}
-	issuer := unsecureJwtPayload.Issuer
+	var issuer string
+	if rawIssuer, ok := rawClaims["iss"]; ok {
+		if err = json.Unmarshal(rawIssuer, &issuer); err != nil {
+			return "", err
+		}
+	}
 	oidcProvider, exist := p.providers[issuer]
 	if !exist {
-		return "", ErrUnknownIssuer
+		return "", errors.Wrap(errs.ErrUnauthenticated, "unknown issuer")
 	}
 	idToken, err := oidcProvider.verifier.Verify(ctx, token)
 	if err != nil {
 		return "", err
 	}
-	rawClaims := map[string]json.RawMessage{}
-	if err = idToken.Claims(&rawClaims); err != nil {
-		return "", err
-	}
 
 	// Use per-issuer userNameClaim if available, otherwise fall back to global
-	userNameClaim := oidcProvider.userNameClaim
-	if userNameClaim == "" {
-		userNameClaim = p.userNameClaim
+	userNameClaim := cmp.Or(oidcProvider.userNameClaim, p.userNameClaim)
+	claims := map[string]json.RawMessage{}
+	// The verifier decoded the same claims, so this never fails
+	if err := p.failpoints.Fail("auth.claims", idToken.Claims(&claims)); err != nil {
+		return "", err
 	}
-
-	rawMessage, ok := rawClaims[userNameClaim]
+	rawMessage, ok := claims[userNameClaim]
 	if !ok {
-		return "", ErrUserNameNotFound
+		return "", errors.Wrap(errs.ErrUnauthenticated, "username not found")
 	}
 	var userName string
-	if err = json.Unmarshal(rawMessage, &userName); err != nil {
+	if err := json.Unmarshal(rawMessage, &userName); err != nil {
 		return "", err
 	}
 
@@ -178,8 +179,9 @@ func (p *OIDCProvider) Authenticate(ctx context.Context, param any) (string, err
 		}
 	}
 	if !audienceAllowed {
-		return "", ErrForbiddenAudience
+		return "", errors.Wrap(errs.ErrUnauthenticated, "forbidden audience")
 	}
+	p.verifiedTokens.put(token, userName, idToken.Expiry, now)
 	return userName, nil
 }
 
@@ -237,7 +239,7 @@ func loadPublicKeysFromFile(filePath string) ([]crypto.PublicKey, error) {
 	}
 
 	if len(publicKeys) == 0 {
-		return nil, ErrNoPublicKeysFound
+		return nil, errors.Wrap(errs.ErrInvalidArgument, "no public keys found in file")
 	}
 
 	return publicKeys, nil

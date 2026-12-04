@@ -17,8 +17,8 @@ package coordinator
 import (
 	"testing"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
@@ -51,7 +51,7 @@ func TestCoordinatorInitiateLeaderElection(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 	defer coordinatorInstance.Close()
 
 	shardMetadata := &proto.ShardMetadata{
@@ -59,7 +59,6 @@ func TestCoordinatorInitiateLeaderElection(t *testing.T) {
 		Term:                    999,
 		Leader:                  nil,
 		Ensemble:                []*proto.DataServerIdentity{},
-		RemovedNodes:            []*proto.DataServerIdentity{},
 		PendingDeleteShardNodes: make([]*proto.DataServerIdentity, 0),
 		Int32HashRange:          &proto.HashRange{Min: 2000, Max: 100000},
 	}

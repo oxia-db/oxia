@@ -15,6 +15,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -25,8 +26,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/hash"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/sharding"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 )
@@ -56,7 +57,7 @@ func TestSyncClientImpl_SecondaryIndexes(t *testing.T) {
 
 	// ////////////////////////////////////////////////////////////////////////
 
-	l, err := client.List(ctx, "1", "4", oxia.UseIndex("val-idx"))
+	l, err := client.List(ctx, "1", "4", oxia.UseIndex("val-idx")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"b", "c", "d"}, l)
 
@@ -115,11 +116,11 @@ func TestSyncClientImpl_SecondaryIndexesRepeated(t *testing.T) {
 
 	// ////////////////////////////////////////////////////////////////////////
 
-	l, err := client.List(ctx, "b", "e", oxia.UseIndex("val-idx"))
+	l, err := client.List(ctx, "b", "e", oxia.UseIndex("val-idx")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"/b", "/c", "/d"}, l)
 
-	l, err = client.List(ctx, "I", "d", oxia.UseIndex("val-idx"))
+	l, err = client.List(ctx, "I", "d", oxia.UseIndex("val-idx")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"/i", "/j", "/a", "/b", "/c"}, l)
 
@@ -430,11 +431,11 @@ func TestSyncClientImpl_InternalKeys(t *testing.T) {
 
 	// ////////////////////////////////////////////////////////////////////////
 
-	l, err := client.List(ctx, "a", "")
+	l, err := client.List(ctx, "a", "") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, l)
 
-	l, err = client.List(ctx, "a", "__oxia/a-test---", oxia.ShowInternalKeys(true))
+	l, err = client.List(ctx, "a", "__oxia/a-test---", oxia.ShowInternalKeys(true)) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c", "__oxia/a-test"}, l)
 
@@ -460,6 +461,30 @@ func TestSyncClientImpl_InternalKeys(t *testing.T) {
 	for _, k := range systemKeys {
 		assert.True(t, strings.HasPrefix(k, "__oxia/"), "expected internal key prefix, got: %s", k)
 	}
+
+	assert.NoError(t, client.Close())
+	assert.NoError(t, standaloneServer.Close())
+}
+
+// Ensure the client can handle legitimately large requests without being constrained by gRPC's default configuration.
+func TestSyncClientImpl_LargeValue(t *testing.T) {
+	standaloneServer, err := dataserver.NewStandalone(dataserver.NewTestConfig(t.TempDir()))
+	require.NoError(t, err)
+
+	client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr())
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	const key = "/large-value"
+	// Larger than the 4 MiB gRPC default receive limit
+	value := bytes.Repeat([]byte("a"), 5*1024*1024)
+
+	_, _, err = client.Put(ctx, key, value)
+	require.NoError(t, err)
+
+	_, readValue, _, err := client.Get(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, value, readValue)
 
 	assert.NoError(t, client.Close())
 	assert.NoError(t, standaloneServer.Close())

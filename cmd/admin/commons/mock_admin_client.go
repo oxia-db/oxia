@@ -20,8 +20,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/mock"
 
-	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 )
 
 var _ oxia.AdminClient = (*MockAdminClient)(nil)
@@ -85,6 +85,10 @@ func (m *MockAdminClient) DeleteDataServer(_ context.Context, dataServer string)
 		return v, args.Error(1)
 	}
 	return nil, errors.New("failed to delete data server")
+}
+
+func (m *MockAdminClient) DrainedDataServer(_ context.Context, dataServer string) error {
+	return m.MethodCalled("DrainedDataServer", dataServer).Error(0)
 }
 
 func (m *MockAdminClient) CreateNamespace(_ context.Context, namespace *proto.Namespace) (*proto.Namespace, error) {

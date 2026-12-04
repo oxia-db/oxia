@@ -22,10 +22,13 @@ import (
 	"path"
 	"testing"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/oxia-db/oxia/oxiad/common/crc"
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 )
 
 func TestV2_GetHeaderSize(t *testing.T) {
@@ -190,10 +193,10 @@ func TestV2_BreakingPoint_Size(t *testing.T) {
 	binary.BigEndian.PutUint32(buf, 123123)
 
 	_, _, _, err := v2.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 
 	_, _, _, err = v2.ReadRecordWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 }
 
 func TestV2_BreakingPoint_SizeOverflow(t *testing.T) {
@@ -204,10 +207,10 @@ func TestV2_BreakingPoint_SizeOverflow(t *testing.T) {
 	binary.BigEndian.PutUint32(buf, math.MaxUint32)
 
 	_, _, _, err := v2.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 
 	_, _, _, err = v2.ReadRecordWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 }
 
 func TestV2_BreakingPoint_PartialHeader(t *testing.T) {
@@ -218,7 +221,7 @@ func TestV2_BreakingPoint_PartialHeader(t *testing.T) {
 	// an offset with fewer than HeaderSize bytes behind it has no readable header
 	for _, startFileOffset := range []uint32{uint32(len(buf)) - 1, uint32(len(buf)) - v2.HeaderSize + 1} {
 		_, _, _, err := v2.ReadHeaderWithValidation(buf, startFileOffset)
-		assert.ErrorIs(t, err, ErrOffsetOutOfBounds)
+		assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 	}
 }
 
@@ -229,10 +232,10 @@ func TestV2_BreakingPoint_PreviousCrc(t *testing.T) {
 	binary.BigEndian.PutUint32(buf[v2PayloadSizeLen:], 123123)
 
 	_, _, _, err := v2.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 
 	_, _, _, err = v2.ReadRecordWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_BreakingPoint_PayloadCrc(t *testing.T) {
@@ -242,10 +245,10 @@ func TestV2_BreakingPoint_PayloadCrc(t *testing.T) {
 	binary.BigEndian.PutUint32(buf[v2PayloadSizeLen+v2PreviousCrcLen:], 123123)
 
 	_, _, _, err := v2.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 
 	_, _, _, err = v2.ReadRecordWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_BreakingPoint_Payload(t *testing.T) {
@@ -255,10 +258,10 @@ func TestV2_BreakingPoint_Payload(t *testing.T) {
 	binary.BigEndian.PutUint32(buf[v2.HeaderSize:], 1231242)
 
 	_, _, _, err := v2.ReadHeaderWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 
 	_, _, _, err = v2.ReadRecordWithValidation(buf, 0)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_WriteReadIndex(t *testing.T) {
@@ -270,9 +273,9 @@ func TestV2_WriteReadIndex(t *testing.T) {
 		binary.BigEndian.PutUint32(indexBuf[i*4:], uint32(i))
 	}
 	p := path.Join(dir, fileName+v2.GetIdxExtension())
-	err := v2.WriteIndex(p, indexBuf)
+	err := v2.WriteIndex(vfs.OSFS{}, p, indexBuf)
 	assert.NoError(t, err)
-	index, err := v2.ReadIndex(p)
+	index, err := v2.ReadIndex(vfs.OSFS{}, p)
 	assert.NoError(t, err)
 	for i := 0; i < elementsNum; i++ {
 		idx := ReadInt(index, uint32(i*4))
@@ -318,7 +321,7 @@ func TestV2_IndexBroken(t *testing.T) {
 		binary.BigEndian.PutUint32(indexBuf[i*4:], uint32(i))
 	}
 	p := path.Join(dir, fileName+v2.GetIdxExtension())
-	err := v2.WriteIndex(p, indexBuf)
+	err := v2.WriteIndex(vfs.OSFS{}, p, indexBuf)
 	assert.NoError(t, err)
 
 	// inject wrong data
@@ -330,16 +333,16 @@ func TestV2_IndexBroken(t *testing.T) {
 	_, err = file.WriteAt(faultData, 0)
 	assert.NoError(t, err)
 
-	_, err = v2.ReadIndex(p)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	_, err = v2.ReadIndex(vfs.OSFS{}, p)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_ReadEmptyIndex(t *testing.T) {
 	p := path.Join(t.TempDir(), "empty-index"+v2.GetIdxExtension())
-	assert.NoError(t, v2.WriteIndex(p, nil))
+	assert.NoError(t, v2.WriteIndex(vfs.OSFS{}, p, nil))
 
-	_, err := v2.ReadIndex(p)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	_, err := v2.ReadIndex(vfs.OSFS{}, p)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_ReadEmptyIndexFile(t *testing.T) {
@@ -349,8 +352,8 @@ func TestV2_ReadEmptyIndexFile(t *testing.T) {
 	err := os.WriteFile(p, nil, 0644)
 	assert.NoError(t, err)
 
-	_, err = v2.ReadIndex(p)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	_, err = v2.ReadIndex(vfs.OSFS{}, p)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_ReadShortIndex(t *testing.T) {
@@ -362,8 +365,8 @@ func TestV2_ReadShortIndex(t *testing.T) {
 	err := os.WriteFile(p, []byte{0x00, 0x01}, 0644)
 	assert.NoError(t, err)
 
-	_, err = v2.ReadIndex(p)
-	assert.ErrorIs(t, err, ErrDataCorrupted)
+	_, err = v2.ReadIndex(vfs.OSFS{}, p)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 func TestV2_ReadWithValidation(t *testing.T) {
@@ -385,4 +388,16 @@ func TestV2_RecoveryWithNotEnoughBuf(t *testing.T) {
 	assert.NoError(t, err)
 	assert.EqualValues(t, wPayloadCrc, rLastCrc)
 	assert.EqualValues(t, entryOffset, 0)
+}
+
+func TestV2WriteIndexFailsWhenDirectoryIsMissing(t *testing.T) {
+	p := path.Join(t.TempDir(), "missing", "0"+v2.GetIdxExtension())
+
+	err := v2.WriteIndex(vfs.OSFS{}, p, []byte{0, 0, 0, 1})
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestV2ReadIndexFailsWhenPathIsDirectory(t *testing.T) {
+	_, err := v2.ReadIndex(vfs.OSFS{}, t.TempDir())
+	assert.ErrorContains(t, err, "failed to read segment index file")
 }

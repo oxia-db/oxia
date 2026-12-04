@@ -23,8 +23,8 @@ import (
 
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	coordrpc "github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -49,7 +49,8 @@ func TestCoordinator_PinsFeaturesOfDataServerStartedLate(t *testing.T) {
 		}
 	}()
 	// s3 only starts after the shard has elected a leader
-	sa3 := &proto.DataServerIdentity{Name: new("s3"), Public: freeAddress(t), Internal: freeAddress(t)}
+	addresses := mock.FreeAddresses(t, 2)
+	sa3 := &proto.DataServerIdentity{Name: new("s3"), Public: addresses[0], Internal: addresses[1]}
 
 	metadataProvider := memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "")
 	configProvider := memory.NewProvider(metadatacodec.ClusterConfigCodec, metadatacommon.WatchEnabled, "")
@@ -62,7 +63,7 @@ func TestCoordinator_PinsFeaturesOfDataServerStartedLate(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	require.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, coordrpc.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, coordrpc.NewControllerRPCProviderFactory(nil))
 	defer func() {
 		assert.NoError(t, coordinatorInstance.Close())
 	}()

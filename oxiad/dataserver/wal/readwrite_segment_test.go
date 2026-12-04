@@ -18,19 +18,27 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia/oxiad/common/vfs"
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal/codec"
 )
 
 func TestReadWriteSegment(t *testing.T) {
 	path := t.TempDir()
 
-	rw, err := newReadWriteSegment(path, 0, 128*1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, path, 0, 128*1024, 0, nil)
 	assert.NoError(t, err)
 
 	assert.EqualValues(t, 0, rw.BaseOffset())
@@ -49,7 +57,7 @@ func TestReadWriteSegment(t *testing.T) {
 	assert.NoError(t, rw.Close())
 
 	// Re-open and recover the segment
-	rw, err = newReadWriteSegment(path, 0, 128*1024, 0, nil)
+	rw, err = newReadWriteSegment(vfs.OSFS{}, path, 0, 128*1024, 0, nil)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 0, rw.BaseOffset())
 	assert.EqualValues(t, 1, rw.LastOffset())
@@ -68,7 +76,7 @@ func TestReadWriteSegment(t *testing.T) {
 func TestReadWriteSegment_NonZero(t *testing.T) {
 	path := t.TempDir()
 
-	rw, err := newReadWriteSegment(path, 5, 128*1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, path, 5, 128*1024, 0, nil)
 	assert.NoError(t, err)
 
 	assert.EqualValues(t, 5, rw.BaseOffset())
@@ -84,25 +92,25 @@ func TestReadWriteSegment_NonZero(t *testing.T) {
 	assert.EqualValues(t, 5, rw.BaseOffset())
 	assert.EqualValues(t, 6, rw.LastOffset())
 
-	assert.ErrorIs(t, rw.Append(4, []byte("entry-4")), ErrInvalidNextOffset)
+	assert.ErrorIs(t, rw.Append(4, []byte("entry-4")), errs.ErrInvalidArgument)
 	assert.EqualValues(t, 5, rw.BaseOffset())
 	assert.EqualValues(t, 6, rw.LastOffset())
 
-	assert.ErrorIs(t, rw.Append(8, []byte("entry-8")), ErrInvalidNextOffset)
+	assert.ErrorIs(t, rw.Append(8, []byte("entry-8")), errs.ErrInvalidArgument)
 	assert.EqualValues(t, 5, rw.BaseOffset())
 	assert.EqualValues(t, 6, rw.LastOffset())
 
 	assert.NoError(t, rw.Close())
 
 	// Re-open and recover the segment
-	rw, err = newReadWriteSegment(path, 5, 128*1024, 0, nil)
+	rw, err = newReadWriteSegment(vfs.OSFS{}, path, 5, 128*1024, 0, nil)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 5, rw.BaseOffset())
 	assert.EqualValues(t, 6, rw.LastOffset())
 }
 
 func TestReadWriteSegment_HasSpace(t *testing.T) {
-	rw, err := newReadWriteSegment(t.TempDir(), 0, 1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
 	assert.NoError(t, err)
 	segment := rw.(*readWriteSegment)
 	headerSize := int(segment.c.codec.GetHeaderSize())
@@ -127,12 +135,16 @@ func (c ConfigurableCommitOffsetProvider) CommitOffset() int64 {
 	return c.commitOffset
 }
 
+func (ConfigurableCommitOffsetProvider) FlushDatabase() error {
+	return nil
+}
+
 func TestReadWriteSegment_BrokenUncommittedData_ErrOffsetOutOfBounds(t *testing.T) {
 	commitOffsetProvider := ConfigurableCommitOffsetProvider{}
 
 	dir := t.TempDir()
 	// basic functionality test
-	rw, err := newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	payload1 := []byte("entry-0")
 	assert.NoError(t, rw.Append(0, payload1))
@@ -153,7 +165,7 @@ func TestReadWriteSegment_BrokenUncommittedData_ErrOffsetOutOfBounds(t *testing.
 	// move commit offset to 1
 	commitOffsetProvider.commitOffset = 1
 
-	// inject payload size failure to trigger ErrOffsetOutOfBounds
+	// inject payload size failure to trigger errs.ErrOffsetOverflow
 	rwSegment := rw.(*readWriteSegment)
 	fso := fileOffset(rwSegment.writingIdx, 0, 2)
 	binary.BigEndian.PutUint32(rwSegment.txnMappedFile[fso:], 9999999)
@@ -162,7 +174,7 @@ func TestReadWriteSegment_BrokenUncommittedData_ErrOffsetOutOfBounds(t *testing.
 	rwSegment.Close()
 
 	// recover the rw segment
-	rw, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, rw.LastOffset())
 
@@ -180,7 +192,7 @@ func TestReadWriteSegment_BrokenCommittedData_ErrOffsetOutOfBounds(t *testing.T)
 
 	dir := t.TempDir()
 	// basic functionality test
-	rw, err := newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	payload1 := []byte("entry-0")
 	assert.NoError(t, rw.Append(0, payload1))
@@ -201,7 +213,7 @@ func TestReadWriteSegment_BrokenCommittedData_ErrOffsetOutOfBounds(t *testing.T)
 	// move commit offset to 2
 	commitOffsetProvider.commitOffset = 2
 
-	// inject payload size failure to trigger ErrOffsetOutOfBounds
+	// inject payload size failure to trigger errs.ErrOffsetOverflow
 	rwSegment := rw.(*readWriteSegment)
 	fso := fileOffset(rwSegment.writingIdx, 0, 2)
 	binary.BigEndian.PutUint32(rwSegment.txnMappedFile[fso:], 9999999)
@@ -210,8 +222,8 @@ func TestReadWriteSegment_BrokenCommittedData_ErrOffsetOutOfBounds(t *testing.T)
 	rwSegment.Close()
 
 	// recover the rw segment
-	_, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
-	assert.ErrorIs(t, err, codec.ErrOffsetOutOfBounds)
+	_, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
+	assert.ErrorIs(t, err, errs.ErrOffsetOverflow)
 }
 
 func TestReadWriteSegment_BrokenUncommittedData_ErrDataCorrupted(t *testing.T) {
@@ -219,7 +231,7 @@ func TestReadWriteSegment_BrokenUncommittedData_ErrDataCorrupted(t *testing.T) {
 
 	dir := t.TempDir()
 	// basic functionality test
-	rw, err := newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	payload1 := []byte("entry-0")
 	assert.NoError(t, rw.Append(0, payload1))
@@ -240,7 +252,7 @@ func TestReadWriteSegment_BrokenUncommittedData_ErrDataCorrupted(t *testing.T) {
 	// move commit offset to 1
 	commitOffsetProvider.commitOffset = 1
 
-	// inject payload size failure to trigger ErrOffsetOutOfBounds
+	// inject payload size failure to trigger errs.ErrOffsetOverflow
 	rwSegment := rw.(*readWriteSegment)
 	fso := fileOffset(rwSegment.writingIdx, 0, 2)
 	binary.BigEndian.PutUint32(rwSegment.txnMappedFile[fso+4:], 9999999)
@@ -249,7 +261,7 @@ func TestReadWriteSegment_BrokenUncommittedData_ErrDataCorrupted(t *testing.T) {
 	rwSegment.Close()
 
 	// recover the rw segment
-	rw, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, rw.LastOffset())
 
@@ -267,7 +279,7 @@ func TestReadWriteSegment_BrokenCommittedData_ErrDataCorrupted(t *testing.T) {
 
 	dir := t.TempDir()
 	// basic functionality test
-	rw, err := newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 	assert.NoError(t, err)
 	payload1 := []byte("entry-0")
 	assert.NoError(t, rw.Append(0, payload1))
@@ -288,7 +300,7 @@ func TestReadWriteSegment_BrokenCommittedData_ErrDataCorrupted(t *testing.T) {
 	// move commit offset to 2
 	commitOffsetProvider.commitOffset = 2
 
-	// inject payload size failure to trigger ErrOffsetOutOfBounds
+	// inject payload size failure to trigger errs.ErrOffsetOverflow
 	rwSegment := rw.(*readWriteSegment)
 	fso := fileOffset(rwSegment.writingIdx, 0, 2)
 	binary.BigEndian.PutUint32(rwSegment.txnMappedFile[fso+4:], 9999999)
@@ -297,8 +309,8 @@ func TestReadWriteSegment_BrokenCommittedData_ErrDataCorrupted(t *testing.T) {
 	rwSegment.Close()
 
 	// recover the rw segment
-	_, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
-	assert.ErrorIs(t, err, codec.ErrDataCorrupted)
+	_, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
 }
 
 // The recovery discards a corrupted record past the commit offset along with
@@ -332,7 +344,7 @@ func TestReadWriteSegment_DiscardedDataNotResurrected(t *testing.T) {
 			}
 			commitOffsetProvider := ConfigurableCommitOffsetProvider{commitOffset: 2}
 
-			rw, err := newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+			rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 			assert.NoError(t, err)
 			for i := int64(0); i <= 5; i++ {
 				assert.NoError(t, rw.Append(i, fmt.Appendf(nil, "old-entry-%d", i)))
@@ -343,7 +355,7 @@ func TestReadWriteSegment_DiscardedDataNotResurrected(t *testing.T) {
 			test.corrupt(rwSegment, fileOffset(rwSegment.writingIdx, 0, 3))
 			assert.NoError(t, rw.Close())
 
-			rw, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+			rw, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 			assert.NoError(t, err)
 			assert.EqualValues(t, 2, rw.LastOffset())
 			rwSegment = rw.(*readWriteSegment)
@@ -352,7 +364,7 @@ func TestReadWriteSegment_DiscardedDataNotResurrected(t *testing.T) {
 			assert.NoError(t, rw.Append(3, []byte("new-entry-3")))
 			assert.NoError(t, rw.Close())
 
-			rw, err = newReadWriteSegment(dir, 0, 1024, 0, commitOffsetProvider)
+			rw, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, commitOffsetProvider)
 			assert.NoError(t, err)
 			assert.EqualValues(t, 3, rw.LastOffset())
 			payload, _, _, err := rw.Read(3)
@@ -365,7 +377,7 @@ func TestReadWriteSegment_DiscardedDataNotResurrected(t *testing.T) {
 
 func TestSegmentAppendShouldNotPanic(t *testing.T) {
 	basePath := t.TempDir()
-	rw, err := newReadWriteSegment(basePath, 0, 1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, basePath, 0, 1024, 0, nil)
 	assert.NoError(t, err)
 	for i := int64(0); i < 51; i++ {
 		err := rw.Append(i, fmt.Appendf(nil, "entry-%d", i))
@@ -373,7 +385,7 @@ func TestSegmentAppendShouldNotPanic(t *testing.T) {
 	}
 
 	err = rw.Append(51, fmt.Appendf(nil, "entry-%d", 51))
-	assert.ErrorIs(t, err, ErrSegmentFull)
+	assert.ErrorIs(t, err, errs.ErrWALSegmentFull)
 }
 
 // Appends, reads and flushes run concurrently by design: the flusher (WAL sync
@@ -382,7 +394,7 @@ func TestSegmentAppendShouldNotPanic(t *testing.T) {
 func TestReadWriteSegment_ConcurrentAppendReadFlush(t *testing.T) {
 	path := t.TempDir()
 
-	rw, err := newReadWriteSegment(path, 0, 10*1024*1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, path, 0, 10*1024*1024, 0, nil)
 	assert.NoError(t, err)
 
 	const entries = 5_000
@@ -446,7 +458,7 @@ func TestReadWriteSegment_ConcurrentAppendReadFlush(t *testing.T) {
 func TestReadWriteSegment_ReopenRemovesStaleIndex(t *testing.T) {
 	path := t.TempDir()
 
-	rw, err := newReadWriteSegment(path, 0, 128*1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, path, 0, 128*1024, 0, nil)
 	assert.NoError(t, err)
 	idxPath := rw.(*readWriteSegment).c.idxPath
 	assert.NoError(t, rw.Append(0, []byte("entry-0")))
@@ -455,7 +467,7 @@ func TestReadWriteSegment_ReopenRemovesStaleIndex(t *testing.T) {
 	_, err = os.Stat(idxPath)
 	assert.NoError(t, err)
 
-	rw, err = newReadWriteSegment(path, 0, 128*1024, 0, nil)
+	rw, err = newReadWriteSegment(vfs.OSFS{}, path, 0, 128*1024, 0, nil)
 	assert.NoError(t, err)
 	_, err = os.Stat(idxPath)
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -464,7 +476,7 @@ func TestReadWriteSegment_ReopenRemovesStaleIndex(t *testing.T) {
 	assert.NoError(t, rw.Close())
 
 	// The close wrote a fresh index for the appended entries
-	ro, err := newReadOnlySegment(path, 0)
+	ro, err := newReadOnlySegment(vfs.OSFS{}, path, 0)
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, ro.LastOffset())
 	assert.NoError(t, ro.Close())
@@ -475,7 +487,7 @@ func TestReadWriteSegment_ReopenRemovesStaleIndex(t *testing.T) {
 func TestReadWriteSegment_CloseWithConcurrentFlush(t *testing.T) {
 	path := t.TempDir()
 
-	rw, err := newReadWriteSegment(path, 0, 128*1024, 0, nil)
+	rw, err := newReadWriteSegment(vfs.OSFS{}, path, 0, 128*1024, 0, nil)
 	assert.NoError(t, err)
 	assert.NoError(t, rw.Append(0, []byte("entry-0")))
 
@@ -511,7 +523,7 @@ func TestReadWriteSegment_TruncateResetsLastCrc(t *testing.T) {
 				assert.NoError(t, os.WriteFile(segmentPath(dir, 0)+".txn", make([]byte, 1024), 0644))
 			}
 
-			rw, err := newReadWriteSegment(dir, 0, 1024, 0, nil)
+			rw, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, nil)
 			assert.NoError(t, err)
 			for i := int64(0); i <= 5; i++ {
 				assert.NoError(t, rw.Append(i, fmt.Appendf(nil, "entry-%d", i)))
@@ -530,7 +542,7 @@ func TestReadWriteSegment_TruncateResetsLastCrc(t *testing.T) {
 			assert.NoError(t, rw.Append(3, []byte("new-entry-3")))
 			assert.NoError(t, rw.Close())
 
-			rw, err = newReadWriteSegment(dir, 0, 1024, 0, nil)
+			rw, err = newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, nil)
 			assert.NoError(t, err)
 			assert.EqualValues(t, 3, rw.LastOffset())
 			payload, previousCrc, _, err := rw.Read(3)
@@ -540,4 +552,274 @@ func TestReadWriteSegment_TruncateResetsLastCrc(t *testing.T) {
 			assert.NoError(t, rw.Close())
 		})
 	}
+}
+
+// Read copies the record without holding the segment mutex: the appends
+// proceed while the copy is in flight, while Close waits for it before
+// unmapping the segment.
+func TestReadWriteSegmentReadConcurrentWithAppendAndClose(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 128*1024, 0, nil)
+	require.NoError(t, err)
+	require.NoError(t, rw.Append(0, []byte("entry-0")))
+	hook, reading, release := blockFirstCall()
+	defer release()
+	hookRecordReads(rw, hook)
+
+	readDone := make(chan error, 1)
+	go func() {
+		payload, _, _, err := rw.Read(0)
+		if err == nil && string(payload) != "entry-0" {
+			err = fmt.Errorf("unexpected payload %q", payload)
+		}
+		readDone <- err
+	}()
+	<-reading
+
+	appendDone := make(chan error, 1)
+	go func() { appendDone <- rw.Append(1, []byte("entry-1")) }()
+	select {
+	case err := <-appendDone:
+		assert.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the append waited for the read")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- rw.Close() }()
+	assert.Never(t, func() bool { return len(closeDone) > 0 }, 100*time.Millisecond, 10*time.Millisecond,
+		"the segment got closed under the read")
+
+	release()
+	assert.NoError(t, <-readDone)
+	assert.NoError(t, <-closeDone)
+
+	_, _, _, err = rw.Read(1)
+	assert.ErrorIs(t, err, errs.ErrAlreadyClosed)
+}
+
+func TestReadWriteSegmentNewFailsWhenWalDirectoryCannotBeCreated(t *testing.T) {
+	parent := readOnlyDir(t)
+
+	_, err := newReadWriteSegment(vfs.OSFS{}, filepath.Join(parent, "wal"), 0, 1024, 0, nil)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, "failed to create wal directory")
+}
+
+func TestReadWriteSegmentNewFailsWhenSegmentFileCannotBeCreated(t *testing.T) {
+	dir := readOnlyDir(t)
+
+	_, err := newReadWriteSegment(vfs.OSFS{}, dir, 0, 1024, 0, nil)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, "failed to open segment file")
+}
+
+func TestReadWriteSegmentNewFailsOnFilesystemErrors(t *testing.T) {
+	// The stat that picks the codec, the extension of the new file to the
+	// segment size, and its mapping
+	for _, op := range []fsOp{opStat, opSeek, opWrite, opMap} {
+		t.Run(string(op), func(t *testing.T) {
+			dir := t.TempDir()
+			fs := newFaultFS()
+			fs.failNth(op, txnPath(dir, 0), 1)
+
+			_, err := newReadWriteSegment(fs, dir, 0, 1024, 0, nil)
+			assert.ErrorIs(t, err, errInjected)
+		})
+	}
+}
+
+func TestReadWriteSegmentNewFailsWhenSegmentFileCannotBeStatted(t *testing.T) {
+	dir := t.TempDir()
+	fs := newFaultFS()
+	// The first stat picks the codec
+	fs.failNth(opStat, txnPath(dir, 0), 2)
+
+	_, err := newReadWriteSegment(fs, dir, 0, 1024, 0, nil)
+	assert.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "failed to stat segment file")
+}
+
+func TestReadWriteSegmentNewFailsWhenDiscardedTailCannotBeZeroed(t *testing.T) {
+	dir := t.TempDir()
+	fs := newFaultFS()
+	commitOffsetProvider := ConfigurableCommitOffsetProvider{commitOffset: 1}
+	rw, err := newReadWriteSegment(fs, dir, 0, 1024, 0, commitOffsetProvider)
+	require.NoError(t, err)
+	for i := int64(0); i <= 3; i++ {
+		require.NoError(t, rw.Append(i, fmt.Appendf(nil, "entry-%d", i)))
+	}
+	// A torn write of the uncommitted entry 2, followed by the intact entry 3
+	rwSegment := rw.(*readWriteSegment)
+	rwSegment.txnMappedFile[fileOffset(rwSegment.writingIdx, 0, 2)+rwSegment.c.codec.GetHeaderSize()] ^= 0xFF
+	require.NoError(t, rw.Close())
+	fs.failNth(opFlush, txnPath(dir, 0), 1)
+
+	_, err = newReadWriteSegment(fs, dir, 0, 1024, 0, commitOffsetProvider)
+	assert.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "failed to zero the discarded tail")
+}
+
+func TestReadWriteSegmentReadReportsCorruptedRecord(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+	require.NoError(t, rw.Append(0, []byte("entry-0")))
+
+	rwSegment := rw.(*readWriteSegment)
+	payloadOffset := fileOffset(rwSegment.writingIdx, 0, 0) + rwSegment.c.codec.GetHeaderSize()
+	rwSegment.txnMappedFile[payloadOffset] ^= 0xff
+
+	_, _, _, err = rw.Read(0)
+	assert.ErrorIs(t, err, errs.ErrDataCorrupted)
+	assert.ErrorContains(t, err, "entryOffset: 0")
+}
+
+func TestReadWriteSegmentReadReportsEmptyRecord(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+	require.NoError(t, rw.Append(0, []byte("entry-0")))
+
+	rwSegment := rw.(*readWriteSegment)
+	binary.BigEndian.PutUint32(rwSegment.txnMappedFile[fileOffset(rwSegment.writingIdx, 0, 0):], 0)
+
+	_, _, _, err = rw.Read(0)
+	assert.ErrorIs(t, err, errs.ErrWALEmptyPayload)
+}
+
+func TestReadWriteSegmentAppendRejectsEmptyPayload(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+
+	assert.ErrorIs(t, rw.Append(0, nil), errs.ErrWALEmptyPayload)
+	assert.EqualValues(t, InvalidOffset, rw.LastOffset())
+}
+
+func TestReadWriteSegmentSyncFileIfNeededSkipsClosedSegment(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	rwSegment := rw.(*readWriteSegment)
+	require.True(t, rwSegment.pendingFileSync.Load())
+	require.NoError(t, rw.Close())
+
+	assert.NoError(t, rw.SyncFileIfNeeded())
+	assert.True(t, rwSegment.pendingFileSync.Load())
+}
+
+func TestReadWriteSegmentSyncFileIfNeededReportsSyncFailure(t *testing.T) {
+	dir := t.TempDir()
+	fs := newFaultFS()
+	rw, err := newReadWriteSegment(fs, dir, 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+	fs.failNth(opSync, txnPath(dir, 0), 1)
+
+	assert.ErrorIs(t, rw.SyncFileIfNeeded(), errInjected)
+	// The next call syncs the file again
+	assert.True(t, rw.(*readWriteSegment).pendingFileSync.Load())
+	assert.NoError(t, rw.SyncFileIfNeeded())
+	assert.False(t, rw.(*readWriteSegment).pendingFileSync.Load())
+}
+
+func TestReadWriteSegmentCloseReportsIndexWriteFailure(t *testing.T) {
+	for _, c := range codec.SupportedCodecs {
+		t.Run(c.GetTxnExtension(), func(t *testing.T) {
+			dir := t.TempDir()
+			// An existing txn file with the extension of a codec selects it
+			require.NoError(t, os.WriteFile(segmentPath(dir, 0)+c.GetTxnExtension(), make([]byte, 1024), 0o644))
+			fs := newFaultFS()
+			rw, err := newReadWriteSegment(fs, dir, 0, 1024, 0, nil)
+			require.NoError(t, err)
+			require.NoError(t, rw.Append(0, []byte("entry-0")))
+			idxPath := rw.(*readWriteSegment).c.idxPath
+			fs.failNth(opWrite, idxPath, 1)
+
+			assert.ErrorIs(t, rw.Close(), errInjected)
+		})
+	}
+}
+
+func TestReadWriteSegmentOpenTimestampIsCurrentTime(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+
+	before := time.Now()
+	ts := rw.OpenTimestamp()
+	assert.False(t, ts.Before(before))
+	assert.False(t, ts.After(time.Now()))
+}
+
+func TestReadWriteSegmentTruncateRejectsOffsetOutsideSegment(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 10, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+	require.NoError(t, rw.Append(10, []byte("entry-10")))
+
+	assert.ErrorIs(t, rw.Truncate(9), errs.ErrOffsetOverflow)
+	assert.ErrorIs(t, rw.Truncate(11), errs.ErrOffsetOverflow)
+	assert.EqualValues(t, 10, rw.LastOffset())
+}
+
+func TestReadWriteSegmentTruncateFailsOnCorruptedRecord(t *testing.T) {
+	rw, err := newReadWriteSegment(vfs.OSFS{}, t.TempDir(), 0, 1024, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, rw.Close()) })
+	require.NoError(t, rw.Append(0, []byte("entry-0")))
+	require.NoError(t, rw.Append(1, []byte("entry-1")))
+
+	rwSegment := rw.(*readWriteSegment)
+	payloadOffset := fileOffset(rwSegment.writingIdx, 0, 0) + rwSegment.c.codec.GetHeaderSize()
+	rwSegment.txnMappedFile[payloadOffset] ^= 0xff
+
+	assert.ErrorIs(t, rw.Truncate(0), errs.ErrDataCorrupted)
+	assert.EqualValues(t, 1, rw.LastOffset())
+}
+
+// hookedCodec runs a hook before each record read.
+type hookedCodec struct {
+	codec.Codec
+	readRecordHook func()
+}
+
+func (c *hookedCodec) ReadRecordWithValidation(buf []byte, startFileOffset uint32) (
+	payload []byte, previousCrc uint32, payloadCrc uint32, err error) {
+	if c.readRecordHook != nil {
+		c.readRecordHook()
+	}
+	return c.Codec.ReadRecordWithValidation(buf, startFileOffset)
+}
+
+// hookRecordReads runs the hook in the reads of the segment, right before they
+// copy the record.
+func hookRecordReads(segment ReadWriteSegment, hook func()) {
+	rw := segment.(*readWriteSegment)
+	rw.c.codec = &hookedCodec{Codec: rw.c.codec, readRecordHook: hook}
+}
+
+// blockFirstCall returns a hook that stops its first call until release, and
+// closes blocked once that call stops. The later calls go through.
+func blockFirstCall() (hook func(), blocked <-chan struct{}, release func()) {
+	blockedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var called atomic.Bool
+	var releaseOnce sync.Once
+	hook = func() {
+		if called.CompareAndSwap(false, true) {
+			close(blockedCh)
+			<-releaseCh
+		}
+	}
+	return hook, blockedCh, func() { releaseOnce.Do(func() { close(releaseCh) }) }
+}
+
+// readOnlyDir returns a directory in which no file can be created, and makes
+// it writable again for the cleanup of the test.
+func readOnlyDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
+	return dir
 }

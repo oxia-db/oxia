@@ -31,33 +31,36 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	grpcmetadata "google.golang.org/grpc/metadata"
 
-	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/option"
 
 	"github.com/oxia-db/oxia/common/proto"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
+	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/hash"
 	"github.com/oxia-db/oxia/common/rpc"
-	"github.com/oxia-db/oxia/oxia"
+	time2 "github.com/oxia-db/oxia/common/time"
 	commonoption "github.com/oxia-db/oxia/oxiad/common/option"
 	commonrpc "github.com/oxia-db/oxia/oxiad/common/rpc"
+	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	rpc2 "github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 	"github.com/oxia-db/oxia/oxiad/dataserver/controller/lead"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database"
+	"github.com/oxia-db/oxia/oxiad/dataserver/database/kvstore"
 	manifestpkg "github.com/oxia-db/oxia/oxiad/dataserver/manifest"
 	dataserverrpc "github.com/oxia-db/oxia/oxiad/dataserver/rpc"
 	"github.com/oxia-db/oxia/tests/mock"
@@ -86,7 +89,7 @@ func TestCoordinator_ShardSplit(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	require.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 	clientPool := rpc.NewClientPool(nil, nil)
 
 	metadata := coordinatorInstance.Metadata()
@@ -246,7 +249,7 @@ func TestCoordinator_ShardSplit(t *testing.T) {
 		require.NoError(t, err, "connect to child %d leader", childId)
 
 		shardIdVal := childId
-		listStream, err := rpcClient.List(ctx, &proto.ListRequest{
+		listStream, err := rpcClient.List(ctx, &proto.ListRequest{ //nolint:staticcheck
 			Shard:          &shardIdVal,
 			StartInclusive: "",
 			EndExclusive:   "",
@@ -329,8 +332,8 @@ func TestCoordinator_ShardSplit_WritesDuringSplit(t *testing.T) {
 	// that covers it. Hold the advertisement back, unless a new entry carries
 	// it: once the parent is frozen, the children receive its tail long before
 	// they can apply it.
-	lead.SetObserverCommitAdvertisementDelay(2 * time.Second)
-	defer lead.SetObserverCommitAdvertisementDelay(0)
+	failpoint.Enable("followerCursor.holdBackCommitAdvertisement", 2*time.Second)
+	t.Cleanup(func() { failpoint.Disable("followerCursor.holdBackCommitAdvertisement") })
 
 	c := setupSplitCluster(t)
 	defer c.close(t)
@@ -490,7 +493,7 @@ func (c *splitTestCluster) listShardKeys(t *testing.T, shard int64) []string {
 
 	rpcClient, err := clientPool.GetClientRpc(c.shardStatus(t, shard).Leader.Public)
 	require.NoError(t, err)
-	stream, err := rpcClient.List(context.Background(), &proto.ListRequest{
+	stream, err := rpcClient.List(context.Background(), &proto.ListRequest{ //nolint:staticcheck
 		Shard:               &shard,
 		IncludeInternalKeys: true,
 	})
@@ -590,6 +593,165 @@ func TestCoordinator_ShardSplit_WriteOrder(t *testing.T) {
 	assert.NoError(t, client.Close())
 }
 
+// TestCoordinator_ShardSplit_VersionIDs checks that the records written to the
+// parent while the split is in progress keep, on the children, the version the
+// parent returned to the writer, although each child applies only part of the
+// parent's puts. The writer updates every record it creates with a conditional
+// write on the version it got back, as a read-modify-write client does; after
+// the split, reads, conditional writes and the notifications of the children
+// must all see the versions the writer saw.
+func TestCoordinator_ShardSplit_VersionIDs(t *testing.T) {
+	c := setupSplitCluster(t)
+	defer c.close(t)
+
+	ctx := context.Background()
+
+	client, err := oxia.NewSyncClient(c.sa1.Public)
+	require.NoError(t, err)
+	for i := 0; i < 50; i++ {
+		_, _, err := client.Put(ctx, fmt.Sprintf("seed-%04d", i), []byte("seed"))
+		require.NoError(t, err)
+	}
+
+	writerClient, err := oxia.NewSyncClient(c.sa1.Public)
+	require.NoError(t, err)
+
+	var (
+		mu sync.Mutex
+		// The versions of the acknowledged writes of each record, in order
+		versions = make(map[string][]oxia.Version)
+		// The conditional writes rejected although they used the version
+		// that the previous write of the record returned
+		rejected []string
+		stop     atomic.Bool
+		wg       sync.WaitGroup
+	)
+	wg.Go(func() {
+		for i := 0; !stop.Load(); i++ {
+			key := fmt.Sprintf("live-%06d", i)
+			putCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, created, err := writerClient.Put(putCtx, key, []byte("created"))
+			if err == nil {
+				_, updated, updateErr := writerClient.Put(putCtx, key, []byte("updated"),
+					oxia.ExpectedVersionId(created.VersionId))
+				mu.Lock()
+				switch {
+				case updateErr == nil:
+					versions[key] = []oxia.Version{created, updated}
+				case errors.Is(updateErr, oxia.ErrUnexpectedVersionId):
+					rejected = append(rejected, fmt.Sprintf("%s: version %d", key, created.VersionId))
+				default:
+					// The update may or may not have been applied: the record
+					// is not checked
+				}
+				mu.Unlock()
+			}
+			cancel()
+			time.Sleep(2 * time.Millisecond)
+		}
+	})
+
+	c.splitAndWait(t)
+	stop.Store(true)
+	wg.Wait()
+	assert.NoError(t, writerClient.Close())
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Positive(t, len(versions), "expected some acknowledged writes during the split")
+	assert.Empty(t, rejected, "conditional writes rejected with the version the previous write returned")
+
+	client = c.reconnectClient(t, client, "seed-0000")
+	defer func() { assert.NoError(t, client.Close()) }()
+
+	for key, acked := range versions {
+		_, value, version, err := client.Get(ctx, key)
+		if assert.NoError(t, err, "record %s", key) {
+			last := acked[len(acked)-1]
+			assert.Equal(t, "updated", string(value), "value of %s", key)
+			assert.Equal(t, last.VersionId, version.VersionId, "version id of %s", key)
+			assert.Equal(t, last.ModificationsCount, version.ModificationsCount, "modifications count of %s", key)
+		}
+	}
+
+	for _, childId := range []int64{c.leftChild, c.rightChild} {
+		c.assertNotificationVersions(t, childId, versions)
+	}
+
+	for key, acked := range versions {
+		_, _, err := client.Put(ctx, key, []byte("after-split"), oxia.ExpectedVersionId(acked[len(acked)-1].VersionId))
+		assert.NoError(t, err, "conditional write on %s after the split", key)
+	}
+}
+
+// assertNotificationVersions checks that the notifications of a child carry,
+// for each of the records in its hash range, the versions of its writes.
+func (c *splitTestCluster) assertNotificationVersions(t *testing.T, childId int64, versions map[string][]oxia.Version) {
+	t.Helper()
+
+	childMeta := c.shardStatus(t, childId)
+	expected := make(map[string][]int64)
+	for key, acked := range versions {
+		h := hash.Xxh332(key)
+		if h >= childMeta.Int32HashRange.Min && h <= childMeta.Int32HashRange.Max {
+			for _, version := range acked {
+				expected[key] = append(expected[key], version.VersionId)
+			}
+		}
+	}
+
+	clientPool := rpc.NewClientPool(nil, nil)
+	defer func() { assert.NoError(t, clientPool.Close()) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	received := make(map[string][]int64)
+	pending := len(expected)
+	// All the retained notifications, from those of the parent in the snapshot
+	// the child was seeded with
+	lastOffset := int64(-1)
+	for pending > 0 {
+		// The leader of the child can move: subscribe again, to the current
+		// leader, from where the previous subscription got to
+		require.NoError(t, ctx.Err(), "notifications of child %d: %d records still missing", childId, pending)
+		leader := c.shardStatus(t, childId).GetLeader()
+		if leader == nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		rpcClient, err := clientPool.GetClientRpc(leader.Public)
+		require.NoError(t, err)
+		stream, err := rpcClient.GetNotifications(ctx, &proto.NotificationsRequest{
+			Shard:                childId,
+			StartOffsetExclusive: &lastOffset,
+		})
+		require.NoError(t, err)
+
+		for pending > 0 {
+			batch, err := stream.Recv()
+			if err != nil {
+				time.Sleep(100 * time.Millisecond)
+				break
+			}
+			lastOffset = batch.Offset
+			for _, n := range batch.Notifications {
+				want, ok := expected[n.GetKey()]
+				if !ok {
+					continue
+				}
+				received[n.GetKey()] = append(received[n.GetKey()], n.GetValue().GetVersionId())
+				if len(received[n.GetKey()]) == len(want) {
+					pending--
+				}
+			}
+		}
+	}
+	for key, want := range expected {
+		assert.Equal(t, want, received[key], "version ids in the notifications of %s", key)
+	}
+}
+
 // splitTestCluster holds references to a 3-node test cluster with a
 // coordinator, used by the shard-split integration tests.
 type splitTestCluster struct {
@@ -607,12 +769,25 @@ type splitTestCluster struct {
 // be ready, and returns the cluster handle. Callers must call close() when done.
 func setupSplitCluster(t *testing.T) *splitTestCluster {
 	t.Helper()
-	return setupSplitClusterWithRpc(t, rpc2.NewRpcProviderFactory(nil))
+	return setupSplitClusterWithRpc(t, rpc2.NewControllerRPCProviderFactory(nil))
 }
 
 // setupSplitClusterWithRpc is setupSplitCluster, with a coordinator that uses
 // the given rpc provider factory.
-func setupSplitClusterWithRpc(t *testing.T, rpcProviderFactory rpc2.ProviderFactory) *splitTestCluster {
+func setupSplitClusterWithRpc(t *testing.T, rpcProviderFactory rpc2.ControllerRPCProviderFactory) *splitTestCluster {
+	t.Helper()
+	return setupSplitClusterWithRpcAndShardCount(t, rpcProviderFactory, 1)
+}
+
+// setupSplitClusterWithShardCount is setupSplitCluster, with a namespace of
+// initialShardCount shards.
+func setupSplitClusterWithShardCount(t *testing.T, initialShardCount uint32) *splitTestCluster {
+	t.Helper()
+	return setupSplitClusterWithRpcAndShardCount(t, rpc2.NewControllerRPCProviderFactory(nil), initialShardCount)
+}
+
+func setupSplitClusterWithRpcAndShardCount(t *testing.T, rpcProviderFactory rpc2.ControllerRPCProviderFactory,
+	initialShardCount uint32) *splitTestCluster {
 	t.Helper()
 
 	s1, sa1 := newServer(t)
@@ -623,19 +798,29 @@ func setupSplitClusterWithRpc(t *testing.T, rpcProviderFactory rpc2.ProviderFact
 		sa2.GetNameOrDefault(): s2,
 		sa3.GetNameOrDefault(): s3,
 	}
-	return setupSplitClusterWith(t, rpcProviderFactory, servers, []*proto.DataServerIdentity{sa1, sa2, sa3})
+	return setupSplitClusterWithShards(t, rpcProviderFactory, servers, []*proto.DataServerIdentity{sa1, sa2, sa3},
+		initialShardCount)
 }
 
 // setupSplitClusterWith is setupSplitClusterWithRpc, on the given data servers.
-func setupSplitClusterWith(t *testing.T, rpcProviderFactory rpc2.ProviderFactory,
+func setupSplitClusterWith(t *testing.T, rpcProviderFactory rpc2.ControllerRPCProviderFactory,
 	servers map[string]*dataserver.Server, addresses []*proto.DataServerIdentity) *splitTestCluster {
+	t.Helper()
+	return setupSplitClusterWithShards(t, rpcProviderFactory, servers, addresses, 1)
+}
+
+// setupSplitClusterWithShards is setupSplitClusterWith, with a namespace of
+// initialShardCount shards.
+func setupSplitClusterWithShards(t *testing.T, rpcProviderFactory rpc2.ControllerRPCProviderFactory,
+	servers map[string]*dataserver.Server, addresses []*proto.DataServerIdentity,
+	initialShardCount uint32) *splitTestCluster {
 	t.Helper()
 
 	metadataProvider := memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "")
 	clusterConfig := newClusterConfig([]*proto.Namespace{{
 		Name:              constant.DefaultNamespace,
 		ReplicationFactor: 3,
-		InitialShardCount: 1,
+		InitialShardCount: initialShardCount,
 	}}, addresses)
 	configProvider := memory.NewProvider(metadatacodec.ClusterConfigCodec, metadatacommon.WatchEnabled, "")
 	_, err := configProvider.Store(provider.Versioned[*proto.ClusterConfiguration]{
@@ -651,10 +836,23 @@ func setupSplitClusterWith(t *testing.T, rpcProviderFactory rpc2.ProviderFactory
 		rpcProviderFactory,
 	)
 
+	// The handshake of a data server that completes after the first election
+	// of a shard makes the shard controller elect it again, to pin the
+	// features of the ensemble: a split that starts before then fails, or
+	// starts over once the election changes the term of the parent
 	metadata := coordinatorInstance.Metadata()
 	require.Eventually(t, func() bool {
-		shard := mock.StatusSnapshot(t, metadata).Namespaces[constant.DefaultNamespace].Shards[0]
-		return shard.GetStatusOrDefault() == proto.ShardStatusSteadyState
+		shards := mock.StatusSnapshot(t, metadata).Namespaces[constant.DefaultNamespace].Shards
+		if len(shards) != int(initialShardCount) {
+			return false
+		}
+		for shardID, shard := range shards {
+			if shard.GetStatusOrDefault() != proto.ShardStatusSteadyState ||
+				!leaderEnablesEnsembleFeatures(coordinatorInstance, servers, shardID, shard) {
+				return false
+			}
+		}
+		return true
 	}, 30*time.Second, 100*time.Millisecond)
 	slog.Info("Initial cluster is ready")
 
@@ -768,6 +966,38 @@ func (c *splitTestCluster) liveAddressExcluding(excludedIDs ...string) *proto.Da
 		}
 	}
 	return nil
+}
+
+// leaderEnablesEnsembleFeatures reports whether the coordinator completed the
+// handshake of every member of the shard, and the leader of the shard enabled
+// every feature that they all support: the shard controller has no feature
+// left to pin with a new election.
+func leaderEnablesEnsembleFeatures(coordinator coordruntime.Runtime, servers map[string]*dataserver.Server,
+	shardID int64, shard *proto.ShardMetadata) bool {
+	if shard.GetLeader() == nil {
+		return false
+	}
+	var memberFeatures [][]proto.Feature
+	for _, member := range shard.GetEnsemble() {
+		status, found := coordinator.GetLiveDataServerStatus(member.GetNameOrDefault())
+		if !found || status.GetState() != proto.DataServerState_DATA_SERVER_STATE_RUNNING {
+			return false
+		}
+		memberFeatures = append(memberFeatures, status.GetSupportedFeatures())
+	}
+	leader, err := servers[shard.GetLeader().GetNameOrDefault()].GetShardDirector().GetLeader(shardID)
+	if err != nil {
+		return false
+	}
+	for _, f := range memberFeatures[0] {
+		supported := !slices.ContainsFunc(memberFeatures, func(features []proto.Feature) bool {
+			return !slices.Contains(features, f)
+		})
+		if supported && !leader.IsFeatureEnabled(f) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- Notifications test ----
@@ -910,6 +1140,217 @@ collectLoop:
 	assert.ErrorIs(t, err, oxia.ErrKeyNotFound)
 
 	slog.Info("Notifications test passed")
+}
+
+// notificationEvent is what a notification reports: the record, its change,
+// and the version the change produced, or -1 for a deletion.
+type notificationEvent struct {
+	key       string
+	eventType oxia.NotificationType
+	versionId int64
+}
+
+// TestCoordinator_ShardSplit_SubscriptionFollowsSplit checks that a
+// subscription created before a split delivers every notification once across
+// it: the notifications of the parent that it hasn't read when the split
+// completes, which both children inherited, and those of the writes to each
+// child afterwards.
+func TestCoordinator_ShardSplit_SubscriptionFollowsSplit(t *testing.T) {
+	c := setupSplitCluster(t)
+	defer c.close(t)
+
+	checkSubscriptionFollowsSplit(t, c, nil)
+}
+
+// TestCoordinator_ShardSplit_SubscriptionFollowsSplitPartitionKey is
+// TestCoordinator_ShardSplit_SubscriptionFollowsSplit in a namespace of two
+// shards, where the records written to the split shard are placed by a
+// partition key: their keys hash anywhere, inside the range of the shard and
+// outside of it. Each child delivers the notifications it inherited whose key
+// hash is on its side of the split, the ones outside the range of the parent
+// included: the child that reaches neither bound of the hash space tells its
+// side from the range of the parent.
+func TestCoordinator_ShardSplit_SubscriptionFollowsSplitPartitionKey(t *testing.T) {
+	c := setupSplitClusterWithShardCount(t, 2)
+	defer c.close(t)
+
+	parentRange := c.shardStatus(t, 0).Int32HashRange
+	var partitionKey string
+	for i := 0; ; i++ {
+		partitionKey = fmt.Sprintf("partition-key-%d", i)
+		if h := hash.Xxh332(partitionKey); h >= parentRange.Min && h <= parentRange.Max {
+			break
+		}
+	}
+	checkSubscriptionFollowsSplit(t, c, &partitionKey)
+}
+
+// checkSubscriptionFollowsSplit splits shard 0 with a subscription created
+// before, and checks that it delivers the notification of every write once:
+// before the split, while it doesn't read them, during the split, and to both
+// children afterwards. The records written to shard 0 before the split are
+// placed by partitionKey, if not nil.
+func checkSubscriptionFollowsSplit(t *testing.T, c *splitTestCluster, partitionKey *string) {
+	t.Helper()
+	ctx := context.Background()
+	client, err := oxia.NewSyncClient(c.sa1.Public)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, client.Close()) }()
+
+	notifications, err := client.GetNotifications()
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, notifications.Close()) }()
+
+	var (
+		mu sync.Mutex
+		// The notifications of the acknowledged writes
+		expected []notificationEvent
+	)
+	record := func(event notificationEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		expected = append(expected, event)
+	}
+	// put and del write the record at key, placed by partitionKey if
+	// partitioned, and record the notification of the write
+	put := func(key string, partitioned bool) bool {
+		var options []oxia.PutOption
+		if partitioned && partitionKey != nil {
+			options = append(options, oxia.PartitionKey(*partitionKey))
+		}
+		putCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		_, version, err := client.Put(putCtx, key, []byte(key), options...)
+		if err != nil {
+			return false
+		}
+		eventType := oxia.KeyModified
+		if version.ModificationsCount == 0 {
+			eventType = oxia.KeyCreated
+		}
+		record(notificationEvent{key: key, eventType: eventType, versionId: version.VersionId})
+		return true
+	}
+	del := func(key string, partitioned bool) {
+		var options []oxia.DeleteOption
+		if partitioned && partitionKey != nil {
+			options = append(options, oxia.PartitionKey(*partitionKey))
+		}
+		delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := client.Delete(delCtx, key, options...); err == nil {
+			record(notificationEvent{key: key, eventType: oxia.KeyDeleted, versionId: -1})
+		}
+	}
+
+	received := make(map[notificationEvent]int)
+	allReceived := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, event := range expected {
+			if received[event] == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	// receive reads the notifications until it got all the expected ones, and
+	// then for as long as quiet, to catch duplicates
+	receive := func(timeout time.Duration, quiet time.Duration) {
+		deadline := time.After(timeout)
+		var quietCh <-chan time.Time
+		for {
+			if quietCh == nil && allReceived() {
+				if quiet == 0 {
+					return
+				}
+				quietCh = time.After(quiet)
+			}
+			select {
+			case n := <-notifications.Ch():
+				require.NotNil(t, n, "the subscription was closed")
+				received[notificationEvent{key: n.Key, eventType: n.Type, versionId: n.VersionId}]++
+			case <-quietCh:
+				return
+			case <-deadline:
+				return
+			}
+		}
+	}
+
+	// The subscription reads the notifications of these writes from the parent
+	for i := 0; i < 20; i++ {
+		require.True(t, put(fmt.Sprintf("before-%03d", i), true))
+	}
+	receive(30*time.Second, 0)
+	require.True(t, allReceived(), "notifications before the split")
+
+	// The subscription stops reading: the notifications of these writes fill
+	// its channel, and the flow-control window of its stream, with their long
+	// keys, so that the rest of them are still on the parent when the split
+	// completes, along with those of the writes during the split
+	padding := strings.Repeat("x", 1000)
+	for i := 0; i < 300; i++ {
+		require.True(t, put(fmt.Sprintf("unread-%03d-%s", i, padding), true))
+	}
+	var (
+		stop atomic.Bool
+		wg   sync.WaitGroup
+	)
+	wg.Go(func() {
+		for i := 0; !stop.Load(); i++ {
+			key := fmt.Sprintf("during-%05d", i)
+			if put(key, true) && i%3 == 0 && put(key, true) && i%2 == 0 {
+				del(key, true)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	})
+	c.splitAndWait(t)
+	stop.Store(true)
+	wg.Wait()
+
+	// Writes to both children, of new records and of records of the parent
+	for i := 0; i < 30; i++ {
+		for _, child := range []int64{c.leftChild, c.rightChild} {
+			key := c.childKey(child, fmt.Sprintf("after-%03d", i))
+			require.True(t, put(key, false))
+			if i%3 == 0 {
+				require.True(t, put(key, false))
+			}
+			if i%4 == 0 {
+				del(key, false)
+			}
+		}
+	}
+	for i := 0; i < 20; i += 2 {
+		require.True(t, put(fmt.Sprintf("before-%03d", i), true))
+		del(fmt.Sprintf("before-%03d", i+1), true)
+	}
+
+	receive(60*time.Second, 2*time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	var missing, duplicated []string
+	for _, event := range expected {
+		if received[event] == 0 {
+			missing = append(missing, fmt.Sprintf("%s %v %d", strings.TrimSuffix(event.key, padding),
+				event.eventType, event.versionId))
+		}
+	}
+	for event, count := range received {
+		if count > 1 {
+			duplicated = append(duplicated, fmt.Sprintf("%s %v %d: %d times", strings.TrimSuffix(event.key, padding),
+				event.eventType, event.versionId, count))
+		}
+	}
+	slices.Sort(missing)
+	slices.Sort(duplicated)
+	t.Logf("%d notifications expected, %d received, %d missing, %d duplicated",
+		len(expected), len(received), len(missing), len(duplicated))
+	assert.Empty(t, missing, "notifications not received")
+	assert.Empty(t, duplicated, "notifications received more than once")
 }
 
 // ---- Ephemeral records test ----
@@ -1117,18 +1558,18 @@ func TestCoordinator_ShardSplit_InheritedSessionKeptAlive(t *testing.T) {
 // fenceHookRpcProvider calls afterFence once a data server is fenced in a new
 // term of a shard. The new term waits for it to return.
 type fenceHookRpcProvider struct {
-	rpc2.Provider
+	rpc2.ControllerRPCProvider
 	afterFence func(req *proto.NewTermRequest)
 }
 
-func (p *fenceHookRpcProvider) factory(instanceID string) rpc2.Provider {
-	p.Provider = rpc2.NewRpcProvider(nil, instanceID)
+func (p *fenceHookRpcProvider) factory(instanceID string) rpc2.ControllerRPCProvider {
+	p.ControllerRPCProvider = rpc2.NewControllerRPCProvider(nil, instanceID)
 	return p
 }
 
 func (p *fenceHookRpcProvider) NewTerm(ctx context.Context, node *proto.DataServerIdentity,
 	req *proto.NewTermRequest) (*proto.NewTermResponse, error) {
-	response, err := p.Provider.NewTerm(ctx, node, req)
+	response, err := p.ControllerRPCProvider.NewTerm(ctx, node, req)
 	if err == nil {
 		p.afterFence(req)
 	}
@@ -1294,13 +1735,13 @@ func TestCoordinator_ShardSplit_SessionCreatedDuringCatchUp(t *testing.T) {
 // cutover of a split does with the parent, and afterFreeze once the shard is
 // frozen. The cutover waits for them to return.
 type freezeHookRpcProvider struct {
-	rpc2.Provider
+	rpc2.ControllerRPCProvider
 	beforeFreeze func()
 	afterFreeze  func()
 }
 
-func (p *freezeHookRpcProvider) factory(instanceID string) rpc2.Provider {
-	p.Provider = rpc2.NewRpcProvider(nil, instanceID)
+func (p *freezeHookRpcProvider) factory(instanceID string) rpc2.ControllerRPCProvider {
+	p.ControllerRPCProvider = rpc2.NewControllerRPCProvider(nil, instanceID)
 	return p
 }
 
@@ -1309,7 +1750,7 @@ func (p *freezeHookRpcProvider) FreezeShard(ctx context.Context, node *proto.Dat
 	if req.Frozen && p.beforeFreeze != nil {
 		p.beforeFreeze()
 	}
-	response, err := p.Provider.FreezeShard(ctx, node, req)
+	response, err := p.ControllerRPCProvider.FreezeShard(ctx, node, req)
 	if err == nil && req.Frozen && p.afterFreeze != nil {
 		p.afterFreeze()
 	}
@@ -1461,7 +1902,7 @@ func TestCoordinator_ShardSplit_SecondaryIndexes(t *testing.T) {
 	}
 
 	// Verify secondary indexes work before split (baseline)
-	alphaKeysBefore, err := client.List(ctx, "alpha", "alpha\xff", oxia.UseIndex("category"))
+	alphaKeysBefore, err := client.List(ctx, "alpha", "alpha\xff", oxia.UseIndex("category")) //nolint:staticcheck
 	require.NoError(t, err)
 	assert.Equal(t, 20, len(alphaKeysBefore), "expected 20 alpha keys before split")
 
@@ -1475,7 +1916,7 @@ func TestCoordinator_ShardSplit_SecondaryIndexes(t *testing.T) {
 	// ---- Verify secondary index "category" ----
 	// List all keys for each category via secondary index
 	for _, cat := range categories {
-		keys, err := client.List(ctx, cat, cat+"\xff", oxia.UseIndex("category"))
+		keys, err := client.List(ctx, cat, cat+"\xff", oxia.UseIndex("category")) //nolint:staticcheck
 		require.NoError(t, err, "list by category %q", cat)
 
 		// Count expected keys for this category
@@ -1498,7 +1939,7 @@ func TestCoordinator_ShardSplit_SecondaryIndexes(t *testing.T) {
 
 	// ---- Verify secondary index "priority" with range query ----
 	// Query a range of priorities: "0010" to "0030" (exclusive)
-	priorityKeys, err := client.List(ctx, "0010", "0030", oxia.UseIndex("priority"))
+	priorityKeys, err := client.List(ctx, "0010", "0030", oxia.UseIndex("priority")) //nolint:staticcheck
 	require.NoError(t, err)
 	assert.Equal(t, 20, len(priorityKeys), "expected 20 keys in priority range [0010, 0030)")
 
@@ -1530,7 +1971,7 @@ func TestCoordinator_ShardSplit_SecondaryIndexes(t *testing.T) {
 	// ---- Verify the index of the records written with a partition key ----
 	// Queried in the child that holds the partition, the index must have an
 	// entry for every record, and each entry must resolve to its record.
-	partitionIndexKeys, err := client.List(ctx, partitionKey, partitionKey+"\xff",
+	partitionIndexKeys, err := client.List(ctx, partitionKey, partitionKey+"\xff", //nolint:staticcheck
 		oxia.UseIndex("pk"), oxia.PartitionKey(partitionKey))
 	require.NoError(t, err)
 	assert.ElementsMatch(t, partitionedKeys, partitionIndexKeys)
@@ -1557,7 +1998,7 @@ func TestCoordinator_ShardSplit_SecondaryIndexes(t *testing.T) {
 	}
 
 	// Verify new post-split records appear in secondary index queries
-	allAlphaKeys, err := client.List(ctx, "alpha", "alpha\xff", oxia.UseIndex("category"))
+	allAlphaKeys, err := client.List(ctx, "alpha", "alpha\xff", oxia.UseIndex("category")) //nolint:staticcheck
 	require.NoError(t, err)
 	// Original: 20 alpha keys (i % 3 == 0 for i in [0,59]) + new: i=60,63,66,69 → 4 more
 	// Actually: alpha is categories[0], so i%3==0 → indices 0,3,6,...,57 = 20 keys
@@ -1581,7 +2022,7 @@ func TestCoordinator_KeySorting(t *testing.T) {
 			dataServerOption.Observability.Metric.Enabled = &constant.FlagFalse
 			dataServerOption.Storage.Database.Dir = t.TempDir()
 			dataServerOption.Storage.WAL.Dir = t.TempDir()
-			s1, err := dataserver.New(t.Context(), commonwatch.New(dataServerOption))
+			s1, err := dataserver.New(t.Context(), dataServerOption)
 			assert.NoError(t, err)
 
 			sa1 := &proto.DataServerIdentity{
@@ -1613,7 +2054,7 @@ func TestCoordinator_KeySorting(t *testing.T) {
 				Version: metadatacommon.NotExists,
 			})
 			require.NoError(t, err)
-			coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+			coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 			metadata := coordinatorInstance.Metadata()
 			status := mock.StatusSnapshot(t, metadata)
@@ -1635,7 +2076,7 @@ func TestCoordinator_KeySorting(t *testing.T) {
 			_, _, _ = client.Put(context.Background(), "/b", []byte("b"))
 			_, _, _ = client.Put(context.Background(), "/a/b", []byte("a/b"))
 
-			list, err := client.List(context.Background(), "", "")
+			list, err := client.List(context.Background(), "", "") //nolint:staticcheck
 			assert.NoError(t, err)
 
 			if keySorting == proto.KeySortingType_HIERARCHICAL {
@@ -1683,7 +2124,7 @@ func TestCoordinator_MultiShardKeySorting(t *testing.T) {
 				Version: metadatacommon.NotExists,
 			})
 			require.NoError(t, err)
-			coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+			coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 			defer coordinatorInstance.Close()
 
 			require.Eventually(t, func() bool {
@@ -1821,14 +2262,15 @@ func TestCoordinator_ShardSplit_ParentLeaderKillDuringSplit(t *testing.T) {
 // refused because of the features enabled on the shard.
 //
 // Once delayChildSnapshots is called, it also delays the snapshots that the
-// parent sends to the children when the split adds them as observers again:
-// the parent gets a child as observer only once the child reports that it has
-// no data, or once the split fences the parent past the point of no return.
-// That fence then waits until the children are installing the snapshot, or
-// have installed it. This is the worst timing for a child that still reports
-// the data that it received in an earlier term of the parent.
+// parent sends to the members of the children when the split adds them as
+// observers again: the parent gets a member as observer only once the member
+// reports that it has no data, or once the split fences the parent past the
+// point of no return. That fence then waits until the members are installing
+// the snapshot, or have installed it. This is the worst timing for a member
+// that still reports the data that it received in an earlier term of the
+// parent.
 type cutoverHoldingRpcProvider struct {
-	rpc2.Provider
+	rpc2.ControllerRPCProvider
 	cutoverReached chan struct{}
 	resumeCutover  chan struct{}
 	holdOnce       sync.Once
@@ -1840,8 +2282,14 @@ type cutoverHoldingRpcProvider struct {
 	// parentTerm is the term of the parent whose observers are delayed, -1
 	// until delayChildSnapshots
 	parentTerm       int64
-	delayedObservers map[int64]*delayedObserver
-	childLeaders     map[int64]*proto.DataServerIdentity
+	delayedObservers map[childMember]*delayedObserver
+	childMembers     map[childMember]bool
+}
+
+// childMember is a member of the ensemble of a split child.
+type childMember struct {
+	child    int64
+	internal string
 }
 
 type delayedObserver struct {
@@ -1855,13 +2303,13 @@ func newCutoverHoldingRpcProvider() *cutoverHoldingRpcProvider {
 		resumeCutover:       make(chan struct{}),
 		refusedBecomeLeader: make(map[int64]int),
 		parentTerm:          -1,
-		delayedObservers:    make(map[int64]*delayedObserver),
-		childLeaders:        make(map[int64]*proto.DataServerIdentity),
+		delayedObservers:    make(map[childMember]*delayedObserver),
+		childMembers:        make(map[childMember]bool),
 	}
 }
 
-func (p *cutoverHoldingRpcProvider) factory(instanceID string) rpc2.Provider {
-	p.Provider = rpc2.NewRpcProvider(nil, instanceID)
+func (p *cutoverHoldingRpcProvider) factory(instanceID string) rpc2.ControllerRPCProvider {
+	p.ControllerRPCProvider = rpc2.NewControllerRPCProvider(nil, instanceID)
 	return p
 }
 
@@ -1881,21 +2329,23 @@ func (p *cutoverHoldingRpcProvider) AddFollower(ctx context.Context, node *proto
 	req *proto.AddFollowerRequest) (*proto.AddFollowerResponse, error) {
 	p.mu.Lock()
 	if req.Observer && p.parentTerm >= 0 && req.Term == p.parentTerm {
-		p.delayedObservers[req.GetTargetShard()] = &delayedObserver{parentLeader: node, req: req}
-		p.childLeaders[req.GetTargetShard()] = &proto.DataServerIdentity{Internal: req.FollowerName}
+		member := childMember{child: req.GetTargetShard(), internal: req.FollowerName}
+		p.delayedObservers[member] = &delayedObserver{parentLeader: node, req: req}
+		p.childMembers[member] = true
 		p.mu.Unlock()
 		return &proto.AddFollowerResponse{}, nil
 	}
 	p.mu.Unlock()
-	return p.Provider.AddFollower(ctx, node, req)
+	return p.ControllerRPCProvider.AddFollower(ctx, node, req)
 }
 
 func (p *cutoverHoldingRpcProvider) GetStatus(ctx context.Context, node *proto.DataServerIdentity,
 	req *proto.GetStatusRequest) (*proto.GetStatusResponse, error) {
-	res, err := p.Provider.GetStatus(ctx, node, req)
+	res, err := p.ControllerRPCProvider.GetStatus(ctx, node, req)
 	if err == nil && res.CommitOffset < 0 {
-		// The child has no data: the parent must send it a snapshot
-		p.addDelayedObserver(ctx, req.Shard)
+		// The member of the child has no data: the parent must send it a
+		// snapshot
+		p.addDelayedObserver(ctx, childMember{child: req.Shard, internal: node.GetInternal()})
 	}
 	return res, err
 }
@@ -1908,35 +2358,38 @@ func (p *cutoverHoldingRpcProvider) NewTerm(ctx context.Context, node *proto.Dat
 	if finalizeFence {
 		p.fenceOnce.Do(func() { p.startChildSnapshots(ctx) })
 	}
-	return p.Provider.NewTerm(ctx, node, req)
+	return p.ControllerRPCProvider.NewTerm(ctx, node, req)
 }
 
-func (p *cutoverHoldingRpcProvider) addDelayedObserver(ctx context.Context, child int64) {
+func (p *cutoverHoldingRpcProvider) addDelayedObserver(ctx context.Context, member childMember) {
 	p.mu.Lock()
-	observer := p.delayedObservers[child]
-	delete(p.delayedObservers, child)
+	observer := p.delayedObservers[member]
+	delete(p.delayedObservers, member)
 	p.mu.Unlock()
 	if observer == nil {
 		return
 	}
-	if _, err := p.Provider.AddFollower(ctx, observer.parentLeader, observer.req); err != nil {
-		slog.Warn("Failed to add the delayed observer", slog.Int64("child-shard", child), slog.Any("error", err))
+	if _, err := p.ControllerRPCProvider.AddFollower(ctx, observer.parentLeader, observer.req); err != nil {
+		slog.Warn("Failed to add the delayed observer", slog.Int64("child-shard", member.child),
+			slog.String("member", member.internal), slog.Any("error", err))
 	}
 }
 
 // startChildSnapshots lets the parent send the delayed snapshots, and waits
-// until the children are installing them, or have installed them.
+// until the members of the children are installing them, or have installed
+// them.
 func (p *cutoverHoldingRpcProvider) startChildSnapshots(ctx context.Context) {
 	p.mu.Lock()
-	childLeaders := maps.Clone(p.childLeaders)
+	childMembers := maps.Clone(p.childMembers)
 	p.mu.Unlock()
-	for child := range childLeaders {
-		p.addDelayedObserver(ctx, child)
+	for member := range childMembers {
+		p.addDelayedObserver(ctx, member)
 	}
 	deadline := time.Now().Add(30 * time.Second)
-	for child, leader := range childLeaders {
+	for member := range childMembers {
+		node := &proto.DataServerIdentity{Internal: member.internal}
 		for ; time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			res, err := p.Provider.GetStatus(ctx, leader, &proto.GetStatusRequest{Shard: child})
+			res, err := p.ControllerRPCProvider.GetStatus(ctx, node, &proto.GetStatusRequest{Shard: member.child})
 			if err == nil && (res.Status == proto.ServingStatus_FOLLOWER || res.CommitOffset < 0) {
 				break
 			}
@@ -1955,12 +2408,12 @@ func (p *cutoverHoldingRpcProvider) FreezeShard(ctx context.Context, node *proto
 			}
 		})
 	}
-	return p.Provider.FreezeShard(ctx, node, req)
+	return p.ControllerRPCProvider.FreezeShard(ctx, node, req)
 }
 
 func (p *cutoverHoldingRpcProvider) BecomeLeader(ctx context.Context, node *proto.DataServerIdentity,
 	req *proto.BecomeLeaderRequest) (*proto.BecomeLeaderResponse, error) {
-	res, err := p.Provider.BecomeLeader(ctx, node, req)
+	res, err := p.ControllerRPCProvider.BecomeLeader(ctx, node, req)
 	if errors.Is(err, constant.ErrUnsupportedFeatures) {
 		p.mu.Lock()
 		p.refusedBecomeLeader[req.Shard]++
@@ -1976,13 +2429,13 @@ func (p *cutoverHoldingRpcProvider) refusedBecomeLeaderCount(shard int64) int {
 }
 
 // A leader election of the parent, once the children have received its data,
-// sends the split back to Bootstrap. It elects the children's leaders again in
-// the parent's new term, and the parent sends them a new snapshot. The split
-// must not pass the point of no return before they have installed it: fencing
-// the parent aborts the installation, which would leave the child leaders
-// without their data. The child leaders must also accept to lead the new
-// term, though they got the features enabled on the parent with the first
-// snapshot.
+// sends the split back to Bootstrap. It fences the children again in the
+// parent's new term, and the parent sends their members a new snapshot. The
+// split must not pass the point of no return before a majority of each child
+// has installed it: fencing the parent aborts the installation, which would
+// leave the members without their data. The child leaders must also accept to
+// lead the new term, though they got the features enabled on the parent with
+// the first snapshot.
 func TestCoordinator_ShardSplit_ParentElectionAfterSnapshot(t *testing.T) {
 	rpcProvider := newCutoverHoldingRpcProvider()
 	cluster := setupSplitClusterWithRpc(t, rpcProvider.factory)
@@ -2017,8 +2470,8 @@ func TestCoordinator_ShardSplit_ParentElectionAfterSnapshot(t *testing.T) {
 		require.FailNow(t, "the split did not reach the cutover")
 	}
 
-	// A write after the snapshot makes each child leader the most up-to-date
-	// member of the child's ensemble, so that Bootstrap elects it again
+	// A write after the snapshot, which the members of the children receive as
+	// observers
 	_, _, err = client.Put(ctx, "key-after-snapshot", []byte("value"))
 	require.NoError(t, err)
 	keys["key-after-snapshot"] = []byte("value")
@@ -2320,16 +2773,67 @@ func TestCoordinator_ShardSplit_ChildWriteSurvivesLeaderLoss(t *testing.T) {
 	assert.Equal(t, []byte("value"), value)
 }
 
+// leaderOnlyChildObservers adds only the leader of each split child as an
+// observer of the parent, and reports the other members of the child as
+// holding the parent's data while the split runs: the split completes with
+// the data of each child on its leader only, as if the other members had
+// missed it. They get it from a snapshot of the child leader once the split
+// elects it in a clean term.
+type leaderOnlyChildObservers struct {
+	rpc2.ControllerRPCProvider
+
+	// The coordinator's metadata, once the cluster is up
+	metadata atomic.Value
+}
+
+// splittingChildLeader returns the leader of a split child, or nil for a shard
+// that isn't the child of a running split.
+func (p *leaderOnlyChildObservers) splittingChildLeader(shard int64) *proto.DataServerIdentity {
+	metadata, _ := p.metadata.Load().(coordmetadata.Metadata)
+	if metadata == nil {
+		return nil
+	}
+	status, exists, err := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+	if err != nil || !exists {
+		return nil
+	}
+	child := status.UnsafeBorrow()
+	if child.GetSplit() == nil || len(child.GetSplit().GetChildShardIds()) > 0 {
+		return nil
+	}
+	return child.GetLeader()
+}
+
+func (p *leaderOnlyChildObservers) AddFollower(ctx context.Context, node *proto.DataServerIdentity,
+	req *proto.AddFollowerRequest) (*proto.AddFollowerResponse, error) {
+	if leader := p.splittingChildLeader(req.GetTargetShard()); req.Observer && leader != nil &&
+		leader.GetInternal() != req.FollowerName {
+		return &proto.AddFollowerResponse{}, nil
+	}
+	return p.ControllerRPCProvider.AddFollower(ctx, node, req)
+}
+
+func (p *leaderOnlyChildObservers) GetStatus(ctx context.Context, node *proto.DataServerIdentity,
+	req *proto.GetStatusRequest) (*proto.GetStatusResponse, error) {
+	res, err := p.ControllerRPCProvider.GetStatus(ctx, node, req)
+	if leader := p.splittingChildLeader(req.Shard); err == nil && leader != nil &&
+		leader.GetNameOrDefault() != node.GetNameOrDefault() {
+		res = res.CloneVT()
+		res.CommitOffset = math.MaxInt64
+	}
+	return res, err
+}
+
 // followerlessChildRpcProvider elects the leaders of the split children
 // without their followers, which never get the children's data: the children
 // stay as they are right after the split, while the followers are still
 // installing the snapshot that the child leader sends them.
 type followerlessChildRpcProvider struct {
-	rpc2.Provider
+	leaderOnlyChildObservers
 }
 
-func (p *followerlessChildRpcProvider) factory(instanceID string) rpc2.Provider {
-	p.Provider = rpc2.NewRpcProvider(nil, instanceID)
+func (p *followerlessChildRpcProvider) factory(instanceID string) rpc2.ControllerRPCProvider {
+	p.ControllerRPCProvider = rpc2.NewControllerRPCProvider(nil, instanceID)
 	return p
 }
 
@@ -2339,7 +2843,7 @@ func (p *followerlessChildRpcProvider) BecomeLeader(ctx context.Context, node *p
 		req = req.CloneVT()
 		req.FollowerMaps = nil
 	}
-	return p.Provider.BecomeLeader(ctx, node, req)
+	return p.ControllerRPCProvider.BecomeLeader(ctx, node, req)
 }
 
 func (p *followerlessChildRpcProvider) AddFollower(ctx context.Context, node *proto.DataServerIdentity,
@@ -2347,10 +2851,11 @@ func (p *followerlessChildRpcProvider) AddFollower(ctx context.Context, node *pr
 	if req.Shard != 0 {
 		return &proto.AddFollowerResponse{}, nil
 	}
-	return p.Provider.AddFollower(ctx, node, req)
+	return p.leaderOnlyChildObservers.AddFollower(ctx, node, req)
 }
 
-// The leader of a split child is seeded from a snapshot of the parent, and
+// The leader of a split child can be the only member seeded from a snapshot of
+// the parent, e.g. when the other members were down during the split, and it
 // sends one to the child's followers once the split elects it in a clean term.
 // A leader election of the child in the meantime, like the one that
 // BecameUnavailable runs, fences the leader, which aborts the installation of
@@ -2361,6 +2866,7 @@ func TestCoordinator_ShardSplit_ChildElectionBeforeFollowersSeeded(t *testing.T)
 	rpcProvider := &followerlessChildRpcProvider{}
 	cluster := setupSplitClusterWithRpc(t, rpcProvider.factory)
 	defer cluster.close(t)
+	rpcProvider.metadata.Store(cluster.metadata)
 
 	ctx := context.Background()
 	client, err := oxia.NewSyncClient(cluster.sa1.Public)
@@ -2473,7 +2979,7 @@ func newServerWithSlowChildSnapshots(t *testing.T, delay time.Duration) (*datase
 // as soon as the left child leader has an entry that its followers didn't ack.
 // It counts the elections of each child by Finalize.
 type finalizeRetryRpcProvider struct {
-	rpc2.Provider
+	leaderOnlyChildObservers
 
 	mu sync.Mutex
 	// The term of the parent when the split started: Finalize elects the
@@ -2512,7 +3018,7 @@ func (p *finalizeRetryRpcProvider) BecomeLeader(ctx context.Context, node *proto
 	leftChild, leftLeader := p.leftChild, p.leftLeader
 	p.mu.Unlock()
 	if !failRight {
-		return p.Provider.BecomeLeader(ctx, node, req)
+		return p.ControllerRPCProvider.BecomeLeader(ctx, node, req)
 	}
 
 	// The left child leader records a checksum within a second, an entry that
@@ -2542,7 +3048,8 @@ func (p *finalizeRetryRpcProvider) sawLeftPendingEntry() bool {
 }
 
 // Finalize elects each child of a split in a clean term. A child leader that
-// has entries left to commit through its followers only leads once one of them
+// has entries left to commit through followers that miss the child's data,
+// e.g. because they were down during the split, only leads once one of them
 // installed the snapshot of the child, which takes as long as the child is big.
 // The leader of the left child has such an entry when Finalize runs again after
 // electing it: a checksum it recorded while its followers were installing the
@@ -2563,11 +3070,12 @@ func TestCoordinator_ShardSplit_ChildElectionSlowerThanRpcTimeout(t *testing.T) 
 		addresses = append(addresses, addr)
 	}
 	rpcProvider := &finalizeRetryRpcProvider{finalizeElections: make(map[int64]int)}
-	cluster := setupSplitClusterWith(t, func(instanceID string) rpc2.Provider {
-		rpcProvider.Provider = rpc2.NewRpcProviderWithTimeout(nil, instanceID, rpcTimeout)
+	cluster := setupSplitClusterWith(t, func(instanceID string) rpc2.ControllerRPCProvider {
+		rpcProvider.ControllerRPCProvider = rpc2.NewControllerRPCProviderWithTimeout(nil, instanceID, rpcTimeout)
 		return rpcProvider
 	}, servers, addresses)
 	defer cluster.close(t)
+	rpcProvider.metadata.Store(cluster.metadata)
 
 	ctx := context.Background()
 	client, err := oxia.NewSyncClient(cluster.sa1.Public)
@@ -2604,4 +3112,284 @@ func TestCoordinator_ShardSplit_ChildElectionSlowerThanRpcTimeout(t *testing.T) 
 		}
 	}
 	assert.Empty(t, unreadable, "keys lost by the split")
+}
+
+// The split deletes the parent once it completes: from then on, the data of a
+// child must survive the loss of the child's leader, even right away. A
+// majority of the child must hold it by then, which takes as long as the child
+// is big: the members of the child get it as observers of the parent, and the
+// child leader must not send them the whole child again once the split elects
+// it in a clean term.
+func TestCoordinator_ShardSplit_ChildDataSurvivesLeaderLossAfterSplit(t *testing.T) {
+	// The followers of a child take a few seconds to install a snapshot of the
+	// child leader, as if the child were big
+	servers := make(map[string]*dataserver.Server)
+	var addresses []*proto.DataServerIdentity
+	for range 3 {
+		s, addr := newServerWithSlowChildSnapshots(t, 3*time.Second)
+		servers[addr.GetNameOrDefault()] = s
+		addresses = append(addresses, addr)
+	}
+	cluster := setupSplitClusterWith(t, rpc2.NewControllerRPCProviderFactory(nil), servers, addresses)
+	defer cluster.close(t)
+
+	ctx := context.Background()
+	client, err := oxia.NewSyncClient(cluster.sa1.Public)
+	require.NoError(t, err)
+	keys := make(map[string][]byte)
+	for i := 0; i < 30; i++ {
+		key, value := fmt.Sprintf("key-%04d", i), []byte(fmt.Sprintf("value-%d", i))
+		_, _, err = client.Put(ctx, key, value)
+		require.NoError(t, err)
+		keys[key] = value
+	}
+	assert.NoError(t, client.Close())
+
+	// Lose the leader of the left child as soon as the split publishes the
+	// children
+	assignments := cluster.coordinator.SubscribeShardAssignments()
+	cluster.initiateSplit(t)
+	leftAssigned := func() bool {
+		return slices.ContainsFunc(assignments.Load().GetNamespaces()[constant.DefaultNamespace].GetAssignments(),
+			func(assignment *proto.ShardAssignment) bool { return assignment.GetShard() == cluster.leftChild })
+	}
+	for !leftAssigned() {
+		select {
+		case <-assignments.Changed():
+		case <-time.After(time.Minute):
+			require.FailNow(t, "the split did not complete")
+		}
+	}
+	left := cluster.shardStatus(t, cluster.leftChild)
+	leader := left.Leader.GetNameOrDefault()
+	slog.Info("Losing the leader of the left child right after the split", slog.String("leader", leader))
+	assert.NoError(t, cluster.servers[leader].Close())
+	delete(cluster.servers, leader)
+	cluster.coordinator.BecameUnavailable(left.Leader)
+	cluster.waitForNewTerm(t, cluster.leftChild, left.Term)
+
+	reader, err := oxia.NewSyncClient(cluster.liveAddressExcluding(leader).Public,
+		oxia.WithRequestTimeout(5*time.Second))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, reader.Close()) }()
+	var unreadable []string
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
+		if unreadable = unreadableKeys(ctx, reader, keys); len(unreadable) == 0 || time.Now().After(deadline) {
+			break
+		}
+	}
+	assert.Empty(t, unreadable, "keys lost with the leader of the left child")
+}
+
+// ---- Split of a parent without committed entries ----
+
+// featurelessServerRpcProvider makes the coordinator see a data server as
+// supporting no feature, as it sees one whose features it doesn't know yet,
+// e.g. while it is down: a term of an ensemble with that data server pins no
+// feature, so its leader enables none with an entry, and a shard that gets no
+// write has no committed entry. It also holds the first cutover of a split
+// before it freezes the parent and, once given the coordinator's metadata, adds
+// only the leader of each child as an observer of the parent (see
+// leaderOnlyChildObservers).
+type featurelessServerRpcProvider struct {
+	leaderOnlyChildObservers
+	featurelessServer string
+	cutoverReached    chan struct{}
+	resumeCutover     chan struct{}
+	holdOnce          sync.Once
+	resumeOnce        sync.Once
+}
+
+func newFeaturelessServerRpcProvider(featurelessServer string) *featurelessServerRpcProvider {
+	return &featurelessServerRpcProvider{
+		featurelessServer: featurelessServer,
+		cutoverReached:    make(chan struct{}),
+		resumeCutover:     make(chan struct{}),
+	}
+}
+
+func (p *featurelessServerRpcProvider) factory(instanceID string) rpc2.ControllerRPCProvider {
+	p.ControllerRPCProvider = rpc2.NewControllerRPCProvider(nil, instanceID)
+	return p
+}
+
+func (p *featurelessServerRpcProvider) resume() {
+	p.resumeOnce.Do(func() { close(p.resumeCutover) })
+}
+
+func (p *featurelessServerRpcProvider) Handshake(ctx context.Context, node *proto.DataServerIdentity,
+	req *proto.HandshakeRequest) (*proto.HandshakeResponse, error) {
+	res, err := p.ControllerRPCProvider.Handshake(ctx, node, req)
+	if res != nil && node.GetNameOrDefault() == p.featurelessServer {
+		res.FeaturesSupported = nil
+	}
+	return res, err
+}
+
+func (p *featurelessServerRpcProvider) FreezeShard(ctx context.Context, node *proto.DataServerIdentity,
+	req *proto.FreezeShardRequest) (*proto.FreezeShardResponse, error) {
+	if req.Frozen {
+		p.holdOnce.Do(func() {
+			close(p.cutoverReached)
+			select {
+			case <-p.resumeCutover:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return p.ControllerRPCProvider.FreezeShard(ctx, node, req)
+}
+
+// setupSplitClusterWithDbDirs is setupSplitClusterWithRpc, with data servers
+// named s1, s2 and s3. It also returns the database directory of each data
+// server.
+func setupSplitClusterWithDbDirs(t *testing.T,
+	rpcProviderFactory rpc2.ControllerRPCProviderFactory) (*splitTestCluster, map[string]string) {
+	t.Helper()
+
+	servers := make(map[string]*dataserver.Server)
+	dbDirs := make(map[string]string)
+	var addresses []*proto.DataServerIdentity
+	for _, name := range []string{"s1", "s2", "s3"} {
+		s, addr := mock.NewServerWithOptions(t, name, func(options *option.Options) {
+			dbDirs[name] = options.Storage.Database.Dir
+		})
+		servers[name] = s
+		addresses = append(addresses, addr)
+	}
+	return setupSplitClusterWith(t, rpcProviderFactory, servers, addresses), dbDirs
+}
+
+// readShardKeys reads the keys of a shard from the database directory of a
+// data server that was closed.
+func readShardKeys(t *testing.T, dbDir string, shard int64) []string {
+	t.Helper()
+
+	kvFactory, err := kvstore.NewPebbleKVFactory(&kvstore.FactoryOptions{DataDir: dbDir, CacheSizeMB: 1})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kvFactory.Close()) }()
+	db, err := database.NewDB(constant.DefaultNamespace, shard, kvFactory, proto.KeySortingType_UNKNOWN,
+		time.Hour, time2.SystemClock)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, db.Close()) }()
+
+	it, err := db.List(&proto.ListRequest{})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, it.Close()) }()
+	var keys []string
+	for ; it.Valid(); it.Next() {
+		keys = append(keys, it.Key())
+	}
+	require.NoError(t, it.Error())
+	return keys
+}
+
+// A member of a split child observes the parent, starting from a snapshot of
+// it: installing it records the split filter in the member's database, and the
+// member's wal starts after the entries in the snapshot. A member that missed
+// the parent's data gets the child's data from the child leader once the split
+// completes, with a snapshot of the leader, as the leader's wal lacks the first
+// entries. A parent that has committed no entry, like a shard that got no write
+// and whose ensemble pins no feature, must not send its observers its entries
+// from the first one on: that member would get them from the leader's wal too,
+// and apply them without the filter, keeping the records of the other child.
+func TestCoordinator_ShardSplit_ParentWithoutCommittedEntries(t *testing.T) {
+	rpcProvider := newFeaturelessServerRpcProvider("s3")
+	cluster, dbDirs := setupSplitClusterWithDbDirs(t, rpcProvider.factory)
+	rpcProvider.metadata.Store(cluster.metadata)
+	closed := false
+	defer func() {
+		if !closed {
+			cluster.close(t)
+		}
+	}()
+	// Runs before close: the split controller must not stay held
+	defer rpcProvider.resume()
+
+	parent := cluster.shardStatus(t, 0)
+	parentLeader, err := cluster.servers[parent.Leader.GetNameOrDefault()].GetShardDirector().GetLeader(0)
+	require.NoError(t, err)
+	parentStatus, err := parentLeader.GetStatus(&proto.GetStatusRequest{Shard: 0})
+	require.NoError(t, err)
+	require.EqualValues(t, -1, parentStatus.HeadOffset, "the parent has entries")
+
+	cluster.leftChild, cluster.rightChild, err = cluster.coordinator.InitiateSplit(constant.DefaultNamespace, 0, nil)
+	require.NoError(t, err)
+
+	// The leaders of the children observe the parent: write to it on both sides
+	// of the split point before its cutover
+	select {
+	case <-rpcProvider.cutoverReached:
+	case <-time.After(60 * time.Second):
+		require.FailNow(t, "the split did not reach the cutover")
+	}
+	ctx := context.Background()
+	client, err := oxia.NewSyncClient(cluster.sa1.Public)
+	require.NoError(t, err)
+	var keys []string
+	for i := 0; i < 100; i++ {
+		key := fmt.Sprintf("key-%03d", i)
+		_, _, err = client.Put(ctx, key, []byte("value"))
+		require.NoError(t, err)
+		keys = append(keys, key)
+	}
+	assert.NoError(t, client.Close())
+	parentStatus, err = parentLeader.GetStatus(&proto.GetStatusRequest{Shard: 0})
+	require.NoError(t, err)
+
+	rpcProvider.resume()
+	cluster.waitForSplit(t)
+	children := map[int64]*proto.ShardMetadata{cluster.leftChild: cluster.leftMeta, cluster.rightChild: cluster.rightMeta}
+
+	// Every member of the ensemble of a child gets the data of the child
+	for child, childMeta := range children {
+		for _, member := range childMeta.Ensemble {
+			require.Eventually(t, func() bool {
+				status, err := rpcProvider.GetStatus(ctx, member, &proto.GetStatusRequest{Shard: child})
+				return err == nil && status.CommitOffset >= parentStatus.HeadOffset
+			}, 30*time.Second, 100*time.Millisecond, "%s did not get the data of shard %d",
+				member.GetNameOrDefault(), child)
+		}
+	}
+
+	// Closing the data servers flushes their databases
+	cluster.close(t)
+	closed = true
+	for child, childMeta := range children {
+		var expected []string
+		for _, key := range keys {
+			if h := hash.Xxh332(key); h >= childMeta.Int32HashRange.Min && h <= childMeta.Int32HashRange.Max {
+				expected = append(expected, key)
+			}
+		}
+		require.NotEmpty(t, expected)
+		for _, member := range childMeta.Ensemble {
+			assert.ElementsMatch(t, expected, readShardKeys(t, dbDirs[member.GetNameOrDefault()], child),
+				"keys of shard %d on %s", child, member.GetNameOrDefault())
+		}
+	}
+}
+
+// The split of a parent that never commits an entry completes as well: its
+// observers have nothing to send to the members of the children.
+func TestCoordinator_ShardSplit_ParentWithoutEntries(t *testing.T) {
+	rpcProvider := newFeaturelessServerRpcProvider("s3")
+	rpcProvider.resume()
+	cluster, _ := setupSplitClusterWithDbDirs(t, rpcProvider.factory)
+	defer cluster.close(t)
+
+	cluster.splitAndWait(t)
+
+	ctx := context.Background()
+	client, err := oxia.NewSyncClient(cluster.sa1.Public)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, client.Close()) }()
+	for _, child := range []int64{cluster.leftChild, cluster.rightChild} {
+		key := cluster.childKey(child, "key")
+		_, _, err = client.Put(ctx, key, []byte("value"))
+		require.NoError(t, err, "write to shard %d", child)
+		_, value, _, err := client.Get(ctx, key)
+		require.NoError(t, err, "read from shard %d", child)
+		assert.Equal(t, []byte("value"), value)
+	}
 }

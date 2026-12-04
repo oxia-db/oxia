@@ -16,14 +16,16 @@ package list
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia/cmd/common/clientauth"
 )
 
 func runCmd(cmd *cobra.Command, args string, stdin string) (string, error) {
@@ -38,7 +40,7 @@ func runCmd(cmd *cobra.Command, args string, stdin string) (string, error) {
 }
 
 func TestList_exec(t *testing.T) {
-	var emptyOptions []oxia.RangeScanOption
+	emptyOptions := []oxia.RangeScanOption{oxia.IncludeValue(false)}
 
 	for _, test := range []struct {
 		name               string
@@ -49,7 +51,10 @@ func TestList_exec(t *testing.T) {
 		{"short", "-s a -e c", []any{"a", "c", emptyOptions}},
 		{"range-no-min", "--key-max c", []any{"", "c", emptyOptions}},
 		{"range-no-max", "--key-min a", []any{"a", "", emptyOptions}},
-		{"partition-key", "-s a -e c -p xyz", []any{"a", "c", []oxia.RangeScanOption{oxia.PartitionKey("xyz")}}},
+		{"partition-key", "-s a -e c -p xyz", []any{"a", "c", []oxia.RangeScanOption{oxia.IncludeValue(false), oxia.PartitionKey("xyz")}}},
+		{"index", "-s a -e c --index idx", []any{"a", "c", []oxia.RangeScanOption{oxia.IncludeValue(false), oxia.UseIndex("idx")}}},
+		{"internal-keys", "-s a -e c --internal-keys", []any{"a", "c",
+			[]oxia.RangeScanOption{oxia.IncludeValue(false), oxia.ShowInternalKeys(true)}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			common.MockedClient = common.NewMockClient()
@@ -67,4 +72,36 @@ func TestList_exec(t *testing.T) {
 			common.MockedClient.AssertExpectations(t)
 		})
 	}
+}
+
+func TestListExecReturnsScanError(t *testing.T) {
+	common.MockedClient = common.NewMockClient()
+	ch := make(chan oxia.GetResult, 2)
+	ch <- oxia.GetResult{Key: "a"}
+	ch <- oxia.GetResult{Err: errors.New("scan failed")}
+	close(ch)
+	common.MockedClient.On("RangeScan", "a", "c", []oxia.RangeScanOption{oxia.IncludeValue(false)}).Return(ch)
+
+	out, err := runCmd(Cmd, "--key-min a --key-max c", "")
+	assert.ErrorContains(t, err, "scan failed")
+	assert.Contains(t, out, "a")
+	common.MockedClient.AssertExpectations(t)
+}
+
+func TestExecReturnsNewClientError(t *testing.T) {
+	useConflictingClientAuth(t)
+
+	_, err := runCmd(Cmd, "-s a -e b", "")
+
+	assert.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
+// useConflictingClientAuth makes the creation of the client fail, with
+// conflicting sources of the auth token.
+func useConflictingClientAuth(t *testing.T) {
+	t.Helper()
+	mocked, auth := common.MockedClient, common.Config.Auth
+	common.MockedClient = nil
+	common.Config.Auth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(func() { common.MockedClient, common.Config.Auth = mocked, auth })
 }

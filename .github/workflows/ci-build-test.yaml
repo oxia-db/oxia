@@ -12,28 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: Build
+name: CI
 
 on:
   pull_request:
     branches:
       - main
       - 'release-*'
+  push:
+    # Uploads the coverage of main, the base Codecov compares PRs against
+    branches:
+      - main
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Pushes to main never cancel each other, so every commit gets a coverage report
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
   MAELSTROM_VERSION: "0.2.4"
   GO_LICENSE_VERSION: "latest"
-  GOLANGCI_LINT_VERSION: "v2.13.2"
+  GOLANGCI_LINT_VERSION: "v2.14.0"
 
 jobs:
 
   build:
     name: Build & Test
-    runs-on: cncf-ubuntu-8-32-x86
+    runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
     steps:
@@ -87,9 +92,43 @@ jobs:
       - name: Test
         run: make test
 
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage.out
+          disable_search: true
+          fail_ci_if_error: true
+          # Empty on fork PRs, where the action falls back to a tokenless upload
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 1
+
+  coverage:
+    name: Full Coverage
+    needs: build
+    runs-on: cncf-ubuntu-4-16-x86
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download coverage
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage
+
+      - name: Check coverage
+        run: make check-coverage
+
   chaos-mesh:
     name: Run chaos-mesh
-    runs-on: cncf-ubuntu-8-32-x86
+    if: github.event_name == 'pull_request'
+    runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read # for actions/checkout to fetch code
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -162,7 +201,8 @@ jobs:
 
   maelstrom:
     name: Maelstrom
-    runs-on: cncf-ubuntu-8-32-x86
+    if: github.event_name == 'pull_request'
+    runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
       actions: write

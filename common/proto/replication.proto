@@ -83,6 +83,25 @@ enum Feature {
   // and an invalid put, e.g. overflowing the sequence, gets the
   // INVALID_ARGUMENT status instead of rejecting the whole write request
   FEATURE_SEQUENCE_KEY_VALIDATION = 8;
+  // A put that overwrites a record deletes only the secondary index entries
+  // of the indexes that it drops, and writes only the ones of the indexes that
+  // it adds, instead of deleting and writing again all the entries of the
+  // record
+  FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED = 9;
+  // A split child copies all the data of its parent, instead of filtering the
+  // parent's snapshot and log entries to its hash range, and deletes the
+  // records outside its hash range once the split completes. A child does so
+  // when the term of its parent pins the feature
+  FEATURE_SPLIT_DEFERRED_FILTER = 10;
+  // The leader advertises a commit offset advance to a follower with an
+  // entry-less Append when it has no entry to carry it, as it does to a
+  // split observer: a follower then applies every committed entry while the
+  // shard is idle, instead of leaving the last one until the next write.
+  // The backups taken from a follower depend on it
+  FEATURE_COMMIT_ADVERTISEMENT = 11;
+  // The leader includes the end of the range of a List or a RangeScan request
+  // with end_inclusive, and says so in its responses
+  FEATURE_RANGE_END_INCLUSIVE = 12;
 }
 
 message GetInfoRequest {
@@ -164,6 +183,12 @@ message NewTermResponse {
   // verifies that the term's negotiated feature set covers all of them
   // before proceeding with the election.
   repeated Feature features_enabled = 2;
+
+  // The commit offset of the node: its entries up to it, and up to its head
+  // entry, are committed. It doesn't move once the node is fenced, as the node
+  // doesn't apply any entry past it. The leader doesn't truncate the node below
+  // it. Absent when the node predates it.
+  optional int64 commit_offset = 3;
 }
 
 message BecomeLeaderRequest {
@@ -178,6 +203,11 @@ message BecomeLeaderRequest {
   // quorum support. This enables feature negotiation during leader election
   // to support safe rolling upgrades where new and old nodes can coexist.
   repeated Feature features_supported = 6;
+
+  // The commit offsets that the followers reported when they got fenced, by
+  // follower, see NewTermResponse.commit_offset. A follower is absent when it
+  // didn't report one.
+  map<string, int64> follower_commit_offsets = 7;
 }
 
 message AddFollowerRequest {
@@ -210,6 +240,17 @@ message AddFollowerRequest {
   // shard. Absent when the request comes from a coordinator that predates
   // feature-checked joins, in which case the leader skips the validation.
   FollowerFeatures follower_features = 9;
+
+  // For observer followers during shard split: the hash range of the parent
+  // shard. Both children keep the notifications of the parent, and each
+  // delivers those whose key hash is on its side of the split, which a child
+  // tells from the bounds of its range that it shares with the parent. Absent
+  // when the request comes from a coordinator that predates it.
+  optional io.oxia.proto.v1.Int32HashRange split_parent_hash_range = 10;
+
+  // The commit offset that the follower reported when it got fenced, see
+  // NewTermResponse.commit_offset. Absent when it didn't report one.
+  optional int64 follower_commit_offset = 11;
 }
 
 message FollowerFeatures {
@@ -325,4 +366,7 @@ message ShardStats {
   uint64 db_size_bytes = 1;
   uint64 read_ops_total = 2;
   uint64 write_ops_total = 3;
+  // The shard is a split child that still holds records of its parent outside
+  // its hash range: it can't be split until it deletes them
+  bool split_filter_pending = 4;
 }

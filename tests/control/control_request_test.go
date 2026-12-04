@@ -20,16 +20,16 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 	"github.com/oxia-db/oxia/tests/mock"
@@ -61,7 +61,7 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -83,7 +83,7 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	keys, err := client.List(context.Background(), "/", "//")
+	keys, err := client.List(context.Background(), "/", "//") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.EqualValues(t, []string{"/key1", "/key2", "/key3", "/key4", "/key5", "/key6", "/key7"}, keys)
 
@@ -107,14 +107,10 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 	// the leader has committed key1-key7 and the checksum reflects that state.
 	lead, err := serverInstanceIndex[leader.GetNameOrDefault()].GetShardDirector().GetLeader(0)
 	assert.NoError(t, err)
-	leaderChecksum := lead.Checksum().Value()
 
 	// Write one more entry to propagate the commit notification for key7.
-	// Commit notifications are piggybacked on replication messages, so the
-	// last committed entry requires a subsequent write to notify followers.
-	// After this, followers will have committed up to key7 (matching the
-	// captured checksum) but key8 itself remains uncommitted on followers
-	// since its commit notification has not been propagated yet.
+	// The leader advertises the commit offset to the followers: they reach
+	// its checksum, key8 included.
 	_, _, err = client.Put(context.Background(), "/key8", []byte("value"))
 	assert.NoError(t, err)
 
@@ -128,7 +124,7 @@ func TestControlRequestFeatureEnabled(t *testing.T) {
 		}
 		assert.Eventually(t, func() bool {
 			follow, err := serverInstanceIndex[targetId].GetShardDirector().GetFollower(0)
-			return err == nil && follow.Checksum().Value() == leaderChecksum
+			return err == nil && follow.Checksum().Value() == lead.Checksum().Value()
 		}, 10*time.Second, 100*time.Millisecond)
 	}
 }

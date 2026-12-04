@@ -15,6 +15,7 @@
 package statemachine
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/time"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+	featurepkg "github.com/oxia-db/oxia/oxiad/common/feature"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database/kvstore"
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal"
@@ -227,6 +230,50 @@ func TestApplyLogEntry_SplitFilter(t *testing.T) {
 	assertValue("d", "child")
 }
 
+// TestApplyLogEntry_DeferredSplitFilter checks that a split child that holds
+// all the records of its parent applies the parent's entries as the parent
+// applied them, with the records of the other child, and its own entries as if
+// these records were gone.
+func TestApplyLogEntry_DeferredSplitFilter(t *testing.T) {
+	db := newTestDB(t)
+	apply := func(term int64, offset int64, put *proto.PutRequest) {
+		proposal := NewWriteProposal(offset, &proto.WriteRequest{Puts: []*proto.PutRequest{put}})
+		_, err := ApplyLogEntry(db, &proto.LogEntry{
+			Term:      term,
+			Offset:    offset,
+			Value:     marshalProposal(t, proposal),
+			Timestamp: proposal.GetTimestamp(),
+		}, database.NoOpCallback)
+		assert.NoError(t, err)
+	}
+	get := func(key string) *proto.GetResponse {
+		res, err := db.Get(&proto.GetRequest{Key: key, IncludeValue: true})
+		assert.NoError(t, err)
+		return res
+	}
+
+	// The lower half of the hash space holds the key "a", and not "d"
+	apply(1, 0, &proto.PutRequest{Key: "d", Value: []byte("parent")})
+	assert.NoError(t, db.SetDeferredSplitFilter(&database.DeferredSplitFilter{
+		MinHash: 0, MaxHash: 0x7FFFFFFF, ParentTerm: 1,
+	}, nil))
+	assert.Equal(t, proto.Status_KEY_NOT_FOUND, get("d").Status)
+
+	// An entry of the parent finds "d", and its put takes a version id
+	apply(1, 1, &proto.PutRequest{Key: "d", Value: []byte("updated"), ExpectedVersionId: pb.Int64(0)})
+	apply(2, 2, &proto.PutRequest{Key: "a", Value: []byte("child")})
+	assert.Equal(t, int64(2), get("a").GetVersion().GetVersionId())
+
+	// An entry of the child doesn't find "d"
+	apply(2, 3, &proto.PutRequest{Key: "d", Value: []byte("child"), PartitionKey: pb.String("a"),
+		ExpectedVersionId: pb.Int64(-1)})
+	res := get("d")
+	assert.Equal(t, proto.Status_OK, res.Status)
+	assert.Equal(t, []byte("child"), res.Value)
+	assert.Equal(t, int64(3), res.GetVersion().GetVersionId())
+	assert.Equal(t, int64(0), res.GetVersion().GetModificationsCount())
+}
+
 func TestApplyLogEntry_InvalidBytes(t *testing.T) {
 	db := newTestDB(t)
 
@@ -308,7 +355,7 @@ func TestApplyLogEntry_RejectedWrite(t *testing.T) {
 
 		_, err := proposal.Apply(leaderDB, database.NoOpCallback)
 		if offset == 1 {
-			assert.ErrorIs(t, err, database.ErrWriteRejected)
+			assert.ErrorIs(t, err, errs.ErrDBWriteRejected)
 		} else {
 			assert.NoError(t, err)
 		}
@@ -458,4 +505,149 @@ func TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay(t *testing
 		}
 		assert.NoError(t, reader.Close())
 	}
+}
+
+func TestApplyLogEntryControlRequestError(t *testing.T) {
+	db := newTestDB(t)
+
+	_, err := ApplyLogEntry(db, &proto.LogEntry{
+		Term:  1,
+		Value: marshalProposal(t, NewControlProposal(0, unsupportedFeatureRequest())),
+	}, database.NoOpCallback)
+	assert.ErrorIs(t, err, constant.ErrUnsupportedFeatures)
+
+	commitOffset, err := db.ReadCommitOffset()
+	assert.NoError(t, err)
+	assert.EqualValues(t, wal.InvalidOffset, commitOffset)
+}
+
+func TestApplyLogEntryWriteError(t *testing.T) {
+	db := newTestDB(t)
+	callbackErr := errors.New("callback failure")
+
+	_, err := ApplyLogEntry(db, &proto.LogEntry{
+		Term:  1,
+		Value: marshalProposal(t, NewWriteProposal(0, &proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "a"}}})),
+	}, &fakeUpdateOperationCallback{UpdateOperationCallback: database.NoOpCallback, onPut: failingOnPut(callbackErr)})
+	assert.ErrorIs(t, err, callbackErr)
+
+	res, err := db.Get(&proto.GetRequest{Key: "a"})
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_KEY_NOT_FOUND, res.Status)
+}
+
+func TestApplyLogEntryUnknownType(t *testing.T) {
+	db := newTestDB(t)
+
+	// An entry value without any request
+	_, err := ApplyLogEntry(db, &proto.LogEntry{Term: 1, Value: []byte{}}, database.NoOpCallback)
+	assert.ErrorContains(t, err, "unknown proposal type")
+}
+
+func TestApplyLogEntryWithSplitFilterControlRequest(t *testing.T) {
+	db := newTestDB(t)
+
+	proposal := NewControlProposal(3, &proto.ControlRequest{
+		Value: &proto.ControlRequest_FeatureEnable{
+			FeatureEnable: &proto.FeatureEnableRequest{Features: []proto.Feature{proto.Feature_FEATURE_DB_CHECKSUM}},
+		},
+	})
+	response, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{
+		Term:      1,
+		Offset:    3,
+		Value:     marshalProposal(t, proposal),
+		Timestamp: proposal.GetTimestamp(),
+	}, database.NoOpCallback, &proto.HashRange{Min: 0, Max: 0x7FFFFFFF})
+	assert.NoError(t, err)
+	assert.NotNil(t, response.Checksum)
+	assert.True(t, db.IsFeatureEnabled(proto.Feature_FEATURE_DB_CHECKSUM))
+
+	commitOffset, err := db.ReadCommitOffset()
+	assert.NoError(t, err)
+	assert.EqualValues(t, 3, commitOffset)
+}
+
+func TestApplyLogEntryWithSplitFilterControlRequestError(t *testing.T) {
+	db := newTestDB(t)
+
+	_, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{
+		Term:  1,
+		Value: marshalProposal(t, NewControlProposal(0, unsupportedFeatureRequest())),
+	}, database.NoOpCallback, &proto.HashRange{Min: 0, Max: math.MaxUint32})
+	assert.ErrorIs(t, err, constant.ErrUnsupportedFeatures)
+}
+
+func TestApplyLogEntryWithSplitFilterInvalidBytes(t *testing.T) {
+	db := newTestDB(t)
+
+	_, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{Term: 1, Value: []byte("invalid-protobuf-bytes")},
+		database.NoOpCallback, &proto.HashRange{Min: 0, Max: math.MaxUint32})
+	assert.Error(t, err)
+}
+
+func TestApplyLogEntryWithSplitFilterWriteError(t *testing.T) {
+	db := newTestDB(t)
+	callbackErr := errors.New("callback failure")
+
+	_, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{
+		Term:  1,
+		Value: marshalProposal(t, NewWriteProposal(0, &proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "a"}}})),
+	}, &fakeUpdateOperationCallback{UpdateOperationCallback: database.NoOpCallback, onPut: failingOnPut(callbackErr)},
+		&proto.HashRange{Min: 0, Max: math.MaxUint32})
+	assert.ErrorIs(t, err, callbackErr)
+}
+
+// An entry without any record of the child still advances its commit offset.
+func TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange(t *testing.T) {
+	db := newTestDB(t)
+
+	// The lower half of the hash space doesn't hold the key "d"
+	proposal := NewWriteProposal(4, &proto.WriteRequest{Puts: []*proto.PutRequest{{Key: "d", Value: []byte("v")}}})
+	_, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{
+		Term:      1,
+		Offset:    4,
+		Value:     marshalProposal(t, proposal),
+		Timestamp: proposal.GetTimestamp(),
+	}, database.NoOpCallback, &proto.HashRange{Min: 0, Max: 0x7FFFFFFF})
+	assert.NoError(t, err)
+
+	res, err := db.Get(&proto.GetRequest{Key: "d"})
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_KEY_NOT_FOUND, res.Status)
+	commitOffset, err := db.ReadCommitOffset()
+	assert.NoError(t, err)
+	assert.EqualValues(t, 4, commitOffset)
+}
+
+func TestApplyLogEntryWithSplitFilterUnknownType(t *testing.T) {
+	db := newTestDB(t)
+
+	_, err := ApplyLogEntryWithSplitFilter(db, &proto.LogEntry{Term: 1, Value: []byte{}},
+		database.NoOpCallback, &proto.HashRange{Min: 0, Max: math.MaxUint32})
+	assert.ErrorContains(t, err, "unknown proposal type")
+}
+
+func unsupportedFeatureRequest() *proto.ControlRequest {
+	return &proto.ControlRequest{
+		Value: &proto.ControlRequest_FeatureEnable{
+			FeatureEnable: &proto.FeatureEnableRequest{Features: []proto.Feature{proto.Feature(math.MaxInt32)}},
+		},
+	}
+}
+
+func failingOnPut(err error) func() (proto.Status, error) {
+	return func() (proto.Status, error) { return proto.Status_OK, err }
+}
+
+type fakeUpdateOperationCallback struct {
+	database.UpdateOperationCallback
+	onPut func() (proto.Status, error)
+}
+
+func (f *fakeUpdateOperationCallback) OnPut(batch kvstore.WriteBatch, notifications *database.Notifications,
+	req *proto.PutRequest, se *proto.StorageEntry, features featurepkg.Checker) (proto.Status, error) {
+	if f.onPut != nil {
+		return f.onPut()
+	}
+	return f.UpdateOperationCallback.OnPut(batch, notifications, req, se, features)
 }
