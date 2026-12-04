@@ -2645,6 +2645,82 @@ func TestLeaderController_Write(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+func TestLeaderController_WriteLargerThanWalSegment(t *testing.T) {
+	var shard int64 = 1
+
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	walFactory := newTestWalFactory(t)
+
+	lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpc.NewMockRpcClient(), walFactory, kvFactory, nil)
+	assert.NoError(t, err)
+
+	_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+	assert.NoError(t, err)
+
+	_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+		Shard:             shard,
+		Term:              1,
+		ReplicationFactor: 1,
+		FollowerMaps:      nil,
+	})
+	assert.NoError(t, err)
+
+	largeWrite := &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "large",
+			Value: make([]byte, 256*1024)}},
+	}
+
+	_, err = lc.WriteBlock(context.Background(), largeWrite)
+	assert.ErrorIs(t, err, errs.ErrWALEntryTooLarge)
+
+	res1, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "a",
+			Value: []byte("value-a")}},
+	})
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, len(res1.Puts))
+	assert.Equal(t, proto.Status_OK, res1.Puts[0].Status)
+
+	_, err = lc.WriteBlock(context.Background(), largeWrite)
+	assert.ErrorIs(t, err, errs.ErrWALEntryTooLarge)
+
+	res2, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{
+		Shard: &shard,
+		Puts: []*proto.PutRequest{{
+			Key:   "b",
+			Value: []byte("value-b")}},
+	})
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, len(res2.Puts))
+	assert.Equal(t, proto.Status_OK, res2.Puts[0].Status)
+
+	results, err := readAll(context.Background(), lc, &proto.ReadRequest{
+		Shard: &shard,
+		Gets:  []*proto.GetRequest{{Key: "large"}, {Key: "a", IncludeValue: true}, {Key: "b", IncludeValue: true}},
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, 3, len(results))
+	assert.Equal(t, proto.Status_KEY_NOT_FOUND, results[0].Status)
+	assert.Equal(t, []byte("value-a"), results[1].Value)
+	assert.Equal(t, []byte("value-b"), results[2].Value)
+
+	fr2, err := lc.NewTerm(&proto.NewTermRequest{
+		Shard: shard,
+		Term:  2,
+	})
+	assert.NoError(t, err)
+	AssertProtoEqual(t, &proto.EntryId{Term: 1, Offset: 1}, fr2.HeadEntryId)
+
+	assert.NoError(t, lc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
+}
+
 func TestLeaderController_NotificationsDisabled(t *testing.T) {
 	var shard int64 = 1
 

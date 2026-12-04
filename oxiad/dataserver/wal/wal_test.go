@@ -2784,3 +2784,24 @@ func readFiles(t *testing.T, dir string) map[string][]byte {
 	}))
 	return files
 }
+
+func TestWalMaxEntrySize(t *testing.T) {
+	f, w := newSmallWal(t)
+	entryOfSize := func(offset int64, size int) *proto.LogEntry {
+		entry := &proto.LogEntry{Term: 1, Offset: offset}
+		for entry.SizeVT() < size {
+			entry.Value = append(entry.Value, 'v')
+		}
+		require.Equal(t, size, entry.SizeVT())
+		return entry
+	}
+
+	require.NoError(t, w.Append(&proto.LogEntry{Term: 1, Offset: 0, Value: []byte("v")}))
+	require.NoError(t, w.Append(entryOfSize(1, w.MaxEntrySize())))
+	require.NoError(t, w.Append(entryOfSize(2, w.MaxEntrySize())))
+	assert.ErrorIs(t, w.Append(entryOfSize(3, w.MaxEntrySize()+1)), errs.ErrWALSegmentFull)
+	assert.EqualValues(t, 2, w.LastOffset())
+
+	assert.NoError(t, w.Close())
+	assert.NoError(t, f.Close())
+}
