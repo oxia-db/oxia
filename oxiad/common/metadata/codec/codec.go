@@ -16,7 +16,6 @@ package codec
 
 import (
 	gproto "google.golang.org/protobuf/proto"
-	yamlv3 "gopkg.in/yaml.v3"
 
 	commonproto "github.com/oxia-db/oxia/common/proto"
 )
@@ -25,6 +24,10 @@ type Codec[T gproto.Message] interface {
 	Clone(value T) T
 	NewZero() T
 	UnmarshalYAML(data []byte) (T, error)
+	// MarshalYAML encodes the value as YAML. It reads the protobuf state of the
+	// messages without synchronization: the value, sub-messages included, must
+	// not be shared with other goroutines, not even with ones that only read or
+	// log it. Pass a Clone of a shared value.
 	MarshalYAML(value T) ([]byte, error)
 	UnmarshalJSON(data []byte) (T, error)
 	MarshalJSON(value T) ([]byte, error)
@@ -39,13 +42,3 @@ var (
 	ClusterStatusCodec Codec[*commonproto.ClusterStatus]        = statusCodec{}
 	ClusterConfigCodec Codec[*commonproto.ClusterConfiguration] = configCodec{}
 )
-
-// marshalYAML encodes the message through its yaml tags, which keep the
-// numeric shapes of the 0.16.x metadata. It encodes a clone: yaml.v3 copies
-// the message structs, which reads their protobuf state without
-// synchronization, while the protobuf runtime stores into that state the first
-// time it reflects a message, e.g. when another goroutine logs a sub-message
-// that the value shares with it.
-func marshalYAML(value gproto.Message) ([]byte, error) {
-	return yamlv3.Marshal(gproto.Clone(value))
-}
