@@ -20,6 +20,9 @@
 # One table per Go package, and in it one entry per test:
 #   TestName = { ported = "<path of the Rust test>" }
 #   TestName = { not_applicable = "<why, and what covers the behaviour instead>" }
+# A test that a Rust test can't assert in full yet, as the rest needs code that
+# is not ported, has no entry: a comment in its place says what it still owes.
+#   # Owed: TestName, for <what is left>, which comes with <that code>. <the Rust test> checks <the rest>.
 
 ["common/compare"]
 TestCompareWithSlash = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
@@ -203,11 +206,9 @@ TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble
 TestPebbleHierarchicalScanStop = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_hierarchical_scan_stop" }
 TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum" }
 TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
-# Still owed: its check of the namespace of the snapshot loader, with the loader.
-TestPebbleRejectsInvalidNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_rejects_invalid_namespace" }
+# Owed: TestPebbleRejectsInvalidNamespace, for its check of the namespace of the snapshot loader, which comes with the loader. test_factory_new_kv_rejects_invalid_namespace checks the one of a new store.
 TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
-# Still owed: its check that the factory removes the snapshots, with the snapshots.
-TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
+# Owed: TestNewPebbleKVFactoryUsesDefaultOptions, for its check that the factory removes the snapshots, which comes with the snapshots. test_factory_uses_default_options checks the default options, and the directory of the stores.
 TestPebbleFactoryTakeMemTableSlotFailsWhenAllTaken = { not_applicable = "As TestPebbleMemTableSlots." }
 TestPebbleNewKVFailsWhenMarkerCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_fails_when_marker_cannot_be_created" }
 TestPebbleGetPanicsOnUnknownComparison = { not_applicable = "Comparison is an enum, which has no unknown value." }
