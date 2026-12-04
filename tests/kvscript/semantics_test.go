@@ -155,8 +155,6 @@ func recordRelation(c command) string {
 
 func assertUpdatedVersion(c command, previous, current oxia.Version) {
 	c.t.Helper()
-	// Version IDs are opaque: equality and CAS eligibility are the contract,
-	// not their arithmetic progression or wall-clock timestamp ordering.
 	require.NotEqual(c.t, previous.VersionId, current.VersionId, "%s: update reused the version", c.data.Pos)
 	require.Equal(c.t, previous.CreatedTimestamp, current.CreatedTimestamp, "%s: update changed creation time", c.data.Pos)
 	require.Equal(c.t, previous.ModificationsCount+1, current.ModificationsCount,

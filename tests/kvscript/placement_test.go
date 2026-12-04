@@ -32,9 +32,6 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 )
 
-// placement reads every assigned shard directly, independently of the SDK's
-// routing. Comparing those observations with the advertised hash ranges proves
-// that a fixture really exercises the placement it claims to cover.
 func (r *runner) placement(c command) string {
 	c.t.Helper()
 	c.checkArgs("keys", "partition", "min-shards", "require-override")
@@ -102,8 +99,6 @@ func placementMinimum(c command, keyCount int) int {
 
 func placementAssignments(c command, rpc proto.OxiaClientClient) []*proto.ShardAssignment {
 	c.t.Helper()
-	// Take a fresh assignment snapshot for each probe, including after a cluster
-	// lifecycle barrier. Cancel the stream before reading the advertised leaders.
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	stream, err := rpc.GetShardAssignments(ctx, &proto.ShardAssignmentsRequest{Namespace: constant.DefaultNamespace})
@@ -251,7 +246,6 @@ func checkPlacement(c command, assignments []*proto.ShardAssignment, keys []stri
 
 func placementShard(c command, assignments []*proto.ShardAssignment, routingKey string) int64 {
 	c.t.Helper()
-	// Use XXHASH3 directly, without the SDK's hash or shard-selection helpers.
 	code := uint32(xxh3.HashString(routingKey))
 	for _, assignment := range assignments {
 		rangeBounds := assignment.GetInt32HashRange()

@@ -25,8 +25,6 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 )
 
-// These races check atomic conditional mutations through independent clients.
-// The sequential scripts cannot force competing operations to share a version.
 func TestKVConcurrentCAS(t *testing.T) {
 	for _, topology := range []struct {
 		name string
@@ -97,8 +95,6 @@ type casResult struct {
 
 type casOperation func(context.Context) casResult
 
-// Both workers reach the start barrier before either operation is released.
-// Workers only return results; every assertion runs in the test goroutine.
 func casRace(t *testing.T, operations [2]casOperation) [2]casResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)

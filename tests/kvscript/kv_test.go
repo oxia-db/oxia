@@ -48,10 +48,12 @@ const (
 )
 
 func TestKVScripts(t *testing.T) {
+	t.Parallel()
 	runScripts(t, standaloneTopology)
 }
 
 func TestKVClusterScripts(t *testing.T) {
+	t.Parallel()
 	runScripts(t, replicatedTopology)
 }
 
@@ -60,6 +62,7 @@ func runScripts(t *testing.T, topology scriptTopology) {
 	for _, sorting := range []string{"hierarchical", "natural"} {
 		for _, shards := range []uint32{1, 4} {
 			t.Run(fmt.Sprintf("%s/shards-%d", sorting, shards), func(t *testing.T) {
+				t.Parallel()
 				keySorting, err := proto.ParseKeySortingType(sorting)
 				require.NoError(t, err)
 				dirs := []string{"common", sorting}
@@ -133,8 +136,6 @@ func newStandalone(t *testing.T, shards uint32, sorting proto.KeySortingType) st
 	return server.ServiceAddr()
 }
 
-// The harness removes stopped seeds and only readmits fully initialized ones.
-// Advertised per-shard leader addresses still control all KV operations.
 type seedResolver struct {
 	mu        sync.Mutex
 	addresses []string
@@ -153,8 +154,6 @@ func (r *seedResolver) Resolve(_ string, updater oxia.AddressUpdater) {
 func (r *seedResolver) update(addresses []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Keep surviving seeds ahead of restarted ones so discovery need not leave
-	// its healthy connection just because an earlier seed has recovered.
 	next := make([]string, 0, len(addresses))
 	for _, address := range r.addresses {
 		if slices.Contains(addresses, address) {

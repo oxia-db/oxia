@@ -40,17 +40,13 @@ import (
 	"github.com/oxia-db/oxia/tests/mock"
 )
 
-// These are independent servers, storage directories, and gRPC endpoints in
-// one Go test process. Stopping a node closes it gracefully; it is not a crash.
 type scriptCluster struct {
-	ctx        context.Context
-	nodes      []*scriptNode
-	metadata   coordmetadata.Metadata
-	shards     uint32
-	sorting    proto.KeySorting
-	namespaces []string
-	// Discovery excludes a stopped node after close and includes it only
-	// after its restart and assignment streams are ready.
+	ctx         context.Context
+	nodes       []*scriptNode
+	metadata    coordmetadata.Metadata
+	shards      uint32
+	sorting     proto.KeySorting
+	namespaces  []string
 	updateSeeds func([]string)
 }
 
@@ -117,7 +113,6 @@ func newScriptNode(t *testing.T, name string) *scriptNode {
 		Name: &name, Public: fmt.Sprintf("localhost:%d", server.PublicPort()),
 		Internal: fmt.Sprintf("localhost:%d", server.InternalPort()),
 	}}
-	// Reopening uses the same addresses and the same WAL/database directories.
 	restartOptions.Server.Public.BindAddress = node.identity.Public
 	restartOptions.Server.Internal.BindAddress = node.identity.Internal
 	t.Cleanup(func() {
@@ -240,9 +235,6 @@ func followerHealth(node *scriptNode, id, term int64) string {
 	if err != nil {
 		return fmt.Sprintf("shard %d follower %s unavailable: %v", id, node.identity.GetNameOrDefault(), err)
 	}
-	// NewTerm fences an idle follower until the first append in that term.
-	// A topology barrier must allow that state rather than requiring a KV write
-	// to happen before it can complete. The replication barrier checks FOLLOWER.
 	status := follower.Status()
 	if (status != proto.ServingStatus_FOLLOWER && status != proto.ServingStatus_FENCED) || follower.Term() != term {
 		return fmt.Sprintf("shard %d follower %s is not ready at term %d: status=%s",
@@ -268,8 +260,6 @@ func (cluster *scriptCluster) wait(c command, description string, observe func()
 	}
 }
 
-// Readiness includes the assignment streams served by every surviving seed.
-// Controller state alone can precede the coordinator's assignment broadcast.
 func (cluster *scriptCluster) waitAssignments(c command) {
 	c.t.Helper()
 	clients := make(map[string]proto.OxiaClientClient, len(cluster.nodes))
@@ -443,8 +433,6 @@ func (cluster *scriptCluster) waitReplicated(c command) {
 		c.t.Fatalf("replication barrier requires three healthy replicas: %s", reason)
 	}
 	targets := cluster.replicationTargets(c)
-	// Regular followers learn the commit offset on the next append. Empty
-	// writes advertise the captured commit without adding user-visible keys.
 	for id, target := range targets {
 		cluster.appendBarrier(c, id, target)
 	}

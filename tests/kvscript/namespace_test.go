@@ -25,8 +25,6 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 )
 
-// Standalone exposes only the default namespace. Namespace isolation therefore
-// uses the coordinator-backed RF3 topology rather than simulating namespaces.
 func TestKVNamespaceScripts(t *testing.T) {
 	for _, sorting := range []string{"hierarchical", "natural"} {
 		for _, shards := range []uint32{1, 4} {

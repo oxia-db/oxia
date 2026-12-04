@@ -88,7 +88,7 @@ check-coverage:
 
 .PHONY: test-kv
 test-kv:
-	go test -race -timeout 10m ./tests/kvscript/...
+	go test -race -timeout 5m ./tests/kvscript/...
 
 lint:
 	#brew install golangci-lint
