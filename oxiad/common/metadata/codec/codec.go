@@ -24,10 +24,6 @@ type Codec[T gproto.Message] interface {
 	Clone(value T) T
 	NewZero() T
 	UnmarshalYAML(data []byte) (T, error)
-	// MarshalYAML encodes the value as YAML. It reads the protobuf state of the
-	// messages without synchronization: the value, sub-messages included, must
-	// not be shared with other goroutines, not even with ones that only read or
-	// log it. Pass a Clone of a shared value.
 	MarshalYAML(value T) ([]byte, error)
 	UnmarshalJSON(data []byte) (T, error)
 	MarshalJSON(value T) ([]byte, error)
