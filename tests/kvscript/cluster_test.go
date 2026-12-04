@@ -28,10 +28,9 @@ import (
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/feature"
-	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	coordreconciler "github.com/oxia-db/oxia/oxiad/coordinator/reconciler"
 	coordrpc "github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -87,10 +86,11 @@ func newScriptCluster(t *testing.T, shards uint32, sorting proto.KeySortingType,
 	cluster.metadata = metadata
 	t.Cleanup(func() { require.NoError(t, factory.Close()) })
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	coordinator, err := coordruntime.New(metadata, coordrpc.NewRpcProviderFactory(nil))
+	coordinator, err := coordruntime.New(t.Context(), metadata, coordrpc.NewControllerRPCProviderFactory(nil))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, coordinator.Close()) })
-	reconciler := coordreconciler.New(t.Context(), coordinator)
+	reconciler, err := coordreconciler.New(t.Context(), coordinator)
+	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reconciler.Close()) })
 	ctx, cancel := context.WithTimeout(t.Context(), clusterTimeout)
 	defer cancel()
@@ -110,7 +110,7 @@ func newScriptNode(t *testing.T, name string) *scriptNode {
 	options.Observability.Metric.Enabled = &constant.FlagFalse
 	options.Storage.Database.Dir = t.TempDir()
 	options.Storage.WAL.Dir = t.TempDir()
-	server, err := dataserver.New(t.Context(), commonwatch.New(options))
+	server, err := dataserver.New(t.Context(), options)
 	require.NoError(t, err)
 	restartOptions := *options
 	node := &scriptNode{options: &restartOptions, server: server, identity: &proto.DataServerIdentity{
@@ -418,7 +418,7 @@ func (cluster *scriptCluster) restart(c command, name string) {
 	if node == nil || node.server != nil {
 		c.t.Fatalf("restart needs a stopped node, got %q", name)
 	}
-	server, err := dataserver.New(cluster.ctx, commonwatch.New(node.options))
+	server, err := dataserver.New(cluster.ctx, node.options)
 	require.NoError(c.t, err)
 	node.server = server
 	cluster.wait(c, "RF3 readiness after persistent node restart", func() string {
