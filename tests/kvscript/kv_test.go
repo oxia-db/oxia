@@ -29,9 +29,9 @@ import (
 	"github.com/cockroachdb/datadriven"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 )
 
@@ -480,7 +480,7 @@ func (r *runner) list(c command) string {
 	if partition := c.partition(); partition != nil {
 		options = append(options, partition)
 	}
-	keys, err := r.client.List(c.ctx, start, end, options...)
+	keys, err := r.client.List(c.ctx, start, end, options...) //nolint:staticcheck
 	if err != nil {
 		return c.domainError(err)
 	}

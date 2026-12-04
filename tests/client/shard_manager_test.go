@@ -20,7 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 )
 

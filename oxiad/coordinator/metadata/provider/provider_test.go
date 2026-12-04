@@ -15,26 +15,34 @@
 package provider_test
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"net"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gproto "google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/file"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/kubernetes"
@@ -66,16 +74,14 @@ var (
 		"configmap": func(t *testing.T) provider.Provider[*proto.ClusterStatus] {
 			t.Helper()
 
-			p, err := kubernetes.NewProvider(t.Context(), newFake(), "ns", "n", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "coordinator-test")
-			assert.NoError(t, err)
-			return p
+			return kubernetes.NewProvider(t.Context(), newFake(), "ns", "n", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, "coordinator-test")
 		},
 		"raft": func(t *testing.T) provider.Provider[*proto.ClusterStatus] {
 			t.Helper()
 
 			addr := freeAddress(t)
 			r, err := raft.New(addr, []string{addr}, filepath.Join(t.TempDir(), "raft"), nil)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			p := raft.NewProvider(t.Context(), r, metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled)
 			_, err = p.WaitToBecomeLeader()
 			assert.NoError(t, err)
@@ -91,7 +97,7 @@ func TestProvider(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := newProvider(t)
 
-			snapshot := m.Load()
+			snapshot := loaded(t, m)
 			res, version := snapshot.Value, snapshot.Version
 			assert.Equal(t, metadatacommon.NotExists, version)
 			assert.True(t, gproto.Equal(&proto.ClusterStatus{}, res))
@@ -104,7 +110,7 @@ func TestProvider(t *testing.T) {
 				Value:   status,
 				Version: "",
 			})
-			assert.ErrorIs(t, err, metadatacommon.ErrBadVersion)
+			assert.ErrorIs(t, err, errs.ErrMetaBadVersion)
 
 			newVersion, err := m.Store(provider.Versioned[*proto.ClusterStatus]{
 				Value:   status,
@@ -113,7 +119,7 @@ func TestProvider(t *testing.T) {
 			assert.NoError(t, err)
 			assert.EqualValues(t, metadatacommon.Version("0"), newVersion)
 
-			snapshot = m.Load()
+			snapshot = loaded(t, m)
 			res, version = snapshot.Value, snapshot.Version
 			assert.EqualValues(t, metadatacommon.Version("0"), version)
 			assert.True(t, gproto.Equal(&proto.ClusterStatus{
@@ -174,16 +180,14 @@ func TestProviderConfigResource(t *testing.T) {
 		"configmap": func(t *testing.T) provider.Provider[*proto.ClusterConfiguration] {
 			t.Helper()
 
-			p, err := kubernetes.NewProvider(t.Context(), newFake(), "ns", "config", metadatacodec.ClusterConfigCodec, metadatacommon.WatchDisabled, "coordinator-test")
-			assert.NoError(t, err)
-			return p
+			return kubernetes.NewProvider(t.Context(), newFake(), "ns", "config", metadatacodec.ClusterConfigCodec, metadatacommon.WatchDisabled, "coordinator-test")
 		},
 		"raft": func(t *testing.T) provider.Provider[*proto.ClusterConfiguration] {
 			t.Helper()
 
 			addr := freeAddress(t)
 			r, err := raft.New(addr, []string{addr}, filepath.Join(t.TempDir(), "raft"), nil)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			statusProvider := raft.NewProvider(t.Context(), r, metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled)
 			configProvider := raft.NewProvider(t.Context(), r, metadatacodec.ClusterConfigCodec, metadatacommon.WatchDisabled)
 			_, err = statusProvider.WaitToBecomeLeader()
@@ -214,7 +218,7 @@ func TestProviderConfigResource(t *testing.T) {
 			assert.NoError(t, err)
 			assert.EqualValues(t, metadatacommon.Version("0"), newVersion)
 
-			snapshot := m.Load()
+			snapshot := loaded(t, m)
 			res, version := snapshot.Value, snapshot.Version
 			assert.EqualValues(t, metadatacommon.Version("0"), version)
 			assert.True(t, gproto.Equal(config, res))
@@ -224,14 +228,30 @@ func TestProviderConfigResource(t *testing.T) {
 	}
 }
 
+// freeAddress returns a loopback address whose port was free a moment ago, for
+// a raft node: its address is also its ID, so it must be known before the node
+// binds it. The port is in [10000, 32768): above the fixed ports that tests
+// bind, e.g. Oxia's default 6648, and below the default ephemeral port ranges
+// of Linux (32768-60999), macOS and Windows (49152-65535), so the kernel
+// doesn't give it to a socket that binds port 0 meanwhile, e.g. a listener of a
+// test package that runs in parallel. The scan starts at a random port, so that
+// the tests that run in parallel rarely pick the same one.
 func freeAddress(t *testing.T) string {
 	t.Helper()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	assert.NoError(t, err)
-	addr := listener.Addr().String()
-	assert.NoError(t, listener.Close())
-	return addr
+	const minFixedPort, ephemeralPortsStart = 10000, 32768
+	const ports = ephemeralPortsStart - minFixedPort
+	start := rand.IntN(ports)
+	for i := 0; ; i++ {
+		require.Less(t, i, ports, "no free port below the ephemeral port range")
+		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", minFixedPort+(start+i)%ports))
+		if err != nil {
+			continue
+		}
+		address := listener.Addr().String()
+		require.NoError(t, listener.Close())
+		return address
+	}
 }
 
 func k8sResourceVersionSupport(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
@@ -260,10 +280,44 @@ func k8sResourceVersionSupport(tracker k8stesting.ObjectTracker) k8stesting.Reac
 
 			incrementVersion(objMeta)
 			return false, action.GetObject(), nil
+		case k8stesting.PatchActionImpl:
+			return applyConfigMapPatch(tracker, action)
 		}
 
 		return false, nil, nil
 	}
+}
+
+// applyConfigMapPatch applies a server-side apply patch of a config map like
+// the API server: the resource version in the patch must match the stored
+// one, and a successful patch advances it.
+func applyConfigMapPatch(tracker k8stesting.ObjectTracker, action k8stesting.PatchActionImpl) (bool, runtime.Object, error) {
+	if action.GetPatchType() != types.ApplyPatchType {
+		return false, nil, nil
+	}
+	var desired corev1.ConfigMap
+	if err := json.Unmarshal(action.GetPatch(), &desired); err != nil {
+		return true, nil, err
+	}
+	gvr := action.GetResource()
+	existing, err := tracker.Get(gvr, action.GetNamespace(), action.GetName())
+	if err != nil {
+		return true, nil, err
+	}
+	configMap, ok := existing.(*corev1.ConfigMap)
+	if !ok {
+		return true, nil, errors.New("not a config map")
+	}
+	if desired.GetResourceVersion() != configMap.GetResourceVersion() {
+		return true, nil, k8serrors.NewConflict(gvr.GroupResource(), action.GetName(), errors.New("conflict"))
+	}
+	configMap = configMap.DeepCopy()
+	configMap.Data = desired.Data
+	incrementVersion(configMap)
+	if err := tracker.Update(gvr, configMap, action.GetNamespace()); err != nil {
+		return true, nil, err
+	}
+	return true, configMap, nil
 }
 
 func accessor(obj runtime.Object) metav1.Object {
@@ -286,7 +340,7 @@ func incrementVersion(metaObj metav1.Object) {
 
 // A write the API server applies, but whose request then fails, must not
 // leave the provider with the snapshot from before the write: the next write
-// would then use a stale version and fail with ErrBadVersion.
+// would then use a stale version and fail with ErrMetaBadVersion.
 func TestConfigMapProviderReloadsAfterAppliedWriteFails(t *testing.T) {
 	kc := newFake()
 	var failNextPatch atomic.Bool
@@ -294,32 +348,41 @@ func TestConfigMapProviderReloadsAfterAppliedWriteFails(t *testing.T) {
 		if !failNextPatch.CompareAndSwap(true, false) {
 			return false, nil, nil
 		}
-		if _, _, err := k8stesting.ObjectReaction(kc.Tracker())(action); err != nil {
+		if _, _, err := k8sResourceVersionSupport(kc.Tracker())(action); err != nil {
 			return true, nil, err
 		}
 		return true, nil, errors.New("request timed out after the patch was applied")
 	})
-	p, err := kubernetes.NewProvider(t.Context(), kc, "ns", "status", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, testCoordinatorName)
-	require.NoError(t, err)
+	p := kubernetes.NewProvider(t.Context(), kc, "ns", "status", metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, testCoordinatorName)
 	defer func() { assert.NoError(t, p.Close()) }()
 
 	setInstanceID := func(id string) error {
 		_, err := p.Store(provider.Versioned[*proto.ClusterStatus]{
 			Value:   &proto.ClusterStatus{InstanceId: id},
-			Version: p.Load().Version,
+			Version: loaded(t, p).Version,
 		})
 		return err
 	}
 	require.NoError(t, setInstanceID("first"))
+	before := loaded(t, p).Version
 
 	// The failed write is not stored in the cache: reading the applied value
-	// means the provider reloaded the config map.
+	// and version means the provider reloaded the config map.
 	failNextPatch.Store(true)
 	require.Error(t, setInstanceID("applied"))
-	require.Equal(t, "applied", p.Load().Value.GetInstanceId())
+	stored, err := kc.CoreV1().ConfigMaps("ns").Get(t.Context(), "status", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return loaded(t, p).Value.GetInstanceId() == "applied" }, 5*time.Second, 10*time.Millisecond)
+	after := loaded(t, p)
+	require.Equal(t, metadatacommon.Version(stored.ResourceVersion), after.Version)
+	require.NotEqual(t, before, after.Version)
+
+	// A write with the version from before the failed one is rejected.
+	_, err = p.Store(provider.Versioned[*proto.ClusterStatus]{Value: &proto.ClusterStatus{InstanceId: "stale"}, Version: before})
+	require.ErrorIs(t, err, errs.ErrMetaBadVersion)
 
 	require.NoError(t, setInstanceID("next"))
-	require.Equal(t, "next", p.Load().Value.GetInstanceId())
+	require.Equal(t, "next", loaded(t, p).Value.GetInstanceId())
 }
 
 // Concurrent optimistic stores: every writer retries on version conflicts,
@@ -334,7 +397,7 @@ func TestProviderConcurrentStores(t *testing.T) {
 			const writers = 4
 			const updatesPerWriter = 10
 
-			initial := p.Load()
+			initial := loaded(t, p)
 
 			var stored atomic.Int32
 			var wg sync.WaitGroup
@@ -344,12 +407,16 @@ func TestProviderConcurrentStores(t *testing.T) {
 			for i := 0; i < writers; i++ {
 				wg.Go(func() {
 					for u := 0; u < updatesPerWriter; {
-						snapshot := p.Load()
-						_, err := p.Store(provider.Versioned[*proto.ClusterStatus]{
+						snapshot, err := p.Load()
+						if err != nil {
+							writerErrs <- err
+							return
+						}
+						_, err = p.Store(provider.Versioned[*proto.ClusterStatus]{
 							Value:   snapshot.Value,
 							Version: snapshot.Version,
 						})
-						if errors.Is(err, metadatacommon.ErrBadVersion) {
+						if errors.Is(err, errs.ErrMetaBadVersion) {
 							// Lost the race: reload and retry
 							continue
 						}
@@ -369,8 +436,16 @@ func TestProviderConcurrentStores(t *testing.T) {
 			}
 
 			assert.EqualValues(t, writers*updatesPerWriter, stored.Load())
-			final := p.Load()
+			final := loaded(t, p)
 			assert.NotEqual(t, initial.Version, final.Version)
 		})
 	}
+}
+
+// loaded returns the stored snapshot, failing the test if it cannot be loaded.
+func loaded[T gproto.Message](t *testing.T, p provider.Provider[T]) *provider.Versioned[T] {
+	t.Helper()
+	snapshot, err := p.Load()
+	require.NoError(t, err)
+	return snapshot
 }

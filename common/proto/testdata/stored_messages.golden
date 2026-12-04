@@ -1,0 +1,29 @@
+# The messages that a data server keeps in its log and its database, encoded
+# by the Go code, which the Rust port of common/proto reads to check that it
+# decodes them, and encodes them to the same bytes (crates/oxia-proto).
+# Written by TestStoredMessagesGolden:
+#
+#   go test ./common/proto -run TestStoredMessagesGolden -update
+#
+# Columns: message, case, encoding in hex ("-" for no bytes).
+
+proto.StorageEntry empty -
+proto.StorageEntry full 0a0576616c756510071803210068e5cf8b010000290168e5cf8b010000302a3a08636c69656e742d314209706172746974696f6e4a110a0862792d6f776e65721205616c6963654a0e0a0862792d6f776e65721202fffe
+proto.StorageEntry optional-zero 30003a004200
+proto.StorageEntry negative 10ffffffffffffffffff011880808080808080808001
+proto.StorageEntry max 10ffffffffffffffff7f21ffffffffffffffff29ffffffffffffffff
+proto.StorageEntry non-utf8 0a01ff3a01ff4202c3284a060a01ff1201fe
+proto.StorageEntry unknown-field 0a0576616c756510071803210068e5cf8b010000290168e5cf8b010000302a3a08636c69656e742d314209706172746974696f6e4a110a0862792d6f776e65721205616c6963654a0e0a0862792d6f776e65721202fffea00601
+proto.SessionMetadata empty -
+proto.SessionMetadata full 08b0ea011208636c69656e742d31
+io.oxia.proto.v1.NotificationBatch confirmation 08011005
+io.oxia.proto.v1.NotificationBatch entries 0802108008190068e5cf8b01000022060a001202100022090a016112040801100322070a016212020802220a0a0163120508031a016422050a01ff120022040a02ffff
+replication.LogEntry empty -
+replication.LogEntry full 08031080081a0576616c7565210068e5cf8b010000
+replication.LogEntry negative 08ffffffffffffffffff0110ffffffffffffffffff01
+proto.LogEntryValue empty -
+proto.LogEntryValue requests 0a7a0a76080012550a016112013118ffffffffffffffffff0120052a08636c69656e742d313201703a0c0102ffffffffffffffffff0142110a0862792d6f776e65721205616c696365420e0a0862792d6f776e65721202fffe4800500012060a02fffe58031a090a016210001a00200122080a01631201ff18020a00
+proto.LogEntryValue requests-empty 0a00
+proto.LogEntryValue feature-enable 12060a040a02010c
+proto.LogEntryValue record-checksum 12021200
+proto.LogEntryValue split-filter 12041a020864

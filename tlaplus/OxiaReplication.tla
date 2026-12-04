@@ -15,6 +15,9 @@ This spec includes:
 - Multiple nodes
 - Leader election
 - Data replication
+- Changes of the ensemble: a one-for-one swap of a member, from -> to, with
+  a joint fence of the ensembles before and after the change, as Raft's joint
+  consensus
 
 Not modelling:
 - Failure detection. There is no need to as:
@@ -78,6 +81,10 @@ VARIABLES
 
 vars == << metadata_version, metadata, node_state, coordinator_state, confirmed, messages, coordinator_stop_ctr >>
 view == << metadata_version, metadata, node_state, coordinator_state, confirmed, messages >>
+
+\* The values and the coordinators are interchangeable: a state checked once
+\* covers its permutations. Only sound for the safety properties
+symmetry == Permutations(Values) \union Permutations(Coordinators)
 
 (* -----------------------------------------
    TYPE DEFINITIONS
@@ -188,11 +195,15 @@ Message ==
 \* Metadata store state
 ShardStatus == { NIL, STEADY_STATE, ELECTION }
 
+\* A pending change of the ensemble: to replaced from in the ensemble
+EnsembleChange == [from: Nodes, to: Nodes]
+
 Metadata == [shard_status: ShardStatus,
              term:        Term,
              ensemble:     SUBSET Nodes,
              rep_factor:   Nat,
-             leader:       NodesOrNil]
+             leader:       NodesOrNil,
+             change:       EnsembleChange \union {NIL}]
 
 \* Node and Coordinator state
 NodeState == [id:              Nodes,
@@ -213,6 +224,7 @@ CoordinatorState == [id:                        Coordinators,
                   md:                        Metadata \union {NIL},
                   election_phase:            ElectionPhases,
                   election_leader:           Nodes \union {NIL},
+                  election_leader_head:      EntryId,
                   election_fence_responses:  SUBSET NewTermResponse]
 
 \* Type invariant
@@ -243,7 +255,8 @@ Init ==
                        term        |-> 0,
                        ensemble     |-> ensemble,
                        rep_factor   |-> RepFactor,
-                       leader       |-> NIL]
+                       leader       |-> NIL,
+                       change       |-> NIL]
         /\ node_state = [n \in Nodes |->
                             [id              |-> n,
                              status          |-> NOT_MEMBER,
@@ -261,6 +274,7 @@ Init ==
                              md                        |-> NIL,
                              election_phase            |-> NIL,
                              election_leader           |-> NIL,
+                             election_leader_head      |-> NoEntryId,
                              election_fence_responses  |-> {}]]
         /\ confirmed = <<>>
         /\ messages = <<>>
@@ -270,9 +284,26 @@ Init ==
    HELPER OPERATORS
    -----------------------------------------*)
 
-\* Does this set of nodes consistitute a quorum?
-IsQuorum(nodes, ensemble) ==
-    Cardinality(nodes) >= (Cardinality(ensemble) \div 2) + 1
+Majority(n) == (n \div 2) + 1
+
+\* The smallest number of the n members that overlaps every majority of them:
+\* a majority leaves out n - Majority(n) members at most.
+MajorityOverlap(n) == n - Majority(n) + 1
+
+\* The ensemble before the pending change: from instead of to
+OldEnsemble(md) ==
+    IF md.change = NIL
+    THEN md.ensemble
+    ELSE (md.ensemble \ {md.change.to}) \union {md.change.from}
+
+\* Does this set of fenced nodes reach the quorum of the fence? As Raft's joint
+\* consensus, it overlaps every majority of the ensemble before the change,
+\* which holds the entries committed before it, and every majority of the
+\* ensemble, which holds the ones committed since.
+IsFenceQuorum(nodes, md) ==
+    LET n == Cardinality(md.ensemble)
+    IN /\ Cardinality(nodes \intersect OldEnsemble(md)) >= MajorityOverlap(n)
+       /\ Cardinality(nodes \intersect md.ensemble) >= Majority(n)
 
 \* Compare two entry ids:
 \*  entry_id1 > entry_id2 = 1
@@ -327,6 +358,7 @@ CoordinatorStarts ==
              md                        |-> metadata,
              election_phase            |-> NIL,
              election_leader           |-> NIL,
+             election_leader_head      |-> NoEntryId,
              election_fence_responses  |-> {}]]
         /\ UNCHANGED << confirmed, metadata, metadata_version, node_state, messages, coordinator_stop_ctr >>
 
@@ -347,6 +379,7 @@ CoordinatorStops ==
                                                     ![o].md                        = NIL,
                                                     ![o].election_phase            = NIL,
                                                     ![o].election_leader           = NIL,
+                                                    ![o].election_leader_head      = NoEntryId,
                                                     ![o].election_fence_responses  = {}]
         /\ coordinator_stop_ctr' = coordinator_stop_ctr + 1
         /\ CoordinatorMessagesLost(o)
@@ -369,10 +402,9 @@ CoordinatorStops ==
   - An election increments the term of the shard.
 
   - The message passing module assumes all sent messages are
-    retried until abandoned by the sender. To simulate some nodes not
-    responding during an election, a non-deterministic subset of the fencing
-    ensemble that constitutes an majority is used, this simulates
-    message loss and dead nodes of a minority.
+    retried until abandoned by the sender. The coordinator elects a leader
+    once any majority responded, which simulates message loss and dead
+    nodes of a minority.
 
   - In this spec, updating the metadata in the metadata store and sending
     fencing requests is one atomic action. In an implementation, the
@@ -386,6 +418,15 @@ CoordinatorStops ==
 
   - The metadata update will fail if the version does not match the version
     held by the coordinator.
+
+  - The election may change the ensemble, when no change is pending: it
+    replaces a member, from, with a node outside of the ensemble, to. As the
+    implementation, the election persists only the new term at first, and
+    the change with the new leader: until then, the change only lives in the
+    election. Once persisted, the change stays pending until it is finished,
+    and each election fences from too, until then: as Raft's joint consensus,
+    the fence reaches a quorum of both the ensemble before the change and the
+    ensemble after it.
 ----------------------------------------------------------*)
 
 GetNewTermRequests(o, new_term, ensemble) ==
@@ -393,6 +434,19 @@ GetNewTermRequests(o, new_term, ensemble) ==
        node     |-> n,
        coordinator |-> o,
        term    |-> new_term] : n \in ensemble }
+
+\* No change, or a change of the ensemble when none is pending
+ElectionChanges(md) ==
+    {NIL} \union
+    IF md.change = NIL
+    THEN { [from |-> from, to |-> to] : from \in md.ensemble, to \in Nodes \ md.ensemble }
+    ELSE {}
+
+ApplyChange(md, change) ==
+    IF change = NIL
+    THEN md
+    ELSE [md EXCEPT !.ensemble = (@ \ {change.from}) \union {change.to},
+                    !.change   = change]
 
 CoordinatorStartsElection ==
     \* enabling conditions
@@ -402,24 +456,26 @@ CoordinatorStartsElection ==
             /\ metadata.term < MaxTerms \* state space reduction
             /\ ostate.status = RUNNING
             /\ ostate.md_version = metadata_version
-            /\ \E visible_nodes \in SUBSET metadata.ensemble :
-                /\ IsQuorum(visible_nodes, metadata.ensemble)
+            /\ \E change \in ElectionChanges(metadata) :
                 \* state changes
-                /\ LET new_term      == ostate.md.term + 1
+                /\ LET new_term      == metadata.term + 1
                        new_metadata   == [metadata EXCEPT !.term        = new_term,
                                                           !.shard_status = ELECTION,
                                                           !.leader       = NIL]
+                       election_md    == ApplyChange(new_metadata, change)
                        new_md_version == metadata_version + 1
                    IN
                        /\ metadata_version' = new_md_version
                        /\ metadata' = new_metadata
                        /\ coordinator_state' = [coordinator_state EXCEPT ![o].id                        = o,
                                                                    ![o].md_version                = new_md_version,
-                                                                   ![o].md                        = new_metadata,
+                                                                   ![o].md                        = election_md,
                                                                    ![o].election_phase            = FENCING,
                                                                    ![o].election_leader           = NIL,
+                                                                   ![o].election_leader_head      = NoEntryId,
                                                                    ![o].election_fence_responses  = {}]
-                       /\ SendMessages(GetNewTermRequests(o, new_term, ostate.md.ensemble))
+                       /\ SendMessages(GetNewTermRequests(o, new_term,
+                                                          election_md.ensemble \union OldEnsemble(election_md)))
     /\ UNCHANGED << node_state, confirmed, coordinator_stop_ctr >>
 
 
@@ -460,13 +516,14 @@ NodeHandlesFencingRequest ==
 
 
 (*---------------------------------------------------------
-  Coordinator handles fence response not yet reaching quorum
+  Coordinator handles a fence response during the fencing
 
-  The coordinator handles a fence response but has not reached
-  quorum yet so simply stores the response.
+  The coordinator stores the fence response. It may keep storing
+  responses after reaching the quorum, as the implementation waits
+  a grace period for the remaining nodes.
 ----------------------------------------------------------*)
 
-CoordinatorHandlesPreQuorumFencingResponse ==
+CoordinatorHandlesFencingResponse ==
     \* enabling conditions
     \E o \in Coordinators :
         LET ostate == coordinator_state[o]
@@ -478,17 +535,31 @@ CoordinatorHandlesPreQuorumFencingResponse ==
                 /\ ReceivableMessageOfType(messages, msg, NEW_TERM_RESPONSE)
                 /\ msg.coordinator = o
                 /\ ostate.md.term = msg.term
-                /\ LET fenced_res    == ostate.election_fence_responses \union { msg }
-                   IN /\ ~IsQuorum(fenced_res, ostate.md.ensemble)
-                      \* state changes
-                      /\ coordinator_state' = [coordinator_state EXCEPT ![o].election_fence_responses = fenced_res]
-                      /\ MessageProcessed(msg)
-                      /\ UNCHANGED << metadata, metadata_version, node_state, confirmed, coordinator_stop_ctr >>
+                \* state changes
+                /\ coordinator_state' = [coordinator_state EXCEPT ![o].election_fence_responses = @ \union { msg }]
+                /\ MessageProcessed(msg)
+                /\ UNCHANGED << metadata, metadata_version, node_state, confirmed, coordinator_stop_ctr >>
+
+(*---------------------------------------------------------
+  Coordinator elects a leader once the fence reaches quorum
+
+  The coordinator chooses the leader among the fenced members of
+  the ensemble with the highest head entry_id, which has every
+  committed entry. With a pending change of the ensemble:
+  - from strictly ahead of the fenced members: the change is
+    undone, from swaps back with to, and is the leader.
+  - to tied at the highest: the change is finished.
+
+  As the implementation, the coordinator persists the new leader,
+  the ensemble and the change before it notifies the leader: once
+  the leader commits entries on a majority of the new ensemble, the
+  next elections must fence it.
+----------------------------------------------------------*)
 
 FollowerResponse(responses, f) ==
     CHOOSE r \in responses : r.node = f
 
-GetFollowerMap(ostate, leader, responses, final_ensemble) ==
+GetFollowerMap(leader, responses, final_ensemble) ==
     LET followers == { f \in final_ensemble :
                         /\ f # leader
                         /\ \E r \in responses : r.node = f }
@@ -505,44 +576,66 @@ GetBecomeLeaderRequest(n, term, o, follower_map, rep_factor) ==
      rep_factor   |-> rep_factor,
      term        |-> term]
 
-WinnerResponse(responses, final_ensemble) ==
-    CHOOSE r1 \in responses :
-        /\ r1.node \in final_ensemble
-        /\ ~\E r2 \in responses :
-            /\ IsHigherId(r2.head_entry_id, r1.head_entry_id)
-            /\ r2.node \in final_ensemble
+\* The responses with the highest head entry_id
+HighestResponses(responses) ==
+    { r1 \in responses :
+        ~\E r2 \in responses : IsHigherId(r2.head_entry_id, r1.head_entry_id) }
 
-CoordinatorHandlesQuorumFencingResponse ==
+\* The ensemble and the change once the leader is chosen
+UndoChange(md) ==
+    [md EXCEPT !.ensemble = (@ \ {md.change.to}) \union {md.change.from},
+               !.change   = NIL]
+
+FinishChange(md) ==
+    [md EXCEPT !.change = NIL]
+
+CoordinatorElectsLeader ==
     \* enabling conditions
     \E o \in Coordinators :
-        LET ostate == coordinator_state[o]
+        LET ostate             == coordinator_state[o]
+            md                 == ostate.md
+            responses          == ostate.election_fence_responses
+            ensemble_responses == { r \in responses : r.node \in md.ensemble }
+            from_responses     == { r \in responses : md.change # NIL /\ r.node = md.change.from }
+            \* the ensemble wins a tie
+            undo               == /\ from_responses # {}
+                                  /\ HighestResponses(ensemble_responses \union from_responses) = from_responses
+            candidates         == IF undo THEN from_responses ELSE HighestResponses(ensemble_responses)
+            finish             == /\ ~undo
+                                  /\ md.change # NIL
+                                  /\ \E r \in candidates : r.node = md.change.to
+            final_md           == IF undo THEN UndoChange(md)
+                                  ELSE IF finish THEN FinishChange(md)
+                                  ELSE md
         IN
             /\ ostate.status = RUNNING
-            /\ ostate.md.shard_status = ELECTION
+            /\ md.shard_status = ELECTION
             /\ ostate.election_phase = FENCING
-            /\ \E msg \in DOMAIN messages :
-                /\ ReceivableMessageOfType(messages, msg, NEW_TERM_RESPONSE)
-                /\ msg.coordinator = o
-                /\ ostate.md.term = msg.term
-                /\ LET fenced_res          == ostate.election_fence_responses \union { msg }
-                       max_head_res        == WinnerResponse(fenced_res, metadata.ensemble)
-                       new_leader          == max_head_res.node
-                       last_term_entry_id == max_head_res.head_entry_id
-                       follower_map        == GetFollowerMap(ostate, new_leader, fenced_res, metadata.ensemble)
-                   IN
-                      /\ IsQuorum(fenced_res, metadata.ensemble)
-                      \* state changes
-                      /\ coordinator_state' = [coordinator_state EXCEPT ![o] =
-                                                [@ EXCEPT !.election_phase           = NOTIFY_LEADER,
-                                                          !.election_leader          = new_leader,
-                                                          !.election_fence_responses = fenced_res]]
-                      /\ ProcessedOneAndSendAnother(msg,
-                                                    GetBecomeLeaderRequest(new_leader,
-                                                                           ostate.md.term,
-                                                                           o,
-                                                                           follower_map,
-                                                                           ostate.md.rep_factor))
-                      /\ UNCHANGED << metadata, metadata_version, node_state, confirmed, coordinator_stop_ctr >>
+            /\ metadata_version = ostate.md_version
+            /\ IsFenceQuorum({ r.node : r \in responses }, md)
+            \* the implementation chooses any of them
+            /\ \E leader_res \in candidates :
+                LET new_leader   == leader_res.node
+                    new_md       == [final_md EXCEPT !.shard_status = STEADY_STATE,
+                                                     !.leader       = new_leader,
+                                                     !.rep_factor   = Cardinality(final_md.ensemble)]
+                    follower_map == GetFollowerMap(new_leader, responses, new_md.ensemble)
+                IN
+                    \* state changes
+                    /\ metadata' = new_md
+                    /\ metadata_version' = metadata_version + 1
+                    /\ coordinator_state' = [coordinator_state EXCEPT ![o] =
+                                                [@ EXCEPT !.election_phase       = NOTIFY_LEADER,
+                                                          !.election_leader      = new_leader,
+                                                          !.election_leader_head = leader_res.head_entry_id,
+                                                          !.md_version           = metadata_version + 1,
+                                                          !.md                   = new_md]]
+                    /\ SendMessage(GetBecomeLeaderRequest(new_leader,
+                                                          md.term,
+                                                          o,
+                                                          follower_map,
+                                                          new_md.rep_factor))
+                    /\ UNCHANGED << node_state, confirmed, coordinator_stop_ctr >>
 
 (*---------------------------------------------------------
   Node handles a Become Leader request
@@ -570,6 +663,13 @@ CoordinatorHandlesQuorumFencingResponse ==
     the new leader will be informed of these followers and it is
     possible that their head entry_id is higher than the leader and
     therefore need truncating.
+  - As Raft's figure 8, the new leader can't commit the entries of
+    prior terms by counting the followers that have them: another
+    leader may still overwrite them. They are only committed with an
+    entry of its term, see EntryIsCommitted. The implementation
+    appends a no-op entry of its term on becoming leader, to commit
+    them without waiting for a write; the spec leaves it to the next
+    write.
 ----------------------------------------------------------*)
 
 GetHighestEntryOfTerm(nstate, target_term) ==
@@ -649,13 +749,7 @@ NodeHandlesBecomeLeaderRequest ==
   Coordinator handles Become Leader response
 
   The election is completed on receiving the Become Leader
-  response. The coordinator updates the metadata with the
-  new leader, the ensemble and that the shard is now back
-  in steady state.
-
-  The election is only able to complete if the metadata
-  hasn't been modified since the beginning of the election.
-  Any concurrent change will cause this election to fail.
+  response. The metadata already holds the new leader.
 
   Key points:
   - A minority of followers may still not have been fenced yet.
@@ -670,24 +764,15 @@ CoordinatorHandlesBecomeLeaderResponse ==
         LET ostate == coordinator_state[o]
         IN
             /\ ostate.status = RUNNING
-            /\ ostate.md.shard_status = ELECTION
             /\ \E msg \in DOMAIN messages :
                 /\ ReceivableMessageOfType(messages, msg, BECOME_LEADER_RESPONSE)
                 /\ msg.coordinator = o
                 /\ ostate.election_phase = NOTIFY_LEADER
                 /\ ostate.md.term = msg.term
-                /\ metadata_version = ostate.md_version
                 \* state changes
-                /\ LET new_md   == [ostate.md EXCEPT !.shard_status = STEADY_STATE,
-                                                     !.leader       = msg.node,
-                                                     !.rep_factor   = Cardinality(metadata.ensemble)]
-                   IN /\ coordinator_state' = [coordinator_state EXCEPT ![o].election_phase = LEADER_ELECTED,
-                                                                  ![o].md_version     = metadata_version + 1,
-                                                                  ![o].md             = new_md]
-                      /\ metadata' = new_md
-                      /\ metadata_version' = metadata_version + 1
-                      /\ MessageProcessed(msg)
-                      /\ UNCHANGED << node_state, confirmed, coordinator_stop_ctr >>
+                /\ coordinator_state' = [coordinator_state EXCEPT ![o].election_phase = LEADER_ELECTED]
+                /\ MessageProcessed(msg)
+                /\ UNCHANGED << metadata, metadata_version, node_state, confirmed, coordinator_stop_ctr >>
 
 (*---------------------------------------------------------
   Coordinator handles post quorum fence response
@@ -731,6 +816,47 @@ CoordinatorHandlesPostQuorumFencingResponse ==
             /\ UNCHANGED << metadata, metadata_version, node_state, confirmed, coordinator_stop_ctr >>
 
 (*---------------------------------------------------------
+  Coordinator finishes the change of the ensemble
+
+  Once a majority of the ensemble, the leader included, has
+  committed up to the head of the leader at the election, the
+  ensemble holds every committed entry on a majority without
+  from: the coordinator finishes the pending change, and the next
+  elections no longer fence from.
+
+  Key points:
+  - As the implementation, the coordinator reads the commit offset
+    of the followers, whatever their term, and compares offsets only.
+  - The metadata update only checks that the term hasn't changed,
+    as the implementation: another coordinator may have elected a
+    leader since.
+----------------------------------------------------------*)
+
+IsQuorumCaughtUp(ostate) ==
+    Cardinality({ n \in ostate.md.ensemble :
+                    /\ n # ostate.election_leader
+                    /\ node_state[n].commit_entry_id.offset >= ostate.election_leader_head.offset })
+        >= Majority(Cardinality(ostate.md.ensemble)) - 1
+
+CoordinatorFinishesEnsembleChange ==
+    \* enabling conditions
+    \E o \in Coordinators :
+        LET ostate == coordinator_state[o]
+        IN
+            /\ ostate.status = RUNNING
+            /\ ostate.election_phase = LEADER_ELECTED
+            /\ ostate.md.change # NIL
+            /\ IsQuorumCaughtUp(ostate)
+            /\ metadata.term = ostate.md.term
+            /\ metadata.change # NIL
+            \* state changes
+            /\ metadata' = FinishChange(metadata)
+            /\ metadata_version' = metadata_version + 1
+            /\ coordinator_state' = [coordinator_state EXCEPT ![o].md_version = metadata_version + 1,
+                                                               ![o].md         = FinishChange(metadata)]
+            /\ UNCHANGED << node_state, confirmed, messages, coordinator_stop_ctr >>
+
+(*---------------------------------------------------------
   Leader handles an Add Follower request
 
   The leader creates a cursor and will send a truncate
@@ -764,6 +890,11 @@ LeaderHandlesAddFollowerRequest ==
   has been selected as a follower. It truncates its log
   to the indicates entry id, updates its term and changes
   to a Follower.
+
+  The leader never truncates a committed entry, as it holds every
+  committed entry: NoLossOfConfirmedWrite checks it. The
+  implementation also refuses a truncation below the commit offset
+  of the follower, as a guard.
 ----------------------------------------------------------*)
 
 GetTruncateResponse(msg, head_entry_id) ==
@@ -1097,14 +1228,15 @@ Next ==
     \/ CoordinatorStops                              \* a running coordinator stops, losing all local state
     \/ CoordinatorStartsElection                     \* election starts, fencing requests sent
     \/ NodeHandlesFencingRequest                  \* node fences itself, responds with head entry_id
-    \/ CoordinatorHandlesPreQuorumFencingResponse    \* coordinator handles fence response, not reached quorum yet
-    \/ CoordinatorHandlesQuorumFencingResponse       \* coordinator handles fence response, reaching quorum, choosing leader
+    \/ CoordinatorHandlesFencingResponse             \* coordinator handles fence response, during the fencing
+    \/ CoordinatorElectsLeader                       \* fence reached quorum, coordinator chooses and persists the leader
     \/ NodeHandlesBecomeLeaderRequest             \* new leader receives notification of leadership
     \/ CoordinatorHandlesBecomeLeaderResponse        \* coordinator handles new leader confirmation
     \/ NodeHandlesTruncateRequest                 \* follower truncates it log to safe point
     \/ LeaderHandlesTruncateResponse              \* leader receives truncation response
     \/ CoordinatorHandlesPostQuorumFencingResponse   \* coordinator handles fence response after leader elected, adds as a follower
     \/ LeaderHandlesAddFollowerRequest            \* leader notified of follower (post election)
+    \/ CoordinatorFinishesEnsembleChange          \* a majority of the ensemble caught up, the change is finished
     \* Writes and replication
     \/ Write                                      \* a client writes an entry to the leader
     \/ LeaderSendsEntriesToFollowers              \* leader sends entries to followers via cursors
@@ -1173,6 +1305,14 @@ LegalLeaderAndEnsemble ==
         THEN coordinator_state[o].md.leader \in coordinator_state[o].md.ensemble
         ELSE TRUE
     /\ metadata.rep_factor = Cardinality(metadata.ensemble)
+
+\* A change of the ensemble swaps one member, the ensemble keeps its size
+LegalEnsembleChange ==
+    /\ Cardinality(metadata.ensemble) = RepFactor
+    /\ IF metadata.change # NIL
+       THEN /\ metadata.change.to \in metadata.ensemble
+            /\ metadata.change.from \notin metadata.ensemble
+       ELSE TRUE
 
 (*-------------------------------------------------    
   LIVENESS

@@ -26,21 +26,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
 
 	"github.com/oxia-db/oxia/common/constant"
+	commonobject "github.com/oxia-db/oxia/common/object"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/feature"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
+	"github.com/oxia-db/oxia/oxiad/coordinator/action"
+	dataservercontroller "github.com/oxia-db/oxia/oxiad/coordinator/controller/dataserver"
+	shardcontroller "github.com/oxia-db/oxia/oxiad/coordinator/controller/shard"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/action"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/balancer"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/balancer/selector/ensemble"
-	dataservercontroller "github.com/oxia-db/oxia/oxiad/coordinator/runtime/controller/dataserver"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/controller/mockutils"
-	shardcontroller "github.com/oxia-db/oxia/oxiad/coordinator/runtime/controller/shard"
+	"github.com/oxia-db/oxia/oxiad/coordinator/rpc/rpctest"
 )
 
 const (
@@ -65,56 +67,13 @@ var (
 	splitRs3 = &proto.DataServerIdentity{Public: "rs3:9091", Internal: "rs3:8191"}
 )
 
-// recomputingMetadata recomputes the shard assignments after every cluster
-// status write, the way an unrelated shard's leader election or a
-// configuration reconcile can at any moment.
-type recomputingMetadata struct {
-	coordmetadata.Metadata
-	afterWrite func()
-}
-
-func (m *recomputingMetadata) UpdateShardStatus(namespace string, shard int64, shardMetadata *proto.ShardMetadata) error {
-	err := m.Metadata.UpdateShardStatus(namespace, shard, shardMetadata)
-	m.afterWrite()
-	return err
-}
-
-func (m *recomputingMetadata) UpdateShardStatuses(namespace string, update func(map[int64]*proto.ShardMetadata) bool) error {
-	err := m.Metadata.UpdateShardStatuses(namespace, update)
-	m.afterWrite()
-	return err
-}
-
-func (m *recomputingMetadata) DeleteShardStatus(namespace string, shard int64) error {
-	err := m.Metadata.DeleteShardStatus(namespace, shard)
-	m.afterWrite()
-	return err
-}
-
-// racingMetadata calls beforeWrite right before every shard status update,
-// once the writer has read the status it builds on, to race a concurrent
-// update with it.
-type racingMetadata struct {
-	coordmetadata.Metadata
-	beforeWrite func()
-}
-
-func (m *racingMetadata) UpdateShardStatus(namespace string, shard int64, shardMetadata *proto.ShardMetadata) error {
-	m.beforeWrite()
-	return m.Metadata.UpdateShardStatus(namespace, shard, shardMetadata)
-}
-
-func (m *racingMetadata) UpdateShardStatuses(namespace string, update func(map[int64]*proto.ShardMetadata) bool) error {
-	m.beforeWrite()
-	return m.Metadata.UpdateShardStatuses(namespace, update)
-}
-
 // electLeader writes the outcome of a new leader election of the shard, as its
 // shard controller does, and returns it. The leadership moves to the next
 // member of the ensemble. It can be called from any goroutine.
 func electLeader(t *testing.T, metadata coordmetadata.Metadata, shard int64) *proto.ShardMetadata {
 	t.Helper()
-	borrowed, _ := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+	borrowed, _, err := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+	assert.NoError(t, err)
 	elected := pb.CloneOf(borrowed.UnsafeBorrow())
 	leader := slices.IndexFunc(elected.Ensemble, func(server *proto.DataServerIdentity) bool {
 		return server.GetPublic() == elected.GetLeader().GetPublic()
@@ -130,7 +89,8 @@ func electLeader(t *testing.T, metadata coordmetadata.Metadata, shard int64) *pr
 // the leader of its last election. It can be called from any goroutine.
 func assertElectionKept(t *testing.T, metadata coordmetadata.Metadata, shard int64, elected *proto.ShardMetadata) {
 	t.Helper()
-	borrowed, _ := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+	borrowed, _, err := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+	assert.NoError(t, err)
 	current := borrowed.UnsafeBorrow()
 	assert.Equal(t, elected.GetStatus(), current.GetStatus(), "shard %d status", shard)
 	assert.Equal(t, elected.GetTerm(), current.GetTerm(), "shard %d term", shard)
@@ -141,7 +101,7 @@ func assertElectionKept(t *testing.T, metadata coordmetadata.Metadata, shard int
 // every cluster status write, recording each published snapshot.
 type splitTestRuntime struct {
 	*runtime
-	rpc *mockutils.RpcProvider
+	rpc *rpctest.RpcProvider
 
 	snapshotsLock sync.Mutex
 	snapshots     []*proto.ShardAssignments
@@ -163,7 +123,7 @@ func newSplitTestRuntime(t *testing.T) *splitTestRuntime {
 		}},
 		Servers: servers,
 	})
-	_, err := metadata.ReserveShardIDs(4)
+	_, err := metadata.AllocateShardIDs(4)
 	require.NoError(t, err)
 	parentEnsemble := []*proto.DataServerIdentity{splitPs1, splitPs2, splitPs3}
 	childSplit := &proto.SplitMetadata{
@@ -208,19 +168,22 @@ func newSplitTestRuntime(t *testing.T) *splitTestRuntime {
 		},
 	}))
 
-	r := &splitTestRuntime{rpc: mockutils.NewRpcProvider()}
+	r := &splitTestRuntime{rpc: rpctest.NewRpcProvider()}
+	// Recompute the shard assignments after every cluster status write, the
+	// way an unrelated shard's leader election or a configuration reconcile
+	// can at any moment
+	recomputing := &fakeMetadata{Metadata: metadata}
+	recomputing.afterStatusWrites(func() {
+		// An unrelated shard's election completing
+		r.LeaderElected(splitOtherShard, splitPs2, nil)
+		r.snapshotsLock.Lock()
+		r.snapshots = append(r.snapshots, r.assignmentsWatch.Load())
+		r.snapshotsLock.Unlock()
+	})
 	r.runtime = &runtime{
-		logger: slog.With(slog.String("component", "coordinator")),
-		metadata: &recomputingMetadata{
-			Metadata: metadata,
-			afterWrite: func() {
-				// An unrelated shard's election completing
-				r.LeaderElected(splitOtherShard, splitPs2, nil)
-				r.snapshotsLock.Lock()
-				r.snapshots = append(r.snapshots, r.assignmentsWatch.Load())
-				r.snapshotsLock.Unlock()
-			},
-		},
+		logger:           slog.With(slog.String("component", "coordinator")),
+		ctx:              t.Context(),
+		metadata:         recomputing,
 		assignmentsWatch: commonwatch.New(&proto.ShardAssignments{}),
 		shardControllers: map[int64]shardcontroller.Controller{},
 		splitControllers: map[int64]*shardcontroller.SplitController{},
@@ -241,7 +204,11 @@ func (r *splitTestRuntime) runSplit(t *testing.T, splitTimeout time.Duration) {
 		Metadata:      r.metadata,
 		RpcProvider:   r.rpc,
 		EventListener: r.runtime,
-		SplitTimeout:  splitTimeout,
+		Split: &proto.SplitMetadata{
+			ChildShardIds: []int64{splitLeftChild, splitRightChild},
+			SplitPoint:    splitPoint,
+		},
+		SplitTimeout: splitTimeout,
 	})
 	r.splitControllers[splitParentShard] = sc
 	r.Unlock()
@@ -265,24 +232,23 @@ func (r *splitTestRuntime) queueSplitResponses() {
 		r.rpc.GetNode(child[0]).NewTermResponse(0, 0, nil)
 		r.rpc.GetNode(child[1]).NewTermResponse(0, -1, nil)
 		r.rpc.GetNode(child[2]).NewTermResponse(0, -1, nil)
-		// The child leader is reset to an empty copy of the child
-		r.rpc.GetNode(child[0]).DeleteShardResponse(nil)
-		r.rpc.GetNode(child[0]).NewTermResponse(-1, -1, nil)
-		r.rpc.GetNode(child[0]).BecomeLeaderResponse(nil)
+		// Each member is reset to an empty copy of the child, and observes the
+		// parent
+		for _, member := range child {
+			r.rpc.GetNode(member).DeleteShardResponse(nil)
+			r.rpc.GetNode(member).NewTermResponse(-1, -1, nil)
+			r.rpc.GetNode(splitPs1).AddFollowerResponse(nil)
+		}
 	}
-	r.rpc.GetNode(splitPs1).AddFollowerResponse(nil)
-	r.rpc.GetNode(splitPs1).AddFollowerResponse(nil)
 
 	// CatchUp
 	r.rpc.GetNode(splitPs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
-	r.rpc.GetNode(splitLs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
-	r.rpc.GetNode(splitRs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
+	r.queueChildrenAppliedResponses()
 
 	// Cutover: freeze the parent, wait for the children to receive its tail,
 	// fence the parent and re-elect the children in a clean term
 	r.rpc.GetNode(splitPs1).FreezeShardResponse(105, nil)
-	r.rpc.GetNode(splitLs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
-	r.rpc.GetNode(splitRs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
+	r.queueChildrenAppliedResponses()
 	for _, node := range []*proto.DataServerIdentity{
 		splitPs1, splitPs2, splitPs3, splitLs1, splitLs2, splitLs3, splitRs1, splitRs2, splitRs3,
 	} {
@@ -290,6 +256,15 @@ func (r *splitTestRuntime) queueSplitResponses() {
 	}
 	r.rpc.GetNode(splitLs1).BecomeLeaderResponse(nil)
 	r.rpc.GetNode(splitRs1).BecomeLeaderResponse(nil)
+}
+
+// queueChildrenAppliedResponses queues what CatchUp or Cutover need to see that
+// a majority of each child applied the parent's entries: its leader, the *1
+// node, and one of its followers.
+func (r *splitTestRuntime) queueChildrenAppliedResponses() {
+	for _, member := range []*proto.DataServerIdentity{splitLs1, splitLs2, splitRs1, splitRs2} {
+		r.rpc.GetNode(member).GetStatusResponse(splitParentTerm, proto.ServingStatus_FOLLOWER, 105, 105)
+	}
 }
 
 func (r *splitTestRuntime) publishedSnapshots() []*proto.ShardAssignments {
@@ -332,7 +307,7 @@ func checkAssignments(assignments *proto.ShardAssignments) ([]int64, error) {
 	return ids, nil
 }
 
-func TestSplit_PublishedAssignmentsAreConsistent(t *testing.T) {
+func TestRuntimeSplitPublishesConsistentAssignments(t *testing.T) {
 	r := newSplitTestRuntime(t)
 	r.queueSplitResponses()
 
@@ -349,7 +324,7 @@ func TestSplit_PublishedAssignmentsAreConsistent(t *testing.T) {
 	assert.ElementsMatch(t, []int64{splitOtherShard, splitLeftChild, splitRightChild}, ids)
 }
 
-func TestSplit_AbortPublishesConsistentAssignments(t *testing.T) {
+func TestRuntimeSplitAbortPublishesConsistentAssignments(t *testing.T) {
 	r := newSplitTestRuntime(t)
 	// No data server responses: Bootstrap cannot fence the children, and the
 	// split is aborted once it times out
@@ -367,16 +342,17 @@ func TestSplit_AbortPublishesConsistentAssignments(t *testing.T) {
 	assert.ElementsMatch(t, []int64{splitParentShard, splitOtherShard}, ids)
 }
 
-// TestSplit_RestartPastPointOfNoReturn verifies that a coordinator restarting
+// TestRuntimeRestartInProgressSplitsResumesPastPointOfNoReturn verifies that a coordinator restarting
 // with a split past the point of no return completes it. The parent's shard
 // controller must not elect the parent again: only the split controller fences
 // it, and the parent then gets deleted.
-func TestSplit_RestartPastPointOfNoReturn(t *testing.T) {
+func TestRuntimeRestartInProgressSplitsResumesPastPointOfNoReturn(t *testing.T) {
 	r := newSplitTestRuntime(t)
 
 	// The previous coordinator elected the child leaders at the parent's term,
 	// then moved the split past the point of no return
-	require.NoError(t, r.metadata.UpdateShardStatuses(constant.DefaultNamespace, func(shards map[int64]*proto.ShardMetadata) bool {
+	require.NoError(t, r.metadata.PatchNamespaceStatus(constant.DefaultNamespace, func(status *proto.NamespaceStatus) (bool, error) {
+		shards := status.Shards
 		parent := shards[splitParentShard]
 		parent.Term = splitParentTerm + 1
 		parent.Leader = nil
@@ -389,7 +365,7 @@ func TestSplit_RestartPastPointOfNoReturn(t *testing.T) {
 			child.Leader = leader
 			child.Split.Phase = proto.SplitPhaseFinalize
 		}
-		return true
+		return true, nil
 	}))
 
 	// The split controller fences the parent and re-elects the children, then
@@ -408,10 +384,13 @@ func TestSplit_RestartPastPointOfNoReturn(t *testing.T) {
 	// The restarted coordinator starts the controllers of the split shards,
 	// then resumes the split, the way New does
 	r.Lock()
-	status := r.metadata.ListNamespaceStatus()
+	status, err := r.metadata.ListNamespaceStatus()
+	require.NoError(t, err)
+	nsConfig, err := r.namespaceConfigForSplit(constant.DefaultNamespace)
+	require.NoError(t, err)
 	for _, shard := range []int64{splitParentShard, splitLeftChild, splitRightChild} {
 		r.shardControllers[shard] = shardcontroller.NewController(constant.DefaultNamespace, shard,
-			r.namespaceConfigForSplit(constant.DefaultNamespace),
+			nsConfig,
 			status[constant.DefaultNamespace].UnsafeBorrow().Shards[shard], r.metadata,
 			r.findDataServerFeatures, r.runtime, r.rpc, shardcontroller.DefaultPeriodicTasksInterval)
 	}
@@ -455,22 +434,21 @@ func TestSplit_RestartPastPointOfNoReturn(t *testing.T) {
 
 // The leader elections of the other shards of the namespace run concurrently
 // with a split: none of the split's status updates may revert them.
-func TestSplit_KeepsConcurrentLeaderElections(t *testing.T) {
+func TestRuntimeSplitKeepsConcurrentLeaderElections(t *testing.T) {
 	r := newSplitTestRuntime(t)
 	r.queueSplitResponses()
 
 	metadata := r.metadata
 	var elected *proto.ShardMetadata
-	r.metadata = &racingMetadata{
-		Metadata: metadata,
-		beforeWrite: func() {
-			if elected != nil {
-				// The previous status update of the split kept the election
-				assertElectionKept(t, metadata, splitOtherShard, elected)
-			}
-			elected = electLeader(t, metadata, splitOtherShard)
-		},
-	}
+	racing := &fakeMetadata{Metadata: metadata}
+	racing.beforeStatusWrites(func() {
+		if elected != nil {
+			// The previous status update of the split kept the election
+			assertElectionKept(t, metadata, splitOtherShard, elected)
+		}
+		elected = electLeader(t, metadata, splitOtherShard)
+	})
+	r.metadata = racing
 
 	r.runSplit(t, 0)
 
@@ -480,7 +458,7 @@ func TestSplit_KeepsConcurrentLeaderElections(t *testing.T) {
 
 // newInitiateSplitTestRuntime creates a runtime with a namespace of two shards
 // that are not being split.
-func newInitiateSplitTestRuntime(t *testing.T) (*runtime, *racingMetadata) {
+func newInitiateSplitTestRuntime(t *testing.T) (*runtime, *fakeMetadata) {
 	t.Helper()
 
 	metadata := newTestMetadata(t, &proto.ClusterConfiguration{
@@ -493,43 +471,49 @@ func newInitiateSplitTestRuntime(t *testing.T) (*runtime, *racingMetadata) {
 			splitPs1, splitPs2, splitPs3, splitLs1, splitLs2, splitLs3, splitRs1, splitRs2, splitRs3,
 		},
 	})
-	_, err := metadata.ReserveShardIDs(2)
+	_, err := metadata.AllocateShardIDs(2)
 	require.NoError(t, err)
 	parentEnsemble := []*proto.DataServerIdentity{splitPs1, splitPs2, splitPs3}
 	require.NoError(t, metadata.CreateNamespaceStatus(constant.DefaultNamespace, &proto.NamespaceStatus{
 		ReplicationFactor: 3,
 		Shards: map[int64]*proto.ShardMetadata{
 			splitParentShard: {
-				Status:         proto.ShardStatusSteadyState,
-				Term:           splitParentTerm,
-				Leader:         splitPs1,
-				Ensemble:       parentEnsemble,
-				Int32HashRange: &proto.HashRange{Min: 0, Max: splitParentMaxKey},
+				Status:           proto.ShardStatusSteadyState,
+				Term:             splitParentTerm,
+				Leader:           splitPs1,
+				Ensemble:         parentEnsemble,
+				EnsembleCaughtUp: true,
+				Int32HashRange:   &proto.HashRange{Min: 0, Max: splitParentMaxKey},
 			},
 			splitOtherShard: {
-				Status:         proto.ShardStatusSteadyState,
-				Term:           1,
-				Leader:         splitPs2,
-				Ensemble:       parentEnsemble,
-				Int32HashRange: &proto.HashRange{Min: splitParentMaxKey + 1, Max: math.MaxUint32},
+				Status:           proto.ShardStatusSteadyState,
+				Term:             1,
+				Leader:           splitPs2,
+				Ensemble:         parentEnsemble,
+				EnsembleCaughtUp: true,
+				Int32HashRange:   &proto.HashRange{Min: splitParentMaxKey + 1, Max: math.MaxUint32},
 			},
 		},
 	}))
 
-	racing := &racingMetadata{Metadata: metadata, beforeWrite: func() {}}
+	racing := &fakeMetadata{Metadata: metadata}
 	r := &runtime{
-		logger:           slog.With(slog.String("component", "coordinator")),
-		metadata:         racing,
-		rpc:              mockutils.NewRpcProvider(),
-		ensembleSelector: ensemble.NewSelector(),
-		loadBalancer: balancer.NewLoadBalancer(balancer.Options{
-			Context:             t.Context(),
-			Metadata:            racing,
-			NodeAvailableJudger: func(string) bool { return true },
-		}),
-		assignmentsWatch: commonwatch.New(&proto.ShardAssignments{}),
-		shardControllers: map[int64]shardcontroller.Controller{},
-		splitControllers: map[int64]*shardcontroller.SplitController{},
+		logger:                slog.With(slog.String("component", "coordinator")),
+		ctx:                   t.Context(),
+		metadata:              racing,
+		rpc:                   rpctest.NewRpcProvider(),
+		scheduler:             fakeScheduler{},
+		planner:               defaultPlanner(),
+		assignmentsWatch:      commonwatch.New(&proto.ShardAssignments{}),
+		shardControllers:      map[int64]shardcontroller.Controller{},
+		splitControllers:      map[int64]*shardcontroller.SplitController{},
+		dataServerControllers: map[string]dataservercontroller.Controller{},
+	}
+	for _, server := range []*proto.DataServerIdentity{
+		splitPs1, splitPs2, splitPs3, splitLs1, splitLs2, splitLs3, splitRs1, splitRs2, splitRs3,
+	} {
+		r.dataServerControllers[server.GetNameOrDefault()] = newFakeDataServerController(
+			proto.DataServerState_DATA_SERVER_STATE_RUNNING)
 	}
 	t.Cleanup(func() {
 		// No data server answers, so closing the split controller aborts the
@@ -547,17 +531,17 @@ func newInitiateSplitTestRuntime(t *testing.T) (*runtime, *racingMetadata) {
 // InitiateSplit validates the parent and selects the ensembles of the children
 // from the status it reads first: leader elections completed in the meantime
 // must be kept when the split is written.
-func TestInitiateSplit_KeepsConcurrentLeaderElections(t *testing.T) {
+func TestRuntimeInitiateSplitKeepsConcurrentLeaderElections(t *testing.T) {
 	r, metadata := newInitiateSplitTestRuntime(t)
 
 	var once sync.Once
 	var parentElected, otherElected *proto.ShardMetadata
-	metadata.beforeWrite = func() {
+	metadata.beforeStatusWrites(func() {
 		once.Do(func() {
 			parentElected = electLeader(t, metadata.Metadata, splitParentShard)
 			otherElected = electLeader(t, metadata.Metadata, splitOtherShard)
 		})
-	}
+	})
 
 	leftChild, rightChild, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
 	require.NoError(t, err)
@@ -566,10 +550,12 @@ func TestInitiateSplit_KeepsConcurrentLeaderElections(t *testing.T) {
 	assertElectionKept(t, metadata, splitOtherShard, otherElected)
 	assertElectionKept(t, metadata, splitParentShard, parentElected)
 
-	parent, _ := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	parent, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	require.NoError(t, err)
 	assert.Equal(t, []int64{leftChild, rightChild}, parent.UnsafeBorrow().GetSplit().GetChildShardIds())
 	for _, child := range []int64{leftChild, rightChild} {
-		childMeta, exists := metadata.GetShardStatus(constant.DefaultNamespace, child)
+		childMeta, exists, err := metadata.GetShardStatus(constant.DefaultNamespace, child)
+		require.NoError(t, err)
 		require.True(t, exists, "child shard %d", child)
 		assert.Equal(t, splitParentShard, childMeta.UnsafeBorrow().GetSplit().GetParentShardId())
 	}
@@ -577,30 +563,33 @@ func TestInitiateSplit_KeepsConcurrentLeaderElections(t *testing.T) {
 
 // A leader election of the parent that starts before the split is written
 // makes InitiateSplit fail, as it would have if it had started earlier.
-func TestInitiateSplit_FailsIfParentElectionStarts(t *testing.T) {
+func TestRuntimeInitiateSplitFailsIfParentElectionStarts(t *testing.T) {
 	r, metadata := newInitiateSplitTestRuntime(t)
 
 	var once sync.Once
 	var election *proto.ShardMetadata
-	metadata.beforeWrite = func() {
+	metadata.beforeStatusWrites(func() {
 		once.Do(func() {
-			borrowed, _ := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+			borrowed, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+			assert.NoError(t, err)
 			election = pb.CloneOf(borrowed.UnsafeBorrow())
 			election.Status = proto.ShardStatusElection
 			election.Leader = nil
 			election.Term++
 			assert.NoError(t, metadata.Metadata.UpdateShardStatus(constant.DefaultNamespace, splitParentShard, election))
 		})
-	}
+	})
 
 	_, _, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
 	assert.ErrorContains(t, err, "not in steady state")
 
 	require.NotNil(t, election)
 	assertElectionKept(t, metadata, splitParentShard, election)
-	parent, _ := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	parent, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	require.NoError(t, err)
 	assert.Nil(t, parent.UnsafeBorrow().GetSplit())
-	namespace, _ := metadata.GetNamespaceStatus(constant.DefaultNamespace)
+	namespace, _, err := metadata.GetNamespaceStatus(constant.DefaultNamespace)
+	require.NoError(t, err)
 	assert.Len(t, namespace.UnsafeBorrow().GetShards(), 2)
 
 	r.RLock()
@@ -609,22 +598,11 @@ func TestInitiateSplit_FailsIfParentElectionStarts(t *testing.T) {
 	assert.Empty(t, r.splitControllers)
 }
 
-// featuresDataServerController is a data server controller that only reports
-// the features that its data server supports.
-type featuresDataServerController struct {
-	dataservercontroller.Controller
-	features []proto.Feature
-}
-
-func (c *featuresDataServerController) SupportedFeatures() []proto.Feature {
-	return c.features
-}
-
 // The children of a split inherit the features enabled on the parent, and
 // the split can't complete if the ensemble of a child doesn't support them.
 // InitiateSplit selects the ensembles of the children among the data servers
 // that support the features of the parent's ensemble.
-func TestInitiateSplit_SelectsChildrenSupportingParentFeatures(t *testing.T) {
+func TestRuntimeInitiateSplitSelectsChildrenSupportingParentFeatures(t *testing.T) {
 	r, metadata := newInitiateSplitTestRuntime(t)
 
 	// The ls* data servers don't support ordered writes yet, e.g. during a
@@ -640,19 +618,19 @@ func TestInitiateSplit_SelectsChildrenSupportingParentFeatures(t *testing.T) {
 				return f == proto.Feature_FEATURE_ORDERED_WRITES
 			})
 		}
-		r.dataServerControllers[server.GetNameOrDefault()] = &featuresDataServerController{features: features}
+		r.dataServerControllers[server.GetNameOrDefault()] = &fakeDataServerController{features: features}
 	}
 
 	leftChild, rightChild, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
 	require.NoError(t, err)
 
 	for _, child := range []int64{leftChild, rightChild} {
-		childMeta, exists := metadata.GetShardStatus(constant.DefaultNamespace, child)
+		childMeta, exists, err := metadata.GetShardStatus(constant.DefaultNamespace, child)
+		require.NoError(t, err)
 		require.True(t, exists, "child shard %d", child)
 		for _, server := range childMeta.UnsafeBorrow().GetEnsemble() {
-			assert.False(t, slices.ContainsFunc(older, func(o *proto.DataServerIdentity) bool {
-				return o.GetNameOrDefault() == server.GetNameOrDefault()
-			}), "child shard %d has %s in its ensemble", child, server.GetNameOrDefault())
+			assert.False(t, slices.ContainsFunc(older, dataserver.MatchDataServer(server)),
+				"child shard %d has %s in its ensemble", child, server.GetNameOrDefault())
 		}
 	}
 }
@@ -660,18 +638,21 @@ func TestInitiateSplit_SelectsChildrenSupportingParentFeatures(t *testing.T) {
 // A change of the parent's ensemble that the balancer planned before the split
 // started, and that reaches the parent's shard controller after it, is
 // rejected: the parent's ensemble doesn't change until the split ends.
-func TestSplit_RejectsChangeEnsemblePlannedBeforeSplit(t *testing.T) {
+func TestRuntimeInitiateSplitRejectsChangeEnsemblePlannedBefore(t *testing.T) {
 	r, metadata := newInitiateSplitTestRuntime(t)
-	rpc := r.rpc.(*mockutils.RpcProvider)
+	rpc := r.rpc.(*rpctest.RpcProvider)
 
 	// The parent's shard controller verifies its ensemble when it starts
 	rpc.GetNode(splitPs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 0, 0)
 	rpc.GetNode(splitPs2).GetStatusResponse(splitParentTerm, proto.ServingStatus_FOLLOWER, 0, 0)
 	rpc.GetNode(splitPs3).GetStatusResponse(splitParentTerm, proto.ServingStatus_FOLLOWER, 0, 0)
-	borrowed, _ := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	borrowed, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	require.NoError(t, err)
+	nsConfig, err := r.namespaceConfigForSplit(constant.DefaultNamespace)
+	require.NoError(t, err)
 	parentController := shardcontroller.NewController(constant.DefaultNamespace, splitParentShard,
-		r.namespaceConfigForSplit(constant.DefaultNamespace), borrowed.UnsafeBorrow(), metadata,
-		shardcontroller.NoOpSupportedFeaturesSupplier, r, rpc, time.Hour)
+		nsConfig, borrowed.UnsafeBorrow(), metadata,
+		feature.NoOpSupplier, r, rpc, time.Hour)
 	t.Cleanup(func() {
 		assert.NoError(t, parentController.Close())
 	})
@@ -684,7 +665,7 @@ func TestSplit_RejectsChangeEnsemblePlannedBeforeSplit(t *testing.T) {
 	// pick it for the ensemble of a child.
 	spare := &proto.DataServerIdentity{Public: "spare:9091", Internal: "spare:8191"}
 	swap := action.NewChangeEnsembleAction(splitParentShard, splitPs3, spare)
-	_, _, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
+	_, _, err = r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
 	require.NoError(t, err)
 
 	// What the election that changes the ensemble would need
@@ -694,11 +675,12 @@ func TestSplit_RejectsChangeEnsemblePlannedBeforeSplit(t *testing.T) {
 	rpc.GetNode(spare).NewTermResponse(-1, -1, nil)
 	rpc.GetNode(splitPs1).BecomeLeaderResponse(nil)
 
-	r.handleActionChangeEnsemble(swap)
-	_, err = swap.Wait()
-	assert.ErrorIs(t, err, shardcontroller.ErrNotReadyForChangeEnsemble)
+	r.dispatchAction(swap)
+	_, err = swap.Wait(t.Context())
+	assert.ErrorIs(t, err, errs.ErrUnavailable)
 
-	borrowed, _ = metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	borrowed, _, err = metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	require.NoError(t, err)
 	parent := borrowed.UnsafeBorrow()
 	assert.NotNil(t, parent.GetSplit())
 	assert.Equal(t, splitParentTerm, parent.GetTerm())
@@ -709,4 +691,128 @@ func TestSplit_RejectsChangeEnsemblePlannedBeforeSplit(t *testing.T) {
 	}
 	assert.Equal(t, []string{splitPs1.GetPublic(), splitPs2.GetPublic(), splitPs3.GetPublic()}, members)
 	assert.Empty(t, parent.GetPendingDeleteShardNodes())
+}
+
+func TestRuntimeInitiateSplitUsesGivenSplitPoint(t *testing.T) {
+	r, metadata := newInitiateSplitTestRuntime(t)
+	sp := uint32(1000)
+
+	leftChild, rightChild, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, &sp)
+	require.NoError(t, err)
+
+	left, _, err := metadata.GetShardStatus(constant.DefaultNamespace, leftChild)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(0), left.UnsafeBorrow().GetInt32HashRange().GetMin())
+	assert.Equal(t, sp, left.UnsafeBorrow().GetInt32HashRange().GetMax())
+	right, _, err := metadata.GetShardStatus(constant.DefaultNamespace, rightChild)
+	require.NoError(t, err)
+	assert.Equal(t, sp+1, right.UnsafeBorrow().GetInt32HashRange().GetMin())
+	assert.Equal(t, splitParentMaxKey, right.UnsafeBorrow().GetInt32HashRange().GetMax())
+}
+
+// InitiateSplit changes nothing when the request is invalid, or when it can't
+// read or write what the split needs.
+func TestRuntimeInitiateSplitFailsWithoutChanges(t *testing.T) {
+	metadataErr := errors.New("metadata unavailable")
+	outside := splitParentMaxKey
+	for _, tc := range []struct {
+		name       string
+		namespace  string
+		splitPoint *uint32
+		setup      func(r *runtime, m *fakeMetadata)
+		err        string
+	}{
+		{name: "unknown namespace", namespace: "unknown", err: `namespace "unknown" not found`},
+		{name: "split point outside the shard", splitPoint: &outside, err: "is outside shard's hash range"},
+		{name: "status unavailable", setup: func(_ *runtime, m *fakeMetadata) {
+			m.listNamespaceStatus = func() (map[string]commonobject.Borrowed[*proto.NamespaceStatus], error) {
+				return nil, metadataErr
+			}
+		}, err: metadataErr.Error()},
+		{name: "shard ids unavailable", setup: func(_ *runtime, m *fakeMetadata) {
+			m.allocateShardIDs = func(uint32) (int64, error) { return 0, metadataErr }
+		}, err: "failed to allocate the child shard ids"},
+		{name: "namespace config unavailable", setup: func(_ *runtime, m *fakeMetadata) {
+			m.getNamespace = func(string) (commonobject.Borrowed[*proto.Namespace], bool, error) {
+				return commonobject.Borrowed[*proto.Namespace]{}, false, metadataErr
+			}
+		}, err: metadataErr.Error()},
+		{name: "no ensemble for the left child", setup: func(r *runtime, _ *fakeMetadata) {
+			r.planner = failingPlanner(0, new(0))
+		}, err: "failed to select ensemble for left child"},
+		{name: "no ensemble for the right child", setup: func(r *runtime, _ *fakeMetadata) {
+			r.planner = failingPlanner(1, new(0))
+		}, err: "failed to select ensemble for right child"},
+		{name: "status write failed", setup: func(_ *runtime, m *fakeMetadata) {
+			m.patchNamespaceStatus = func(string, func(*proto.NamespaceStatus) (bool, error)) error { return metadataErr }
+		}, err: "failed to persist the split"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, metadata := newInitiateSplitTestRuntime(t)
+			if tc.setup != nil {
+				tc.setup(r, metadata)
+			}
+			namespace := cmp.Or(tc.namespace, constant.DefaultNamespace)
+
+			_, _, err := r.InitiateSplit(namespace, splitParentShard, tc.splitPoint)
+			assert.ErrorContains(t, err, tc.err)
+
+			parent, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+			require.NoError(t, err)
+			assert.Nil(t, parent.UnsafeBorrow().GetSplit())
+			r.RLock()
+			defer r.RUnlock()
+			assert.Empty(t, r.shardControllers)
+			assert.Empty(t, r.splitControllers)
+		})
+	}
+}
+
+func TestValidateSplitParentRejectsUnsplittableShards(t *testing.T) {
+	steady := func(modify func(*proto.ShardMetadata)) *proto.ShardMetadata {
+		shard := &proto.ShardMetadata{
+			Status:         proto.ShardStatusSteadyState,
+			Int32HashRange: &proto.HashRange{Min: 0, Max: 100},
+		}
+		modify(shard)
+		return shard
+	}
+	for _, tc := range []struct {
+		name   string
+		parent *proto.ShardMetadata
+		err    string
+	}{
+		{"missing", nil, "not found"},
+		{"pending ensemble change", steady(func(s *proto.ShardMetadata) {
+			s.PendingDeleteShardNodes = []*proto.DataServerIdentity{splitPs1}
+		}), "has pending ensemble changes"},
+		{"pending change of the ensemble", steady(func(s *proto.ShardMetadata) {
+			s.EnsembleChange = &proto.EnsembleChangeMetadata{From: splitPs1, To: splitPs1}
+		}), "has pending ensemble changes"},
+		{"single hash", steady(func(s *proto.ShardMetadata) {
+			s.Int32HashRange = &proto.HashRange{Min: 7, Max: 7}
+		}), "hash range is too small to split"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ErrorContains(t, validateSplitParent("ns", 1, tc.parent), tc.err)
+		})
+	}
+	assert.NoError(t, validateSplitParent("ns", 1, steady(func(*proto.ShardMetadata) {})))
+}
+
+// The split of a shard of a namespace removed from the configuration uses the
+// default namespace configuration.
+func TestRuntimeNamespaceConfigForSplitDefaultsRemovedNamespace(t *testing.T) {
+	r, metadata := newInitiateSplitTestRuntime(t)
+
+	nsConfig, err := r.namespaceConfigForSplit("removed")
+	require.NoError(t, err)
+	assert.True(t, pb.Equal(&proto.Namespace{}, nsConfig))
+
+	readErr := errors.New("config unavailable")
+	metadata.getNamespace = func(string) (commonobject.Borrowed[*proto.Namespace], bool, error) {
+		return commonobject.Borrowed[*proto.Namespace]{}, false, readErr
+	}
+	_, err = r.namespaceConfigForSplit(constant.DefaultNamespace)
+	assert.ErrorIs(t, err, readErr)
 }

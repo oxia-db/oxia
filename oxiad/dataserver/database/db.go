@@ -15,18 +15,20 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
@@ -45,22 +47,6 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 )
 
-var (
-	ErrBadVersionId          = errors.New("oxia: bad version id")
-	ErrMissingPartitionKey   = errors.New("oxia: sequential key operation requires partition key")
-	ErrMissingSequenceDeltas = errors.New("oxia: sequential key operation missing some sequence deltas")
-	ErrSequenceDeltaIsZero   = errors.New("oxia: sequential key operation requires first delta do be > 0")
-	ErrSequenceOverflow      = errors.New("oxia: sequential key operation overflows the sequence")
-	ErrInvalidSequenceKey    = errors.New("oxia: sequential key operation found a key that is not part of the sequence")
-	ErrNotificationRecord    = errors.New("oxia: write request reaches a notification record")
-	ErrNotificationsDisabled = errors.New("oxia: notifications disabled")
-
-	// ErrWriteRejected marks a write request that ProcessWrite rejected
-	// because it can't be applied to the database: the request has no effect,
-	// and its log entry is applied.
-	ErrWriteRejected = errors.New("oxia: write request rejected")
-)
-
 const (
 	commitOffsetKey        = constant.InternalKeyPrefix + "commit-offset"
 	commitLastVersionIdKey = constant.InternalKeyPrefix + "last-version-id"
@@ -69,12 +55,13 @@ const (
 	termKey                = constant.InternalKeyPrefix + "term"
 	termOptionsKey         = termKey + "-options"
 	splitFilterKey         = constant.InternalKeyPrefix + "split-filter"
+	deferredSplitFilterKey = constant.InternalKeyPrefix + "split-deferred-filter"
 )
 
 type UpdateOperationCallback interface {
 	// ValidatePut must not mutate the request or database state.
 	ValidatePut(req *proto.PutRequest, features featurepkg.Checker) proto.Status
-	OnPut(batch kvstore.WriteBatch, notifications *Notifications, req *proto.PutRequest, se *proto.StorageEntry) (proto.Status, error)
+	OnPut(batch kvstore.WriteBatch, notifications *Notifications, req *proto.PutRequest, se *proto.StorageEntry, features featurepkg.Checker) (proto.Status, error)
 	OnDeleteWithEntry(batch kvstore.WriteBatch, notifications *Notifications, key string, value *proto.StorageEntry, features featurepkg.Checker) error
 }
 
@@ -84,6 +71,24 @@ type RangeScanIterator interface {
 	Valid() bool
 	Value() (*proto.GetResponse, error)
 	Next() bool
+}
+
+// PrefixIterator is the iterator of DB.KeyPrefixIterator, which also reads the
+// records of the shard as they were when it was created: the reads of an index
+// find the records of its entries at the same point in time as the entries.
+type PrefixIterator interface {
+	kvstore.KeyIterator
+
+	// Record returns the record at key, as Get with the EQUAL comparison, at
+	// the point in time of the iterator, and counts as a get. It doesn't check
+	// the deferred split filter: KeepsIndexEntry checks the entry of the record.
+	Record(key string, includeValue bool) (*proto.GetResponse, error)
+
+	// KeepsIndexEntry reports whether a split child with the deferred filter
+	// keeps the entry of a secondary index at indexKey, at the point in time of
+	// the iterator: the reads of an index skip the entries of the records it
+	// doesn't keep.
+	KeepsIndexEntry(filter *DeferredSplitFilter, indexKey string) (bool, error)
 }
 
 type TermOptions struct {
@@ -111,6 +116,10 @@ type DB interface {
 	ResetChecksum()
 
 	ProcessWrite(b *proto.WriteRequest, commitOffset int64, timestamp uint64, updateOperationCallback UpdateOperationCallback) (*proto.WriteResponse, error)
+	// ProcessSplitParentWrite applies a write request of the parent of a split
+	// child as the parent applied it (see DeferredSplitFilter)
+	ProcessSplitParentWrite(b *proto.WriteRequest, commitOffset int64, timestamp uint64,
+		updateOperationCallback UpdateOperationCallback) (*proto.WriteResponse, error)
 	ProcessControlRequest(controlRequest *proto.ControlRequest, commitOffset int64, timestamp uint64, updateOperationCallback UpdateOperationCallback) (*Meta, error)
 
 	Get(request *proto.GetRequest) (*proto.GetResponse, error)
@@ -118,19 +127,31 @@ type DB interface {
 	RangeScan(request *proto.RangeScanRequest) (RangeScanIterator, error)
 
 	// KeyPrefixIterator returns an iterator over the keys that start with
-	// prefix, internal keys included, to position with SeekGE or SeekLT
-	KeyPrefixIterator(prefix string) (kvstore.KeyIterator, error)
+	// prefix and sort before end, or all of them if end is empty, internal
+	// keys included, to position with SeekGE or SeekLT
+	KeyPrefixIterator(prefix, end string) (PrefixIterator, error)
 
 	// ListPrefix returns the iterator of KeyPrefixIterator, and counts it as a
 	// list, like List
-	ListPrefix(prefix string) (kvstore.KeyIterator, error)
+	ListPrefix(prefix, end string) (PrefixIterator, error)
 
 	// CompareKeys compares two keys in the order the shard sorts them
 	CompareKeys(a, b string) int
 
 	ReadCommitOffset() (int64, error)
 
+	// Flush makes the writes to the database durable: it runs without a WAL of
+	// its own, so it loses the writes since its last flush in a crash.
+	Flush() error
+
+	// ReadNextNotifications returns the next notification batches from
+	// startOffset on, waiting until there is one, or ErrNotificationsTrimmed if
+	// the retention deleted some of them. A split child filters the batches it
+	// inherited from its parent (see inheritedNotifications).
 	ReadNextNotifications(ctx context.Context, startOffset int64) ([]proto.EncodedNotificationBatch, error)
+	// TrimmedNotificationsOffset returns the offset of the last notification
+	// batch that the retention deleted, or -1.
+	TrimmedNotificationsOffset() int64
 	GetSequenceUpdates(prefixKey string) (SequenceWaiter, error)
 
 	UpdateTerm(newTerm int64, options TermOptions) error
@@ -141,6 +162,15 @@ type DB interface {
 	SetSplitFilter(filter *SplitFilter) error
 	// SplitFilter returns the filter recorded by SetSplitFilter, or nil.
 	SplitFilter() *SplitFilter
+
+	// SetDeferredSplitFilter records the deferred filter of a split child, and
+	// flushes the database: the writes that precede it become durable as well.
+	// The range of the parent, if known, places the notifications that the
+	// child inherits (see inheritedNotifications).
+	SetDeferredSplitFilter(filter *DeferredSplitFilter, parentHashRange *proto.HashRange) error
+	// DeferredSplitFilter returns the deferred filter of a split child that
+	// still holds records outside its hash range, or nil.
+	DeferredSplitFilter() *DeferredSplitFilter
 
 	Snapshot() (kvstore.Snapshot, error)
 
@@ -171,6 +201,8 @@ func NewDB(namespace string, shardId int64, factory kvstore.Factory,
 		shardId:               shardId,
 		enabledFeatures:       sync.Map{},
 		sequenceWaiterTracker: NewSequencesWaitTracker(),
+		marshalJSON:           json.Marshal,
+		marshalNotifications:  (*proto.NotificationBatch).MarshalVT,
 		log: slog.With(
 			slog.String("component", "db"),
 			slog.String("namespace", namespace),
@@ -226,12 +258,27 @@ func NewDB(namespace string, shardId int64, factory kvstore.Factory,
 		return nil, multierr.Append(err, kv.Close())
 	}
 
+	if err := db.recoverDeferredSplitFilter(); err != nil {
+		return nil, multierr.Append(err, kv.Close())
+	}
+
+	if err := db.recoverInheritedNotifications(); err != nil {
+		return nil, multierr.Append(err, kv.Close())
+	}
+
 	lastNotificationOffset, err := db.readLastNotificationOffset()
 	if err != nil {
 		return nil, multierr.Append(errors.Wrap(err, "failed to read last notification offset"), kv.Close())
 	}
+	trimmedNotificationsOffset, err := db.readASCIILongOrDefault(trimmedNotificationsKey, constant.I64NegativeOne)
+	if err != nil {
+		return nil, multierr.Append(errors.Wrap(err, "failed to read trimmed notifications offset"), kv.Close())
+	}
 
-	db.notificationsTracker = newNotificationsTracker(namespace, shardId, lastNotificationOffset, kv, notificationRetentionTime, clock)
+	db.notificationsTracker = newNotificationsTracker(namespace, shardId, lastNotificationOffset,
+		trimmedNotificationsOffset, func(batch kvstore.WriteBatch, offset int64) error {
+			return db.addASCIILong(trimmedNotificationsKey, offset, batch, now())
+		}, kv, notificationRetentionTime, clock)
 	return db, nil
 }
 
@@ -245,7 +292,16 @@ type db struct {
 	notificationsEnabled  atomic.Bool
 	enabledFeatures       sync.Map
 	splitFilter           atomic.Pointer[SplitFilter]
+	deferredSplitFilter   atomic.Pointer[DeferredSplitFilter]
 	sequenceWaiterTracker SequenceWaiterTracker
+
+	// The notification batches that a split child inherited, or nil
+	inheritedNotifications atomic.Pointer[inheritedNotifications]
+
+	// The encoders of the values that the database writes itself, set at
+	// construction
+	marshalJSON          func(v any) ([]byte, error)
+	marshalNotifications func(nb *proto.NotificationBatch) ([]byte, error)
 
 	putCounter                metric.Counter
 	deleteCounter             metric.Counter
@@ -293,9 +349,10 @@ func (d *db) Close() error {
 
 func (d *db) Stats() *proto.ShardStats {
 	return &proto.ShardStats{
-		DbSizeBytes:   d.kv.DiskSpaceUsage(),
-		ReadOpsTotal:  d.readOpsTotal.Load(),
-		WriteOpsTotal: d.writeOpsTotal.Load(),
+		DbSizeBytes:        d.kv.DiskSpaceUsage(),
+		ReadOpsTotal:       d.readOpsTotal.Load(),
+		WriteOpsTotal:      d.writeOpsTotal.Load(),
+		SplitFilterPending: d.deferredSplitFilter.Load() != nil,
 	}
 }
 
@@ -318,9 +375,13 @@ type sequenceUpdate struct {
 	key       string
 }
 
+// applyWriteRequest applies b to the batch. A split child that still holds
+// records outside its hash range passes its deferred filter, splitFilter, for
+// the writes of its own terms, which don't see those records.
 func (d *db) applyWriteRequest(b *proto.WriteRequest, batch kvstore.WriteBatch,
 	baseVersionId *atomic.Int64, commitOffset int64, timestamp uint64,
-	updateOperationCallback UpdateOperationCallback) (*Notifications, *proto.WriteResponse, []sequenceUpdate, error) {
+	updateOperationCallback UpdateOperationCallback,
+	splitFilter *DeferredSplitFilter) (*Notifications, *proto.WriteResponse, []sequenceUpdate, error) {
 	res := &proto.WriteResponse{}
 	// Room for all the responses: unlike make, Grow keeps a list nil when the
 	// request has no operation of its kind
@@ -337,6 +398,7 @@ func (d *db) applyWriteRequest(b *proto.WriteRequest, batch kvstore.WriteBatch,
 		// Room for one notification per operation, the common case
 		notifications = newNotifications(d.shardId, commitOffset, timestamp,
 			len(b.Puts)+len(b.Deletes)+len(b.DeleteRanges))
+		notifications.splitFilter = splitFilter
 	}
 	var sequenceUpdates []sequenceUpdate
 
@@ -356,7 +418,7 @@ func (d *db) applyWriteRequest(b *proto.WriteRequest, batch kvstore.WriteBatch,
 			prefixKey := b.Puts[p].Key
 			pr := &putResponses[p]
 			if err := d.applyPut(batch, baseVersionId, notifications, b.Puts[p], timestamp, updateOperationCallback,
-				false, pr, &versions[p]); err != nil {
+				false, pr, &versions[p], splitFilter); err != nil {
 				return nil, nil, nil, err
 			}
 			if pr.Key != nil {
@@ -366,7 +428,8 @@ func (d *db) applyWriteRequest(b *proto.WriteRequest, batch kvstore.WriteBatch,
 			p++
 		case writeOpDelete:
 			delRes := &deleteResponses[dl]
-			if err := d.applyDelete(batch, notifications, b.Deletes[dl], updateOperationCallback, delRes); err != nil {
+			if err := d.applyDelete(batch, notifications, b.Deletes[dl], updateOperationCallback, delRes,
+				splitFilter); err != nil {
 				return nil, nil, nil, err
 			}
 			res.Deletes = append(res.Deletes, delRes)
@@ -449,12 +512,14 @@ func featureFlagKey(f proto.Feature) string {
 	return fmt.Sprintf("%s/%010d", featureFlagKeyPrefix, f)
 }
 
-func (d *db) ProcessControlRequest(cmd *proto.ControlRequest, commitOffset int64, timestamp uint64, _ UpdateOperationCallback) (*Meta, error) {
+func (d *db) ProcessControlRequest(cmd *proto.ControlRequest, commitOffset int64, timestamp uint64,
+	updateOperationCallback UpdateOperationCallback) (*Meta, error) {
 	meta := &Meta{
 		Checksum: new(d.ReadChecksum()),
 	}
 
 	var featuresToEnable []proto.Feature
+	var splitFilterStep *proto.SplitFilterRequest
 	controlValue := cmd.GetValue()
 	switch v := controlValue.(type) {
 	case *proto.ControlRequest_FeatureEnable:
@@ -467,6 +532,8 @@ func (d *db) ProcessControlRequest(cmd *proto.ControlRequest, commitOffset int64
 		}
 	case *proto.ControlRequest_RecordChecksum:
 		// Recognized no-op. Checksum is already in meta.
+	case *proto.ControlRequest_SplitFilter:
+		splitFilterStep = v.SplitFilter
 	default:
 		return nil, errors.Errorf("unknown control request type %T", controlValue)
 	}
@@ -482,6 +549,20 @@ func (d *db) ProcessControlRequest(cmd *proto.ControlRequest, commitOffset int64
 			return nil, err
 		}
 	}
+	var splitFilter *DeferredSplitFilter
+	var inherited inheritedNotifications
+	if splitFilterStep != nil {
+		var err error
+		if splitFilter, err = d.applySplitFilter(batch, splitFilterStep, updateOperationCallback); err != nil {
+			return nil, err
+		}
+		if splitFilter == nil {
+			// The step ended the filter
+			if inherited, err = d.closeInheritedNotificationsWithFilter(batch, commitOffset); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := batch.Commit(); err != nil {
 		return nil, err
 	}
@@ -489,11 +570,32 @@ func (d *db) ProcessControlRequest(cmd *proto.ControlRequest, commitOffset int64
 	for _, f := range featuresToEnable {
 		d.enabledFeatures.Store(f, true)
 	}
+	if splitFilterStep != nil {
+		// Only once committed: the reads that find no filter must find none of
+		// the records it deleted
+		d.deferredSplitFilter.Store(splitFilter)
+	}
+	if inherited != nil {
+		d.inheritedNotifications.Store(&inherited)
+	}
 
 	return meta, nil
 }
 
 func (d *db) ProcessWrite(b *proto.WriteRequest, commitOffset int64, timestamp uint64, updateOperationCallback UpdateOperationCallback) (*proto.WriteResponse, error) {
+	splitFilter := d.deferredSplitFilter.Load()
+	if splitFilter != nil {
+		// A write of the child's own terms: the notification batches before
+		// it are its parent's
+		if err := d.closeInheritedNotifications(commitOffset); err != nil {
+			return nil, err
+		}
+	}
+	return d.processWrite(b, commitOffset, timestamp, updateOperationCallback, splitFilter)
+}
+
+func (d *db) processWrite(b *proto.WriteRequest, commitOffset int64, timestamp uint64,
+	updateOperationCallback UpdateOperationCallback, splitFilter *DeferredSplitFilter) (*proto.WriteResponse, error) {
 	timer := d.batchWriteLatencyHisto.Timer()
 	defer timer.Done()
 
@@ -504,7 +606,7 @@ func (d *db) ProcessWrite(b *proto.WriteRequest, commitOffset int64, timestamp u
 	defer batch.Close()
 
 	notifications, res, sequenceUpdates, err := d.applyWriteRequest(b, batch, baseVersionId, commitOffset, timestamp,
-		updateOperationCallback)
+		updateOperationCallback, splitFilter)
 	if isRejectedWrite(err) {
 		return nil, d.rejectWrite(err, commitOffset, timestamp)
 	}
@@ -563,15 +665,11 @@ func (d *db) ProcessWrite(b *proto.WriteRequest, commitOffset int64, timestamp u
 // retrying the request can't succeed, and every replica applying it to the
 // same state rejects it the same way.
 func isRejectedWrite(err error) bool {
-	return errors.Is(err, ErrMissingPartitionKey) ||
-		errors.Is(err, ErrMissingSequenceDeltas) ||
-		errors.Is(err, ErrSequenceDeltaIsZero) ||
-		errors.Is(err, ErrSequenceOverflow) ||
-		errors.Is(err, ErrInvalidSequenceKey) ||
+	return errors.Is(err, errs.ErrDBInvalidSequentialKey) ||
 		// E.g. a DeleteRange without an end, with the natural key sorting.
 		// Each replica trims the notification records on its own: the
 		// request is only rejected where some are left.
-		errors.Is(err, ErrNotificationRecord)
+		errors.Is(err, errs.ErrDBInvalidSystemRecord)
 }
 
 // deserializeFailure returns the failure to deserialize the value of key,
@@ -584,7 +682,7 @@ func deserializeFailure(key string, err error, closeErr error) error {
 	case closeErr != nil:
 		return multierr.Append(err, closeErr)
 	case strings.HasPrefix(key, notificationsPrefix+"/"):
-		return fmt.Errorf("%w: %w", ErrNotificationRecord, err)
+		return fmt.Errorf("%w: notification record %q: %w", errs.ErrDBInvalidSystemRecord, key, err)
 	default:
 		return err
 	}
@@ -615,7 +713,7 @@ func (d *db) rejectWrite(cause error, commitOffset int64, timestamp uint64) erro
 		slog.Int64("offset", commitOffset),
 		slog.Any("error", cause),
 	)
-	return fmt.Errorf("%w: %w", ErrWriteRejected, cause)
+	return fmt.Errorf("%w: %w", errs.ErrDBWriteRejected, cause)
 }
 
 func (d *db) addNotifications(batch kvstore.WriteBatch, notifications *Notifications) error {
@@ -629,7 +727,7 @@ func (d *db) addNotifications(batch kvstore.WriteBatch, notifications *Notificat
 	}
 	// The notifications cache keeps the bytes, which the batch copies
 	var err error
-	if notifications.encoded, err = nb.MarshalVT(); err != nil {
+	if notifications.encoded, err = d.marshalNotifications(nb); err != nil {
 		return err
 	}
 	return batch.Put(notificationKey(nb.Offset), notifications.encoded)
@@ -641,7 +739,7 @@ func (d *db) addASCIILong(key string, value int64, batch kvstore.WriteBatch, tim
 		Key:               key,
 		Value:             asciiValue,
 		ExpectedVersionId: nil,
-	}, timestamp, NoOpCallback, true, nil, nil)
+	}, timestamp, NoOpCallback, true, nil, nil, nil)
 }
 
 func (d *db) Get(request *proto.GetRequest) (*proto.GetResponse, error) {
@@ -650,29 +748,36 @@ func (d *db) Get(request *proto.GetRequest) (*proto.GetResponse, error) {
 
 	d.getCounter.Add(1)
 	d.readOpsTotal.Add(1)
+	if splitFilter := d.deferredSplitFilter.Load(); splitFilter != nil {
+		return d.getKept(request, splitFilter)
+	}
 	return applyGet(d.kv, request)
 }
 
 func (d *db) GetSequenceUpdates(prefixKey string) (SequenceWaiter, error) {
 	d.getSequenceUpdatesCounter.Add(1)
 
-	sw := d.sequenceWaiterTracker.AddSequenceWaiter(prefixKey)
+	sw, err := d.sequenceWaiterTracker.AddSequenceWaiter(prefixKey, func() (string, bool, error) {
+		it, err := d.kv.KeyRangeScanReverse(
+			fmt.Sprintf("%s-%020d", prefixKey, 0),
+			fmt.Sprintf("%s-%020d", prefixKey, maxSequence),
+			kvstore.NoInternalKeys)
+		if err != nil {
+			return "", false, err
+		}
+		lastKey, found := "", it.Valid()
+		if found {
+			lastKey = it.Key()
+		}
 
-	// First read last key in the sequence
-	it, err := d.kv.KeyRangeScanReverse(
-		fmt.Sprintf("%s-%020d", prefixKey, 0),
-		fmt.Sprintf("%s-%020d", prefixKey, math.MaxInt64),
-		kvstore.NoInternalKeys)
+		// The iterator is also invalid when the read failed: Close returns the error
+		if err := it.Close(); err != nil {
+			return "", false, errors.Wrap(err, "failed to read the last key of the sequence")
+		}
+		return lastKey, found, nil
+	})
 	if err != nil {
-		err = multierr.Append(err, sw.Close())
 		return nil, err
-	} else if it.Valid() {
-		sw.och.WriteLast(it.Key())
-	}
-
-	// The iterator is also invalid when the read failed: Close returns the error
-	if err := it.Close(); err != nil {
-		return nil, multierr.Append(errors.Wrap(err, "failed to read the last key of the sequence"), sw.Close())
 	}
 	return sw, nil
 }
@@ -691,8 +796,22 @@ func (d *db) List(request *proto.ListRequest) (kvstore.KeyIterator, error) {
 	d.listCounter.Add(1)
 	d.readOpsTotal.Add(1)
 
-	it, err := d.kv.KeyRangeScan(request.StartInclusive, request.EndExclusive,
-		kvstore.IteratorOpts{IncludeInternalKeys: request.IncludeInternalKeys})
+	opts := kvstore.IteratorOpts{
+		IncludeInternalKeys: request.IncludeInternalKeys,
+		IncludeUpperBound:   request.EndInclusive,
+	}
+	if splitFilter := d.deferredSplitFilter.Load(); splitFilter != nil {
+		it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive, opts)
+		if err != nil {
+			return nil, err
+		}
+		return &listIterator{
+			KeyIterator: newKeptRecordsIterator(it, splitFilter),
+			timer:       d.listLatencyHisto.Timer(),
+		}, nil
+	}
+
+	it, err := d.kv.KeyRangeScan(request.StartInclusive, request.EndExclusive, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -705,7 +824,8 @@ func (d *db) List(request *proto.ListRequest) (kvstore.KeyIterator, error) {
 
 type rangeScanIterator struct {
 	kvstore.KeyValueIterator
-	timer metric.Timer
+	timer         metric.Timer
+	includeValues bool
 }
 
 func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
@@ -730,7 +850,6 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 
 	res := &proto.GetResponse{
 		Key:    &key,
-		Value:  se.Value,
 		Status: proto.Status_OK,
 		Version: &proto.Version{
 			VersionId:          se.VersionId,
@@ -740,6 +859,9 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 			SessionId:          se.SessionId,
 			ClientIdentity:     se.ClientIdentity,
 		},
+	}
+	if it.includeValues {
+		res.Value = se.Value
 	}
 
 	return res, nil
@@ -754,35 +876,78 @@ func (d *db) RangeScan(request *proto.RangeScanRequest) (RangeScanIterator, erro
 	d.rangeScanCounter.Add(1)
 	d.readOpsTotal.Add(1)
 
-	it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive,
-		kvstore.IteratorOpts{IncludeInternalKeys: request.IncludeInternalKeys})
+	// Loaded before the iterator, which holds the records of the time it's
+	// created: the filter goes once its last step deleted the records
+	splitFilter := d.deferredSplitFilter.Load()
+	it, err := d.kv.RangeScan(request.StartInclusive, request.EndExclusive, kvstore.IteratorOpts{
+		IncludeInternalKeys: request.IncludeInternalKeys,
+		IncludeUpperBound:   request.EndInclusive,
+	})
 	if err != nil {
 		return nil, err
+	}
+	if splitFilter != nil {
+		it = newKeptRecordsIterator(it, splitFilter)
 	}
 
 	return &rangeScanIterator{
 		KeyValueIterator: it,
 		timer:            d.listLatencyHisto.Timer(),
+		includeValues:    request.IncludeValues == nil || *request.IncludeValues,
 	}, nil
 }
 
-func (d *db) KeyPrefixIterator(prefix string) (kvstore.KeyIterator, error) {
-	return d.kv.KeyPrefixIterator(prefix)
+func (d *db) KeyPrefixIterator(prefix, end string) (PrefixIterator, error) {
+	it, err := d.kv.KeyPrefixIterator(prefix, end)
+	if err != nil {
+		return nil, err
+	}
+	return &prefixIterator{PrefixIterator: it, d: d}, nil
 }
 
-func (d *db) ListPrefix(prefix string) (kvstore.KeyIterator, error) {
+type prefixIterator struct {
+	kvstore.PrefixIterator
+	d *db
+}
+
+func (it *prefixIterator) Record(key string, includeValue bool) (*proto.GetResponse, error) {
+	// A record counts as a get, and as a read of the shard for the auto split,
+	// but isn't timed: a scan reads one per entry, and is timed as a list
+	it.d.getCounter.Add(1)
+	it.d.readOpsTotal.Add(1)
+
+	value, err := it.Lookup(key)
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
+		return &proto.GetResponse{Status: proto.Status_KEY_NOT_FOUND}, nil
+	} else if err != nil {
+		return nil, errors.Wrap(err, "oxia db: failed to read the record")
+	}
+	return newGetResponse(&proto.GetRequest{Key: key, IncludeValue: includeValue}, key, value)
+}
+
+func (d *db) ListPrefix(prefix, end string) (PrefixIterator, error) {
 	d.listCounter.Add(1)
 	d.readOpsTotal.Add(1)
 
-	it, err := d.kv.KeyPrefixIterator(prefix)
+	it, err := d.KeyPrefixIterator(prefix, end)
 	if err != nil {
 		return nil, err
 	}
 
-	return &listIterator{
-		KeyIterator: it,
-		timer:       d.listLatencyHisto.Timer(),
+	return &listPrefixIterator{
+		PrefixIterator: it,
+		timer:          d.listLatencyHisto.Timer(),
 	}, nil
+}
+
+type listPrefixIterator struct {
+	PrefixIterator
+	timer metric.Timer
+}
+
+func (it *listPrefixIterator) Close() error {
+	it.timer.Done()
+	return it.PrefixIterator.Close()
 }
 
 func (d *db) CompareKeys(a, b string) int {
@@ -791,6 +956,10 @@ func (d *db) CompareKeys(a, b string) int {
 
 func (d *db) ReadCommitOffset() (int64, error) {
 	return d.readASCIILongOrDefault(commitOffsetKey, constant.I64NegativeOne)
+}
+
+func (d *db) Flush() error {
+	return d.kv.Flush()
 }
 
 func (d *db) readLastVersionId() (int64, error) {
@@ -852,7 +1021,7 @@ func (d *db) recoverFeatureFlags() error {
 
 func (d *db) readLastNotificationOffset() (int64, error) {
 	key, _, closer, err := d.kv.Get(lastNotificationKey, kvstore.ComparisonFloor, kvstore.ShowInternalKeys)
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		d.log.Debug("No notification offset found")
 		return constant.I64NegativeOne, nil
 	}
@@ -870,8 +1039,12 @@ func (d *db) readLastNotificationOffset() (int64, error) {
 }
 
 func (d *db) readASCIILongOrDefault(key string, defaultValue int64) (int64, error) {
-	kv := d.kv
+	return readASCIILongOrDefault(d.kv, key, defaultValue)
+}
 
+// readASCIILongOrDefault reads the integer written in ASCII under key, or
+// returns defaultValue when the key is absent.
+func readASCIILongOrDefault(kv pointReader, key string, defaultValue int64) (int64, error) {
 	getReq := &proto.GetRequest{
 		Key:          key,
 		IncludeValue: true,
@@ -898,18 +1071,18 @@ func (d *db) UpdateTerm(newTerm int64, options TermOptions) error {
 	if err := d.applyPut(batch, nil, nil, &proto.PutRequest{
 		Key:   termKey,
 		Value: []byte(fmt.Sprintf("%d", newTerm)),
-	}, now(), NoOpCallback, true, nil, nil); err != nil {
+	}, now(), NoOpCallback, true, nil, nil, nil); err != nil {
 		return err
 	}
 
-	serOptions, err := json.Marshal(options)
+	serOptions, err := d.marshalJSON(options)
 	if err != nil {
 		return err
 	}
 	if err := d.applyPut(batch, nil, nil, &proto.PutRequest{
 		Key:   termOptionsKey,
 		Value: serOptions,
-	}, now(), NoOpCallback, true, nil, nil); err != nil {
+	}, now(), NoOpCallback, true, nil, nil, nil); err != nil {
 		return err
 	}
 
@@ -956,13 +1129,15 @@ func (d *db) ReadTerm() (term int64, options TermOptions, err error) {
 
 // applyPut applies putReq to the batch and writes its response to pr. A put
 // that succeeds gets version in its response, filled with the new version of
-// the record. An internal put has no response: pr and version are nil.
+// the record. An internal put has no response: pr and version are nil. A split
+// child that still holds records outside its hash range passes its deferred
+// filter, splitFilter (see checkExpectedVersionId).
 //
 //nolint:revive
 func (d *db) applyPut(batch kvstore.WriteBatch, baseVersionId *atomic.Int64, notifications *Notifications,
 	putReq *proto.PutRequest, timestamp uint64,
 	updateOperationCallback UpdateOperationCallback, internal bool,
-	pr *proto.PutResponse, version *proto.Version) error {
+	pr *proto.PutResponse, version *proto.Version, splitFilter *DeferredSplitFilter) error {
 	if status := updateOperationCallback.ValidatePut(putReq, d); status != proto.Status_OK {
 		pr.Status = status
 		return nil
@@ -976,14 +1151,15 @@ func (d *db) applyPut(batch kvstore.WriteBatch, baseVersionId *atomic.Int64, not
 			putReq.Key = newKey
 		}
 	} else if !internal {
-		se, err = checkExpectedVersionId(batch, putReq.Key, putReq.ExpectedVersionId)
+		se, err = d.checkExpectedVersionId(batch, putReq.Key, putReq.ExpectedVersionId, splitFilter,
+			updateOperationCallback)
 	}
 
 	switch {
-	case errors.Is(err, ErrBadVersionId):
+	case errors.Is(err, errs.ErrDBBadVersion):
 		pr.Status = proto.Status_UNEXPECTED_VERSION_ID
 		return nil
-	case isInvalidSequentialPut(err) && d.IsFeatureEnabled(proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION):
+	case errors.Is(err, errs.ErrDBInvalidSequentialKey) && d.IsFeatureEnabled(proto.Feature_FEATURE_SEQUENCE_KEY_VALIDATION):
 		// Only this put fails, instead of the whole write request with its
 		// other operations
 		pr.Status = proto.Status_INVALID_ARGUMENT
@@ -1000,7 +1176,7 @@ func (d *db) applyPut(batch kvstore.WriteBatch, baseVersionId *atomic.Int64, not
 
 	versionId := wal.InvalidOffset
 	if !internal {
-		status, err := updateOperationCallback.OnPut(batch, notifications, putReq, se)
+		status, err := updateOperationCallback.OnPut(batch, notifications, putReq, se, d)
 		if err != nil {
 			return err
 		}
@@ -1093,14 +1269,15 @@ func (d *db) applyPut(batch kvstore.WriteBatch, baseVersionId *atomic.Int64, not
 }
 
 func (d *db) applyDelete(batch kvstore.WriteBatch, notifications *Notifications, delReq *proto.DeleteRequest,
-	updateOperationCallback UpdateOperationCallback, res *proto.DeleteResponse) error {
-	se, err := checkExpectedVersionId(batch, delReq.Key, delReq.ExpectedVersionId)
+	updateOperationCallback UpdateOperationCallback, res *proto.DeleteResponse, splitFilter *DeferredSplitFilter) error {
+	se, err := d.checkExpectedVersionId(batch, delReq.Key, delReq.ExpectedVersionId, splitFilter,
+		updateOperationCallback)
 	if se != nil {
 		defer se.ReturnToVTPool()
 	}
 
 	switch {
-	case errors.Is(err, ErrBadVersionId):
+	case errors.Is(err, errs.ErrDBBadVersion):
 		res.Status = proto.Status_UNEXPECTED_VERSION_ID
 		return nil
 	case err != nil:
@@ -1246,43 +1423,71 @@ func deleteKeys(batch kvstore.WriteBatch, keys []string) error {
 	return nil
 }
 
-func applyGet(kv kvstore.KV, getReq *proto.GetRequest) (*proto.GetResponse, error) {
+// pointReader is the point read of a kvstore.KV, which the reader of a
+// snapshot's files provides as well.
+type pointReader interface {
+	Get(key string, comparisonType kvstore.ComparisonType, opts kvstore.IteratorOpts) (storedKey string, value []byte, closer io.Closer, err error)
+}
+
+func applyGet(kv pointReader, getReq *proto.GetRequest) (*proto.GetResponse, error) {
+	switch getReq.GetComparisonType() {
+	case proto.KeyComparisonType_EQUAL, proto.KeyComparisonType_FLOOR, proto.KeyComparisonType_CEILING,
+		proto.KeyComparisonType_LOWER, proto.KeyComparisonType_HIGHER:
+	default:
+		return nil, errors.Errorf("unsupported comparison type: %v", getReq.GetComparisonType())
+	}
+
 	key, value, closer, err := kv.Get(getReq.Key, kvstore.ComparisonType(getReq.GetComparisonType()), kvstore.NoInternalKeys)
 
-	if errors.Is(err, kvstore.ErrKeyNotFound) {
+	if errors.Is(err, errs.ErrDBKeyNotFound) {
 		return &proto.GetResponse{Status: proto.Status_KEY_NOT_FOUND}, nil
 	} else if err != nil {
 		return nil, errors.Wrap(err, "oxia db: failed to apply batch")
 	}
 
-	var se *proto.StorageEntry
-	var deserializeErr error
-	if getReq.IncludeValue {
-		// If we need to return the value we cannot pool the objects, because
-		// the Value slice would be returned to pool
-		se = &proto.StorageEntry{}
-		deserializeErr = Deserialize(value, se)
-	} else {
-		// Metadata-only read: skip copying the value that would be dropped
-		se = proto.StorageEntryFromVTPool()
-		defer se.ReturnToVTPool()
-		deserializeErr = DeserializeMetadata(value, se)
-	}
-
-	if err = multierr.Append(deserializeErr, closer.Close()); err != nil {
+	res, err := newGetResponse(getReq, key, value)
+	if err = multierr.Append(err, closer.Close()); err != nil {
 		return nil, err
 	}
+	return res, nil
+}
 
-	res := &proto.GetResponse{
-		Value: se.Value,
-		Version: &proto.Version{
-			VersionId:          se.VersionId,
-			ModificationsCount: se.ModificationsCount,
-			CreatedTimestamp:   se.CreationTimestamp,
-			ModifiedTimestamp:  se.ModificationTimestamp,
-			SessionId:          se.SessionId,
-			ClientIdentity:     se.ClientIdentity,
-		},
+// newGetResponse returns the response to getReq that found the record at key,
+// whose entry is value.
+func newGetResponse(getReq *proto.GetRequest, key string, value []byte) (*proto.GetResponse, error) {
+	// The unmarshal aliases value: copy out only the fields the response
+	// returns, and drop the partition key and secondary indexes uncopied
+	se := proto.StorageEntryFromVTPool()
+	deserializeErr := se.UnmarshalVTUnsafe(value)
+
+	var res *proto.GetResponse
+	if deserializeErr == nil {
+		res = &proto.GetResponse{
+			Version: &proto.Version{
+				VersionId:          se.VersionId,
+				ModificationsCount: se.ModificationsCount,
+				CreatedTimestamp:   se.CreationTimestamp,
+				ModifiedTimestamp:  se.ModificationTimestamp,
+				SessionId:          se.SessionId,
+			},
+		}
+		if getReq.IncludeValue {
+			res.Value = bytes.Clone(se.Value)
+		}
+		if se.ClientIdentity != nil {
+			ci := strings.Clone(*se.ClientIdentity)
+			res.Version.ClientIdentity = &ci
+		}
+	} else {
+		deserializeErr = errors.Wrap(deserializeErr, "failed to Deserialize storage entry")
+	}
+
+	// The pool keeps the Value capacity, which must not alias the read buffer
+	se.Value = nil
+	se.ReturnToVTPool()
+
+	if deserializeErr != nil {
+		return nil, deserializeErr
 	}
 
 	if getReq.ComparisonType != proto.KeyComparisonType_EQUAL {
@@ -1320,23 +1525,33 @@ func GetStorageEntryMetadata(batch kvstore.WriteBatch, key string) (*proto.Stora
 	return se, nil
 }
 
-func checkExpectedVersionId(batch kvstore.WriteBatch, key string, expectedVersionId *int64) (*proto.StorageEntry, error) {
+// checkExpectedVersionId returns the entry of the record at key, if any, once
+// it checked that the record has the expected version id. A split child that
+// still holds records outside its hash range passes its deferred filter,
+// splitFilter: a record it doesn't keep doesn't exist (see filterEntry).
+func (d *db) checkExpectedVersionId(batch kvstore.WriteBatch, key string, expectedVersionId *int64,
+	splitFilter *DeferredSplitFilter, updateOperationCallback UpdateOperationCallback) (*proto.StorageEntry, error) {
 	se, err := GetStorageEntryMetadata(batch, key)
+	if err == nil && splitFilter != nil {
+		if se, err = d.filterEntry(batch, key, se, splitFilter, updateOperationCallback); err == nil && se == nil {
+			err = errs.ErrDBKeyNotFound
+		}
+	}
 	if err != nil {
-		if errors.Is(err, kvstore.ErrKeyNotFound) {
+		if errors.Is(err, errs.ErrDBKeyNotFound) {
 			if expectedVersionId == nil || *expectedVersionId == -1 {
 				// OK, we were checking that the key was not there, and it's indeed not there
 				return nil, nil //nolint:nilnil
 			}
 
-			return nil, ErrBadVersionId
+			return nil, errs.ErrDBBadVersion
 		}
 		return nil, err
 	}
 
 	if expectedVersionId != nil && se.VersionId != *expectedVersionId {
 		se.ReturnToVTPool()
-		return nil, ErrBadVersionId
+		return nil, errs.ErrDBBadVersion
 	}
 
 	return se, nil
@@ -1379,9 +1594,22 @@ func Deserialize(value []byte, se *proto.StorageEntry) error {
 
 func (d *db) ReadNextNotifications(ctx context.Context, startOffset int64) ([]proto.EncodedNotificationBatch, error) {
 	if !d.notificationsEnabled.Load() {
-		return nil, ErrNotificationsDisabled
+		return nil, errors.Wrap(errs.ErrUnavailable, "notifications disabled")
 	}
-	return d.notificationsTracker.ReadNextNotifications(ctx, startOffset)
+	batches, err := d.notificationsTracker.ReadNextNotifications(ctx, startOffset)
+	if err != nil {
+		return nil, err
+	}
+	// Loaded after the read: a split child records where the batches it
+	// inherited end before it writes a batch of its own
+	if inherited := d.inheritedNotifications.Load(); inherited != nil {
+		return inherited.filter(batches, d.marshalNotifications)
+	}
+	return batches, nil
+}
+
+func (d *db) TrimmedNotificationsOffset() int64 {
+	return d.notificationsTracker.TrimmedOffset()
 }
 
 func ToDbOption(opt *proto.NewTermOptions) TermOptions {

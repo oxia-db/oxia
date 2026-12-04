@@ -22,13 +22,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/pkg/errors"
 	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/oxiad/common/cache"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 )
 
@@ -45,7 +47,7 @@ type Provider[T gproto.Message] struct {
 	logger  *slog.Logger
 }
 
-func NewProvider[T gproto.Message](ctx context.Context, r *Raft, codec metadatacodec.Codec[T], watchEnabled metadatacommon.WatchMode) provider.Provider[T] {
+func NewProvider[T gproto.Message](ctx context.Context, r *Raft, codec metadatacodec.Codec[T], watchEnabled metadatacommon.WatchMode) *Provider[T] {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &Provider[T]{
 		codec:     codec,
@@ -66,23 +68,23 @@ func NewProvider[T gproto.Message](ctx context.Context, r *Raft, codec metadatac
 }
 
 // OnApplied reloads the cache from the applied state, which also covers the
-// entries replicated from another leader. The cache is emptied before
-// OnApplied returns, so a read once the entry is applied, like after the
-// leadership barrier, loads the applied state instead of the cached one.
+// entries replicated from another leader. The reload runs in the background:
+// it cannot run here, since a write holds the cache lock while it waits for
+// raft to apply its entry. A new leader reloads its caches once the entries
+// are applied.
 func (mpr *Provider[T]) OnApplied(key string, _ []byte, _ int64) {
 	if mpr.codec.GetKey() != key {
 		return
 	}
-	mpr.cache.Invalidate()
 	channel.PushNoBlock(mpr.changes, struct{}{})
 }
 
 func (mpr *Provider[T]) WaitToBecomeLeader() (<-chan struct{}, error) {
-	return mpr.raft.waitToBecomeLeader()
+	return mpr.raft.waitToBecomeLeader(mpr.ctx)
 }
 
 func (*Provider[T]) GetLeaderName() (string, error) {
-	return "", provider.ErrCoordinatorLeaderUnavailable
+	return "", errors.Wrap(errs.ErrUnavailable, "coordinator leader")
 }
 
 func (mpr *Provider[T]) Close() error {
@@ -133,7 +135,7 @@ func (mpr *Provider[T]) loadLatest() provider.Versioned[T] {
 
 // write replicates the new state through raft, without any provider-side
 // lock: the FSM applies entries serially and the expected-version check makes
-// the update optimistic (ErrBadVersion on conflict).
+// the update optimistic (ErrMetaBadVersion on conflict).
 func (mpr *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned[T], error) {
 	if err := mpr.raft.node.VerifyLeader().Error(); err != nil {
 		return nil, err
@@ -174,7 +176,7 @@ func (mpr *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Version
 		return nil, errors.New("failed to apply new cluster state")
 	}
 	if !applyRes.changeApplied {
-		return nil, metadatacommon.ErrBadVersion
+		return nil, errs.ErrMetaBadVersion
 	}
 
 	return &provider.Versioned[T]{
@@ -183,7 +185,7 @@ func (mpr *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Version
 	}, nil
 }
 
-func (mpr *Provider[T]) Load() *provider.Versioned[T] {
+func (mpr *Provider[T]) Load() (*provider.Versioned[T], error) {
 	return mpr.cache.Get()
 }
 
@@ -191,16 +193,19 @@ func (mpr *Provider[T]) Subscribe() *cache.Subscription[provider.Versioned[T]] {
 	return mpr.cache.Subscribe()
 }
 
-// Store writes the snapshot, then updates the cache: a failed write empties
-// it, since the write may still have been applied. A load of the cache holds
-// the cache lock until it stores its value, so a load that read the snapshot
-// before the write cannot overwrite the cache update.
+// Store writes the snapshot through the cache, so that no load of the cache
+// stores a snapshot read before the write. When the write fails, which it may
+// do after being applied, the next Load or Store reads the stored snapshot.
 func (mpr *Provider[T]) Store(snapshot provider.Versioned[T]) (metadatacommon.Version, error) {
-	stored, err := mpr.write(snapshot)
+	stored, err := mpr.cache.Compute(func(*provider.Versioned[T]) (*provider.Versioned[T], error) {
+		return mpr.write(snapshot)
+	})
 	if err != nil {
-		mpr.cache.Invalidate()
 		return metadatacommon.NotExists, err
 	}
-	mpr.cache.Set(stored)
 	return stored.Version, nil
+}
+
+func (mpr *Provider[T]) Reload() error {
+	return mpr.cache.Reload()
 }

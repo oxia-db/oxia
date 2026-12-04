@@ -22,7 +22,7 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 
-	"github.com/oxia-db/oxia/oxia"
+	"github.com/oxia-db/oxia-client-go"
 )
 
 func TestSequence_WithOtherKeyInBatch(t *testing.T) {

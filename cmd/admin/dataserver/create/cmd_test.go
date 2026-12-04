@@ -25,9 +25,10 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
-	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/cmd/common/clientauth"
 )
 
 func runCmd(cmd *cobra.Command, args ...string) (string, error) {
@@ -196,4 +197,78 @@ func Test_cmd_createDataServer_RejectsEmptyName(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "data server name must not be empty")
 	assert.Contains(t, out, "data server name must not be empty")
+}
+
+func TestExecRejectsMissingOutputFlag(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	cmd := newCreateCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"server-1", "--public", "public1", "--internal", "internal1"})
+	err := cmd.Execute()
+	fields.Reset()
+
+	require.ErrorContains(t, err, "flag accessed but not defined: output")
+	commons.MockedAdminClient.AssertNotCalled(t, "CreateDataServer", mock.Anything)
+}
+
+func TestExecRejectsEmptyPublicAddress(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newCreateCmd(), "server-1", "--public", "  ", "--internal", "internal1")
+
+	require.EqualError(t, err, "data server public address must not be empty")
+	commons.MockedAdminClient.AssertNotCalled(t, "CreateDataServer", mock.Anything)
+}
+
+func TestExecRejectsEmptyInternalAddress(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+
+	_, err := runCmd(newCreateCmd(), "server-1", "--public", "public1", "--internal", "  ")
+
+	require.EqualError(t, err, "data server internal address must not be empty")
+	commons.MockedAdminClient.AssertNotCalled(t, "CreateDataServer", mock.Anything)
+}
+
+func TestExecReturnsAdminClientError(t *testing.T) {
+	commons.MockedAdminClient = nil
+	commons.AdminConfig.Auth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(func() { commons.AdminConfig.Auth = clientauth.Config{} })
+
+	_, err := runCmd(newCreateCmd(), "server-1", "--public", "public1", "--internal", "internal1")
+
+	require.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
+func TestExecReturnsCreateError(t *testing.T) {
+	commons.MockedAdminClient = commons.NewMockAdminClient()
+	t.Cleanup(func() { commons.MockedAdminClient = nil })
+	commons.MockedAdminClient.On("Close").Return(nil)
+	// Without a data server to return, the mock fails the call
+	commons.MockedAdminClient.On("CreateDataServer", mock.Anything).Return(nil, nil)
+
+	out, err := runCmd(newCreateCmd(), "server-1", "--public", "public1", "--internal", "internal1")
+
+	require.EqualError(t, err, "failed to create data server")
+	assert.Contains(t, out, "failed to create data server")
+	commons.MockedAdminClient.AssertExpectations(t)
+}
+
+func newCreateCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:          Cmd.Use,
+		Short:        Cmd.Short,
+		Long:         Cmd.Long,
+		Args:         Cmd.Args,
+		RunE:         Cmd.RunE,
+		SilenceUsage: Cmd.SilenceUsage,
+	}
+	fields.AddFlags(cmd.Flags())
+	_ = cmd.MarkFlagRequired(dataservercli.PublicFlagName)
+	_ = cmd.MarkFlagRequired(dataservercli.InternalFlagName)
+	return cmd
 }

@@ -29,13 +29,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	"github.com/oxia-db/oxia/oxiad/coordinator"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
 	coordoption "github.com/oxia-db/oxia/oxiad/coordinator/option"
 	"github.com/oxia-db/oxia/oxiad/dataserver/option"
 )
@@ -107,7 +107,7 @@ func newE2EBench(b *testing.B) *e2eBench {
 		options.Storage.WAL.Dir = fmt.Sprintf("%s/s%d/wal", tmp, i)
 		options.Storage.WAL.Sync = &constant.FlagFalse
 
-		server, err := New(context.Background(), commonwatch.New(options))
+		server, err := New(context.Background(), options)
 		require.NoError(b, err)
 		b.Cleanup(func() { require.NoError(b, server.Close()) })
 		servers[i] = server
@@ -130,7 +130,7 @@ func newE2EBench(b *testing.B) *e2eBench {
 	coordinatorOptions.Observability.Metric.Enabled = &constant.FlagFalse
 	coordinatorOptions.Metadata.ProviderName = metadatacommon.NameFile
 	coordinatorOptions.Metadata.File.Dir = coordinatorDir
-	coord, err := coordinator.NewGrpcServer(context.Background(), commonwatch.New(coordinatorOptions))
+	coord, err := coordinator.New(context.Background(), commonwatch.New(coordinatorOptions))
 	require.NoError(b, err)
 	b.Cleanup(func() { require.NoError(b, coord.Close()) })
 

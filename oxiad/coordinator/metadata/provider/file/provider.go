@@ -16,20 +16,26 @@ package file
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
+
+	"github.com/oxia-db/oxia/oxiad/common/errs"
 
 	"github.com/gofrs/flock"
 	"github.com/pkg/errors"
+	"go.uber.org/multierr"
 	gproto "google.golang.org/protobuf/proto"
 
+	"github.com/oxia-db/oxia/common/failpoint"
 	commonproto "github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/cache"
 	commonfile "github.com/oxia-db/oxia/oxiad/common/file"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 )
 
@@ -37,6 +43,10 @@ var _ provider.Provider[*commonproto.ClusterStatus] = (*Provider[*commonproto.Cl
 var _ provider.Provider[*commonproto.ClusterConfiguration] = (*Provider[*commonproto.ClusterConfiguration])(nil)
 
 const parentDirectoryMode = 0o755
+
+// lockRetryDelay is how often a coordinator waiting for the leadership retries
+// taking the file lock.
+const lockRetryDelay = 100 * time.Millisecond
 
 type Provider[T gproto.Message] struct {
 	mu           sync.Mutex
@@ -47,12 +57,16 @@ type Provider[T gproto.Message] struct {
 	watchEnabled metadatacommon.WatchMode
 	version      metadatacommon.Version
 	name         string
+	// hasDocument is set once this provider read a document from the file, or
+	// wrote one, and is never reset. Guarded by mu.
+	hasDocument bool
 
 	ctx       context.Context
 	ctxCancel context.CancelFunc
 
-	cache  *cache.Cache[provider.Versioned[T]]
-	logger *slog.Logger
+	cache      *cache.Cache[provider.Versioned[T]]
+	logger     *slog.Logger
+	failpoints *failpoint.Failpoints
 }
 
 func NewProvider[T gproto.Message](
@@ -62,14 +76,29 @@ func NewProvider[T gproto.Message](
 	watchEnabled metadatacommon.WatchMode,
 	name string,
 ) (provider.Provider[T], error) {
+	return newProvider(ctx, path, codec, watchEnabled, name, nil)
+}
+
+func newProvider[T gproto.Message](
+	ctx context.Context,
+	path string,
+	codec metadatacodec.Codec[T],
+	watchEnabled metadatacommon.WatchMode,
+	name string,
+	failpoints *failpoint.Failpoints,
+) (*Provider[T], error) {
 	p := &Provider[T]{
 		path:         path,
 		codec:        codec,
 		fileLock:     flock.New(path),
 		watchEnabled: watchEnabled,
-		version:      metadatacommon.NotExists,
-		name:         name,
-		logger:       slog.With(slog.String("component", "metadata-file-provider"), slog.String("path", path)),
+		// The file does not hold the version: a document that this provider
+		// has not written yet, e.g. one written before a restart, has the
+		// first version, because NotExists means that there is no document.
+		version:    metadatacommon.NextVersion(metadatacommon.NotExists),
+		name:       name,
+		logger:     slog.With(slog.String("component", "metadata-file-provider"), slog.String("path", path)),
+		failpoints: failpoints,
 	}
 	p.ctx, p.ctxCancel = context.WithCancel(ctx)
 	parentDir := filepath.Dir(path)
@@ -92,12 +121,17 @@ func NewProvider[T gproto.Message](
 }
 
 func (m *Provider[T]) Close() error {
+	// Cancelling first ends a pending WaitToBecomeLeader: a wait that takes
+	// the lock after this point releases it by itself.
 	m.ctxCancel()
 	_ = m.cache.Close()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !m.lockAcquired {
 		return nil
 	}
-	if err := m.fileLock.Unlock(); err != nil {
+	m.lockAcquired = false
+	if err := m.failpoints.Fail("close.unlock", m.fileLock.Unlock()); err != nil {
 		m.logger.Warn(
 			"Failed to release file lock on metadata",
 			slog.Any("error", err),
@@ -108,8 +142,19 @@ func (m *Provider[T]) Close() error {
 }
 
 func (m *Provider[T]) WaitToBecomeLeader() (<-chan struct{}, error) {
-	if err := m.fileLock.Lock(); err != nil {
+	// Another coordinator may hold the lock indefinitely: poll it under the
+	// provider context, so that closing the provider ends the wait.
+	if _, err := m.fileLock.TryLockContext(m.ctx, lockRetryDelay); err != nil {
 		return nil, errors.Wrapf(err, "failed to acquire lock on %s", m.path)
+	}
+	failpointErr := m.failpoints.Trigger("waitToBecomeLeader.locked")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := multierr.Append(failpointErr, m.ctx.Err()); err != nil {
+		// Closed while the lock was being taken: Close found no lock to
+		// release, so release it here.
+		_ = m.fileLock.Unlock()
+		return nil, errors.Wrapf(err, "provider closed while acquiring lock on %s", m.path)
 	}
 	m.lockAcquired = true
 
@@ -138,17 +183,20 @@ func (m *Provider[T]) loadLatestOnceLocked() (snapshot provider.Versioned[T], er
 
 func (m *Provider[T]) loadLatestOnceWithoutLock() (snapshot provider.Versioned[T], err error) {
 	content, err := os.ReadFile(m.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return provider.Versioned[T]{
-				Value:   m.codec.NewZero(),
-				Version: metadatacommon.NotExists,
-			}, nil
-		}
+	if err != nil && !os.IsNotExist(err) {
 		return snapshot, err
 	}
 
 	if len(content) == 0 {
+		// The file holds no document until the first write, and the leadership
+		// lock creates it empty. Once it held one, an empty or missing file is
+		// being rewritten: a writer truncates it, or removes it, before it
+		// writes the new content. Loading an empty document would drain every
+		// data server and delete every namespace, so the load fails, and a
+		// reload keeps the cached document until the new content is there.
+		if m.hasDocument {
+			return snapshot, fmt.Errorf("%s no longer holds a document, waiting for it to be rewritten", m.path)
+		}
 		return provider.Versioned[T]{
 			Value:   m.codec.NewZero(),
 			Version: metadatacommon.NotExists,
@@ -158,6 +206,7 @@ func (m *Provider[T]) loadLatestOnceWithoutLock() (snapshot provider.Versioned[T
 	if err != nil {
 		panic(err)
 	}
+	m.hasDocument = true
 	return provider.Versioned[T]{
 		Value:   value,
 		Version: m.version,
@@ -175,11 +224,12 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 	existingVersion := existingSnapshot.Version
 
 	if snapshot.Version != existingVersion {
-		return nil, metadatacommon.ErrBadVersion
+		return nil, errs.ErrMetaBadVersion
 	}
 
 	newVersion := metadatacommon.NextVersion(existingVersion)
-	newContent, err := m.codec.MarshalYAML(snapshot.Value)
+	value := m.codec.Clone(snapshot.Value)
+	newContent, err := m.codec.MarshalYAML(value)
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +238,14 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 		return nil, err
 	}
 	m.version = newVersion
+	m.hasDocument = true
 	return &provider.Versioned[T]{
-		Value:   m.codec.Clone(snapshot.Value),
+		Value:   value,
 		Version: newVersion,
 	}, nil
 }
 
-func (m *Provider[T]) Load() *provider.Versioned[T] {
+func (m *Provider[T]) Load() (*provider.Versioned[T], error) {
 	return m.cache.Get()
 }
 
@@ -202,17 +253,19 @@ func (m *Provider[T]) Subscribe() *cache.Subscription[provider.Versioned[T]] {
 	return m.cache.Subscribe()
 }
 
-// Store writes the snapshot, then updates the cache: a failed write empties
-// it, since the write may still have been applied. The cache is updated after
-// the write releases mu, which loading the cache takes. A load of the cache
-// holds the cache lock until it stores its value, so a load that read the
-// snapshot before the write cannot overwrite the cache update.
+// Store writes the snapshot through the cache, so that no load of the cache
+// stores a snapshot read before the write. When the write fails, which it may
+// do after being applied, the next Load or Store reads the stored snapshot.
 func (m *Provider[T]) Store(snapshot provider.Versioned[T]) (metadatacommon.Version, error) {
-	stored, err := m.write(snapshot)
+	stored, err := m.cache.Compute(func(*provider.Versioned[T]) (*provider.Versioned[T], error) {
+		return m.write(snapshot)
+	})
 	if err != nil {
-		m.cache.Invalidate()
 		return metadatacommon.NotExists, err
 	}
-	m.cache.Set(stored)
 	return stored.Version, nil
+}
+
+func (m *Provider[T]) Reload() error {
+	return m.cache.Reload()
 }

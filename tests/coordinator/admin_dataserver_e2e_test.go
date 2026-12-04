@@ -15,34 +15,37 @@
 package coordinator
 
 import (
-	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	coordserver "github.com/oxia-db/oxia/oxiad/coordinator"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
 	coordoption "github.com/oxia-db/oxia/oxiad/coordinator/option"
+	"github.com/oxia-db/oxia/tests/mock"
 )
 
 func TestAdminDataServerCRUD(t *testing.T) {
 	metadataDir := t.TempDir()
 
-	adminAddr := freeAddress(t)
 	options := coordoption.NewDefaultOptions()
 	options.Server.Internal.BindAddress = "127.0.0.1:0"
+	adminAddr := mock.FreeAddresses(t, 1)[0]
 	options.Server.Public.BindAddress = adminAddr
 	options.Observability.Metric.Enabled = &constant.FlagFalse
 	options.Metadata.ProviderName = metadatacommon.NameFile
 	options.Metadata.File.Dir = metadataDir
 	options.Metadata.File.ConfigName = "cluster.yaml"
 
-	coordinatorServer, err := coordserver.NewGrpcServer(t.Context(), commonwatch.New(options))
+	coordinatorServer, err := coordserver.New(t.Context(), commonwatch.New(options))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, coordinatorServer.Close())
@@ -110,6 +113,13 @@ func TestAdminDataServerCRUD(t *testing.T) {
 	assert.Equal(t, "localhost:19002", patched.GetIdentity().GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-3"}, patched.GetMetadata().GetLabels())
 
+	// The reconciler creates the controller of server-1 in the background: only
+	// a data server that joined is drained, and reported, once it is deleted
+	require.Eventually(t, func() bool {
+		view, err := client.GetDataServer(t.Context(), serverName)
+		return err == nil && view.GetDataServerStatus().GetState() == proto.DataServerState_DATA_SERVER_STATE_RUNNING
+	}, 10*time.Second, 10*time.Millisecond)
+
 	deleted, err := client.DeleteDataServer(t.Context(), serverName)
 	require.NoError(t, err)
 	require.NotNil(t, deleted)
@@ -119,20 +129,35 @@ func TestAdminDataServerCRUD(t *testing.T) {
 	assert.Equal(t, "localhost:19002", deleted.GetIdentity().GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-3"}, deleted.GetMetadata().GetLabels())
 
-	dataServers, err = client.ListDataServers(t.Context())
-	require.NoError(t, err)
-	require.Len(t, dataServers, 1)
+	// The deleted data server is reported, by name, once the reconciler starts
+	// draining it, until it is forgotten
+	require.Eventually(t, func() bool {
+		dataServers, err = client.ListDataServers(t.Context())
+		return err == nil && len(dataServers) == 2
+	}, 10*time.Second, 10*time.Millisecond)
 	require.NotNil(t, dataServers[0].GetDataServer().GetIdentity())
 	assert.Equal(t, remainingServerName, dataServers[0].GetDataServer().GetIdentity().GetName())
 	assert.Equal(t, map[string]string{"rack": "rack-2"}, dataServers[0].GetDataServer().GetMetadata().GetLabels())
-}
+	assert.Equal(t, serverName, dataServers[1].GetDataServer().GetIdentity().GetName())
+	assert.Contains(t, []proto.DataServerState{proto.DataServerState_DATA_SERVER_STATE_DRAINING,
+		proto.DataServerState_DATA_SERVER_STATE_DRAINED}, dataServers[1].GetDataServerStatus().GetState())
 
-func freeAddress(t *testing.T) string {
-	t.Helper()
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// A retried delete returns the data server that left
+	deleted, err = client.DeleteDataServer(t.Context(), serverName)
 	require.NoError(t, err)
-	addr := listener.Addr().String()
-	require.NoError(t, listener.Close())
-	return addr
+	assert.Equal(t, serverName, deleted.GetIdentity().GetName())
+
+	require.Eventually(t, func() bool {
+		view, err := client.GetDataServer(t.Context(), serverName)
+		return err == nil && view.GetDataServerStatus().GetState() == proto.DataServerState_DATA_SERVER_STATE_DRAINED
+	}, 10*time.Second, 10*time.Millisecond)
+
+	// The confirmed drain forgets the data server before it returns
+	require.NoError(t, client.DrainedDataServer(t.Context(), serverName))
+	_, err = client.GetDataServer(t.Context(), serverName)
+	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
+	err = client.DrainedDataServer(t.Context(), serverName)
+	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
+	_, err = client.DeleteDataServer(t.Context(), serverName)
+	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
 }

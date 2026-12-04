@@ -21,10 +21,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oxia-db/oxia/oxiad/common/errs"
+
 	"github.com/oxia-db/oxia/common/constant"
 	commonobject "github.com/oxia-db/oxia/common/object"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,7 +38,6 @@ import (
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	coordoption "github.com/oxia-db/oxia/oxiad/coordinator/option"
 	coordruntime "github.com/oxia-db/oxia/oxiad/coordinator/runtime"
-	"github.com/oxia-db/oxia/oxiad/coordinator/runtime/balancer"
 )
 
 func dataServer(name *string, public, internal string) *proto.DataServerIdentity {
@@ -69,6 +70,10 @@ var _ coordruntime.Runtime = (*testRuntime)(nil)
 
 type testRuntime struct {
 	metadata coordmetadata.Metadata
+	// statuses are the statuses of the data servers that have a controller
+	statuses map[string]*proto.DataServerStatus
+	// drainedDataServer, when set, is called by DrainedDataServer
+	drainedDataServer func(name string) error
 }
 
 func (*testRuntime) Close() error { return nil }
@@ -89,15 +94,31 @@ func (*testRuntime) BecameUnavailable(*proto.DataServerIdentity) {}
 
 func (*testRuntime) FeaturesDiscovered(*proto.DataServerIdentity) {}
 
+func (*testRuntime) BecameDrained(*proto.DataServerIdentity) {}
+
 func (*testRuntime) CreateDataServer(string, *proto.DataServer) bool { return false }
 
 func (*testRuntime) DeleteDataServer(string) {}
 
-func (*testRuntime) ListDataServer() map[string]commonobject.Borrowed[*proto.DataServer] { return nil }
+func (r *testRuntime) DrainedDataServer(name string) error {
+	if r.drainedDataServer != nil {
+		return r.drainedDataServer(name)
+	}
+	return errors.New("unexpected forget of a data server")
+}
 
-func (*testRuntime) ListDataServerStatus() map[string]*proto.DataServerStatus { return nil }
+func (*testRuntime) ListLiveDataServer() map[string]commonobject.Borrowed[*proto.DataServer] {
+	return nil
+}
 
-func (*testRuntime) GetDataServerStatus(string) (*proto.DataServerStatus, bool) { return nil, false }
+func (r *testRuntime) ListLiveDataServerStatus() map[string]*proto.DataServerStatus {
+	return r.statuses
+}
+
+func (r *testRuntime) GetLiveDataServerStatus(name string) (*proto.DataServerStatus, bool) {
+	status, found := r.statuses[name]
+	return status, found
+}
 
 func (*testRuntime) CreateNamespace(string, *proto.Namespace) error {
 	return errors.New("unexpected namespace creation")
@@ -105,13 +126,11 @@ func (*testRuntime) CreateNamespace(string, *proto.Namespace) error {
 
 func (*testRuntime) DeleteNamespace(string) {}
 
-func (*testRuntime) LoadBalancer() balancer.LoadBalancer { return nil }
-
 func (r *testRuntime) Metadata() coordmetadata.Metadata { return r.metadata }
 
 func (*testRuntime) RecomputeAssignments() {}
 
-func (*testRuntime) SyncShardControllerServerAddresses() {}
+func (*testRuntime) RefreshShardControllers() {}
 
 func newTestMetadata(t *testing.T, config *proto.ClusterConfiguration) coordmetadata.Metadata {
 	t.Helper()
@@ -135,8 +154,7 @@ func newTestMetadata(t *testing.T, config *proto.ClusterConfiguration) coordmeta
 		},
 	})
 	require.NoError(t, err)
-	metadata, err := metadataFactory.CreateMetadata(t.Context())
-	require.NoError(t, err)
+	metadata := metadataFactory.CreateMetadata(t.Context())
 	_, err = metadata.WaitToBecomeLeader()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -149,17 +167,17 @@ func newTestMetadata(t *testing.T, config *proto.ClusterConfiguration) coordmeta
 func newReadyManagementServer(
 	metadata coordmetadata.Metadata,
 	runtime coordruntime.Runtime,
-) *managementServer {
+) *ManagementServer {
 	if runtime == nil {
 		runtime = &testRuntime{metadata: metadata}
 	}
-	management := newManagementServer(metadata)
+	management := NewManagementServer(metadata)
 	management.setRuntime(runtime)
 	return management
 }
 
 func TestManagementServerRedirectsRequestsToCoordinatorLeader(t *testing.T) {
-	management := newManagementServer(&testLeaderMetadata{
+	management := NewManagementServer(&testLeaderMetadata{
 		info: &proto.Coordinator{
 			Name:          "coordinator-1",
 			PublicAddress: "coordinator-1.example.com:6651",
@@ -206,6 +224,14 @@ func TestManagementServerRedirectsRequestsToCoordinatorLeader(t *testing.T) {
 			name: "delete data server",
 			call: func(ctx context.Context) error {
 				_, err := management.DeleteDataServer(ctx, &proto.DeleteDataServerRequest{DataServer: "server-1"})
+				return err
+			},
+		},
+		{
+			name: "drained data server",
+			call: func(ctx context.Context) error {
+				_, err := management.DrainedDataServer(ctx,
+					&proto.DrainedDataServerRequest{DataServer: "server-1"})
 				return err
 			},
 		},
@@ -268,7 +294,7 @@ func TestManagementServerRedirectsRequestsToCoordinatorLeader(t *testing.T) {
 }
 
 func TestManagementServerReturnsUnavailableWithoutLeader(t *testing.T) {
-	management := newManagementServer(&testLeaderMetadata{
+	management := NewManagementServer(&testLeaderMetadata{
 		err: errors.New("lease not found"),
 	})
 
@@ -282,7 +308,7 @@ func TestManagementServerReturnsUnavailableWithoutLeader(t *testing.T) {
 }
 
 func TestManagementServerReturnsUnavailableWhenLocalLeaderIsNotReady(t *testing.T) {
-	management := newManagementServer(&testLeaderMetadata{
+	management := NewManagementServer(&testLeaderMetadata{
 		info: &proto.Coordinator{
 			Name:          "coordinator-0",
 			PublicAddress: "coordinator-0.example.com:6651",
@@ -306,7 +332,7 @@ func TestManagementServerServesAfterShardSplitterReady(t *testing.T) {
 	metadata := newTestMetadata(t, &proto.ClusterConfiguration{
 		Namespaces: []*proto.Namespace{{Name: "ns-1"}},
 	})
-	management := newManagementServer(metadata)
+	management := NewManagementServer(metadata)
 	management.setRuntime(&testRuntime{metadata: metadata})
 
 	res, err := management.ListNamespaces(t.Context(), &proto.ListNamespacesRequest{})
@@ -316,7 +342,7 @@ func TestManagementServerServesAfterShardSplitterReady(t *testing.T) {
 }
 
 func TestManagementServerReturnsUnavailableBeforeRuntimeReady(t *testing.T) {
-	management := newManagementServer(newTestMetadata(t, &proto.ClusterConfiguration{}))
+	management := NewManagementServer(newTestMetadata(t, &proto.ClusterConfiguration{}))
 
 	_, err := management.SplitShard(t.Context(), &proto.SplitShardRequest{})
 	require.Error(t, err)
@@ -372,6 +398,81 @@ func TestManagementServerListDataServers(t *testing.T) {
 	assert.Equal(t, "public-3", ds.GetIdentity().GetPublic())
 	assert.Equal(t, "internal-3", ds.GetIdentity().GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-3"}, ds.GetMetadata().GetLabels())
+}
+
+// A data server that left the configuration is listed while it drains, and
+// once drained, after the configured ones.
+func TestManagementServerListDataServersIncludesLeftDataServers(t *testing.T) {
+	serverName := "server-1"
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{
+		Servers: []*proto.DataServerIdentity{dataServer(&serverName, "public-1", "internal-1")},
+	})
+	storeDataServerStates(t, metadata, map[string]proto.DataServerState{
+		serverName: proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+		"draining": proto.DataServerState_DATA_SERVER_STATE_DRAINING,
+		"drained":  proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+		"removed":  proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+	})
+	management := newReadyManagementServer(metadata, nil)
+
+	res, err := management.ListDataServers(context.Background(), &proto.ListDataServersRequest{})
+	require.NoError(t, err)
+	var names []string
+	var states []proto.DataServerState
+	for _, view := range res.GetDataServers() {
+		names = append(names, view.GetDataServer().GetIdentity().GetName())
+		states = append(states, view.GetDataServerStatus().GetState())
+	}
+	assert.Equal(t, []string{serverName, "drained", "draining"}, names)
+	assert.Equal(t, []proto.DataServerState{
+		proto.DataServerState_DATA_SERVER_STATE_UNSPECIFIED,
+		proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+		proto.DataServerState_DATA_SERVER_STATE_DRAINING,
+	}, states)
+}
+
+// A drained data server that the configuration has again is listed once, with
+// its stored state, as Get reports it.
+func TestManagementServerListDataServersReportsLeftDataServerAddedAgain(t *testing.T) {
+	serverName := "server-1"
+	drained := "drained"
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{
+		Servers: []*proto.DataServerIdentity{
+			dataServer(&serverName, "public-1", "internal-1"),
+			dataServer(&drained, "public-2", "internal-2"),
+		},
+	})
+	storeDataServerStates(t, metadata, map[string]proto.DataServerState{
+		drained: proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+	})
+	management := newReadyManagementServer(metadata, nil)
+
+	res, err := management.ListDataServers(context.Background(), &proto.ListDataServersRequest{})
+	require.NoError(t, err)
+	states := map[string]proto.DataServerState{}
+	for _, view := range res.GetDataServers() {
+		states[view.GetDataServer().GetIdentity().GetName()] = view.GetDataServerStatus().GetState()
+	}
+	assert.Equal(t, map[string]proto.DataServerState{
+		serverName: proto.DataServerState_DATA_SERVER_STATE_UNSPECIFIED,
+		drained:    proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+	}, states)
+	assert.Len(t, res.GetDataServers(), 2)
+
+	got, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: drained})
+	require.NoError(t, err)
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINED, got.GetDataServer().GetDataServerStatus().GetState())
+}
+
+func TestManagementServerListDataServersStatusLoadError(t *testing.T) {
+	management := newReadyManagementServer(&failingMetadata{
+		Metadata:  newTestMetadata(t, &proto.ClusterConfiguration{}),
+		statusErr: errors.New("status unavailable"),
+	}, nil)
+
+	_, err := management.ListDataServers(context.Background(), &proto.ListDataServersRequest{})
+	assert.Equal(t, codes.Internal, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "status unavailable")
 }
 
 func TestManagementServerGetDataServerByName(t *testing.T) {
@@ -449,6 +550,78 @@ func TestManagementServerGetDataServerNotFound(t *testing.T) {
 	_, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: "missing"})
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
+}
+
+// A data server that left the configuration is reported from its stored
+// status, with the features its controller knows while it drains, and isn't
+// found once its status is gone, or if it isn't draining.
+func TestManagementServerGetDataServerReportsLeftDataServer(t *testing.T) {
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+	storeDataServerStates(t, metadata, map[string]proto.DataServerState{
+		"draining": proto.DataServerState_DATA_SERVER_STATE_DRAINING,
+		"drained":  proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+		"removed":  proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+	})
+	features := []proto.Feature{proto.Feature_FEATURE_DB_CHECKSUM}
+	management := newReadyManagementServer(metadata, &testRuntime{
+		metadata: metadata,
+		statuses: map[string]*proto.DataServerStatus{
+			"draining": {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING, SupportedFeatures: features},
+		},
+	})
+
+	res, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: "draining"})
+	require.NoError(t, err)
+	assert.Equal(t, "draining", res.GetDataServer().GetDataServer().GetIdentity().GetName())
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINING, res.GetDataServer().GetDataServerStatus().GetState())
+	assert.Equal(t, features, res.GetDataServer().GetDataServerStatus().GetSupportedFeatures())
+
+	res, err = management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: "drained"})
+	require.NoError(t, err)
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINED, res.GetDataServer().GetDataServerStatus().GetState())
+	assert.Empty(t, res.GetDataServer().GetDataServerStatus().GetSupportedFeatures())
+
+	_, err = management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: "removed"})
+	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
+}
+
+// A deleted data server is reported DRAINING by the runtime before its
+// controller stores it.
+func TestManagementServerGetDataServerReportsDrainingBeforeStored(t *testing.T) {
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+	storeDataServerStates(t, metadata, map[string]proto.DataServerState{
+		"removed": proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+	})
+	draining := &proto.DataServerStatus{State: proto.DataServerState_DATA_SERVER_STATE_DRAINING}
+	management := newReadyManagementServer(metadata, &testRuntime{
+		metadata: metadata,
+		statuses: map[string]*proto.DataServerStatus{"removed": draining, "unstored": draining},
+	})
+
+	for _, name := range []string{"removed", "unstored"} {
+		res, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: name})
+		require.NoError(t, err)
+		assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINING, res.GetDataServer().GetDataServerStatus().GetState())
+	}
+
+	res, err := management.ListDataServers(context.Background(), &proto.ListDataServersRequest{})
+	require.NoError(t, err)
+	var names []string
+	for _, view := range res.GetDataServers() {
+		names = append(names, view.GetDataServer().GetIdentity().GetName())
+	}
+	assert.Equal(t, []string{"removed", "unstored"}, names)
+}
+
+func TestManagementServerGetDataServerStatusLoadError(t *testing.T) {
+	management := newReadyManagementServer(&failingMetadata{
+		Metadata:  newTestMetadata(t, &proto.ClusterConfiguration{}),
+		statusErr: errors.New("status unavailable"),
+	}, nil)
+
+	_, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: "drained"})
+	assert.Equal(t, codes.Internal, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "status unavailable")
 }
 
 func TestManagementServerGetDataServerRejectsEmptyLookup(t *testing.T) {
@@ -570,7 +743,8 @@ func TestManagementServerCreateNamespace(t *testing.T) {
 	assert.False(t, res.Namespace.NotificationsEnabledOrDefault())
 	assert.Equal(t, "natural", res.Namespace.GetKeySorting())
 
-	namespace, found := management.metadata.GetNamespace("ns-1")
+	namespace, found, err := management.metadata.GetNamespace("ns-1")
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, "ns-1", namespace.UnsafeBorrow().GetName())
 }
@@ -663,7 +837,8 @@ func TestManagementServerCreateNamespaceRejectsReservedName(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
 
-			_, found := management.metadata.GetNamespace(name)
+			_, found, err := management.metadata.GetNamespace(name)
+			require.NoError(t, err)
 			assert.False(t, found)
 		})
 	}
@@ -780,7 +955,8 @@ func TestManagementServerPatchNamespace(t *testing.T) {
 	assert.False(t, res.Namespace.NotificationsEnabledOrDefault())
 	assert.Equal(t, "hierarchical", res.Namespace.GetKeySorting())
 
-	namespace, found := management.metadata.GetNamespace("ns-1")
+	namespace, found, err := management.metadata.GetNamespace("ns-1")
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.EqualValues(t, 1, namespace.UnsafeBorrow().GetInitialShardCount())
 	assert.EqualValues(t, 2, namespace.UnsafeBorrow().GetReplicationFactor())
@@ -822,7 +998,8 @@ func TestManagementServerPatchNamespaceRejectsAntiAffinities(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
 	assert.Nil(t, res)
 
-	namespace, found := management.metadata.GetNamespace("ns-1")
+	namespace, found, err := management.metadata.GetNamespace("ns-1")
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Len(t, namespace.UnsafeBorrow().GetAntiAffinities(), 1)
 	assert.Equal(t, []string{"rack"}, namespace.UnsafeBorrow().GetAntiAffinities()[0].GetLabels())
@@ -981,9 +1158,11 @@ func TestManagementServerDeleteNamespace(t *testing.T) {
 	assert.EqualValues(t, 1, res.Namespace.GetInitialShardCount())
 	assert.Equal(t, "natural", res.Namespace.GetKeySorting())
 
-	_, found := management.metadata.GetNamespace("ns-1")
+	_, found, err := management.metadata.GetNamespace("ns-1")
+	require.NoError(t, err)
 	assert.False(t, found)
-	namespace, found := management.metadata.GetNamespace("ns-2")
+	namespace, found, err := management.metadata.GetNamespace("ns-2")
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, "ns-2", namespace.UnsafeBorrow().GetName())
 }
@@ -1034,6 +1213,26 @@ func TestManagementServerGetNamespaceRejectsEmptyLookup(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
 }
 
+type namespaceStatusFailingMetadata struct {
+	coordmetadata.Metadata
+}
+
+func (namespaceStatusFailingMetadata) GetNamespaceStatus(string) (commonobject.Borrowed[*proto.NamespaceStatus], bool, error) {
+	return commonobject.Borrowed[*proto.NamespaceStatus]{}, false, errors.New("status unavailable")
+}
+
+func TestManagementServerGetNamespaceStatusLoadError(t *testing.T) {
+	metadata := namespaceStatusFailingMetadata{Metadata: newTestMetadata(t, &proto.ClusterConfiguration{
+		Namespaces: []*proto.Namespace{{Name: "ns-1", InitialShardCount: 1, ReplicationFactor: 1}},
+	})}
+	management := newReadyManagementServer(metadata, nil)
+
+	_, err := management.GetNamespace(context.Background(), &proto.GetNamespaceRequest{Namespace: "ns-1"})
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "status unavailable")
+}
+
 func TestManagementServerGetNamespaceNotFound(t *testing.T) {
 	management := newReadyManagementServer(
 		newTestMetadata(t, &proto.ClusterConfiguration{}),
@@ -1074,7 +1273,8 @@ func TestManagementServerCreateDataServer(t *testing.T) {
 	assert.Equal(t, "internal-1", res.DataServer.Identity.GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-1"}, res.DataServer.Metadata.GetLabels())
 
-	created, found := management.metadata.GetDataServer(serverName)
+	created, found, err := management.metadata.GetDataServer(serverName)
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, "public-1", created.UnsafeBorrow().Identity.GetPublic())
 }
@@ -1128,6 +1328,28 @@ func TestManagementServerCreateDataServerAlreadyExists(t *testing.T) {
 	assert.Equal(t, codes.AlreadyExists, grpcstatus.Code(err))
 }
 
+// A data server that the runtime drains can't be created again, also before
+// its controller stores it DRAINING.
+func TestManagementServerCreateDataServerRejectsDrainingDataServer(t *testing.T) {
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+	management := newReadyManagementServer(metadata, &testRuntime{
+		metadata: metadata,
+		statuses: map[string]*proto.DataServerStatus{
+			"draining": {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING},
+		},
+	})
+
+	_, err := management.CreateDataServer(context.Background(), &proto.CreateDataServerRequest{
+		DataServer: &proto.DataServer{
+			Identity: &proto.DataServerIdentity{Name: new("draining"), Public: "public-1", Internal: "internal-1"},
+		},
+	})
+	assert.Equal(t, codes.AlreadyExists, grpcstatus.Code(err))
+	_, exists, err := metadata.GetDataServer("draining")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
 func TestManagementServerPatchDataServer(t *testing.T) {
 	serverName := "server-1"
 	management := newReadyManagementServer(
@@ -1163,7 +1385,8 @@ func TestManagementServerPatchDataServer(t *testing.T) {
 	assert.Equal(t, "internal-1", res.DataServer.Identity.GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-2"}, res.DataServer.Metadata.GetLabels())
 
-	patched, found := management.metadata.GetDataServer(serverName)
+	patched, found, err := management.metadata.GetDataServer(serverName)
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, "public-2", patched.UnsafeBorrow().Identity.GetPublic())
 	assert.Equal(t, "internal-1", patched.UnsafeBorrow().Identity.GetInternal())
@@ -1211,6 +1434,34 @@ func TestManagementServerPatchDataServerNotFound(t *testing.T) {
 	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
 }
 
+func TestManagementServerPatchDataServerRejectsNewInternalAddressOfUnnamedDataServer(t *testing.T) {
+	serverName := "internal-1"
+	management := newReadyManagementServer(
+		newTestMetadata(t, &proto.ClusterConfiguration{
+			Servers: []*proto.DataServerIdentity{
+				dataServer(nil, "public-1", "internal-1"),
+			},
+		}),
+		nil,
+	)
+
+	_, err := management.PatchDataServer(context.Background(), &proto.PatchDataServerRequest{
+		DataServer: &proto.DataServer{
+			Identity: &proto.DataServerIdentity{
+				Name:     &serverName,
+				Internal: "internal-2",
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
+
+	patched, found, err := management.metadata.GetDataServer(serverName)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "internal-1", patched.UnsafeBorrow().Identity.GetInternal())
+}
+
 func TestManagementServerDeleteDataServer(t *testing.T) {
 	serverName := "server-1"
 	management := newReadyManagementServer(
@@ -1236,7 +1487,8 @@ func TestManagementServerDeleteDataServer(t *testing.T) {
 	assert.Equal(t, "internal-1", res.DataServer.Identity.GetInternal())
 	assert.Equal(t, map[string]string{"rack": "rack-1"}, res.DataServer.Metadata.GetLabels())
 
-	_, found := management.metadata.GetDataServer(serverName)
+	_, found, err := management.metadata.GetDataServer(serverName)
+	require.NoError(t, err)
 	assert.False(t, found)
 }
 
@@ -1293,6 +1545,347 @@ func TestManagementServerDeleteDataServerFailedPrecondition(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
 
-	_, found := management.metadata.GetDataServer(serverName1)
+	_, found, err := management.metadata.GetDataServer(serverName1)
+	require.NoError(t, err)
 	assert.True(t, found)
+}
+
+// A retried delete returns the data server that already left.
+func TestManagementServerDeleteDataServerIsIdempotent(t *testing.T) {
+	serverName := "server-1"
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{
+		Servers: []*proto.DataServerIdentity{dataServer(&serverName, "public-1", "internal-1")},
+	})
+	require.NoError(t, metadata.PatchDataServerStatus(serverName, func(status *proto.DataServerStatus) (bool, error) {
+		status.State = proto.DataServerState_DATA_SERVER_STATE_RUNNING
+		return true, nil
+	}))
+	management := newReadyManagementServer(metadata, nil)
+
+	for range 2 {
+		res, err := management.DeleteDataServer(context.Background(), &proto.DeleteDataServerRequest{DataServer: serverName})
+		require.NoError(t, err)
+		assert.Equal(t, serverName, res.GetDataServer().GetIdentity().GetName())
+	}
+}
+
+func TestManagementServerDrainedDataServer(t *testing.T) {
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+	var forgotten []string
+	management := newReadyManagementServer(metadata, &testRuntime{
+		metadata: metadata,
+		drainedDataServer: func(name string) error {
+			forgotten = append(forgotten, name)
+			return nil
+		},
+	})
+
+	_, err := management.DrainedDataServer(context.Background(), &proto.DrainedDataServerRequest{DataServer: "server-1"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"server-1"}, forgotten)
+}
+
+func TestManagementServerDrainedDataServerRejectsInvalidRequest(t *testing.T) {
+	management := newReadyManagementServer(newTestMetadata(t, &proto.ClusterConfiguration{}), nil)
+
+	for _, req := range []*proto.DrainedDataServerRequest{nil, {}} {
+		_, err := management.DrainedDataServer(context.Background(), req)
+		assert.Equal(t, codes.InvalidArgument, grpcstatus.Code(err))
+	}
+}
+
+func TestManagementServerDrainedDataServerReturnsRuntimeErrors(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		code codes.Code
+	}{
+		{errs.ErrNotFound, codes.NotFound},
+		{errs.ErrFailedPrecondition, codes.FailedPrecondition},
+		{errors.New("store unavailable"), codes.Internal},
+	} {
+		metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+		management := newReadyManagementServer(metadata, &testRuntime{
+			metadata:          metadata,
+			drainedDataServer: func(string) error { return test.err },
+		})
+
+		_, err := management.DrainedDataServer(context.Background(),
+			&proto.DrainedDataServerRequest{DataServer: "server-1"})
+		assert.Equal(t, test.code, grpcstatus.Code(err), test.err.Error())
+	}
+}
+
+func TestManagementServerSetRuntimeIgnoresNil(t *testing.T) {
+	management := NewManagementServer(newTestMetadata(t, &proto.ClusterConfiguration{}))
+	management.setRuntime(nil)
+
+	_, err := management.ListNamespaces(t.Context(), &proto.ListNamespacesRequest{})
+	oxiaErr, _ := constant.FromGrpcError(err)
+	assert.ErrorIs(t, oxiaErr, constant.ErrNotInitialized)
+}
+
+func TestManagementServerRedirectError(t *testing.T) {
+	leader := &proto.Coordinator{Name: "coordinator-1"}
+	self := &proto.Coordinator{Name: "coordinator-0"}
+	for _, test := range []struct {
+		name     string
+		metadata coordmetadata.Metadata
+		expected error
+	}{
+		{name: "without metadata", expected: constant.ErrNotInitialized},
+		{
+			name:     "without self",
+			metadata: &testLeaderMetadata{info: leader},
+			expected: constant.ErrNotInitialized,
+		},
+		{
+			// The leader is known, but not where to redirect to
+			name:     "leader without address",
+			metadata: &testLeaderMetadata{info: leader, self: self},
+			expected: constant.ErrNodeIsNotLeader,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			management := NewManagementServer(test.metadata)
+
+			_, err := management.ListNamespaces(t.Context(), &proto.ListNamespacesRequest{})
+			oxiaErr, metadata := constant.FromGrpcError(err)
+			assert.ErrorIs(t, oxiaErr, test.expected)
+			_, ok := metadata.GetCoordinatorLeaderHint()
+			assert.False(t, ok)
+		})
+	}
+}
+
+// The metadata errors that are not part of the API are reported as internal
+// errors, and the version conflicts as aborted, for the caller to retry.
+func TestManagementServerReturnsMetadataErrors(t *testing.T) {
+	serverName := "server-1"
+	for _, test := range []struct {
+		name         string
+		conflictCode codes.Code
+		call         func(management *ManagementServer) error
+	}{
+		{"ListDataServers", codes.Internal, func(management *ManagementServer) error {
+			_, err := management.ListDataServers(context.Background(), &proto.ListDataServersRequest{})
+			return err
+		}},
+		{"GetDataServer", codes.Internal, func(management *ManagementServer) error {
+			_, err := management.GetDataServer(context.Background(), &proto.GetDataServerRequest{DataServer: serverName})
+			return err
+		}},
+		{"CreateDataServer", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.CreateDataServer(context.Background(), &proto.CreateDataServerRequest{
+				DataServer: &proto.DataServer{Identity: dataServer(&serverName, "public-1", "internal-1")},
+			})
+			return err
+		}},
+		{"PatchDataServer", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.PatchDataServer(context.Background(), &proto.PatchDataServerRequest{
+				DataServer: &proto.DataServer{Identity: dataServer(&serverName, "public-1", "internal-1")},
+			})
+			return err
+		}},
+		{"DeleteDataServer", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.DeleteDataServer(context.Background(),
+				&proto.DeleteDataServerRequest{DataServer: serverName})
+			return err
+		}},
+		{"ListNamespaces", codes.Internal, func(management *ManagementServer) error {
+			_, err := management.ListNamespaces(context.Background(), &proto.ListNamespacesRequest{})
+			return err
+		}},
+		{"CreateNamespace", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.CreateNamespace(context.Background(), &proto.CreateNamespaceRequest{
+				Namespace: &proto.Namespace{Name: "ns-1", InitialShardCount: 1, ReplicationFactor: 1, KeySorting: "natural"},
+			})
+			return err
+		}},
+		{"PatchNamespace", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.PatchNamespace(context.Background(), &proto.PatchNamespaceRequest{
+				Namespace: &proto.Namespace{Name: "ns-1", ReplicationFactor: 1},
+			})
+			return err
+		}},
+		{"DeleteNamespace", codes.Aborted, func(management *ManagementServer) error {
+			_, err := management.DeleteNamespace(context.Background(), &proto.DeleteNamespaceRequest{Namespace: "ns-1"})
+			return err
+		}},
+		{"GetNamespace", codes.Internal, func(management *ManagementServer) error {
+			_, err := management.GetNamespace(context.Background(), &proto.GetNamespaceRequest{Namespace: "ns-1"})
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, failure := range []struct {
+				err  error
+				code codes.Code
+			}{
+				{errors.New("metadata unavailable"), codes.Internal},
+				{errs.ErrMetaBadVersion, test.conflictCode},
+			} {
+				metadata := &failingMetadata{Metadata: newTestMetadata(t, &proto.ClusterConfiguration{}), err: failure.err}
+				management := newReadyManagementServer(metadata, nil)
+
+				err := test.call(management)
+				require.Error(t, err)
+				assert.Equal(t, failure.code, grpcstatus.Code(err))
+			}
+		})
+	}
+}
+
+func TestManagementServerListNamespacesStatusLoadError(t *testing.T) {
+	metadata := &failingMetadata{
+		Metadata: newTestMetadata(t, &proto.ClusterConfiguration{
+			Namespaces: []*proto.Namespace{{Name: "ns-1", InitialShardCount: 1, ReplicationFactor: 1}},
+		}),
+		statusErr: errors.New("status unavailable"),
+	}
+	management := newReadyManagementServer(metadata, nil)
+
+	_, err := management.ListNamespaces(context.Background(), &proto.ListNamespacesRequest{})
+	assert.Equal(t, codes.Internal, grpcstatus.Code(err))
+	assert.ErrorContains(t, err, "status unavailable")
+}
+
+func TestManagementServerSplitShard(t *testing.T) {
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{})
+	splitPoint := uint32(100)
+	management := newReadyManagementServer(metadata, &splitRuntime{testRuntime: &testRuntime{metadata: metadata}})
+
+	res, err := management.SplitShard(context.Background(), &proto.SplitShardRequest{
+		Namespace:  "ns-1",
+		Shard:      1,
+		SplitPoint: &splitPoint,
+	})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, res.LeftChildShard)
+	assert.EqualValues(t, 3, res.RightChildShard)
+}
+
+func TestManagementServerSplitShardReturnsRuntimeError(t *testing.T) {
+	management := newReadyManagementServer(newTestMetadata(t, &proto.ClusterConfiguration{}), nil)
+
+	_, err := management.SplitShard(context.Background(), &proto.SplitShardRequest{Namespace: "ns-1", Shard: 1})
+	require.ErrorContains(t, err, "unexpected split shard request")
+}
+
+// failingMetadata fails the configuration reads and writes with err, and the
+// reads of the statuses with statusErr, when they are set.
+type failingMetadata struct {
+	coordmetadata.Metadata
+	err       error
+	statusErr error
+}
+
+func (m *failingMetadata) GetConfig() (commonobject.Borrowed[*proto.ClusterConfiguration], error) {
+	if m.err != nil {
+		return commonobject.Borrowed[*proto.ClusterConfiguration]{}, m.err
+	}
+	return m.Metadata.GetConfig()
+}
+
+func (m *failingMetadata) GetDataServer(name string) (commonobject.Borrowed[*proto.DataServer], bool, error) {
+	if m.err != nil {
+		return commonobject.Borrowed[*proto.DataServer]{}, false, m.err
+	}
+	return m.Metadata.GetDataServer(name)
+}
+
+func (m *failingMetadata) CreateDataServer(dataServer *proto.DataServer) error {
+	if m.err != nil {
+		return m.err
+	}
+	return m.Metadata.CreateDataServer(dataServer)
+}
+
+func (m *failingMetadata) PatchDataServer(dataServer *proto.DataServer) (*proto.DataServer, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.Metadata.PatchDataServer(dataServer)
+}
+
+func (m *failingMetadata) DeleteDataServer(name string) (*proto.DataServer, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.Metadata.DeleteDataServer(name)
+}
+
+func (m *failingMetadata) ListNamespace() (map[string]commonobject.Borrowed[*proto.Namespace], error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.Metadata.ListNamespace()
+}
+
+func (m *failingMetadata) ListDataServerStatus() (map[string]commonobject.Borrowed[*proto.DataServerStatus], error) {
+	if m.statusErr != nil {
+		return nil, m.statusErr
+	}
+	return m.Metadata.ListDataServerStatus()
+}
+
+func (m *failingMetadata) GetDataServerStatus(name string) (commonobject.Borrowed[*proto.DataServerStatus], bool, error) {
+	if m.statusErr != nil {
+		return commonobject.Borrowed[*proto.DataServerStatus]{}, false, m.statusErr
+	}
+	return m.Metadata.GetDataServerStatus(name)
+}
+
+func (m *failingMetadata) ListNamespaceStatus() (map[string]commonobject.Borrowed[*proto.NamespaceStatus], error) {
+	if m.statusErr != nil {
+		return nil, m.statusErr
+	}
+	return m.Metadata.ListNamespaceStatus()
+}
+
+func (m *failingMetadata) CreateNamespace(namespace *proto.Namespace) error {
+	if m.err != nil {
+		return m.err
+	}
+	return m.Metadata.CreateNamespace(namespace)
+}
+
+func (m *failingMetadata) PatchNamespace(namespace *proto.Namespace) (*proto.Namespace, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.Metadata.PatchNamespace(namespace)
+}
+
+func (m *failingMetadata) DeleteNamespace(name string) (*proto.Namespace, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.Metadata.DeleteNamespace(name)
+}
+
+func (m *failingMetadata) GetNamespace(name string) (commonobject.Borrowed[*proto.Namespace], bool, error) {
+	if m.err != nil {
+		return commonobject.Borrowed[*proto.Namespace]{}, false, m.err
+	}
+	return m.Metadata.GetNamespace(name)
+}
+
+// splitRuntime splits every shard into the two next shard ids.
+type splitRuntime struct {
+	*testRuntime
+}
+
+func (*splitRuntime) InitiateSplit(_ string, shard int64, _ *uint32) (leftShardID int64, rightShardID int64, err error) {
+	return shard + 1, shard + 2, nil
+}
+
+// storeDataServerStates stores the state of each data server.
+func storeDataServerStates(t *testing.T, metadata coordmetadata.Metadata, states map[string]proto.DataServerState) {
+	t.Helper()
+	for name, state := range states {
+		require.NoError(t, metadata.PatchDataServerStatus(name, func(status *proto.DataServerStatus) (bool, error) {
+			status.State = state
+			return true, nil
+		}))
+	}
 }

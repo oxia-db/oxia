@@ -21,15 +21,20 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
 	dataservercli "github.com/oxia-db/oxia/cmd/admin/dataserver/cli"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var Cmd = &cobra.Command{
-	Use:          "delete <name>",
-	Short:        "Delete a data server",
-	Long:         `Delete a data server`,
+	Use:   "delete <name>",
+	Short: "Delete a data server",
+	Long: `Delete a data server: it leaves the configuration, and drains while its
+replicas move to the other data servers. Get the data server to follow the
+drain: it is DATA_SERVER_STATE_DRAINING, then DATA_SERVER_STATE_DRAINED once
+no ensemble has it and every shard caught up, when the next one can be
+deleted. Shut it down, then run drained to forget it. Deleting a data
+server that already left returns it again.`,
 	Args:         cobra.ExactArgs(1),
 	RunE:         exec,
 	SilenceUsage: true,

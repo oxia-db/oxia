@@ -24,14 +24,13 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
 	"github.com/oxia-db/oxia/common/proto"
@@ -42,8 +41,8 @@ import (
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 	"github.com/oxia-db/oxia/tests/mock"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func newServer(t *testing.T) (s *dataserver.Server, addr *proto.DataServerIdentity) {
@@ -57,7 +56,7 @@ func newServer(t *testing.T) (s *dataserver.Server, addr *proto.DataServerIdenti
 	options.Storage.WAL.Dir = t.TempDir()
 
 	var err error
-	s, err = dataserver.New(t.Context(), commonwatch.New(options))
+	s, err = dataserver.New(t.Context(), options)
 
 	assert.NoError(t, err)
 
@@ -87,7 +86,7 @@ func TestCoordinatorE2E(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -127,7 +126,7 @@ func TestCoordinatorE2E_ShardsRanges(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -181,7 +180,7 @@ func TestCoordinator_LeaderFailover(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -283,7 +282,7 @@ func TestCoordinator_LeaderFailoverWithOpenClient(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	require.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 	metadata := coordinatorInstance.Metadata()
 
 	require.Eventually(t, func() bool {
@@ -375,7 +374,7 @@ func TestCoordinator_MultipleNamespaces(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -414,7 +413,7 @@ func TestCoordinator_MultipleNamespaces(t *testing.T) {
 	defer clientNs1.Close()
 
 	clientNs3, err := oxia.NewSyncClient(sa1.Public, oxia.WithNamespace("my-ns-does-not-exist"))
-	assert.ErrorIs(t, err, constant.ErrNamespaceNotFound)
+	assert.ErrorIs(t, err, oxia.ErrNamespaceNotFound)
 	assert.Nil(t, clientNs3)
 
 	ctx := context.Background()
@@ -468,7 +467,7 @@ func TestCoordinator_DeleteNamespace(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -518,7 +517,7 @@ func TestCoordinator_DeleteNamespace(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	restartedCoordinator := newCoordinatorInstance(t, metadataProvider, newConfigProvider, rpc2.NewRpcProviderFactory(nil))
+	restartedCoordinator := newCoordinatorInstance(t, metadataProvider, newConfigProvider, rpc2.NewControllerRPCProviderFactory(nil))
 	coordinatorInstance = restartedCoordinator
 
 	metadata = coordinatorInstance.Metadata()
@@ -559,7 +558,7 @@ func TestCoordinator_DynamicallAddNamespace(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := coordinatorInstance.Metadata()
 	status := mock.StatusSnapshot(t, metadata)
@@ -586,7 +585,7 @@ func TestCoordinator_DynamicallAddNamespace(t *testing.T) {
 		InitialShardCount: 2,
 		ReplicationFactor: 1,
 	})
-	version := configProvider.Load().Version
+	version := mock.Load(t, configProvider).Version
 	_, err = configProvider.Store(provider.Versioned[*proto.ClusterConfiguration]{
 		Value:   clusterConfig,
 		Version: version,
@@ -651,9 +650,9 @@ func TestCoordinator_AddRemoveNodes(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
-	assert.Equal(t, 3, len(c.ListDataServer()))
+	assert.Equal(t, 3, len(c.ListLiveDataServer()))
 
 	// Add s4, s5
 	clusterConfig.Servers = append(clusterConfig.Servers,
@@ -663,7 +662,7 @@ func TestCoordinator_AddRemoveNodes(t *testing.T) {
 	// Remove s1
 	clusterConfig.Servers = clusterConfig.Servers[1:]
 
-	version := configProvider.Load().Version
+	version := mock.Load(t, configProvider).Version
 	_, err = configProvider.Store(provider.Versioned[*proto.ClusterConfiguration]{
 		Value:   clusterConfig,
 		Version: version,
@@ -672,16 +671,16 @@ func TestCoordinator_AddRemoveNodes(t *testing.T) {
 
 	// Wait for all shards to be ready
 	assert.Eventually(t, func() bool {
-		return len(c.ListDataServer()) == 4
+		return len(c.ListLiveDataServer()) == 4
 	}, 10*time.Second, 10*time.Millisecond)
 
-	_, ok := c.ListDataServer()[sa1.Internal]
+	_, ok := c.ListLiveDataServer()[sa1.Internal]
 	assert.False(t, ok)
 
-	_, ok = c.ListDataServer()[sa4.Internal]
+	_, ok = c.ListLiveDataServer()[sa4.Internal]
 	assert.True(t, ok)
 
-	_, ok = c.ListDataServer()[sa5.Internal]
+	_, ok = c.ListLiveDataServer()[sa5.Internal]
 	assert.True(t, ok)
 
 	assert.NoError(t, c.Close())
@@ -716,7 +715,7 @@ func TestCoordinator_ShrinkCluster(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := c.Metadata()
 
@@ -732,7 +731,7 @@ func TestCoordinator_ShrinkCluster(t *testing.T) {
 		return true
 	}, 10*time.Second, 10*time.Millisecond)
 
-	assert.Equal(t, 4, len(c.ListDataServer()))
+	assert.Equal(t, 4, len(c.ListLiveDataServer()))
 
 	// Remove leader dataserver
 	leaderID := mock.StatusSnapshot(t, metadata).Namespaces["my-ns-1"].Shards[0].Leader.GetNameOrDefault()
@@ -744,14 +743,14 @@ func TestCoordinator_ShrinkCluster(t *testing.T) {
 	}
 	clusterConfig.Servers = d
 
-	version := configProvider.Load().Version
+	version := mock.Load(t, configProvider).Version
 	_, err = configProvider.Store(provider.Versioned[*proto.ClusterConfiguration]{
 		Value:   clusterConfig,
 		Version: version,
 	})
 	assert.NoError(t, err)
 	assert.Eventually(t, func() bool {
-		return len(c.ListDataServer()) == 3
+		return len(c.ListLiveDataServer()) == 3
 	}, 10*time.Second, 10*time.Millisecond)
 
 	// Wait for all shards to be ready. With RF=1 the balancer cannot move the
@@ -801,7 +800,7 @@ func TestCoordinator_RefreshServerInfo(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	assert.NoError(t, err)
-	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewRpcProviderFactory(nil))
+	c := newCoordinatorInstance(t, metadataProvider, configProvider, rpc2.NewControllerRPCProviderFactory(nil))
 
 	metadata := c.Metadata()
 	// wait for all shards to be ready
@@ -827,7 +826,7 @@ func TestCoordinator_RefreshServerInfo(t *testing.T) {
 	}
 
 	clusterConfig.Servers = clusterServer
-	version := configProvider.Load().Version
+	version := mock.Load(t, configProvider).Version
 	_, err = configProvider.Store(provider.Versioned[*proto.ClusterConfiguration]{
 		Value:   clusterConfig,
 		Version: version,

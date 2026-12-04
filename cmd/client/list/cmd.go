@@ -19,8 +19,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var (
@@ -65,7 +65,7 @@ func exec(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	var options []oxia.RangeScanOption
+	options := []oxia.RangeScanOption{oxia.IncludeValue(false)}
 
 	if Config.secondaryIndex != "" {
 		options = append(options, oxia.UseIndex(Config.secondaryIndex))
@@ -81,7 +81,7 @@ func exec(cmd *cobra.Command, _ []string) error {
 
 	for gr := range client.RangeScan(context.Background(), Config.keyMin, Config.keyMax, options...) {
 		if gr.Err != nil {
-			return err
+			return gr.Err
 		}
 
 		common.WriteOutput(cmd.OutOrStdout(), gr.Key)

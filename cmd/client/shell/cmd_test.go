@@ -17,19 +17,25 @@ package shell
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	prompt "github.com/c-bata/go-prompt"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/cmd/common/clientauth"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func runShell(t *testing.T, input string) (stdout string, stderr string, err error) {
@@ -55,8 +61,8 @@ func TestShellExecutesClientCommands(t *testing.T) {
 	var emptyGetOptions []oxia.GetOption
 	var emptyDeleteOptions []oxia.DeleteOption
 	var emptyDeleteRangeOptions []oxia.DeleteRangeOption
-	var emptyListOptions []oxia.ListOption
 	var emptyRangeScanOptions []oxia.RangeScanOption
+	listOptions := []oxia.RangeScanOption{oxia.IncludeValue(false)}
 
 	rangeResults := make(chan oxia.GetResult, 2)
 	rangeResults <- oxia.GetResult{Key: "a", Value: []byte("value-a")}
@@ -67,7 +73,8 @@ func TestShellExecutesClientCommands(t *testing.T) {
 	common.MockedClient.On("Get", "k", emptyGetOptions).Return("k", []byte("hello world"), oxia.Version{}, nil)
 	common.MockedClient.On("Delete", "k", emptyDeleteOptions).Return(nil)
 	common.MockedClient.On("DeleteRange", "a", "z", emptyDeleteRangeOptions).Return(nil)
-	common.MockedClient.On("List", "a", "z", emptyListOptions).Return([]string{"a", "b"}, nil)
+	common.MockedClient.On("RangeScan", "a", "z", listOptions).Return(
+		scanResults(oxia.GetResult{Key: "a"}, oxia.GetResult{Key: "b"}))
 	common.MockedClient.On("RangeScan", "a", "z", emptyRangeScanOptions).Return(rangeResults)
 	common.MockedClient.On("Close").Return(nil)
 
@@ -175,7 +182,8 @@ func TestShellExecutesClientCommandsWithOptions(t *testing.T) {
 	deleteRangeOptions := []oxia.DeleteRangeOption{
 		oxia.PartitionKey("pk"),
 	}
-	listOptions := []oxia.ListOption{
+	listOptions := []oxia.RangeScanOption{
+		oxia.IncludeValue(false),
 		oxia.PartitionKey("pk"),
 		oxia.UseIndex("idx"),
 		oxia.ShowInternalKeys(true),
@@ -194,7 +202,7 @@ func TestShellExecutesClientCommandsWithOptions(t *testing.T) {
 	common.MockedClient.On("Put", "k", []byte("value with spaces"), putOptions).Return("k", oxia.Version{}, nil)
 	common.MockedClient.On("Delete", "k", deleteOptions).Return(nil)
 	common.MockedClient.On("DeleteRange", "a", "z", deleteRangeOptions).Return(nil)
-	common.MockedClient.On("List", "a", "z", listOptions).Return([]string{"a"}, nil)
+	common.MockedClient.On("RangeScan", "a", "z", listOptions).Return(scanResults(oxia.GetResult{Key: "a"}))
 	common.MockedClient.On("RangeScan", "a", "z", rangeScanOptions).Return(rangeResults)
 	common.MockedClient.On("Close").Return(nil)
 
@@ -259,6 +267,7 @@ func TestShellExecutesAdminCommands(t *testing.T) {
 			dataServer.GetMetadata() == nil
 	})).Return(dataServerConfig("server-2", "server-2-new:6648", "server-2:6649", nil), nil)
 	admincommons.MockedAdminClient.On("DeleteDataServer", "server-2").Return(dataServerConfig("server-2", "server-2-new:6648", "server-2:6649", nil), nil)
+	admincommons.MockedAdminClient.On("DrainedDataServer", "server-2").Return(nil)
 
 	splitPoint := uint32(42)
 	admincommons.MockedAdminClient.On("SplitShard", "ns-1", int64(7), &splitPoint).Return(&oxia.SplitShardResult{
@@ -278,6 +287,7 @@ func TestShellExecutesAdminCommands(t *testing.T) {
 		`admin dataserver create --public server-2:6648 --internal server-2:6649 --label zone=a server-2`,
 		`admin dataserver patch --public server-2-new:6648 server-2`,
 		`admin dataserver delete server-2`,
+		`admin dataserver drained server-2`,
 		`admin shard split --namespace ns-1 --shard 7 --split-point 42`,
 		`exit`,
 	}, "\n"))
@@ -393,16 +403,126 @@ func TestShellRejectsUnterminatedQuote(t *testing.T) {
 	common.MockedClient.AssertExpectations(t)
 }
 
+func TestShellRejectsInvalidOutputFormat(t *testing.T) {
+	Config.outputFormat = "name"
+	t.Cleanup(Config.Reset)
+
+	err := exec(newTestCommand(""), nil)
+
+	assert.EqualError(t, err, `unsupported output format "name", expected one of: json, yaml, table`)
+}
+
+func TestShellExecRunsWithoutCommandContext(t *testing.T) {
+	cmd := newTestCommand("help")
+
+	require.NoError(t, exec(cmd, nil))
+
+	out, ok := cmd.OutOrStdout().(*bytes.Buffer)
+	require.True(t, ok)
+	assert.Equal(t, helpText, out.String())
+}
+
+func TestShellReadsNonTerminalFilesBuffered(t *testing.T) {
+	in, inWriter, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = in.Close() })
+	_, err = inWriter.WriteString("\n\nhelp\nexit\nhelp\n")
+	require.NoError(t, err)
+	require.NoError(t, inWriter.Close())
+	outPath := filepath.Join(t.TempDir(), "out")
+	out, err := os.Create(outPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = out.Close() })
+
+	cmd := &cobra.Command{}
+	cmd.SetIn(in)
+	cmd.SetOut(out)
+	cmd.SetErr(new(bytes.Buffer))
+
+	require.NoError(t, exec(cmd, nil))
+
+	written, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	assert.Equal(t, helpText, string(written))
+}
+
+func TestShellRunsTerminalWhenInputAndOutputAreTerminals(t *testing.T) {
+	in, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, in.Close()) })
+	out, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, out.Close()) })
+	cmd := &cobra.Command{}
+	cmd.SetIn(in)
+	cmd.SetOut(out)
+	cmd.SetErr(new(bytes.Buffer))
+	term := &fakeTerminal{lines: []string{"help", "exit"}}
+
+	require.NoError(t, exec(cmd, term))
+
+	assert.Equal(t, defaultPrompt, term.prefix)
+	assert.Equal(t, 2, term.executed)
+}
+
+func TestShellReturnsEmptyInputWithoutOutput(t *testing.T) {
+	cmd := newTestCommand("")
+
+	require.NoError(t, exec(cmd, nil))
+
+	out, ok := cmd.OutOrStdout().(*bytes.Buffer)
+	require.True(t, ok)
+	assert.Empty(t, out.String())
+}
+
+func TestShellReturnsInputReadError(t *testing.T) {
+	readErr := errors.New("read failure")
+	cmd := newTestCommand("")
+	cmd.SetIn(iotest.ErrReader(readErr))
+
+	assert.ErrorIs(t, exec(cmd, nil), readErr)
+}
+
+func TestShellReturnsClientCreationError(t *testing.T) {
+	oldCommonConfig := common.Config
+	common.Config.Auth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(func() { common.Config = oldCommonConfig })
+
+	err := exec(newTestCommand("get k\n"), nil)
+
+	assert.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
+func TestShellReturnsAdminClientCreationError(t *testing.T) {
+	Config.adminAuth = clientauth.Config{Token: "token", TokenFile: "token-file"}
+	t.Cleanup(Config.Reset)
+
+	err := exec(newTestCommand("admin namespace list\n"), nil)
+
+	assert.ErrorIs(t, err, clientauth.ErrAuthTokenConflict)
+}
+
 func TestPromptSuggestions(t *testing.T) {
 	assertSuggestionTexts(t, suggestionsFor(nil), "admin", "get", "put", "delete", "delete-range", "list", "range-scan", "help", "exit", "quit")
 	assertSuggestionTexts(t, suggestionsFor([]string{"admin"}), "namespace", "dataserver", "shard")
 	assertSuggestionTexts(t, suggestionsFor([]string{"admin", "namespace"}), "list", "get", "create", "patch", "delete")
+	assertSuggestionTexts(t, suggestionsFor([]string{"admin", "dataserver"}),
+		"list", "get", "create", "patch", "delete", "drained")
 	assertSuggestionTexts(t, suggestionsFor([]string{"admin", "shard"}), "split")
 	assertSuggestionTexts(t, suggestionsFor([]string{"get"}), "--hex", "--include-version", "--partition-key", "--index", "--comparison-type")
 	assertSuggestionTexts(t, suggestionsFor([]string{"delete-range"}), "--key-min", "--key-max", "--partition-key")
 	assertSuggestionTexts(t, suggestionsFor([]string{"list"}), "--key-min", "--key-max", "--partition-key", "--index", "--internal-keys")
 	assertSuggestionTexts(t, suggestionsFor([]string{"range-scan"}), "--key-min", "--key-max", "--hex", "--include-version", "--partition-key", "--index", "--internal-keys")
 	assertSuggestionTexts(t, suggestionsFor([]string{"admin", "shard", "split"}), "--namespace", "--shard", "--split-point")
+}
+
+// newTestCommand returns a command that was never executed, so it carries no context.
+func newTestCommand(input string) *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.SetIn(bytes.NewBufferString(input))
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	return cmd
 }
 
 func assertSuggestionTexts(t *testing.T, suggestions []prompt.Suggest, expected ...string) {
@@ -447,4 +567,13 @@ func dataServerConfig(name string, public string, internal string, labels map[st
 			Labels: labels,
 		},
 	}
+}
+
+func scanResults(results ...oxia.GetResult) chan oxia.GetResult {
+	ch := make(chan oxia.GetResult, len(results))
+	for _, result := range results {
+		ch <- result
+	}
+	close(ch)
+	return ch
 }

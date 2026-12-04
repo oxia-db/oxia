@@ -18,18 +18,18 @@ import (
 	"testing"
 	"time"
 
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
 	clientrpc "github.com/oxia-db/oxia/common/rpc"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	"github.com/oxia-db/oxia/tests/mock"
 )
@@ -54,7 +54,7 @@ func TestLeaderHintWithoutClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -116,7 +116,7 @@ func TestLeaderHintListWithoutClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -140,7 +140,7 @@ func TestLeaderHintListWithoutClient(t *testing.T) {
 	// The assignment dispatcher on the non-leader may not have received
 	// the shard assignments yet, so retry until the leader hint is present.
 	assert.Eventually(t, func() bool {
-		stream, err := clientRpc.List(t.Context(), &proto.ListRequest{Shard: &shardID})
+		stream, err := clientRpc.List(t.Context(), &proto.ListRequest{Shard: &shardID}) //nolint:staticcheck
 		if err != nil {
 			return false
 		}
@@ -178,7 +178,7 @@ func TestLeaderHintListWithClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -204,7 +204,7 @@ func TestLeaderHintListWithClient(t *testing.T) {
 	_, _, err = client.Put(t.Context(), "/key2", []byte("value"))
 	assert.NoError(t, err)
 
-	keys, err := client.List(t.Context(), "/key1", "/key3")
+	keys, err := client.List(t.Context(), "/key1", "/key3") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Contains(t, keys, "/key1")
 	assert.Contains(t, keys, "/key2")
@@ -230,7 +230,7 @@ func TestLeaderHintRangeScanWithoutClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -292,7 +292,7 @@ func TestLeaderHintRangeScanWithClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -348,7 +348,7 @@ func TestLeaderHintWithClient(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 

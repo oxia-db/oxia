@@ -23,8 +23,8 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/cmd/client/common"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 type putCommandFlags struct {

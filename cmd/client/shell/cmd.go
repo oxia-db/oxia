@@ -25,13 +25,13 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	"github.com/oxia-db/oxia/cmd/client/common"
 	"github.com/oxia-db/oxia/cmd/client/shell/admin"
 	"github.com/oxia-db/oxia/cmd/client/shell/client"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 const (
@@ -62,16 +62,18 @@ func (f *flags) Reset() {
 	f.outputFormat = ""
 }
 
-var Cmd = newCommand()
+var Cmd = newCommand(goPromptTerminal{})
 
-func newCommand() *cobra.Command {
+func newCommand(t terminal) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:          "shell",
-		Aliases:      []string{"interactive", "terminal"},
-		Short:        "Start an interactive Oxia terminal",
-		Long:         `Start an interactive terminal for running Oxia client and admin commands.`,
-		Args:         cobra.NoArgs,
-		RunE:         exec,
+		Use:     "shell",
+		Aliases: []string{"interactive", "terminal"},
+		Short:   "Start an interactive Oxia terminal",
+		Long:    `Start an interactive terminal for running Oxia client and admin commands.`,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return exec(cmd, t)
+		},
 		SilenceUsage: true,
 	}
 
@@ -91,7 +93,9 @@ func newCommand() *cobra.Command {
 	return cmd
 }
 
-func exec(cmd *cobra.Command, _ []string) error {
+// exec runs the commands that it reads from the input of cmd, with t when the
+// input and the output are terminals.
+func exec(cmd *cobra.Command, t terminal) error {
 	if err := admincommons.ValidateOutputFormat(Config.outputFormat); err != nil {
 		return err
 	}
@@ -133,7 +137,7 @@ func exec(cmd *cobra.Command, _ []string) error {
 		session.ctx = context.Background()
 	}
 	if session.interactive {
-		return session.runPrompt()
+		return session.runPrompt(t)
 	}
 	return session.runBuffered()
 }
@@ -246,9 +250,6 @@ func (r *repl) executeLine(line string) error {
 		err = clientExecutor.Execute(args)
 	}
 
-	if errors.Is(err, errExit) {
-		return errExit
-	}
 	if err != nil {
 		if r.interactive {
 			_, writeErr := fmt.Fprintf(r.errOut, "Error: %v\n", err)
@@ -267,7 +268,7 @@ const helpText = `Available commands:
   list [--partition-key KEY] [--index NAME] [--internal-keys] ([--key-min MIN] [--key-max MAX] | [MIN_KEY [MAX_KEY]])
   range-scan [--hex] [--include-version] [--partition-key KEY] [--index NAME] [--internal-keys] ([--key-min MIN] [--key-max MAX] | [MIN_KEY [MAX_KEY]])
   admin namespace list|get|create|patch|delete ...
-  admin dataserver list|get|create|patch|delete ...
+  admin dataserver list|get|create|patch|delete|drained ...
   admin shard split --shard ID [--namespace NAME] [--split-point HASH]
   help
   exit

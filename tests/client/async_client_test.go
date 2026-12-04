@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,10 +27,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/hash"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	"github.com/oxia-db/oxia/oxiad/common/logging"
+	commonoption "github.com/oxia-db/oxia/oxiad/common/option"
 	"github.com/oxia-db/oxia/oxiad/common/sharding"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 )
@@ -69,10 +71,10 @@ func TestAsyncClientImpl(t *testing.T) {
 	assert.EqualValues(t, 2, putResultC2.Version.VersionId)
 	assert.EqualValues(t, 1, putResultC2.Version.ModificationsCount)
 
-	listResult := <-client.List(context.Background(), "/y", "/z")
+	listResult := <-client.List(context.Background(), "/y", "/z") //nolint:staticcheck
 	assert.Len(t, listResult.Keys, 0)
 
-	listResult = <-client.List(context.Background(), "/a", "/d")
+	listResult = <-client.List(context.Background(), "/a", "/d") //nolint:staticcheck
 	assert.Equal(t, oxia.ListResult{
 		Keys: []string{"/a", "/c"},
 	}, listResult)
@@ -230,6 +232,60 @@ func TestAsyncClientImpl_NotificationsClose(t *testing.T) {
 
 	assert.NoError(t, client.Close())
 	assert.NoError(t, standaloneServer.Close())
+}
+
+// A subscription that falls behind by more than the retention time misses the
+// notifications that the server deletes meanwhile: it is told, before the
+// notifications that follow them.
+func TestSyncClientImpl_NotificationsMissed(t *testing.T) {
+	config := dataserver.NewTestConfig(t.TempDir())
+	config.DataServerOptions.Storage.Notification.Retention = commonoption.Duration(time.Second)
+	standaloneServer, err := dataserver.NewStandalone(config)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, standaloneServer.Close()) }()
+
+	client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr(), oxia.WithBatchLinger(0))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, client.Close()) }()
+
+	notifications, err := client.GetNotifications()
+	require.NoError(t, err)
+
+	// The subscription doesn't read: the notifications of these writes fill its
+	// channel and the flow-control window of its stream, with their long keys,
+	// and the retention deletes the ones still on the server
+	ctx := context.Background()
+	padding := strings.Repeat("x", 1000)
+	for i := 0; i < 1000; i++ {
+		_, _, err := client.Put(ctx, fmt.Sprintf("/unread-%04d-%s", i, padding), []byte("0"))
+		require.NoError(t, err)
+	}
+	time.Sleep(3 * time.Second)
+
+	// It reads the ones it got before, then is told that it missed the others
+	nextNotification := func() *oxia.Notification {
+		select {
+		case n := <-notifications.Ch():
+			require.NotNil(t, n)
+			return n
+		case <-time.After(30 * time.Second):
+			require.FailNow(t, "no notification")
+			return nil
+		}
+	}
+	read := 0
+	for n := nextNotification(); n.Type != oxia.NotificationsMissed; n = nextNotification() {
+		assert.True(t, strings.HasPrefix(n.Key, "/unread-"), n.Key)
+		read++
+	}
+	assert.Less(t, read, 1000)
+
+	// Then it gets the next ones
+	_, version, err := client.Put(ctx, "/after", []byte("0"))
+	require.NoError(t, err)
+	n := nextNotification()
+	assert.Equal(t, "/after", n.Key)
+	assert.Equal(t, version.VersionId, n.VersionId)
 }
 
 func TestAsyncClientImpl_Sessions(t *testing.T) {
@@ -714,6 +770,129 @@ func TestSyncClientImpl_RangeScanKeySorting(t *testing.T) {
 	}
 }
 
+// A range scan with an index and without a partition key goes to every shard,
+// and each shard returns its records in the order of their secondary keys. The
+// client must merge the records of the shards in that order too, not in the
+// order of their primary keys.
+func TestSyncClientImpl_RangeScanUseIndexKeySorting(t *testing.T) {
+	// The secondary keys sort in the opposite order of the primary keys
+	records := []struct{ key, secondaryKey string }{
+		{"p1", "h"}, {"p2", "g"}, {"p3", "f"}, {"p4", "e"},
+		{"p5", "d"}, {"p6", "c"}, {"p7", "b"}, {"p8", "a"},
+	}
+	expected := []string{"p8", "p7", "p6", "p5", "p4", "p3", "p2", "p1"}
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			config := dataserver.NewTestConfig(t.TempDir())
+			config.NumShards = 4
+			config.KeySorting = keySorting
+
+			// The records are spread over all the shards
+			shards := map[int64]bool{}
+			for _, record := range records {
+				shards[shardOf(record.key, config.NumShards)] = true
+			}
+			require.Len(t, shards, int(config.NumShards))
+
+			standaloneServer, err := dataserver.NewStandalone(config)
+			require.NoError(t, err)
+			defer standaloneServer.Close()
+
+			client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr(), oxia.WithBatchLinger(0))
+			require.NoError(t, err)
+			defer client.Close()
+
+			for _, record := range records {
+				_, _, err = client.Put(t.Context(), record.key, []byte(record.key),
+					oxia.SecondaryIndex("idx", record.secondaryKey))
+				require.NoError(t, err)
+			}
+
+			var scanned []string
+			for result := range client.RangeScan(t.Context(), "a", "z", oxia.UseIndex("idx")) {
+				require.NoError(t, result.Err)
+				scanned = append(scanned, result.Key)
+			}
+			assert.Equal(t, expected, scanned)
+		})
+	}
+}
+
+// A list or a range scan with an inclusive end returns the records of the end,
+// from every shard, in either key sorting. Through an index, a range from a
+// secondary key to the same one returns the records with that secondary key,
+// and none of the ones whose secondary key extends it.
+func TestSyncClientImplListAndRangeScanEndInclusive(t *testing.T) {
+	records := []struct{ key, secondaryKey string }{
+		{"p-0", "/t/k-1"}, {"p-3", "/t/k-1"}, {"p-4", "/t/k-1"},
+		{"p-1", "/t/k-12"}, {"p-10", "/t/k-1:a"}, {"p-12", "/t/k-1_b"},
+		{"p-6", "/t/k-0"}, {"p-7", "/t/k-2"},
+	}
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			config := dataserver.NewTestConfig(t.TempDir())
+			config.NumShards = 4
+			config.KeySorting = keySorting
+
+			// The records of "/t/k-1" are on several shards
+			shards := map[int64]bool{}
+			for _, record := range records[:3] {
+				shards[shardOf(record.key, config.NumShards)] = true
+			}
+			require.Greater(t, len(shards), 1)
+
+			standaloneServer, err := dataserver.NewStandalone(config)
+			require.NoError(t, err)
+			defer standaloneServer.Close()
+
+			client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr(), oxia.WithBatchLinger(0))
+			require.NoError(t, err)
+			defer client.Close()
+
+			for _, record := range records {
+				_, _, err = client.Put(t.Context(), record.key, []byte(record.key),
+					oxia.SecondaryIndex("idx", record.secondaryKey))
+				require.NoError(t, err)
+			}
+			for _, key := range []string{"q-1", "q-2"} {
+				_, _, err = client.Put(t.Context(), key, []byte(key), oxia.PartitionKey("q"))
+				require.NoError(t, err)
+			}
+
+			list := func(start, end string, options ...oxia.ListOption) []string {
+				keys, err := client.List(t.Context(), start, end, options...) //nolint:staticcheck
+				require.NoError(t, err)
+				return keys
+			}
+			scan := func(start, end string, options ...oxia.RangeScanOption) []string {
+				var keys []string
+				for result := range client.RangeScan(t.Context(), start, end, options...) {
+					require.NoError(t, result.Err)
+					keys = append(keys, result.Key)
+				}
+				return keys
+			}
+			index, endInclusive := oxia.UseIndex("idx"), oxia.EndInclusive()
+
+			assert.ElementsMatch(t, []string{"p-0", "p-3", "p-4"}, list("/t/k-1", "/t/k-1", index, endInclusive))
+			assert.Equal(t, []string{"p-0", "p-3", "p-4"}, scan("/t/k-1", "/t/k-1", index, endInclusive))
+			assert.Empty(t, list("/t/k-1", "/t/k-1", index))
+
+			assert.ElementsMatch(t, []string{"p-6", "p-0", "p-3", "p-4"},
+				list("/t/k-0", "/t/k-1", index, endInclusive))
+			assert.Equal(t, []string{"p-6", "p-0", "p-3", "p-4"}, scan("/t/k-0", "/t/k-1", index, endInclusive))
+
+			// On the primary keys
+			assert.ElementsMatch(t, []string{"p-1", "p-10", "p-12", "p-3"}, list("p-1", "p-3", endInclusive))
+			assert.Equal(t, []string{"p-1", "p-10", "p-12", "p-3"}, scan("p-1", "p-3", endInclusive))
+			assert.Equal(t, []string{"q-1", "q-2"}, list("q-1", "q-2", oxia.PartitionKey("q"), endInclusive))
+			assert.Equal(t, []string{"q-1", "q-2"}, scan("q-1", "q-2", oxia.PartitionKey("q"), endInclusive))
+		})
+	}
+}
+
 // shardOf returns the shard of a standalone server that stores the key.
 func shardOf(key string, numShards uint32) int64 {
 	code := hash.Xxh332(key)
@@ -755,16 +934,16 @@ func TestSyncClientImpl_PartitionRouting(t *testing.T) {
 	_, _, _ = client.Put(ctx, "g", []byte("6"), oxia.PartitionKey("x"))
 
 	// Listing must yield the same results
-	keys, err := client.List(ctx, "a", "d")
+	keys, err := client.List(ctx, "a", "d") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, keys)
 
-	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("x"))
+	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("x")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, keys)
 
 	// Searching with wrong partition-key will return empty list
-	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("wrong-partition-key"))
+	keys, err = client.List(ctx, "a", "d", oxia.PartitionKey("wrong-partition-key")) //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{}, keys)
 
@@ -793,14 +972,14 @@ func TestSyncClientImpl_PartitionRouting(t *testing.T) {
 	err = client.DeleteRange(ctx, "c", "e", oxia.PartitionKey("wrong-partition-key"))
 	assert.NoError(t, err)
 
-	keys, err = client.List(ctx, "c", "f")
+	keys, err = client.List(ctx, "c", "f") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"c", "d", "e"}, keys)
 
 	err = client.DeleteRange(ctx, "c", "e", oxia.PartitionKey("x"))
 	assert.NoError(t, err)
 
-	keys, err = client.List(ctx, "c", "f")
+	keys, err = client.List(ctx, "c", "f") //nolint:staticcheck
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"e"}, keys)
 
@@ -917,6 +1096,52 @@ func TestSyncClientImpl_RangeScan(t *testing.T) {
 
 	assert.NoError(t, client.Close())
 	assert.NoError(t, standaloneServer.Close())
+}
+
+func TestSyncClientImplRangeScanWithoutValues(t *testing.T) {
+	config := dataserver.NewTestConfig(t.TempDir())
+	config.NumShards = 3
+	standaloneServer, err := dataserver.NewStandalone(config)
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, standaloneServer.Close())
+	}()
+
+	client, err := oxia.NewSyncClient(standaloneServer.ServiceAddr())
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, client.Close())
+	}()
+
+	ctx := context.Background()
+	versions := map[string]oxia.Version{}
+	for i, key := range []string{"a", "b", "c"} {
+		_, version, err := client.Put(ctx, key, []byte(key), oxia.SecondaryIndex("idx", fmt.Sprint(2-i)))
+		require.NoError(t, err)
+		versions[key] = version
+	}
+
+	for _, test := range []struct {
+		name     string
+		start    string
+		end      string
+		options  []oxia.RangeScanOption
+		expected []string
+	}{
+		{"primary", "a", "d", nil, []string{"a", "b", "c"}},
+		{"index", "0", "3", []oxia.RangeScanOption{oxia.UseIndex("idx")}, []string{"c", "b", "a"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var keys []string
+			for result := range client.RangeScan(ctx, test.start, test.end, append(test.options, oxia.IncludeValue(false))...) {
+				require.NoError(t, result.Err)
+				assert.Nil(t, result.Value)
+				assert.Equal(t, versions[result.Key].VersionId, result.Version.VersionId)
+				keys = append(keys, result.Key)
+			}
+			assert.Equal(t, test.expected, keys)
+		})
+	}
 }
 
 func TestSyncClientImpl_RangeScanOnPartition(t *testing.T) {

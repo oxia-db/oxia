@@ -26,13 +26,13 @@ concurrency:
 # Override these defaults with repository variables when a channel moves to a
 # new release line or branch.
 env:
-  NIGHTLY_STABLE_REF: ${{ vars.NIGHTLY_STABLE_REF || 'release-0.16' }}
+  NIGHTLY_STABLE_REF: ${{ vars.NIGHTLY_STABLE_REF || 'release-0.18' }}
   NIGHTLY_BETA_REF: ${{ vars.NIGHTLY_BETA_REF || 'main' }}
 
 jobs:
   publish:
     name: Publish ${{ matrix.channel }} image
-    runs-on: cncf-ubuntu-8-32-x86
+    runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
     strategy:

@@ -22,10 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -63,7 +63,7 @@ func TestDeleteRangeNotificationRecords(t *testing.T) {
 		t,
 		metadataProvider,
 		configProvider,
-		rpc.NewRpcProviderFactory(nil),
+		rpc.NewControllerRPCProviderFactory(nil),
 	)
 	defer coordinatorInstance.Close()
 
@@ -88,18 +88,16 @@ func TestDeleteRangeNotificationRecords(t *testing.T) {
 	// notification records: only the one of the delete range itself is left
 	notificationsStart, notificationsEnd := "__oxia/notifications/", "__oxia/notifications//"
 	require.NoError(t, client.DeleteRange(ctx, notificationsStart, notificationsEnd))
-	records, err := client.List(ctx, notificationsStart, notificationsEnd, oxia.ShowInternalKeys(true))
+	records, err := client.List(ctx, notificationsStart, notificationsEnd, oxia.ShowInternalKeys(true)) //nolint:staticcheck
 	require.NoError(t, err)
 	assert.Len(t, records, 1)
 
 	_, _, err = client.Put(ctx, "d", []byte("v"))
 	require.NoError(t, err)
 
-	// The followers apply the delete range and the put after it. Commit
-	// notifications are piggybacked on replication messages, so one more write
-	// is needed for the followers to commit the put.
-	leaderChecksum := lead.Checksum().Value()
-	assert.NotZero(t, leaderChecksum)
+	// The followers apply the delete range and the put after it: the leader
+	// advertises the commit offset to them, so they reach its checksum.
+	assert.NotZero(t, lead.Checksum().Value())
 	_, _, err = client.Put(ctx, "flush", []byte("v"))
 	require.NoError(t, err)
 
@@ -112,7 +110,7 @@ func TestDeleteRangeNotificationRecords(t *testing.T) {
 			follow, err := serverInstanceIndex[targetId].GetShardDirector().GetFollower(0)
 			return err == nil &&
 				follow.IsFeatureEnabled(proto.Feature_FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS) &&
-				follow.Checksum().Value() == leaderChecksum
+				follow.Checksum().Value() == lead.Checksum().Value()
 		}, 10*time.Second, 100*time.Millisecond)
 	}
 }

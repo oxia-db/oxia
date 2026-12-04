@@ -21,11 +21,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
-	metadatacommon "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common"
-	metadatacodec "github.com/oxia-db/oxia/oxiad/coordinator/metadata/common/codec"
+	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
+	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider/memory"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
@@ -58,7 +58,7 @@ func TestRejectedWrite_DoesNotBlockFailover(t *testing.T) {
 		Version: metadatacommon.NotExists,
 	})
 	require.NoError(t, err)
-	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc.NewRpcProviderFactory(nil))
+	coordinatorInstance := newCoordinatorInstance(t, metadataProvider, configProvider, rpc.NewControllerRPCProviderFactory(nil))
 	defer coordinatorInstance.Close()
 
 	shardMetadata := waitForLeaderFeature(t, coordinatorInstance.Metadata(), servers,
@@ -81,7 +81,7 @@ func TestRejectedWrite_DoesNotBlockFailover(t *testing.T) {
 
 	// A notification record is not a storage entry: deleting one can't be
 	// applied, whatever features the shard has
-	records, err := client.List(t.Context(), "__oxia/notifications/", "__oxia/notifications//",
+	records, err := client.List(t.Context(), "__oxia/notifications/", "__oxia/notifications//", //nolint:staticcheck
 		oxia.ShowInternalKeys(true))
 	require.NoError(t, err)
 	require.NotEmpty(t, records)
@@ -91,18 +91,19 @@ func TestRejectedWrite_DoesNotBlockFailover(t *testing.T) {
 	// write the followers know that the entries up to "b" are committed
 	_, _, err = client.Put(t.Context(), "b", []byte("0"))
 	require.NoError(t, err)
-	checksum := lead.Checksum().Value()
-	assert.NotZero(t, checksum)
+	assert.NotZero(t, lead.Checksum().Value())
 	_, _, err = client.Put(t.Context(), "flush", []byte("0"))
 	require.NoError(t, err)
 
+	// The leader advertises the commit offset to the followers: they reach
+	// its checksum
 	for name, s := range servers {
 		if name == leader {
 			continue
 		}
 		assert.Eventually(t, func() bool {
 			follow, err := s.GetShardDirector().GetFollower(0)
-			return err == nil && follow.Checksum().Value() == checksum
+			return err == nil && follow.Checksum().Value() == lead.Checksum().Value()
 		}, 10*time.Second, 100*time.Millisecond, "follower %s did not apply the same entries", name)
 	}
 
