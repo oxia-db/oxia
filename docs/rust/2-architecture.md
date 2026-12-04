@@ -288,12 +288,16 @@ bet on small shards.
   installation of a snapshot and the cleanup of the snapshots do them, and their tests
   wait for them. Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch and of a snapshot returns the value
-  it found in a buffer of its own, where the store's `get_into` takes the caller's.
-  Making a scan allocates eight or nine times, though roble can remake one in the
-  allocations it has, inside. A scan that runs off either end drops the buffers of its
-  key, and a seek past the tables of a level drops the iterator of its table: its next
-  move allocates them again, twice and nine times. Once warm, a get of the store and a
-  scan's seeks and steps allocate nothing.
+  it found in a buffer of its own, where the store's `get_into` takes the caller's, and
+  making a snapshot allocates too. So a get of the store that lands on an internal key
+  it leaves out, and reads past them on a snapshot so that its two reads see one point
+  in time, allocates about forty times: it needs a `get_into` of the snapshot's, or one
+  of the store's at the point in time of a read before it. Making a scan allocates
+  eight or nine times, though roble can remake one in the allocations it has, inside.
+  A scan that runs off either end drops the buffers of its key, and a seek past the
+  tables of a level drops the iterator of its table: its next move allocates them
+  again, twice and nine times. Once warm, the other gets of the store and a scan's
+  seeks and steps allocate nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
   allocates seven times.

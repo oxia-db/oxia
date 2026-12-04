@@ -266,8 +266,9 @@ commits, made through it, give the same bytes. Left for later are the metrics, a
 conversion of a store to another key encoding and the snapshots, which rename and
 remove directories, something roble's filesystem doesn't do: until then, a store that
 a conversion of the Go server left with a backup is refused. Once warm, a get and a
-scan's seeks and steps allocate nothing. What roble allocates elsewhere, and what else
-it owes, is in [architecture](2-architecture.md) §5.
+scan's seeks and steps allocate nothing, but a get that reads past the internal keys
+on a snapshot. What roble allocates elsewhere, and what else it owes, is in
+[architecture](2-architecture.md) §5.
 
 ## 6. What can go in parallel
 

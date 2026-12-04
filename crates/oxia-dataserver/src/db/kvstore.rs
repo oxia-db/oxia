@@ -241,9 +241,12 @@ impl<F: Fs> Kv<F> {
     /// [`GetBuf::value`] hold the key found and its value.
     ///
     /// `Equal` and the exact match of `Floor` find an internal key too.
-    /// Otherwise, the internal keys are left out unless `opts` shows them,
-    /// with a jump over them where regular keys sort after them, as they can
-    /// with the natural encoding.
+    /// Otherwise, the internal keys are left out unless `opts` shows them.
+    /// The comparison is roble's: one read, at one point in time, which
+    /// allocates nothing once `buf` has grown (D39). A read that lands on an
+    /// internal key it leaves out, with regular keys on their other side, is
+    /// made again on a snapshot, which jumps over them at one point in time
+    /// too, and allocates.
     pub async fn get(
         &self,
         key: &[u8],
@@ -255,71 +258,80 @@ impl<F: Fs> Kv<F> {
             read,
             encoded,
             key: found,
+            from_snapshot,
         } = buf;
-        let k = self.encoder.encode(key, encoded);
-        let hit = match comparison {
-            Comparison::Equal => self.db.get_into(k, comparison, read).await?,
-            Comparison::Floor => {
-                self.db.get_into(k, Comparison::Equal, read).await?
-                    || self.get_lower(k, opts, read).await?
-            }
-            Comparison::Lower => self.get_lower(k, opts, read).await?,
-            Comparison::Ceiling | Comparison::Higher => {
-                self.db.get_into(k, comparison, read).await?
-                    && self.past_internal_keys(opts, read).await?
-            }
-        };
+        *from_snapshot = None;
         found.clear();
-        if hit && comparison == Comparison::Equal {
-            found.extend_from_slice(key);
-        } else if hit {
-            found.extend_from_slice(self.encoder.decode(read.key(), encoded));
-        }
-        Ok(hit)
-    }
-
-    /// Reads the greatest key below the encoded key `k`, other than an
-    /// internal key unless `opts` shows them.
-    async fn get_lower(
-        &self,
-        k: &[u8],
-        opts: IteratorOpts,
-        read: &mut roble::GetBuf,
-    ) -> roble::Result<bool> {
-        if opts.include_internal_keys {
-            return self.db.get_into(k, Comparison::Lower, read).await;
-        }
-        match self.encoder.internal_key_range() {
+        let mut k = self.encoder.encode(key, encoded);
+        if let (start, None) = self.encoder.internal_key_range()
+            && comparison == Comparison::Lower
+            && !opts.include_internal_keys
+        {
             // They run to the end of the keyspace: below their start
-            (start, None) => {
-                self.db
-                    .get_into(k.min(start), Comparison::Lower, read)
-                    .await
-            }
-            (start, Some(_)) => {
-                let hit = self.db.get_into(k, Comparison::Lower, read).await?;
-                if hit && self.encoder.is_internal_key(read.key()) {
-                    return self.db.get_into(start, Comparison::Lower, read).await;
-                }
-                Ok(hit)
-            }
+            k = k.min(start);
         }
-    }
-
-    /// Moves the key that a read found forward past the internal keys, when
-    /// it is one and `opts` doesn't show them, and returns whether there is a
-    /// key after them.
-    async fn past_internal_keys(
-        &self,
-        opts: IteratorOpts,
-        read: &mut roble::GetBuf,
-    ) -> roble::Result<bool> {
-        if opts.include_internal_keys || !self.encoder.is_internal_key(read.key()) {
+        if !self.db.get_into(k, comparison, read).await? {
+            return Ok(false);
+        }
+        if comparison == Comparison::Equal {
+            found.extend_from_slice(key);
             return Ok(true);
         }
-        match self.encoder.internal_key_range() {
-            (_, Some(end)) => self.db.get_into(end, Comparison::Ceiling, read).await,
-            (_, None) => Ok(false),
+        if !self.leaves_out(read.key(), k, comparison, opts) {
+            found.extend_from_slice(self.encoder.decode(read.key(), encoded));
+            return Ok(true);
+        }
+        let Some(past) = self.get_past_internal_keys(k, comparison, opts).await? else {
+            return Ok(false);
+        };
+        found.extend_from_slice(self.encoder.decode(&past.key, encoded));
+        *from_snapshot = Some(past);
+        Ok(true)
+    }
+
+    /// Whether a read with `comparison` from the encoded key `k` leaves out
+    /// the key `found`: an internal key, unless `opts` shows them or it is the
+    /// exact match of `Floor`.
+    fn leaves_out(
+        &self,
+        found: &[u8],
+        k: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+    ) -> bool {
+        !opts.include_internal_keys
+            && self.encoder.is_internal_key(found)
+            && !(comparison == Comparison::Floor && found == k)
+    }
+
+    /// Makes a read with `comparison` from the encoded key `k` again on a
+    /// snapshot, once a read of the store landed on an internal key that it
+    /// leaves out, and jumps over the internal keys if it lands on one again.
+    /// The jump and the read before it see the store at one point in time:
+    /// with a read of the store each, a batch that commits between the two
+    /// could move the key that each point in time has out of their sight.
+    async fn get_past_internal_keys(
+        &self,
+        k: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+    ) -> roble::Result<Option<Found>> {
+        let (start, end) = self.encoder.internal_key_range();
+        let (past, how) = match comparison {
+            Comparison::Ceiling | Comparison::Higher => match end {
+                Some(end) => (end, Comparison::Ceiling),
+                // They run to the end of the keyspace: the read found no key
+                // after `k` but them
+                None => return Ok(None),
+            },
+            _ => (start, Comparison::Lower),
+        };
+        let snapshot = self.db.snapshot()?;
+        match snapshot.get(k, comparison).await? {
+            Some(found) if self.leaves_out(&found.key, k, comparison, opts) => {
+                snapshot.get(past, how).await
+            }
+            found => Ok(found),
         }
     }
 
@@ -547,7 +559,8 @@ fn bound(upper: Option<&[u8]>) -> Bound<&[u8]> {
 
 /// The working space of [`Kv::get`], which the caller keeps from one read to
 /// the next: once its buffers have grown to the size of the keys and values, a
-/// read allocates nothing (D39).
+/// read allocates nothing (D39), unless it reads past the internal keys on a
+/// snapshot.
 #[derive(Debug, Default)]
 pub struct GetBuf {
     read: roble::GetBuf,
@@ -555,6 +568,9 @@ pub struct GetBuf {
     /// is not the key itself.
     encoded: Vec<u8>,
     key: Vec<u8>,
+    /// What a read past the internal keys found on a snapshot, which returns
+    /// it in buffers of its own.
+    from_snapshot: Option<Found>,
 }
 
 impl GetBuf {
@@ -570,7 +586,10 @@ impl GetBuf {
 
     /// Its value.
     pub fn value(&self) -> &[u8] {
-        self.read.value()
+        match &self.from_snapshot {
+            Some(found) => &found.value,
+            None => self.read.value(),
+        }
     }
 }
 

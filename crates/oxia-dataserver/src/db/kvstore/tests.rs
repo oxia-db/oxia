@@ -489,11 +489,84 @@ fn test_kv_get_past_internal_region_hierarchical() {
     });
 }
 
+/// A get reads the store at one point in time, though a batch commits while it
+/// waits on the disk. Floor is one read of roble's, where Go reads with Equal,
+/// then with Lower: the floor of "d" is "c" before the batch, and "d" after it,
+/// never "a". Not in the Go tests.
+#[test]
+fn test_kv_get_floor_reads_one_view() {
+    simulate(async |factory, fs| {
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        put_all(&kv, &[b"a", b"c", b"e"]).await;
+        kv.close().await.unwrap();
+
+        let floor = get_during_commit(&factory, &fs, 1, b"d", Floor, b"d", b"c").await;
+        assert_eq!(floor, found("c", "v-c"));
+    });
+}
+
+/// A get that lands on an internal key it leaves out reads past the internal
+/// keys at one point in time, though a batch commits while its first read
+/// waits on the disk: it reads again on a snapshot, made after the batch, and
+/// finds the key that the store has then. Two reads at two points in time find
+/// none: the first one before the batch, on the internal key, and the second
+/// one after it, past the internal keys, where the batch deleted the only key.
+/// Not in the Go tests, where one iterator makes both reads.
+#[test]
+fn test_kv_get_past_internal_keys_reads_one_view() {
+    simulate(async |factory, fs| {
+        let keys: [&[u8]; 3] = [
+            b"a",
+            b"__oxia/notifications/0001",
+            KEY_AFTER_INTERNAL_REGION,
+        ];
+        // The comparison and its key, and the key that the batch puts, which
+        // the get finds. The batch deletes the key that the get finds before
+        // it, on the other side of the internal keys.
+        let cases: [(Comparison, &[u8], &[u8]); 4] = [
+            (Ceiling, b"b", b"c"),
+            (Higher, b"a", b"c"),
+            (Lower, KEY_AFTER_INTERNAL_REGION, b"\xff\xffy"),
+            (Floor, b"\xff\xffy", b"\xff\xffy"),
+        ];
+        for (shard, (comparison, key, put)) in cases.into_iter().enumerate() {
+            let delete: &[u8] = match comparison {
+                Ceiling | Higher => KEY_AFTER_INTERNAL_REGION,
+                _ => b"a",
+            };
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            put_all(&kv, &keys).await;
+            kv.close().await.unwrap();
+
+            let found =
+                get_during_commit(&factory, &fs, shard as i64, key, comparison, put, delete).await;
+            let value = [b"v-", put].concat();
+            assert_eq!(found, Some((text(put), text(&value))), "{comparison:?}");
+        }
+    });
+}
+
 /// Once its buffers have grown and the blocks it reads are in the cache, a get
-/// allocates nothing, whatever it compares and whichever keys it shows (D39).
-/// Not in the Go tests.
+/// allocates nothing, whatever it compares and whichever keys it shows (D39),
+/// but when it lands on an internal key that it leaves out, with regular keys
+/// on their other side: it reads again on a snapshot, which allocates. Not in
+/// the Go tests.
 #[test]
 fn test_kv_get_allocations() {
+    // The gets that read again on a snapshot, without the internal keys. With
+    // the natural encoding, Floor and Lower land on "__oxia/a" from the keys
+    // after it. With the hierarchical one, Lower reads below the internal keys
+    // from the start, and Floor lands on "__oxia/a" from "__oxia/b".
+    let on_snapshot: [(Encoder, &[u8], Comparison); 5] = [
+        (Encoder::Natural, b"__oxia/b", Floor),
+        (Encoder::Natural, b"__oxia/b", Lower),
+        (Encoder::Natural, b"\xff\xffy", Floor),
+        (Encoder::Natural, b"\xff\xffy", Lower),
+        (Encoder::Hierarchical, b"__oxia/b", Floor),
+    ];
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
             let kv = factory
@@ -524,7 +597,9 @@ fn test_kv_get_allocations() {
                         let context =
                             format!("{} {comparison:?} {} {opts:?}", encoder.name(), text(key));
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
-                        assert_eq!(n, 0, "{context}");
+                        let snapshot = opts == NO_INTERNAL_KEYS
+                            && on_snapshot.contains(&(encoder, key, comparison));
+                        assert_eq!(n > 0, snapshot, "{context}: {n} allocations");
                     }
                 }
             }
@@ -1919,6 +1994,38 @@ async fn get_key(
 
 fn found(key: &str, value: &str) -> Option<(String, String)> {
     Some((key.to_owned(), value.to_owned()))
+}
+
+/// Reads with `comparison` from `key`, leaving out the internal keys, from the
+/// store of `shard`, opened by a factory whose caches are empty, while a batch
+/// puts `put` and deletes `delete`: the batch commits while the read waits on
+/// its first operation of the filesystem. Returns the key and the value found.
+async fn get_during_commit(
+    factory: &Factory<SimFs>,
+    fs: &SimFs,
+    shard: i64,
+    key: &[u8],
+    comparison: Comparison,
+    put: &[u8],
+    delete: &[u8],
+) -> Option<(String, String)> {
+    let cold = Factory::new(factory.env.clone(), factory.options.clone());
+    let kv = cold.new_kv(NAMESPACE, shard, None).await.unwrap();
+    let mut buf = GetBuf::new();
+    let hit = {
+        let mut get = pin!(kv.get(key, comparison, NO_INTERNAL_KEYS, &mut buf));
+        fs.pause_at(1);
+        let poll = get.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(poll.is_pending(), "{comparison:?} didn't wait on the disk");
+        let mut batch = kv.write_batch();
+        batch.put(put, &[b"v-", put].concat()).unwrap();
+        batch.delete(delete).unwrap();
+        batch.commit().await.unwrap();
+        get.await.unwrap()
+    };
+    let found = hit.then(|| (text(buf.key()), text(buf.value())));
+    kv.close().await.unwrap();
+    found
 }
 
 /// The keys from the iterator's key on.
