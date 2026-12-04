@@ -986,6 +986,15 @@ pub enum Error {
         /// The directory of the store.
         dir: PathBuf,
     },
+    /// A conversion of the store by the Go server didn't finish: it left a
+    /// backup of the store's directory, which the Go server puts back, or
+    /// removes, when it opens the store again (`formats`).
+    UnfinishedConversion {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The directory of the backup.
+        backup: PathBuf,
+    },
     /// The store couldn't be opened.
     Open {
         /// The directory of the store.
@@ -1020,6 +1029,14 @@ impl fmt::Display for Error {
                 "the store in {} has no key encoding marker: it is in the encoding before 0.15, \
                  which a Go server of 0.15 or later converts when it opens it",
                 dir.display()
+            ),
+            Error::UnfinishedConversion { dir, backup } => write!(
+                f,
+                "the store in {} has a backup in {}, from a conversion of the Go server that \
+                 didn't finish: open the shard with the Go server, which puts the backup back \
+                 or removes it",
+                dir.display(),
+                backup.display()
             ),
             Error::Open { dir, source } => {
                 write!(f, "failed to open the store in {}: {source}", dir.display())

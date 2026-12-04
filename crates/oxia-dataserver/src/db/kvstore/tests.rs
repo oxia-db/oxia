@@ -152,8 +152,9 @@ fn test_factory_new_kv_rejects_invalid_namespace() {
 #[test]
 fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
     simulate(async |factory, fs| {
-        // After the marker and the files of the directory were looked for
-        fs.fail_at(3);
+        // After the backup, the marker and the files of the directory were
+        // looked for
+        fs.fail_at(4);
         let err = factory
             .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
             .await

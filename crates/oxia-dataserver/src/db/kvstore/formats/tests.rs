@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use roble::FileFs;
 use roble::sim::SimFs;
+use roble::{Comparison, FileFs, Options};
 
 use super::*;
 use crate::db::kvstore::tests::{NAMESPACE, put_all, simulate};
@@ -69,8 +69,8 @@ fn test_kv_db_conversion_skips_unknown_marker() {
 fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"natural").await;
-        // After the marker's open
-        fs.fail_at(2);
+        // After the look for a backup, and the marker's open
+        fs.fail_at(3);
         let err = factory
             .new_kv(NAMESPACE, 0, Some(Encoder::Natural))
             .await
@@ -85,7 +85,8 @@ fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
 fn test_get_key_encoder_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"natural").await;
-        fs.fail_at(1);
+        // After the look for a backup
+        fs.fail_at(2);
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
         assert!(err.to_string().contains("(Open)"), "{err}");
     });
@@ -139,6 +140,65 @@ fn test_prepare_refuses_legacy_encoding() {
                 "{err}"
             );
         }
+    });
+}
+
+/// A store with a backup, which a conversion of the Go server that didn't
+/// finish leaves, is refused before its directory or its marker is created,
+/// whatever key sorting is asked for: Go stops between its two renames with the
+/// store in the backup only, and after them with the converted store in place
+/// too. The backup is left as it was. Not in the Go tests, where the conversion
+/// is ported.
+#[test]
+fn test_prepare_refuses_unfinished_conversion() {
+    simulate(async |factory, fs| {
+        // The store of shard 0 in its backup, with a key
+        let dir = factory.database_dir(NAMESPACE, 0);
+        let backup = backup_dir(&dir);
+        let options = || {
+            Options::new()
+                .caches(factory.caches.clone())
+                .create_if_missing(true)
+        };
+        let db = roble::open_with(&factory.env, &backup, options())
+            .await
+            .unwrap();
+        let mut batch = db.indexed_batch();
+        batch.put(b"a", b"v-a").unwrap();
+        batch.commit().await.unwrap();
+        db.flush().await.unwrap();
+        db.close().await.unwrap();
+        let files = fs.list(&backup).await.unwrap();
+
+        for key_sorting in [None, Some(Encoder::Natural)] {
+            let err = factory.new_kv(NAMESPACE, 0, key_sorting).await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "the store in data/default/shard-0 has a backup in data/default/shard-0-backup, \
+                 from a conversion of the Go server that didn't finish: open the shard with the \
+                 Go server, which puts the backup back or removes it"
+            );
+        }
+        assert!(!holds_files(&fs, &dir).await.unwrap());
+        assert_eq!(fs.list(&backup).await.unwrap(), files);
+        let db = roble::open_with(&factory.env, &backup, options())
+            .await
+            .unwrap();
+        let found = db.get(b"a", Comparison::Equal).await.unwrap();
+        assert_eq!(found.map(|found| found.value), Some(b"v-a".to_vec()));
+        db.close().await.unwrap();
+
+        // With the converted store in place too
+        let kv = factory
+            .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        kv.close().await.unwrap();
+        let backup = backup_dir(&factory.database_dir(NAMESPACE, 1));
+        fs.mkdir_all(&backup).await.unwrap();
+        fs.create(&backup.join("000001.sst")).await.unwrap();
+        let err = factory.new_kv(NAMESPACE, 1, None).await.unwrap_err();
+        assert!(matches!(err, Error::UnfinishedConversion { .. }), "{err}");
     });
 }
 

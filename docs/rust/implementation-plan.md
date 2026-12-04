@@ -264,7 +264,8 @@ through their writes, and the marker of a store's key encoding. Its tests, porte
 on roble's simulated filesystem, and the writes of the batches that the Go database
 commits, made through it, give the same bytes. Left for later are the metrics, and the
 conversion of a store to another key encoding and the snapshots, which rename and
-remove directories, something roble's filesystem doesn't do. Once warm, a get and a
+remove directories, something roble's filesystem doesn't do: until then, a store that
+a conversion of the Go server left with a backup is refused. Once warm, a get and a
 scan's seeks and steps allocate nothing. What roble allocates elsewhere, and what else
 it owes, is in [architecture](2-architecture.md) §5.
 

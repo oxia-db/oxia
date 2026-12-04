@@ -23,9 +23,15 @@
 //! roble can't read that encoding, and an upgrade to the Rust server starts
 //! from 0.15 or later, whose Go server converted the store when it opened it
 //! (D20, `docs/rust/4-compatibility.md` §2.1).
+//!
+//! A conversion moves the store's directory to a backup, then the converted
+//! store into its place, then removes the backup. A store with a backup is
+//! refused until the Go server opens it again, which puts the backup back, or
+//! removes it once the converted store is in place: a new store opened here in
+//! the meantime would be one that Go then removes the backup for.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oxia_common::compare::Encoder;
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
@@ -37,7 +43,8 @@ const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 
 /// Chooses the key encoding of the store in `dir`, `key_sorting` or else the
 /// one of its marker, and marks the store with it: a new store, and a store
-/// whose marker names no encoding, which takes `key_sorting`.
+/// whose marker names no encoding, which takes `key_sorting`. It refuses a
+/// store with a backup before it creates anything.
 pub(super) async fn prepare<F: Fs>(
     fs: &F,
     dir: &Path,
@@ -47,6 +54,13 @@ pub(super) async fn prepare<F: Fs>(
         dir: dir.to_path_buf(),
         source,
     };
+    let backup = backup_dir(dir);
+    if holds_files(fs, &backup).await.map_err(open_error)? {
+        return Err(Error::UnfinishedConversion {
+            dir: dir.to_path_buf(),
+            backup,
+        });
+    }
     let marker = read_marker(fs, dir).await.map_err(open_error)?;
     // None without a marker, and Some(None) with one that names no encoding
     let found = marker.as_deref().map(|name| Encoder::from_name(name).ok());
@@ -80,6 +94,14 @@ pub(super) async fn prepare<F: Fs>(
         .await
         .map_err(open_error)?;
     Ok(encoder)
+}
+
+/// The directory that a conversion of the Go server moves the store in `dir`
+/// to, as `makeDbBackupPath` names it.
+fn backup_dir(dir: &Path) -> PathBuf {
+    let mut backup = dir.as_os_str().to_owned();
+    backup.push("-backup");
+    PathBuf::from(backup)
 }
 
 /// The name in the marker of the store in `dir`, or `None` if it has none.
