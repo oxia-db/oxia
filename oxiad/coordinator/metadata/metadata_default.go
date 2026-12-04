@@ -622,8 +622,6 @@ func (m *defaultMetadata) PatchDataServer(desireDataServer *commonproto.DataServ
 				existID.Public = public
 			}
 			if internal := desireDataServer.GetIdentity().GetInternal(); internal != "" {
-				// A data server without a name is known by its internal
-				// address: keep that name, so the new address doesn't rename it
 				existID.Name = &name
 				existID.Internal = internal
 			}

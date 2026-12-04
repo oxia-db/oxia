@@ -845,8 +845,6 @@ func TestMetadataPatchDataServerUpdatesAddresses(t *testing.T) {
 	require.Len(t, loaded(t, configProvider).Value.GetServers(), 1)
 }
 
-// A data server without a name is known by its internal address: a new
-// internal address doesn't rename it.
 func TestMetadataPatchDataServerKeepsNameOfUnnamedDataServer(t *testing.T) {
 	configProvider := newConfigProvider()
 	_, err := configProvider.Store(provider.Versioned[*commonproto.ClusterConfiguration]{
