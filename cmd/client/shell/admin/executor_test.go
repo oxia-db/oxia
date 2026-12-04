@@ -22,8 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/oxia-db/oxia-client-go"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 var errTest = errors.New("test failure")

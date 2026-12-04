@@ -17,14 +17,19 @@ package lead
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pb "google.golang.org/protobuf/proto"
@@ -34,7 +39,9 @@ import (
 	"github.com/oxia-db/oxia/common/compare"
 	"github.com/oxia-db/oxia/common/rpc"
 	time2 "github.com/oxia-db/oxia/common/time"
+	"github.com/oxia-db/oxia/oxiad/common/crc"
 	"github.com/oxia-db/oxia/oxiad/common/feature"
+	"github.com/oxia-db/oxia/oxiad/dataserver/controller/statemachine"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database/kvstore"
 
@@ -847,6 +854,123 @@ func TestSecondaryIndexGetReturnsRecordAsOfEntry(t *testing.T) {
 	assert.NoError(t, walFactory.Close())
 }
 
+func TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys(t *testing.T) {
+	var shard int64 = 1
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := newTestWalFactory(t)
+
+			lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpc.NewMockRpcClient(),
+				walFactory, kvFactory, &proto.NewTermOptions{KeySorting: keySorting})
+			require.NoError(t, err)
+			_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+			require.NoError(t, err)
+			_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              1,
+				ReplicationFactor: 1,
+			})
+			require.NoError(t, err)
+
+			// The entries of "a\x01" sort before the one of "a", and the ones of
+			// "a\x01x" after it
+			var puts []*proto.PutRequest
+			for primaryKey, secondaryKey := range map[string]string{
+				"/a": "a",
+				"/b": "a" + secondaryIdxSeparator,
+				"/c": "a" + secondaryIdxSeparator + "x",
+				"/d": "b" + secondaryIdxSeparator,
+			} {
+				puts = append(puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "my-idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shard, Puts: puts})
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				{proto.KeyComparisonType_EQUAL, "a", "/a"},
+				{proto.KeyComparisonType_FLOOR, "a", "/a"},
+				{proto.KeyComparisonType_CEILING, "a", "/a"},
+				{proto.KeyComparisonType_EQUAL, "a" + secondaryIdxSeparator, "/b"},
+				{proto.KeyComparisonType_EQUAL, "a" + secondaryIdxSeparator + "x", "/c"},
+				// Without entries of the key, the get goes on from the search key
+				{proto.KeyComparisonType_CEILING, "b", "/d"},
+				{proto.KeyComparisonType_EQUAL, "b", ""},
+				{proto.KeyComparisonType_EQUAL, "0", ""},
+			} {
+				resps, err := readAll(context.Background(), lc, &proto.ReadRequest{
+					Shard: &shard,
+					Gets: []*proto.GetRequest{{
+						Key:                tc.key,
+						ComparisonType:     tc.comparison,
+						SecondaryIndexName: pb.String("my-idx"),
+					}},
+				})
+				require.NoError(t, err)
+				require.Len(t, resps, 1)
+				if tc.expectedKey == "" {
+					assert.Equal(t, proto.Status_KEY_NOT_FOUND, resps[0].Status, "%v %q", tc.comparison, tc.key)
+					continue
+				}
+				assert.Equal(t, proto.Status_OK, resps[0].Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, resps[0].GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
+
+func TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys(t *testing.T) {
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kvFactory.Close()) }()
+	db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, proto.KeySortingType_HIERARCHICAL,
+		time.Hour, time2.SystemClock)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, db.Close()) }()
+
+	write := &proto.WriteRequest{}
+	add := func(key, secondaryKey string) {
+		write.Puts = append(write.Puts, &proto.PutRequest{Key: key, Value: []byte(key),
+			SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+	}
+	add("/a", "a")
+	for i := range 100 {
+		// Two runs of entries before the one of "a", of the keys that extend it
+		// with the separator, and with two of them
+		add(fmt.Sprintf("/b%03d", i), "a"+secondaryIdxSeparator)
+		add(fmt.Sprintf("/c%03d", i), "a"+secondaryIdxSeparator+secondaryIdxSeparator)
+	}
+	_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+	require.NoError(t, err)
+
+	for _, comparison := range []proto.KeyComparisonType{
+		proto.KeyComparisonType_EQUAL,
+		proto.KeyComparisonType_FLOOR,
+		proto.KeyComparisonType_CEILING,
+	} {
+		hooked := &hookedPrefixDB{DB: db}
+		res, err := secondaryIndexGet(&proto.GetRequest{
+			Key: "a", ComparisonType: comparison, SecondaryIndexName: pb.String("idx"),
+		}, hooked)
+		require.NoError(t, err, comparison)
+		assert.Equal(t, proto.Status_OK, res.Status, comparison)
+		assert.Equal(t, "/a", res.GetKey(), comparison)
+		// One seek per run of a longer key, and no step through their entries
+		assert.Equal(t, 0, hooked.nextCalls, comparison)
+	}
+}
+
 func TestSecondaryIndices_ListFollowsKeySorting(t *testing.T) {
 	var shard int64 = 1
 
@@ -1528,6 +1652,98 @@ func TestWrapperUpdateCallbackValidatePutStopsAtSessionRejection(t *testing.T) {
 	assert.Equal(t, proto.Status_SESSION_DOES_NOT_EXIST, status)
 }
 
+var updateGolden = flag.Bool("update", false, "write the batches of testdata from the callback")
+
+// The time of the first golden entry, in milliseconds: 2026-01-01T00:00:00Z.
+const goldenTimestamp uint64 = 1_767_225_600_000
+
+const goldenShard int64 = 1
+
+// goldenSession is the session of the golden entries: the id of a session is
+// the offset of the entry that creates it.
+const goldenSession SessionId = 1
+
+// goldenSortings are the key sortings of the golden batches.
+var goldenSortings = []struct {
+	keySorting proto.KeySortingType
+	encoder    compare.Encoder
+}{
+	{proto.KeySortingType_HIERARCHICAL, compare.EncoderHierarchical},
+	{proto.KeySortingType_NATURAL, compare.EncoderNatural},
+}
+
+// goldenFeatureSets are the features that the releases enable, with which the
+// golden batches are written: none before 0.16, the DB checksum in 0.16 and
+// 0.17, and all the features of this binary.
+var goldenFeatureSets = []struct {
+	name     string
+	features []proto.Feature
+}{
+	{"none", nil},
+	{"checksum", []proto.Feature{proto.Feature_FEATURE_DB_CHECKSUM}},
+	{"all", feature.SupportedFeatures()},
+}
+
+// goldenFeaturesWithoutBatches are the features that change no batch of the
+// golden entries: they change the batches of a split child only, or none.
+var goldenFeaturesWithoutBatches = []proto.Feature{
+	proto.Feature_FEATURE_SPLIT_DEFERRED_FILTER,
+	proto.Feature_FEATURE_COMMIT_ADVERTISEMENT,
+	proto.Feature_FEATURE_RANGE_END_INCLUSIVE,
+}
+
+// TestWrapperUpdateCallbackGolden checks the write batches that a replica
+// commits as it applies the golden entries with the callback against the
+// committed ones that the Rust port is tested with (crates/oxia-dataserver), so
+// that they can't drift from what the Go code writes: the batches feed the DB
+// checksum, which must be the same on every replica. There is a list of
+// batches for each key sorting and each set of features that a release enables.
+// Regenerate them with:
+//
+//	go test ./oxiad/dataserver/controller/lead -run TestWrapperUpdateCallbackGolden -update
+func TestWrapperUpdateCallbackGolden(t *testing.T) {
+	for _, sorting := range goldenSortings {
+		for _, set := range goldenFeatureSets {
+			lines := applyGoldenEntries(t, sorting.keySorting, sorting.encoder, set.features)
+			batches := strings.Join(lines, "\n") + "\n"
+			path := filepath.Join("testdata", fmt.Sprintf("%s-%s.batches", set.name, sorting.encoder.Name()))
+			if *updateGolden {
+				require.NoError(t, os.WriteFile(path, []byte(batches), 0o600))
+			}
+			committed, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, string(committed), batches, "%s: regenerate with -update", path)
+		}
+	}
+}
+
+// TestWrapperUpdateCallbackGoldenChangesWithEachFeature checks that the golden
+// entries take the paths of the features: without each feature, but those that
+// change no batch, a batch of the entries differs, with one key sorting at
+// least. A new feature that changes the batches needs an entry that it changes.
+func TestWrapperUpdateCallbackGoldenChangesWithEachFeature(t *testing.T) {
+	all := feature.SupportedFeatures()
+	// The first entry enables the features: the test compares the others
+	withAll := make([][]string, len(goldenSortings))
+	for i, sorting := range goldenSortings {
+		withAll[i] = applyGoldenEntries(t, sorting.keySorting, sorting.encoder, all)[1:]
+	}
+	var changing []proto.Feature
+	for _, f := range all {
+		without := slices.DeleteFunc(slices.Clone(all), func(candidate proto.Feature) bool { return candidate == f })
+		for i, sorting := range goldenSortings {
+			if !slices.Equal(withAll[i], applyGoldenEntries(t, sorting.keySorting, sorting.encoder, without)[1:]) {
+				changing = append(changing, f)
+				break
+			}
+		}
+	}
+	expected := slices.DeleteFunc(slices.Clone(all), func(f proto.Feature) bool {
+		return slices.Contains(goldenFeaturesWithoutBatches, f)
+	})
+	assert.Equal(t, expected, changing)
+}
+
 func TestSecondaryIndexListIteratorPanicsOnUnsupportedCalls(t *testing.T) {
 	it := &secondaryIndexListIterator{key: "not-an-index-entry"}
 	assert.Panics(t, func() { it.Key() })
@@ -1648,4 +1864,163 @@ type hookUpdateCallback struct {
 
 func (c *hookUpdateCallback) ValidatePut(req *proto.PutRequest, _ feature.Checker) proto.Status {
 	return c.validatePut(req)
+}
+
+// applyGoldenEntries applies the golden entries with the callback, as a replica
+// does, to a new database with the key sorting, whose keys encoder encodes,
+// after an entry that enables the features, if any. It returns a line for each
+// entry: the entry and the batch that it commits, in hexadecimal.
+func applyGoldenEntries(t *testing.T, keySorting proto.KeySortingType, encoder compare.Encoder,
+	features []proto.Feature) []string {
+	t.Helper()
+	pebbleFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	var batches []string
+	factory := &hookKVFactory{
+		Factory: pebbleFactory,
+		committed: func(batch kvstore.WriteBatch, writes []batchWrite) error {
+			repr, err := pebbleBatchRepr(encoder, writes)
+			if err != nil {
+				return err
+			}
+			// The batch doesn't give its bytes: their size and checksum show
+			// that they are those of the writes seen
+			if len(repr) != batch.Size() || crc.Checksum(0).Update(repr) != batch.Checksum(0) {
+				return errors.New("the writes seen are not those of the batch")
+			}
+			batches = append(batches, hex.EncodeToString(repr))
+			return nil
+		},
+	}
+	// At the time of the first entry, no notification is past the retention:
+	// the trimming deletes none
+	clock := &time2.MockedClock{}
+	clock.Set(int64(goldenTimestamp))
+	db, err := database.NewDB(constant.DefaultNamespace, goldenShard, factory, keySorting, time.Hour, clock)
+	require.NoError(t, err)
+
+	var lines []string
+	apply := func(offset int64, value *proto.LogEntryValue) {
+		encodedValue, err := value.MarshalVT()
+		require.NoError(t, err)
+		entry := &proto.LogEntry{Term: 1, Offset: offset, Value: encodedValue, Timestamp: goldenTimestamp + uint64(offset)}
+		_, err = statemachine.ApplyLogEntry(db, entry, WrapperUpdateOperationCallback)
+		require.NoError(t, err)
+		require.Len(t, batches, 1, "the batches of the entry at offset %d", offset)
+		encodedEntry, err := entry.MarshalVT()
+		require.NoError(t, err)
+		lines = append(lines, hex.EncodeToString(encodedEntry)+" "+batches[0])
+		batches = batches[:0]
+	}
+	if len(features) > 0 {
+		// A leader enables the features before any write of its term
+		apply(0, &proto.LogEntryValue{Value: &proto.LogEntryValue_ControlRequest{ControlRequest: &proto.ControlRequest{
+			Value: &proto.ControlRequest_FeatureEnable{FeatureEnable: &proto.FeatureEnableRequest{Features: features}},
+		}}})
+	}
+	for i, write := range goldenWriteRequests(t) {
+		apply(int64(i)+1, &proto.LogEntryValue{Value: &proto.LogEntryValue_Requests{
+			Requests: &proto.WriteRequests{Writes: []*proto.WriteRequest{write}},
+		}})
+	}
+	require.NoError(t, db.Close())
+	require.NoError(t, pebbleFactory.Close())
+	return lines
+}
+
+// goldenWriteRequests returns the write requests of the golden entries, from
+// offset 1. They take the paths of the writes that the features change, which
+// TestWrapperUpdateCallbackGoldenChangesWithEachFeature checks.
+func goldenWriteRequests(t *testing.T) []*proto.WriteRequest {
+	t.Helper()
+	metadata, err := (&proto.SessionMetadata{TimeoutMs: 30_000, Identity: "client"}).MarshalVT()
+	require.NoError(t, err)
+	shard := pb.Int64(goldenShard)
+	session := pb.Int64(int64(goldenSession))
+	partition := pb.String("p")
+	index := func(name, secondaryKey string) []*proto.SecondaryIndex {
+		return []*proto.SecondaryIndex{{IndexName: name, SecondaryKey: secondaryKey}}
+	}
+	ranged := make([]*proto.PutRequest, database.DeleteRangeThreshold+1)
+	for i := range ranged {
+		ranged[i] = &proto.PutRequest{Key: fmt.Sprintf("/r/%03d", i), Value: []byte("r")}
+	}
+	return []*proto.WriteRequest{
+		// The session, as the leader creates it
+		{Shard: shard, Puts: []*proto.PutRequest{{Key: SessionKey(goldenSession), Value: metadata}}},
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "/a", Value: []byte("a-1"), ClientIdentity: pb.String("client"), PartitionKey: partition,
+				SecondaryIndexes: index("idx", "a")},
+			// FEATURE_SECONDARY_INDEX_NAME_VALIDATION rejects the name
+			{Key: "/b", Value: []byte("b"), SecondaryIndexes: index("bad/name", "b")},
+			// Ephemeral records. The shadow key of "e" sorts after the
+			// separator: with the natural sorting, the end of the session
+			// reads it with FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING only
+			{Key: "/e", Value: []byte("e"), SessionId: session, SecondaryIndexes: index("idx", "e")},
+			{Key: "e", Value: []byte("e"), SessionId: session},
+			{Key: "/d", Value: []byte("d")},
+			{Key: "/z", Value: []byte("z")},
+			// Without FEATURE_SEQUENCE_LAST_KEY_SEPARATOR, the last key of the
+			// sequence of "/seq"
+			{Key: "/seq+x-00000000000000000007", Value: []byte("x")},
+		}},
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "/seq", Value: []byte("s"), PartitionKey: partition, SequenceKeyDelta: []uint64{1}},
+			{Key: "/seq2", Value: []byte("s"), PartitionKey: partition, SequenceKeyDelta: []uint64{1, 1}},
+		}},
+		// Fewer deltas than the sequence has parts: without
+		// FEATURE_SEQUENCE_KEY_VALIDATION, the request is rejected
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "/seq2", Value: []byte("s"), PartitionKey: partition, SequenceKeyDelta: []uint64{1}},
+		}},
+		// The same index: FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED leaves its
+		// entry as it is
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "/a", Value: []byte("a-2"), ClientIdentity: pb.String("client"), PartitionKey: partition,
+				SecondaryIndexes: index("idx", "a")},
+		}},
+		// In the order of the op indexes, FEATURE_ORDERED_WRITES deletes "/o"
+		// before the put
+		{
+			Shard:   shard,
+			Puts:    []*proto.PutRequest{{Key: "/o", Value: []byte("o"), OpIndex: 1}},
+			Deletes: []*proto.DeleteRequest{{Key: "/o"}, {Key: "/d", OpIndex: 2}},
+		},
+		// The end of the session, as the leader writes it, deletes its
+		// ephemeral records, and their index entries with
+		// FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP
+		{Shard: shard, Deletes: []*proto.DeleteRequest{{Key: SessionKey(goldenSession)}}},
+		{Shard: shard, Puts: ranged},
+		// A range of more records than DeleteRangeThreshold, which a range
+		// deletion deletes, and one of fewer, deleted one by one
+		{Shard: shard, DeleteRanges: []*proto.DeleteRangeRequest{
+			{StartInclusive: "/r/", EndExclusive: "/r/~"},
+			{StartInclusive: "/seq", EndExclusive: "/seq~"},
+		}},
+		// A range without an end: FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS
+		// stops it before the internal keys
+		{Shard: shard, DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "/z"}}},
+	}
+}
+
+// pebbleBatchRepr returns the bytes of a Pebble batch of the writes, whose
+// keys encoder encodes, as a batch of the database holds them before its
+// commit.
+func pebbleBatchRepr(encoder compare.Encoder, writes []batchWrite) ([]byte, error) {
+	batch := new(pebble.Batch)
+	for _, write := range writes {
+		var err error
+		switch write.op {
+		case batchPut:
+			err = batch.Set(encoder.Encode(write.key), write.value, nil)
+		case batchDelete:
+			err = batch.Delete(encoder.Encode(write.key), nil)
+		default: // batchDeleteRange
+			err = batch.DeleteRange(encoder.Encode(write.key), encoder.Encode(write.end), nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return batch.Repr(), nil
 }

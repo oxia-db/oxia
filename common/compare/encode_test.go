@@ -16,12 +16,17 @@ package compare
 
 import (
 	"bytes"
+	"encoding/hex"
+	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/oxia-db/oxia/common/constant"
 )
@@ -302,6 +307,68 @@ func TestGetEncoder(t *testing.T) {
 	assert.Nil(t, encoder)
 }
 
+var updateGolden = flag.Bool("update", false, "write testdata/encode.golden from the encoders")
+
+const goldenHeader = `# The keys encoded and decoded by the Go encoders, which the Rust port of
+# common/compare reads to check that it does the same (crates/oxia-common).
+# Written by TestEncodeGolden:
+#
+#   go test ./common/compare -run TestEncodeGolden -update
+#
+# Columns: key, hierarchical, natural, hierarchical decoded, natural decoded.
+# Each is hex, with a run of 8 or more of a byte written as <byte>*<count>, the
+# parts joined by ".", and "-" for no bytes.
+
+`
+
+// TestEncodeGolden checks the encodings of a corpus of keys against the
+// committed file that the Rust port is tested with, so that the file can't
+// drift from what the Go code does.
+func TestEncodeGolden(t *testing.T) {
+	// Every key of up to 4 bytes made of 'a' and the separator
+	var keys []string
+	var add func(key string)
+	add = func(key string) {
+		keys = append(keys, key)
+		if len(key) < 4 {
+			add(key + "a")
+			add(key + "/")
+		}
+	}
+	add("")
+	keys = append(keys,
+		"zzzzz", "/aaaa/bbbbbbbbbb", "a//b", "a/b//", "/ü/€",
+		"_", "__", "__oxia", "__oxi/a", "/__oxia/x", "\xff\xffoxia/x",
+		"\x00", "a\x00/b", "\xff", "a\xffb", "a\xff/b",
+		// Around the deepest level the prefix can count
+		strings.Repeat("/", maxSeparatorCount-1)+"a",
+		strings.Repeat("/", maxSeparatorCount)+"a",
+		strings.Repeat("/", maxSeparatorCount+1)+"a",
+		strings.Repeat("/", maxSeparatorCount+2),
+		strings.Repeat("/", 1<<16)+"a",
+	)
+	for _, key := range slices.Clone(keys) {
+		keys = append(keys, constant.InternalKeyPrefix+key)
+	}
+
+	var b strings.Builder
+	b.WriteString(goldenHeader)
+	for _, key := range keys {
+		hierarchical, natural := EncoderHierarchical.Encode(key), EncoderNatural.Encode(key)
+		fmt.Fprintln(&b, goldenColumn([]byte(key)), goldenColumn(hierarchical), goldenColumn(natural),
+			goldenColumn([]byte(EncoderHierarchical.Decode(hierarchical))),
+			goldenColumn([]byte(EncoderNatural.Decode(natural))))
+	}
+
+	path := filepath.Join("testdata", "encode.golden")
+	if *updateGolden {
+		require.NoError(t, os.WriteFile(path, []byte(b.String()), 0o600))
+	}
+	golden, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), b.String(), "regenerate with -update")
+}
+
 func BenchmarkEncoderNaturalDecode(b *testing.B) {
 	internal := []byte("\xff\xffoxia/session/0000000000123456")
 	plain := []byte("/some/regular/application/key-123456")
@@ -318,4 +385,33 @@ func BenchmarkEncoderNaturalDecode(b *testing.B) {
 			_ = encoderNatural{}.Decode(plain)
 		}
 	})
+}
+
+// goldenColumn writes bytes as a column of testdata/encode.golden.
+func goldenColumn(b []byte) string {
+	if len(b) == 0 {
+		return "-"
+	}
+	var parts []string
+	var literal []byte
+	for i := 0; i < len(b); {
+		j := i
+		for j < len(b) && b[j] == b[i] {
+			j++
+		}
+		if j-i >= 8 {
+			if len(literal) > 0 {
+				parts = append(parts, hex.EncodeToString(literal))
+				literal = literal[:0]
+			}
+			parts = append(parts, fmt.Sprintf("%02x*%d", b[i], j-i))
+		} else {
+			literal = append(literal, b[i:j]...)
+		}
+		i = j
+	}
+	if len(literal) > 0 {
+		parts = append(parts, hex.EncodeToString(literal))
+	}
+	return strings.Join(parts, ".")
 }

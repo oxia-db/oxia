@@ -79,6 +79,10 @@ type QuorumAckTracker interface {
 	// Note this can go ahead of the head-offset as there can be multiple operations in flight.
 	NextOffset() int64
 
+	// PeekNextOffset returns the offset that the next call to NextOffset
+	// returns, without taking it.
+	PeekNextOffset() int64
+
 	HeadOffset() int64
 
 	AdvanceHeadOffset(headOffset int64)
@@ -248,6 +252,10 @@ func (q *quorumAckTracker) AdvanceHeadOffset(headOffset int64) {
 
 func (q *quorumAckTracker) NextOffset() int64 {
 	return q.nextOffset.Add(1)
+}
+
+func (q *quorumAckTracker) PeekNextOffset() int64 {
+	return q.nextOffset.Load() + 1
 }
 
 func (q *quorumAckTracker) CommitOffset() int64 {

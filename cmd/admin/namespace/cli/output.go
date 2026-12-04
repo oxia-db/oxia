@@ -20,8 +20,8 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/common/proto"
 )
 
 func WriteNamespace(out io.Writer, format string, namespace *proto.Namespace) error {

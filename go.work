@@ -4,7 +4,6 @@ use (
 	cmd
 	common
 	dev
-	oxia
 	oxiad
 	tests
 )

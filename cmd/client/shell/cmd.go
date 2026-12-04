@@ -25,13 +25,13 @@ import (
 	"github.com/kballard/go-shellquote"
 	"github.com/spf13/cobra"
 
+	"github.com/oxia-db/oxia-client-go"
 	admincommons "github.com/oxia-db/oxia/cmd/admin/commons"
 	"github.com/oxia-db/oxia/cmd/client/common"
 	"github.com/oxia-db/oxia/cmd/client/shell/admin"
 	"github.com/oxia-db/oxia/cmd/client/shell/client"
 	"github.com/oxia-db/oxia/cmd/common/clientauth"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 const (
