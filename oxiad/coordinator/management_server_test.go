@@ -1434,6 +1434,34 @@ func TestManagementServerPatchDataServerNotFound(t *testing.T) {
 	assert.Equal(t, codes.NotFound, grpcstatus.Code(err))
 }
 
+func TestManagementServerPatchDataServerRejectsNewInternalAddressOfUnnamedDataServer(t *testing.T) {
+	serverName := "internal-1"
+	management := newReadyManagementServer(
+		newTestMetadata(t, &proto.ClusterConfiguration{
+			Servers: []*proto.DataServerIdentity{
+				dataServer(nil, "public-1", "internal-1"),
+			},
+		}),
+		nil,
+	)
+
+	_, err := management.PatchDataServer(context.Background(), &proto.PatchDataServerRequest{
+		DataServer: &proto.DataServer{
+			Identity: &proto.DataServerIdentity{
+				Name:     &serverName,
+				Internal: "internal-2",
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
+
+	patched, found, err := management.metadata.GetDataServer(serverName)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "internal-1", patched.UnsafeBorrow().Identity.GetInternal())
+}
+
 func TestManagementServerDeleteDataServer(t *testing.T) {
 	serverName := "server-1"
 	management := newReadyManagementServer(

@@ -290,6 +290,9 @@ func (management *ManagementServer) PatchDataServer(_ context.Context, req *prot
 		if errors.Is(err, errs.ErrMetaBadVersion) {
 			return nil, grpcstatus.Errorf(codes.Aborted, "failed to patch data server %q due to concurrent config update", req.DataServer.GetNameOrDefault())
 		}
+		if errors.Is(err, errs.ErrFailedPrecondition) {
+			return nil, grpcstatus.Errorf(codes.FailedPrecondition, "failed to patch data server %q: %v", req.DataServer.GetNameOrDefault(), err)
+		}
 		return nil, grpcstatus.Errorf(codes.Internal, "failed to patch data server %q: %v", req.DataServer.GetNameOrDefault(), err)
 	}
 

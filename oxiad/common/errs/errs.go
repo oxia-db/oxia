@@ -47,6 +47,7 @@ var (
 	ErrWALEmptyPayload        = fmt.Errorf("%w: empty payload", ErrInvalidArgument)
 	ErrWALEmptySegment        = fmt.Errorf("%w: empty segment", ErrNotFound)
 	ErrWALSegmentFull         = fmt.Errorf("%w: segment full", ErrFailedPrecondition)
+	ErrWALEntryTooLarge       = fmt.Errorf("%w: entry too large", ErrInvalidArgument)
 	ErrDBBadVersion           = fmt.Errorf("%w: bad version", ErrConflict)
 	ErrDBKeyNotFound          = fmt.Errorf("%w: key", ErrNotFound)
 	ErrDBInvalidSecondaryKey  = fmt.Errorf("%w: invalid secondary key", ErrInvalidArgument)

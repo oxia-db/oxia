@@ -23,9 +23,9 @@ import (
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"github.com/oxia-db/oxia-client-go"
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/common/proto"
-	"github.com/oxia-db/oxia/oxia"
 	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	commonwatch "github.com/oxia-db/oxia/oxiad/common/watch"
 	coordserver "github.com/oxia-db/oxia/oxiad/coordinator"

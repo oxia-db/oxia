@@ -209,7 +209,8 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	data, err := m.codec.MarshalYAML(snapshot.Value)
+	value := m.codec.Clone(snapshot.Value)
+	data, err := m.codec.MarshalYAML(value)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +248,7 @@ func (m *Provider[T]) write(snapshot provider.Versioned[T]) (*provider.Versioned
 	m.metadataSize.Store(int64(len(cmData.Data[m.codec.GetKey()])))
 	m.hasDocument.Store(true)
 	return &provider.Versioned[T]{
-		Value:   m.codec.Clone(snapshot.Value),
+		Value:   value,
 		Version: version,
 	}, nil
 }

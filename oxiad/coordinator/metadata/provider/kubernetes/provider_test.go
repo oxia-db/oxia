@@ -288,6 +288,28 @@ func TestProviderSubscribeNotifiesStores(t *testing.T) {
 	require.Len(t, stored.Value.GetServers(), 1)
 }
 
+func TestProviderStoreWhileSharedSubMessageIsFormatted(t *testing.T) {
+	p := newConfigProvider(t, fake.NewSimpleClientset())
+
+	server := &commonproto.DataServerIdentity{Public: "localhost:6648", Internal: "localhost:6649"}
+	formatted := make(chan struct{})
+	go func() {
+		defer close(formatted)
+		_ = server.String()
+	}()
+	_, err := p.Store(metadataprovider.Versioned[*commonproto.ClusterConfiguration]{
+		Value:   &commonproto.ClusterConfiguration{Servers: []*commonproto.DataServerIdentity{server}},
+		Version: metadatacommon.NotExists,
+	})
+	<-formatted
+
+	require.NoError(t, err)
+	loaded, err := p.Load()
+	require.NoError(t, err)
+	require.Equal(t, "localhost:6648", loaded.Value.GetServers()[0].GetPublic())
+	require.NotSame(t, server, loaded.Value.GetServers()[0])
+}
+
 func TestProviderStoreFailsWhenDocumentCannotBeEncoded(t *testing.T) {
 	kc := fake.NewSimpleClientset()
 	encodeErr := errors.New("encode failed")
