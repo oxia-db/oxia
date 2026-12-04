@@ -2541,7 +2541,8 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
 }
 
 /// A control request of no known type fails, and records nothing, and so
-/// does a step of a split's filter, which is not ported yet.
+/// does a step of a split's filter, which is not ported yet. Go's message is
+/// "unknown control request type": this one covers the split's step too.
 #[test]
 fn test_db_process_control_request_rejects_unknown_type() {
     let split_filter = ControlRequest {
