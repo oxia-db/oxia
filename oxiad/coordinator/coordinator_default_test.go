@@ -286,7 +286,7 @@ func TestCoordinatorLeadershipLostStopsCoordinatingThenExits(t *testing.T) {
 	}
 	require.True(t, stoppedBeforeExit.Load(), "the coordinator exited before it stopped coordinating")
 	require.ErrorIs(t, c.ctx.Err(), context.Canceled)
-	require.NoError(t, c.closeLeadership())
+	require.NoError(t, c.reset())
 	requireHealth(t, c, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
 	requireLeaderGauge(t, metricsAddress, 0)
 

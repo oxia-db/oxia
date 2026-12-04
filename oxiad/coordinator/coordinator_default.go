@@ -66,8 +66,8 @@ type coordinator struct {
 	leaderGauge      commonmetric.Gauge
 	leader           *atomic.Bool
 
-	closeLeadershipOnce sync.Once
-	closeLeadershipErr  error
+	resetOnce sync.Once
+	resetErr  error
 }
 
 func New(ctx context.Context, optionsWatch *commonwatch.Watch[*option.Options]) (_ Coordinator, err error) {
@@ -233,7 +233,7 @@ func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 		return
 	}
 	s.logger.Error("Coordination leadership lost: stopping the coordination and terminating to avoid a split brain")
-	if err := s.closeLeadership(); err != nil {
+	if err := s.reset(); err != nil {
 		s.logger.Error("Failed to stop the coordination", slog.Any("error", err))
 	}
 	if exit, ok := failpoint.Eval[func(int)]("coordinator.exit"); ok {
@@ -244,18 +244,18 @@ func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 	os.Exit(1)
 }
 
-func (s *coordinator) closeLeadership() error {
-	s.closeLeadershipOnce.Do(func() {
+func (s *coordinator) reset() error {
+	s.resetOnce.Do(func() {
 		s.ctxCancel()
 		s.leader.Store(false)
 		s.healthServer.Shutdown()
-		s.closeLeadershipErr = multierr.Combine(
+		s.resetErr = multierr.Combine(
 			s.reconciler.Close(),
 			s.runtime.Close(),
 			s.metadata.Close(),
 		)
 	})
-	return s.closeLeadershipErr
+	return s.resetErr
 }
 
 func (s *coordinator) bgOptionWatcher() {
@@ -293,7 +293,7 @@ func (s *coordinator) Close() error {
 	err := multierr.Combine(
 		s.grpcServer.Close(),
 		s.managementServer.Close(),
-		s.closeLeadership(),
+		s.reset(),
 		s.metadataFactory.Close(),
 	)
 	s.leaderGauge.Unregister()
