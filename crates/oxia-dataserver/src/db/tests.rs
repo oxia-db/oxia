@@ -17,8 +17,12 @@ use std::path::Path;
 
 use buffa::Message;
 use oxia_common::compare::Encoder;
+use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::NotificationBatch;
-use oxia_proto::proto::StorageEntry;
+use oxia_proto::proto::{LogEntryValue, StorageEntry};
+use oxia_proto::replication::LogEntry;
+use roble::roble_format::batch::Batch;
+use roble::roble_format::key::Kind;
 use roble::{DefaultEnv, Options};
 
 /// The databases that the Go database writes, and the records that Pebble
@@ -31,9 +35,30 @@ const GO_DATABASES_DIR: &str = concat!(
 /// The key encoding of each shard of the Go databases.
 const GO_DATABASES: [Encoder; 2] = [Encoder::Hierarchical, Encoder::Natural];
 
+/// The batches that the Go database commits as it applies log entries with the
+/// leader's callback, from `TestWrapperUpdateCallbackGolden` in
+/// `oxiad/dataserver/controller/lead/secondary_indexes_test.go`.
+const GO_BATCHES_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../oxiad/dataserver/controller/lead/testdata"
+);
+
+/// The features that the releases enable, with which the Go database wrote the
+/// lists of batches: none before 0.16, the DB checksum in 0.16 and 0.17, and
+/// all of them.
+const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
+
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
 const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
+
+/// The key of the commit offset, which each batch sets to the offset of its
+/// log entry.
+const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
+
+/// The key of the database's checksum, which the last record of each batch that
+/// applies writes sets, once the DB checksum is enabled.
+const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
 
 /// roble reads every record of the databases that the Go database writes, as
 /// Pebble reads them. Each has a table in L6, which Pebble compressed, and one
@@ -69,6 +94,72 @@ fn test_db_go_databases() {
                     .encode_to_vec()
             };
             assert_eq!(&encoded, value, "{context}");
+        }
+    }
+}
+
+/// roble builds the batches that the Go database commits, byte for byte, from
+/// their records, with either key encoding and the features of each release.
+/// Each key decodes under the encoding and encodes back to the same bytes, and
+/// each value is a message that Rust encodes to the same bytes, as are the log
+/// entry that the batch applies and its value. Each batch sets the commit
+/// offset to the offset of the entry, and the records of the checksum chain the
+/// checksum of each batch, up to the record, to the one of the batch before.
+#[test]
+fn test_db_go_batches() {
+    for encoder in [Encoder::Hierarchical, Encoder::Natural] {
+        for features in GO_BATCH_FEATURES {
+            let name = format!("{features}-{}.batches", encoder.name());
+            let mut checksum = Checksum(0);
+            let mut checksums = 0;
+            for (line, (go_entry, go_batch)) in go_batches(&name).iter().enumerate() {
+                let context = format!("{name}, line {}", line + 1);
+                let entry = LogEntry::decode_from_slice(go_entry).unwrap();
+                assert_eq!(&entry.encode_to_vec(), go_entry, "{context}");
+                let value = LogEntryValue::decode_from_slice(&entry.value).unwrap();
+                assert_eq!(value.encode_to_vec(), entry.value, "{context}");
+
+                let mut batch = Batch::new();
+                let mut commit_offsets = 0;
+                let mut records = Batch::read(go_batch).unwrap();
+                while let Some(record) = records.next() {
+                    let record = record.unwrap();
+                    let key = decode_key(encoder, record.key);
+                    match (record.kind, record.value) {
+                        (Kind::Set, Some(value)) if key.starts_with(NOTIFICATIONS_PREFIX) => {
+                            let notifications =
+                                NotificationBatch::decode_from_slice(value).unwrap();
+                            assert_eq!(notifications.encode_to_vec(), value, "{context}");
+                            batch.put(record.key, value).unwrap();
+                        }
+                        (Kind::Set, Some(value)) => {
+                            let storage_entry = StorageEntry::decode_from_slice(value).unwrap();
+                            assert_eq!(storage_entry.encode_to_vec(), value, "{context}");
+                            if key == COMMIT_OFFSET_KEY {
+                                let offset = entry.offset.to_string();
+                                assert_eq!(storage_entry.value, offset.as_bytes(), "{context}");
+                                commit_offsets += 1;
+                            } else if key == CHECKSUM_KEY {
+                                assert_eq!(records.remaining(), 0, "{context}");
+                                checksum = checksum.update(batch.as_bytes());
+                                let recorded = checksum.0.to_string();
+                                assert_eq!(storage_entry.value, recorded.as_bytes(), "{context}");
+                                checksums += 1;
+                            }
+                            batch.put(record.key, value).unwrap();
+                        }
+                        (Kind::Delete, None) => batch.delete(record.key).unwrap(),
+                        (Kind::RangeDelete, Some(end)) => {
+                            decode_key(encoder, end);
+                            batch.delete_range(record.key, end).unwrap();
+                        }
+                        (kind, _) => panic!("{context}: a {} record", kind.name()),
+                    }
+                }
+                assert_eq!(batch.as_bytes(), go_batch, "{context}");
+                assert_eq!(commit_offsets, 1, "{context}");
+            }
+            assert_eq!(checksums > 0, features != "none", "{name}");
         }
     }
 }
@@ -112,6 +203,29 @@ fn go_records(shard: usize) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
             (key, decoded, value)
         })
         .collect()
+}
+
+/// The log entries and the batches of the list `name` that the Go database
+/// wrote: each entry, with the batch that the database commits as it applies it.
+fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    fs::read_to_string(Path::new(GO_BATCHES_DIR).join(name))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let fields: Vec<Vec<u8>> = line.split(' ').map(unhex).collect();
+            let [entry, batch] = fields.try_into().unwrap();
+            (entry, batch)
+        })
+        .collect()
+}
+
+/// The key that `encoder` decodes `encoded` to, which it encodes back to the
+/// same bytes.
+fn decode_key(encoder: Encoder, encoded: &[u8]) -> Vec<u8> {
+    let key = encoder.decode(encoded, &mut Vec::new()).to_vec();
+    let context = key.escape_ascii().to_string();
+    assert_eq!(encoder.encode(&key, &mut Vec::new()), encoded, "{context}");
+    key
 }
 
 /// The bytes that `hex` spells, two hexadecimal digits each.
