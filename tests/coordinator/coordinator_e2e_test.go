@@ -41,8 +41,8 @@ import (
 	"github.com/oxia-db/oxia/oxiad/dataserver"
 	"github.com/oxia-db/oxia/tests/mock"
 
+	"github.com/oxia-db/oxia-client-go"
 	"github.com/oxia-db/oxia/common/constant"
-	"github.com/oxia-db/oxia/oxia"
 )
 
 func newServer(t *testing.T) (s *dataserver.Server, addr *proto.DataServerIdentity) {
@@ -413,7 +413,7 @@ func TestCoordinator_MultipleNamespaces(t *testing.T) {
 	defer clientNs1.Close()
 
 	clientNs3, err := oxia.NewSyncClient(sa1.Public, oxia.WithNamespace("my-ns-does-not-exist"))
-	assert.ErrorIs(t, err, constant.ErrNamespaceNotFound)
+	assert.ErrorIs(t, err, oxia.ErrNamespaceNotFound)
 	assert.Nil(t, clientNs3)
 
 	ctx := context.Background()

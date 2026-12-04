@@ -26,26 +26,28 @@ go test -v -run TestName ./path/to/package/...
 
 ## Project Structure
 
-The codebase uses Go workspaces with 6 modules:
+The codebase uses Go workspaces with 5 modules:
 
 - **cmd/** - CLI entry points (Cobra-based). Commands: `server`, `coordinator`, `client`, `admin`, `standalone`, `health`, `wal`, `perf`
 - **common/** - Shared code: gRPC proto definitions (`common/proto/`), RPC utilities, metrics, security
 - **dev/** - Development tools: `coverignore` removes the blocks marked with `// coverage-ignore` from the coverage profile
-- **oxia/** - Client library exposing `SyncClient` and `AsyncClient` interfaces
 - **oxiad/** - Server implementations:
   - `coordinator/` - Cluster management, shard orchestration, leader election
   - `dataserver/` - Data storage using Pebble (LSM-tree KV store)
   - `dataserver/wal/` - Write-ahead log implementation
 - **tests/** - Integration tests
 
+The client library, which exposes the `SyncClient` and `AsyncClient` interfaces, is in
+[oxia-client-go](https://github.com/oxia-db/oxia-client-go).
+
 ## Architecture
 
 ```
-Client (oxia/) ──gRPC──> Coordinator (oxiad/coordinator/)
-                              │
-                              ▼
-                        Data Servers (oxiad/dataserver/)
-                        [Sharded, Pebble-backed storage]
+Client (oxia-client-go) ──gRPC──> Coordinator (oxiad/coordinator/)
+                                       │
+                                       ▼
+                                 Data Servers (oxiad/dataserver/)
+                                 [Sharded, Pebble-backed storage]
 ```
 
 Key components:

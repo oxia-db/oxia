@@ -17,8 +17,8 @@ package cli
 import (
 	"io"
 
+	"github.com/oxia-db/oxia-client-go/proto"
 	"github.com/oxia-db/oxia/cmd/admin/commons"
-	"github.com/oxia-db/oxia/common/proto"
 )
 
 type dataServerViewOutput struct {

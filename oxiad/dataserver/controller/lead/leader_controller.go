@@ -1421,7 +1421,7 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 		// once the cutover completes. Head must not advance while frozen.
 		return constant.ErrNodeIsNotLeader
 	}
-	newOffset := lc.quorumAckTracker.NextOffset()
+	newOffset := lc.quorumAckTracker.PeekNextOffset()
 	walLog := lc.wal
 	tracker := lc.quorumAckTracker
 	termCtx := lc.termCtx
@@ -1453,6 +1453,12 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 	}
 	lc.marshalBuf = marshalBuf
 
+	logEntry := &proto.LogEntry{Term: term, Offset: newOffset, Value: value, Timestamp: proposal.GetTimestamp()}
+	if size, maxSize := logEntry.SizeVT(), walLog.MaxEntrySize(); size > maxSize {
+		return errors.Wrapf(errs.ErrWALEntryTooLarge, "%d bytes, larger than %d", size, maxSize)
+	}
+	tracker.NextOffset()
+
 	lc.waitGroup.Add(1) // inflight proposal
 	deferDbWrite := func(entryCrc uint32, err error) {
 		if err != nil {
@@ -1483,7 +1489,7 @@ func (lc *leaderController) proposeLocked(ctx context.Context, proposalSupplier 
 				cb.OnCompleteError(errors.Wrap(err, "oxia: failed to append to wal"))
 			}))
 	}
-	walLog.AppendAndSync(&proto.LogEntry{Term: term, Offset: newOffset, Value: value, Timestamp: proposal.GetTimestamp()}, deferDbWrite)
+	walLog.AppendAndSync(logEntry, deferDbWrite)
 	return nil
 }
 

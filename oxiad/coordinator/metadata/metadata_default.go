@@ -620,7 +620,11 @@ func (m *defaultMetadata) PatchDataServer(desireDataServer *commonproto.DataServ
 			if public := desireDataServer.GetIdentity().GetPublic(); public != "" {
 				existID.Public = public
 			}
-			if internal := desireDataServer.GetIdentity().GetInternal(); internal != "" {
+			if internal := desireDataServer.GetIdentity().GetInternal(); internal != "" && internal != existID.GetInternal() {
+				if existID.Name == nil {
+					return nil, fmt.Errorf("%w: data server %q has no name: set one in the configuration before changing its internal address",
+						errs.ErrFailedPrecondition, existID.GetInternal())
+				}
 				existID.Internal = internal
 			}
 			if config.ServerMetadata == nil {

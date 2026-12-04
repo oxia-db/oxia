@@ -316,6 +316,18 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 			"The time during which Pebble kept the writes stopped", metric.Milliseconds, labels),
 	}
 
+	log := slog.With(
+		slog.String("component", "pebble"),
+		slog.String("namespace", namespace),
+		slog.Int64("shard", shardId),
+	)
+	pebbleConv := newPebbleDbConversion(log, factory.options.FS, pb.dbPath, pb.failpoints)
+	// Before choosing the encoder: without a key sorting, it comes from the
+	// marker of the database
+	if err := pebbleConv.restoreBackup(); err != nil {
+		return nil, errors.Wrap(err, "failed to convert db")
+	}
+
 	var err error
 	if pb.keyEncoder, err = getKeyEncoder(pb.dbPath, keySorting); err != nil {
 		return nil, err
@@ -346,11 +358,6 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 		}
 	}
 
-	log := slog.With(
-		slog.String("component", "pebble"),
-		slog.String("namespace", namespace),
-		slog.Int64("shard", shardId),
-	)
 	pbOptions := &pebble.Options{
 		Cache:        factory.cache,
 		MemTableSize: memTableSize,
@@ -364,7 +371,6 @@ func newKVPebble(factory *PebbleFactory, namespace string, shardId int64, keySor
 		FormatMajorVersion: pebble.FormatVirtualSSTables,
 	}
 
-	pebbleConv := newPebbleDbConversion(log, factory.options.FS, pb.dbPath, pb.failpoints)
 	if err := pebbleConv.checkConvertDB(pb.keyEncoder); err != nil {
 		return nil, errors.Wrap(err, "failed to convert db")
 	}

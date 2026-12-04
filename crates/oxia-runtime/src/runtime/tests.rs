@@ -1,0 +1,204 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::{Cell, RefCell};
+use std::future::{self, Future};
+use std::hint::black_box;
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, UNIX_EPOCH};
+
+use oxia_alloc_counter::allocations;
+
+use super::Runtime;
+use crate::{Elapsed, Instant, Simulation};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[compio::test]
+async fn test_runtime_compio_sleeps_times_out_and_spawns() {
+    let rt = Runtime::compio();
+    let start = rt.now();
+    rt.sleep(Duration::from_millis(10)).await;
+    assert!(rt.now() - start >= Duration::from_millis(10));
+    let never = future::pending::<()>();
+    assert_eq!(
+        rt.timeout(Duration::from_millis(1), never).await,
+        Err(Elapsed)
+    );
+    assert_eq!(rt.spawn(async { 7 }).await, 7);
+    assert!(rt.random_below(10) < 10);
+    let _ = rt.random_u64();
+}
+
+#[compio::test]
+async fn test_runtime_compio_does_not_allocate() {
+    assert_no_allocations(&Runtime::compio());
+}
+
+#[test]
+fn test_runtime_system_time_starts_on_a_fixed_date() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    let start = rt.system_time();
+    let since_epoch = start.duration_since(UNIX_EPOCH).unwrap();
+    assert_eq!(since_epoch, Duration::from_secs(1_767_225_600));
+    sim.block_on(rt.sleep(3 * SECOND));
+    assert_eq!(rt.system_time(), start + 3 * SECOND);
+}
+
+#[test]
+fn test_runtime_sleep_ends_in_virtual_time_in_deadline_order() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    let start = sim.now();
+    let ended = Rc::new(RefCell::new(Vec::new()));
+    let tasks: Vec<_> = [3, 1, 2]
+        .map(|seconds| {
+            let (rt, ended) = (rt.clone(), ended.clone());
+            rt.clone().spawn(async move {
+                rt.sleep(seconds * SECOND).await;
+                ended.borrow_mut().push((seconds, rt.now()));
+            })
+        })
+        .into();
+    sim.block_on(async {
+        for task in tasks {
+            task.await;
+        }
+    });
+    assert_eq!(*ended.borrow(), [1, 2, 3].map(|s| (s, start + s * SECOND)));
+}
+
+#[test]
+fn test_runtime_sleep_until_a_past_instant_ends_at_once() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    sim.block_on(rt.sleep(SECOND));
+    let now = sim.now();
+    sim.block_on(rt.sleep_until(Instant::default()));
+    assert_eq!(sim.now(), now);
+}
+
+#[test]
+fn test_runtime_timeout_ends_its_future_or_returns_its_output() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    let start = sim.now();
+    sim.block_on(async {
+        assert_eq!(rt.timeout(SECOND, rt.sleep(2 * SECOND)).await, Err(Elapsed));
+        let late = async {
+            rt.sleep(SECOND).await;
+            7
+        };
+        assert_eq!(rt.timeout(2 * SECOND, late).await, Ok(7));
+        // Both timers wake the same task. A future done at the deadline wins.
+        assert_eq!(rt.timeout(SECOND, rt.sleep(SECOND)).await, Ok(()));
+    });
+    assert_eq!(sim.now() - start, 3 * SECOND);
+}
+
+#[test]
+fn test_runtime_spawn_returns_the_output() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    assert_eq!(sim.block_on(rt.spawn(async { 7 })), 7);
+}
+
+#[test]
+fn test_runtime_does_not_allocate() {
+    let sim = Simulation::new(1);
+    assert_no_allocations(&sim.runtime());
+}
+
+#[test]
+fn test_runtime_debug() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    sim.block_on(rt.sleep(SECOND));
+    assert_eq!(
+        format!("{rt:?}"),
+        "Runtime { backend: Sim(Simulation { now: Instant(1s), .. }), .. }"
+    );
+    assert_eq!(
+        format!("{:?}", Runtime::compio()),
+        "Runtime { backend: Compio, .. }"
+    );
+}
+
+#[test]
+fn test_join_handle_drop_cancels_and_detach_runs() {
+    let sim = Simulation::new(1);
+    let rt = sim.runtime();
+    let ran = Rc::new(Cell::new(0));
+    let task = |n| {
+        let (rt, ran) = (rt.clone(), ran.clone());
+        rt.clone().spawn(async move {
+            rt.sleep(SECOND).await;
+            ran.set(ran.get() + n);
+        })
+    };
+    drop(task(1));
+    task(10).detach();
+    sim.block_on(rt.sleep(2 * SECOND));
+    assert_eq!(ran.get(), 10);
+}
+
+#[compio::test]
+async fn test_join_handle_compio_drop_cancels_and_detach_runs() {
+    let rt = Runtime::compio();
+    let ran = Rc::new(Cell::new(0));
+    let task = |n| {
+        let ran = ran.clone();
+        rt.spawn(async move { ran.set(ran.get() + n) })
+    };
+    drop(task(1));
+    task(10).detach();
+    rt.sleep(Duration::from_millis(1)).await;
+    assert_eq!(ran.get(), 10);
+}
+
+#[compio::test]
+#[should_panic(expected = "a task's panic")]
+async fn test_join_handle_compio_resumes_a_task_panic() {
+    let rt = Runtime::compio();
+    rt.spawn(async { panic!("a task's panic") }).await;
+}
+
+#[test]
+fn test_join_handle_debug() {
+    let sim = Simulation::new(1);
+    let task = sim.runtime().spawn(async {});
+    assert_eq!(format!("{task:?}"), "JoinHandle { .. }");
+}
+
+/// Reads the clocks, draws random numbers, clones the runtime and runs a timeout
+/// whose future is ready at once, none of which allocates (D39).
+fn assert_no_allocations(rt: &Runtime) {
+    let (allocations, poll) = allocations(|| {
+        black_box((
+            rt.now(),
+            rt.system_time(),
+            rt.random_u64(),
+            rt.random_below(10),
+        ));
+        let rt = rt.clone();
+        let mut timeout = pin!(rt.timeout(SECOND, future::ready(7)));
+        timeout
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    });
+    assert_eq!((allocations, poll), (0, Poll::Ready(Ok(7))));
+}

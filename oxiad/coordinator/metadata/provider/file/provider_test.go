@@ -267,6 +267,33 @@ func TestProviderLoadFailsWhenPathIsADirectory(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestProviderStoreWhileSharedSubMessageIsFormatted(t *testing.T) {
+	p, err := NewProvider(t.Context(), filepath.Join(t.TempDir(), "config"), metadatacodec.ClusterConfigCodec,
+		metadatacommon.WatchDisabled, "test")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, p.Close())
+	})
+
+	server := &commonproto.DataServerIdentity{Public: "localhost:6648", Internal: "localhost:6649"}
+	formatted := make(chan struct{})
+	go func() {
+		defer close(formatted)
+		_ = server.String()
+	}()
+	_, err = p.Store(provider.Versioned[*commonproto.ClusterConfiguration]{
+		Value:   &commonproto.ClusterConfiguration{Servers: []*commonproto.DataServerIdentity{server}},
+		Version: metadatacommon.NotExists,
+	})
+	<-formatted
+
+	require.NoError(t, err)
+	loaded, err := p.Load()
+	require.NoError(t, err)
+	require.Equal(t, "localhost:6648", loaded.Value.GetServers()[0].GetPublic())
+	require.NotSame(t, server, loaded.Value.GetServers()[0])
+}
+
 func TestProviderStoreFailsWhenFileCannotBeRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metadata")
 	p := newTestProvider(t, path)
