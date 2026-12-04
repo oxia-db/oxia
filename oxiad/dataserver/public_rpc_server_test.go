@@ -159,12 +159,6 @@ func TestWriteClientClose(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-// A key that is not valid UTF-8 must be rejected: the key encoders would
-// otherwise fold it onto an unrelated key (e.g. the natural sorting stores
-// "\xff\xffoxia/term" on the internal key "__oxia/term", and the hierarchical
-// sorting encodes "/\xff" and "\xff/" identically), so a client bypassing the
-// SyncClient/AsyncClient check could overwrite or forge a key, or make a delete
-// range reach the internal keys.
 func TestWriteRejectsKeyThatIsNotValidUTF8(t *testing.T) {
 	standaloneServer, err := NewStandalone(NewTestConfig(t.TempDir()))
 	require.NoError(t, err)
@@ -204,9 +198,6 @@ func TestWriteRejectsKeyThatIsNotValidUTF8(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, grpcstatus.Code(err), "delete range: %v", err)
 }
 
-// The streaming write path performs the same validation, and a request with an
-// invalid key must not corrupt the shard: the valid writes before it still
-// succeed, and the invalid one ends the stream with InvalidArgument.
 func TestWriteStreamRejectsKeyThatIsNotValidUTF8(t *testing.T) {
 	standaloneServer, err := NewStandalone(NewTestConfig(t.TempDir()))
 	require.NoError(t, err)
