@@ -1032,6 +1032,16 @@ fn test_db_failed_write_is_not_rejected() {
             FakeCallback::default(),
             "x",
         ),
+        // Not in the Go test: a deletion reads the record as a put does
+        (
+            "delete-over-damaged-value",
+            WriteRequest {
+                deletes: vec![delete("x")],
+                ..Default::default()
+            },
+            FakeCallback::default(),
+            "x",
+        ),
         (
             "delete-range-over-damaged-value",
             WriteRequest {
