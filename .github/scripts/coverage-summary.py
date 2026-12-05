@@ -17,6 +17,12 @@
 each line no test runs and, on lines that do run, each region that doesn't, such
 as the error branch of a `?`.
 
+Lines are counted as that list shows them: each line once, and as covered when
+a test runs it in any instantiation of its function (see `count_lines`).
+Regions and functions are llvm-cov's counts. A generic function counts the
+regions of its instantiation that runs the most of them, so more regions can
+count as missed than the list marks.
+
 Usage: coverage-summary.py REPORT [--fail-under PERCENT]
 
 In GitHub Actions, it also writes the summary to the job summary, and sets the
@@ -46,6 +52,7 @@ def main():
         del args[at : at + 2]
     with open(args[0]) as f:
         report = json.load(f)["data"][0]
+    count_lines(report)
     if floor is not None:
         sys.exit(verdict(report, floor))
     text = "\n".join(summary(report)) + "\n"
@@ -58,6 +65,32 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             line = ", ".join(f"{kind} {coverage(totals[kind])}" for kind in KINDS)
             print(f"totals={line}", file=out)
+
+
+def count_lines(report):
+    """Replaces llvm-cov's line counts, of each file and in total, with the
+    counts of the lines that the list under Not covered is made from.
+
+    llvm-cov's own counts take each function on its own. A line counts once
+    for each function with code on it, such as a line where a closure starts.
+    A generic function counts the lines of its instantiation that runs the
+    most of them, so a line that only another instantiation runs counts as
+    missed, with no line to list. Here a line counts once, and as covered when
+    any instantiation runs it.
+    """
+    count = covered = 0
+    for file in report["files"]:
+        lines, unrun, _ = misses(file["segments"])
+        file["summary"]["lines"] = line_summary(lines, lines - len(unrun))
+        count += lines
+        covered += lines - len(unrun)
+    report["totals"]["lines"] = line_summary(count, covered)
+
+
+def line_summary(count, covered):
+    """`covered` lines of `count`, as llvm-cov summarizes them."""
+    percent = covered / count * 100 if count else 0
+    return {"count": count, "covered": covered, "percent": percent}
 
 
 def verdict(report, floor):
@@ -104,7 +137,7 @@ def summary(report):
         "that doesn't."
     )
     for file in files:
-        unrun, gaps = misses(file["segments"])
+        _, unrun, gaps = misses(file["segments"])
         if not unrun and not gaps:
             continue
         with open(file["filename"], encoding="utf-8") as f:
@@ -138,12 +171,14 @@ def coverage(summary):
 
 
 def misses(segments):
-    """Returns the lines that never ran, and for each line that did, the columns
-    where regions that never ran start. Lines count as llvm-cov counts them.
+    """Returns the number of lines that count, the lines that never ran, and for
+    each line that did, the columns where regions that never ran start. Lines
+    count as llvm-cov's line view counts them, from the file's merged segments:
+    a line ran when any instantiation of its function ran it.
 
     A segment is [line, column, count, has count, starts a region, is a gap].
     """
-    unrun, gaps = set(), {}
+    lines, unrun, gaps = 0, set(), {}
     wrapped = None  # The last segment before the line.
     at = 0
     for line in range(1, segments[-1][0] + 1 if segments else 1):
@@ -155,6 +190,7 @@ def misses(segments):
         skipped = here and not here[0][3] and here[0][4]
         mapped = not skipped and (wrapped and wrapped[3] or starts)
         if mapped or any(s[3] and s[4] for s in here):
+            lines += 1
             count = max([wrapped[2] if wrapped else 0] + [s[2] for s in starts])
             if count == 0:
                 unrun.add(line)
@@ -162,7 +198,7 @@ def misses(segments):
                 gaps[line] = cols
         if here:
             wrapped = here[-1]
-    return unrun, gaps
+    return lines, unrun, gaps
 
 
 def markers(text, cols):
