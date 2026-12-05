@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 
 use super::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use super::*;
-use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches};
+use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches, poll_now};
 use buffa::Message;
 use oxia_alloc_counter::allocations;
 use oxia_proto::proto::StorageEntry;
@@ -2255,12 +2255,6 @@ fn text(bytes: &[u8]) -> String {
 
 fn texts<K: AsRef<[u8]>>(keys: &[K]) -> Vec<String> {
     keys.iter().map(|key| text(key.as_ref())).collect()
-}
-
-/// Polls `future` once: a read that the cache serves completes without
-/// waiting.
-fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
-    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 /// The error of a visit of a scan, or of the scan.

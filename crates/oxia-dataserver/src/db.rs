@@ -15,11 +15,1140 @@
 //! A shard's database, as `oxiad/dataserver/database` is in Go, on a roble
 //! store where the Go server has Pebble (`docs/rust/2-architecture.md` §5).
 //!
-//! It has the store so far, [`kvstore`]. Its tests hold roble to the databases
-//! that the Go database writes, and to the batches that it commits, which this
-//! module is to build from the log's entries.
+//! [`Db`] applies the requests of the log's entries, each in a batch of its
+//! own: the batch that the Go database commits for it, byte for byte, which
+//! the database's checksum chains to the ones before. Its tests hold roble to
+//! the databases that the Go database writes, and to the batches it commits.
+//!
+//! Not ported yet: the range scans and the prefix iterators of the reads, the
+//! tracker of the notifications, with its cache and its trimmer, the waiters of
+//! the sequences, the term, the splits, the checkpoints, the metrics, and the
+//! logs other than those of the operations that a write applies. A store that
+//! a split left with a filter is refused.
+
+use std::fmt;
+use std::io::Write as _;
+
+use buffa::{
+    DecodeError, EnumValue, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
+};
+use oxia_common::compare::Encoder;
+use oxia_common::constant::INTERNAL_KEY_PREFIX;
+use oxia_common::crc::Checksum;
+use oxia_common::feature::{self, Features};
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, GetRequestView,
+    GetResponse, KeyComparisonType, ListRequestView, PutRequestView, PutResponse, Status,
+    WriteRequestView, WriteResponse,
+};
+use oxia_proto::proto::__buffa::view::oneof::control_request;
+use oxia_proto::proto::ControlRequestView;
+use oxia_proto::proto::StorageEntryView;
+use oxia_proto::replication::Feature;
+use roble::{FileFs, Fs};
+
+use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
+use self::notifications::NOTIFICATIONS_PREFIX;
+use self::sequences::SequenceError;
 
 pub mod kvstore;
+mod notifications;
+mod sequences;
+
+pub use self::notifications::Notifications;
+
+/// The offset of no log entry: the commit offset of a database that applied
+/// none, as Go's `wal.InvalidOffset`. It is also the version id of the records
+/// that the database writes for itself.
+pub const INVALID_OFFSET: i64 = -1;
+
+/// The key of the offset of the last log entry that the database applied.
+const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
+
+/// The key of the version id of the last put that the database applied.
+const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
+
+/// The key of the database's checksum, which chains the batches that applied
+/// writes once `FEATURE_DB_CHECKSUM` is enabled.
+const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
+
+/// The start of the keys of the features that the shard enabled: each ends
+/// with the number of its feature, in 10 digits.
+const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
+
+/// The records that a split leaves in the database of a child: its filters,
+/// and the notifications it inherited from its parent. They change how the
+/// child applies the writes.
+const SPLIT_KEYS: [&[u8]; 3] = [
+    b"__oxia/split-filter",
+    b"__oxia/split-deferred-filter",
+    b"__oxia/split-notifications",
+];
+
+/// A range deletion with more records than this deletes them with one range
+/// deletion, rather than one deletion each.
+pub const DELETE_RANGE_THRESHOLD: usize = 100;
+
+/// What a write does besides the records it puts and deletes, as Go's
+/// `UpdateOperationCallback`: the leader's keeps the shadow keys of the
+/// sessions and the secondary indexes in step with the records. A write takes
+/// it mutably, so that it keeps the buffers of its keys from one write to the
+/// next (D39).
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its core: their futures are not sent"
+)]
+pub trait UpdateCallback {
+    /// The status of `put` before it is applied: OK, or the status that fails
+    /// it. It changes nothing.
+    fn validate_put(&self, put: &PutRequestView<'_>, features: Features) -> Status;
+
+    /// Writes to `batch` what the put of `key` does besides its record: OK, or
+    /// the status that fails it. `key` is the put's, or the one that its
+    /// sequence generated, and `existing` the entry of the record that it
+    /// replaces, if any.
+    async fn on_put<F: Fs>(
+        &mut self,
+        batch: &mut WriteBatch<'_, F>,
+        notifications: &mut Notifications,
+        key: &[u8],
+        put: &PutRequestView<'_>,
+        existing: Option<&StorageEntryView<'_>>,
+        features: Features,
+    ) -> Result<Status, Error>;
+
+    /// Writes to `batch` what the deletion of the record at `key`, whose entry
+    /// is `entry`, does besides deleting it.
+    async fn on_delete<F: Fs>(
+        &mut self,
+        batch: &mut WriteBatch<'_, F>,
+        notifications: &mut Notifications,
+        key: &[u8],
+        entry: &StorageEntryView<'_>,
+        features: Features,
+    ) -> Result<(), Error>;
+}
+
+/// The callback of the writes that do nothing besides their records, as Go's
+/// `NoOpCallback`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoOpCallback;
+
+impl UpdateCallback for NoOpCallback {
+    fn validate_put(&self, _: &PutRequestView<'_>, _: Features) -> Status {
+        Status::OK
+    }
+
+    async fn on_put<F: Fs>(
+        &mut self,
+        _: &mut WriteBatch<'_, F>,
+        _: &mut Notifications,
+        _: &[u8],
+        _: &PutRequestView<'_>,
+        _: Option<&StorageEntryView<'_>>,
+        _: Features,
+    ) -> Result<Status, Error> {
+        Ok(Status::OK)
+    }
+
+    async fn on_delete<F: Fs>(
+        &mut self,
+        _: &mut WriteBatch<'_, F>,
+        _: &mut Notifications,
+        _: &[u8],
+        _: &StorageEntryView<'_>,
+        _: Features,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// The database of a shard: its records, and what each write chains to the
+/// next, the last version id and the checksum.
+///
+/// It applies one write at a time, which takes it mutably, and reads through a
+/// shared reference.
+#[derive(Debug)]
+pub struct Db<F: Fs = FileFs> {
+    kv: Kv<F>,
+    shard: i64,
+    /// The version id of the last put committed: the next put has the one
+    /// after it.
+    committed_version_id: i64,
+    /// The checksum of the batches committed, or zero before the first that
+    /// `FEATURE_DB_CHECKSUM` chains.
+    committed_checksum: Checksum,
+    features: Features,
+    notifications_enabled: bool,
+    /// What the writes work with, kept from one write to the next (D39).
+    scratch: Scratch,
+}
+
+/// The buffers of the writes.
+#[derive(Debug, Default)]
+struct Scratch {
+    notifications: Notifications,
+    /// The key that a sequence generated.
+    key: Vec<u8>,
+    /// The keys that a range deletion deletes one by one, one after the
+    /// other, and where each ends.
+    range_keys: Vec<u8>,
+    range_key_ends: Vec<usize>,
+    /// The sizes of the messages of an entry, as it is encoded.
+    sizes: SizeCache,
+}
+
+impl<F: Fs> Db<F> {
+    /// Opens the database of `shard`, with the key encoding `key_sorting`, or
+    /// with its own when that is `None`, and reads what the writes chain from
+    /// one to the next.
+    ///
+    /// Fails if the database has enabled a feature that this binary doesn't
+    /// support, or if it is the database of a split child.
+    pub async fn open(
+        factory: &Factory<F>,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Self, Error> {
+        // On a failure, dropping the store releases its lock, as the Go
+        // database closes it: nothing is flushed or merged in it yet
+        let kv = factory.new_kv(namespace, shard, key_sorting).await?;
+        let mut buf = GetBuf::new();
+        let committed_version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let committed_checksum = read_number(&kv, CHECKSUM_KEY, &mut buf)
+            .await?
+            .map_or(Checksum(0), |checksum| Checksum(checksum as u32));
+        let mut features = read_features(&kv).await?;
+        if !committed_checksum.is_zero() {
+            features.insert(Feature::FEATURE_DB_CHECKSUM);
+        }
+        for key in SPLIT_KEYS {
+            if kv
+                .get(
+                    key,
+                    Comparison::Equal,
+                    IteratorOpts::NO_INTERNAL_KEYS,
+                    &mut buf,
+                )
+                .await?
+            {
+                return Err(Error::SplitChild { key });
+            }
+        }
+        Ok(Db {
+            kv,
+            shard,
+            committed_version_id,
+            committed_checksum,
+            features,
+            notifications_enabled: true,
+            scratch: Scratch::default(),
+        })
+    }
+
+    /// Flushes the store, then closes it.
+    pub async fn close(self) -> Result<(), Error> {
+        Ok(self.kv.close().await?)
+    }
+
+    /// Enables or disables the notifications, which the writes record.
+    pub fn enable_notifications(&mut self, enabled: bool) {
+        self.notifications_enabled = enabled;
+    }
+
+    /// The features that the shard enabled.
+    pub fn features(&self) -> Features {
+        self.features
+    }
+
+    /// Enables `feature`, for the writes from now on, without recording it.
+    pub fn enable_feature(&mut self, feature: Feature) {
+        self.features.insert(feature);
+    }
+
+    /// The checksum of the batches committed.
+    pub fn checksum(&self) -> Checksum {
+        self.committed_checksum
+    }
+
+    /// Applies the write request of the log entry at `commit_offset`, in a
+    /// batch of its own, and writes what it did to `response`.
+    ///
+    /// A request that is rejected has no effect: its batch only records the
+    /// offset, as applied, and it returns [`Error::WriteRejected`]. On any
+    /// other error, nothing is committed. Either way, the response says
+    /// nothing.
+    pub async fn process_write(
+        &mut self,
+        request: WriteRequestView<'_>,
+        commit_offset: i64,
+        timestamp: u64,
+        callback: &mut impl UpdateCallback,
+        response: &mut WriteResponse,
+    ) -> Result<(), Error> {
+        let mut batch = self.kv.write_batch();
+        self.scratch.notifications.start(
+            self.notifications_enabled,
+            self.shard,
+            commit_offset,
+            timestamp,
+        );
+        let mut write = Write {
+            batch: &mut batch,
+            scratch: &mut self.scratch,
+            features: self.features,
+            version_id: self.committed_version_id,
+            timestamp,
+            callback,
+        };
+        match write.apply(request, response).await {
+            Err(Error::WriteRejected(rejection)) => {
+                drop(batch);
+                return self.reject_write(rejection, commit_offset, timestamp).await;
+            }
+            result => result?,
+        }
+        let version_id = write.version_id;
+
+        let sizes = &mut self.scratch.sizes;
+        put_number(
+            &mut batch,
+            sizes,
+            COMMIT_OFFSET_KEY,
+            commit_offset,
+            timestamp,
+        )?;
+        put_number(
+            &mut batch,
+            sizes,
+            LAST_VERSION_ID_KEY,
+            version_id,
+            timestamp,
+        )?;
+        self.scratch.notifications.write(&mut batch)?;
+        let mut checksum = self.committed_checksum;
+        if !checksum.is_zero() || self.features.contains(Feature::FEATURE_DB_CHECKSUM) {
+            checksum = batch.checksum(checksum);
+            // The CRC as it is, not the masked value of a stored CRC, as Go
+            // records it
+            let crc = i64::from(checksum.0);
+            put_number(
+                &mut batch,
+                &mut self.scratch.sizes,
+                CHECKSUM_KEY,
+                crc,
+                timestamp,
+            )?;
+        }
+        batch.commit().await?;
+        self.committed_version_id = version_id;
+        self.committed_checksum = checksum;
+        Ok(())
+    }
+
+    /// Records the write request at `commit_offset` as applied, with no
+    /// effect, and returns why it was rejected. The leader answers the client
+    /// with the error and moves on: failing the log entry instead would leave
+    /// the followers retrying it forever, and no other replica could become
+    /// leader.
+    ///
+    /// Only the commit offset is written, and the checksum is left as it is:
+    /// the records, the notifications and the checksum are those of a replica
+    /// that dropped the request without recording it, like the leaders of the
+    /// versions before.
+    async fn reject_write(
+        &mut self,
+        rejection: Rejection,
+        commit_offset: i64,
+        timestamp: u64,
+    ) -> Result<(), Error> {
+        let mut batch = self.kv.write_batch();
+        put_number(
+            &mut batch,
+            &mut self.scratch.sizes,
+            COMMIT_OFFSET_KEY,
+            commit_offset,
+            timestamp,
+        )?;
+        batch.commit().await?;
+        Err(Error::WriteRejected(rejection))
+    }
+
+    /// Applies the control request of the log entry at `commit_offset`, in a
+    /// batch of its own, and returns the checksum of the database as it was
+    /// before, which the request records.
+    ///
+    /// Fails on a request to enable a feature that this binary doesn't
+    /// support: applying the entries after it with the feature off would
+    /// silently diverge from the replicas that support it.
+    pub async fn process_control_request(
+        &mut self,
+        request: ControlRequestView<'_>,
+        commit_offset: i64,
+        timestamp: u64,
+    ) -> Result<Checksum, Error> {
+        let features = match request.value {
+            Some(control_request::Value::FeatureEnable(enable)) => enable.features,
+            // The checksum that it records is the one returned
+            Some(control_request::Value::RecordChecksum(_)) => RepeatedView::default(),
+            Some(control_request::Value::SplitFilter(_)) | None => {
+                return Err(Error::UnsupportedControlRequest);
+            }
+        };
+        let unsupported = feature::unsupported(features.iter().copied());
+        if !unsupported.is_empty() {
+            return Err(Error::UnsupportedFeatures(unsupported));
+        }
+
+        let mut batch = self.kv.write_batch();
+        let Scratch { key, sizes, .. } = &mut self.scratch;
+        put_number(
+            &mut batch,
+            sizes,
+            COMMIT_OFFSET_KEY,
+            commit_offset,
+            timestamp,
+        )?;
+        // In the order of the request, as Go writes them
+        for feature in features.iter() {
+            let number = feature.to_i32();
+            feature_flag_key(number, key);
+            put_number(&mut batch, sizes, key, i64::from(number), timestamp)?;
+        }
+        batch.commit().await?;
+        for feature in features
+            .iter()
+            .filter_map(|feature| feature::supported(*feature))
+        {
+            self.features.insert(feature);
+        }
+        Ok(self.committed_checksum)
+    }
+
+    /// Reads the record that `request` asks for, and writes it to `response`:
+    /// its version, its value if the request asks for it, and its key unless
+    /// the comparison is EQUAL. The read leaves out the internal keys, but for
+    /// EQUAL and the exact match of FLOOR (see [`Kv::get`]). `buf` is its
+    /// working space.
+    pub async fn get(
+        &self,
+        request: &GetRequestView<'_>,
+        buf: &mut GetBuf,
+        response: &mut GetResponse,
+    ) -> Result<(), Error> {
+        let comparison = match request.comparison_type.as_known() {
+            Some(KeyComparisonType::EQUAL) => Comparison::Equal,
+            Some(KeyComparisonType::FLOOR) => Comparison::Floor,
+            Some(KeyComparisonType::CEILING) => Comparison::Ceiling,
+            Some(KeyComparisonType::LOWER) => Comparison::Lower,
+            Some(KeyComparisonType::HIGHER) => Comparison::Higher,
+            None => {
+                return Err(Error::UnsupportedComparison(
+                    request.comparison_type.to_i32(),
+                ));
+            }
+        };
+        response.secondary_index_key = None;
+        if !self
+            .kv
+            .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
+            .await?
+        {
+            response.status = Status::KEY_NOT_FOUND.into();
+            response.version = MessageField::none();
+            response.value = None;
+            response.key = None;
+            return Ok(());
+        }
+        let entry = decode_entry(buf.key(), buf.value())?;
+        response.status = Status::OK.into();
+        let version = response.version.get_or_insert_default();
+        version.version_id = entry.version_id;
+        version.modifications_count = entry.modifications_count;
+        version.created_timestamp = entry.creation_timestamp;
+        version.modified_timestamp = entry.modification_timestamp;
+        version.session_id = entry.session_id;
+        set_bytes(&mut version.client_identity, entry.client_identity);
+        set_bytes(
+            &mut response.value,
+            request.include_value.then_some(entry.value),
+        );
+        set_bytes(
+            &mut response.key,
+            (comparison != Comparison::Equal).then_some(buf.key()),
+        );
+        Ok(())
+    }
+
+    /// The keys that `request` lists, with their values, positioned on the
+    /// first.
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeyIter<F>, Error> {
+        let opts = IteratorOpts {
+            include_internal_keys: request.include_internal_keys,
+            include_upper_bound: request.end_inclusive,
+        };
+        Ok(self
+            .kv
+            .range_scan(request.start_inclusive, request.end_exclusive, opts)
+            .await?)
+    }
+
+    /// The offset of the last log entry that the database applied, or
+    /// [`INVALID_OFFSET`] if it applied none.
+    pub async fn read_commit_offset(&self) -> Result<i64, Error> {
+        let offset = read_number(&self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
+        Ok(offset.unwrap_or(INVALID_OFFSET))
+    }
+}
+
+/// A write request being applied to its batch.
+struct Write<'w, 'b, F: Fs, C> {
+    batch: &'w mut WriteBatch<'b, F>,
+    scratch: &'w mut Scratch,
+    features: Features,
+    /// The version id of the last put: the next put has the one after it.
+    version_id: i64,
+    timestamp: u64,
+    callback: &'w mut C,
+}
+
+/// The kinds of operations of a write request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Put,
+    Delete,
+    DeleteRange,
+}
+
+impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
+    /// Applies the operations of `request`, and writes the response of each
+    /// to `response`.
+    async fn apply(
+        &mut self,
+        mut request: WriteRequestView<'_>,
+        response: &mut WriteResponse,
+    ) -> Result<(), Error> {
+        let puts = request.puts.as_mut_vec();
+        let deletes = &request.deletes;
+        let ranges = &request.delete_ranges;
+        response.puts.resize_with(puts.len(), Default::default);
+        response
+            .deletes
+            .resize_with(deletes.len(), Default::default);
+        response
+            .delete_ranges
+            .resize_with(ranges.len(), Default::default);
+        let ordered = self.features.contains(Feature::FEATURE_ORDERED_WRITES);
+        let (mut p, mut d, mut r) = (0, 0, 0);
+        while let Some(op) = next_op(
+            ordered,
+            puts.get(p).map(|put| put.op_index),
+            deletes.get(d).map(|delete| delete.op_index),
+            ranges.get(r).map(|range| range.op_index),
+        ) {
+            match op {
+                Op::Put => {
+                    // The entry takes the put's secondary indexes
+                    let put = std::mem::take(&mut puts[p]);
+                    self.put(put, &mut response.puts[p]).await?;
+                    p += 1;
+                }
+                Op::Delete => {
+                    self.delete(&deletes[d], &mut response.deletes[d]).await?;
+                    d += 1;
+                }
+                Op::DeleteRange => {
+                    self.delete_range(&ranges[r], &mut response.delete_ranges[r])
+                        .await?;
+                    r += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies `put`.
+    async fn put(
+        &mut self,
+        mut put: PutRequestView<'_>,
+        response: &mut PutResponse,
+    ) -> Result<(), Error> {
+        let status = self.callback.validate_put(&put, self.features);
+        if status != Status::OK {
+            fail_put(response, status);
+            return Ok(());
+        }
+
+        // A sequential put generates its key, which no record has: it never
+        // reads one
+        let sequential = !put.sequence_key_delta.is_empty();
+        let existing = if sequential {
+            let key = &mut self.scratch.key;
+            match sequences::generate_key(self.batch, &put, self.features, key).await {
+                Ok(()) => None,
+                Err(SequenceError::BadVersion) => {
+                    fail_put(response, Status::UNEXPECTED_VERSION_ID);
+                    return Ok(());
+                }
+                // Only this put fails, rather than the whole request
+                Err(SequenceError::InvalidSequentialKey(_))
+                    if self
+                        .features
+                        .contains(Feature::FEATURE_SEQUENCE_KEY_VALIDATION) =>
+                {
+                    fail_put(response, Status::INVALID_ARGUMENT);
+                    return Ok(());
+                }
+                Err(SequenceError::InvalidSequentialKey(reason)) => {
+                    return Err(Error::WriteRejected(Rejection::InvalidSequentialKey(
+                        reason,
+                    )));
+                }
+                Err(SequenceError::Store(e)) => return Err(e.into()),
+            }
+        } else {
+            self.batch.get(put.key).await?
+        };
+        let key: &[u8] = if sequential {
+            &self.scratch.key
+        } else {
+            put.key
+        };
+        let existing = existing
+            .as_deref()
+            .map(|value| decode_record(key, value))
+            .transpose()?;
+        if !sequential && !has_expected_version(existing.as_ref(), put.expected_version_id) {
+            fail_put(response, Status::UNEXPECTED_VERSION_ID);
+            return Ok(());
+        }
+
+        let status = self
+            .callback
+            .on_put(
+                self.batch,
+                &mut self.scratch.notifications,
+                key,
+                &put,
+                existing.as_ref(),
+                self.features,
+            )
+            .await?;
+        if status != Status::OK {
+            fail_put(response, status);
+            return Ok(());
+        }
+
+        let version_id = put.override_version_id.unwrap_or_else(|| {
+            self.version_id += 1;
+            self.version_id
+        });
+        let modifications_count = match (put.override_modifications_count, &existing) {
+            (Some(count), _) => count,
+            (None, Some(existing)) => existing.modifications_count.wrapping_add(1),
+            (None, None) => 0,
+        };
+        let creation_timestamp = existing
+            .as_ref()
+            .map_or(self.timestamp, |existing| existing.creation_timestamp);
+        // A record that is replaced keeps its creation and the fields that
+        // this version doesn't know, as in Go
+        let entry = StorageEntryView {
+            value: put.value,
+            version_id,
+            modifications_count,
+            creation_timestamp,
+            modification_timestamp: self.timestamp,
+            session_id: put.session_id,
+            client_identity: put.client_identity,
+            partition_key: put.partition_key,
+            secondary_indexes: std::mem::take(&mut put.secondary_indexes),
+            __buffa_unknown_fields: existing
+                .map(|existing| existing.__buffa_unknown_fields)
+                .unwrap_or_default(),
+        };
+        put_entry(self.batch, &mut self.scratch.sizes, key, &entry)?;
+        self.scratch
+            .notifications
+            .modified(key, version_id, modifications_count);
+
+        response.status = Status::OK.into();
+        let version = response.version.get_or_insert_default();
+        version.version_id = version_id;
+        version.modifications_count = modifications_count;
+        version.created_timestamp = creation_timestamp;
+        version.modified_timestamp = self.timestamp;
+        version.session_id = put.session_id;
+        set_bytes(&mut version.client_identity, put.client_identity);
+        set_bytes(&mut response.key, sequential.then_some(key));
+        tracing::debug!(
+            key = %key.escape_ascii(),
+            version_id,
+            modifications_count,
+            created_timestamp = creation_timestamp,
+            modified_timestamp = self.timestamp,
+            session_id = put.session_id,
+            client_identity = put
+                .client_identity
+                .map(|identity| tracing::field::display(identity.escape_ascii())),
+            "Applied put operation"
+        );
+        Ok(())
+    }
+
+    /// Applies `delete`.
+    async fn delete(
+        &mut self,
+        delete: &DeleteRequestView<'_>,
+        response: &mut DeleteResponse,
+    ) -> Result<(), Error> {
+        let existing = self.batch.get(delete.key).await?;
+        let existing = existing
+            .as_deref()
+            .map(|value| decode_record(delete.key, value))
+            .transpose()?;
+        let status = if !has_expected_version(existing.as_ref(), delete.expected_version_id) {
+            Status::UNEXPECTED_VERSION_ID
+        } else if let Some(existing) = &existing {
+            let notifications = &mut self.scratch.notifications;
+            self.callback
+                .on_delete(
+                    self.batch,
+                    notifications,
+                    delete.key,
+                    existing,
+                    self.features,
+                )
+                .await?;
+            self.batch.delete(delete.key)?;
+            notifications.deleted(delete.key);
+            tracing::debug!(key = %delete.key.escape_ascii(), "Applied delete operation");
+            Status::OK
+        } else {
+            Status::KEY_NOT_FOUND
+        };
+        response.status = status.into();
+        Ok(())
+    }
+
+    /// Applies `range`.
+    ///
+    /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range covers either
+    /// regular keys or internal keys: one that covers both gets
+    /// INVALID_ARGUMENT, before the callbacks run and before its notification.
+    /// A range of internal keys deletes the notification batches without
+    /// reading them, since they are not storage entries. Each replica trims
+    /// them when it wants, so the batches in the range differ from one replica
+    /// to the next: the range is deleted with a range deletion, whatever its
+    /// size, since a deletion of each would make the batches, and the
+    /// checksum, differ too.
+    async fn delete_range(
+        &mut self,
+        range: &DeleteRangeRequestView<'_>,
+        response: &mut DeleteRangeResponse,
+    ) -> Result<(), Error> {
+        let start = range.start_inclusive;
+        let mut end = range.end_exclusive;
+        let mut internal_keys = false;
+        if self
+            .features
+            .contains(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS)
+        {
+            if end.is_empty() {
+                // A range without an end stops before the internal keys, which
+                // sort at or after their prefix with either key encoding. Every
+                // regular key sorts before it, but for the natural keys that
+                // start with 0xff bytes, which are not valid UTF-8
+                end = INTERNAL_KEY_PREFIX;
+            }
+            let (internal, regular) = self.batch.range_overlaps(start, end);
+            if internal && regular {
+                response.status = Status::INVALID_ARGUMENT.into();
+                return Ok(());
+            }
+            internal_keys = internal;
+        }
+
+        let Scratch {
+            notifications,
+            range_keys,
+            range_key_ends,
+            ..
+        } = &mut *self.scratch;
+        // The notification keeps the end of the request, even an empty one
+        // (see Notifications::deleted_range): the end of the scan, the
+        // internal key prefix, would read as another range, since the clients
+        // don't sort the internal keys after the others
+        notifications.deleted_range(start, range.end_exclusive);
+
+        range_keys.clear();
+        range_key_ends.clear();
+        let mut count = 0;
+        let mut it = self.batch.range_scan(start, end).await?;
+        while it.is_valid() {
+            let key = it.key();
+            if !(internal_keys && key.starts_with(NOTIFICATIONS_PREFIX)) {
+                count += 1;
+                if count <= DELETE_RANGE_THRESHOLD {
+                    range_keys.extend_from_slice(key);
+                    range_key_ends.push(range_keys.len());
+                }
+                let entry = decode_record(key, it.value())?;
+                self.callback
+                    .on_delete(self.batch, notifications, key, &entry, self.features)
+                    .await?;
+            }
+            it.next().await?;
+        }
+
+        if internal_keys || count > DELETE_RANGE_THRESHOLD {
+            self.batch.delete_range(start, end)?;
+        } else {
+            let mut key_start = 0;
+            for &key_end in range_key_ends.iter() {
+                self.batch.delete(&range_keys[key_start..key_end])?;
+                key_start = key_end;
+            }
+        }
+        tracing::debug!(
+            key_start = %start.escape_ascii(),
+            key_end = %end.escape_ascii(),
+            "Applied delete range operation"
+        );
+        response.status = Status::OK.into();
+        Ok(())
+    }
+}
+
+/// The kind of the next operation to apply, given the `op_index` of the next
+/// operation of each kind, if there is one: with `ordered`, the one of the
+/// lowest index, with ties going to the puts, then the deletions, otherwise
+/// all the puts, then the deletions, then the range deletions. The operations
+/// without an index all tie, which keeps them in the second order.
+fn next_op(ordered: bool, put: Option<u32>, delete: Option<u32>, range: Option<u32>) -> Option<Op> {
+    let mut next: Option<(Op, u32)> = None;
+    for (op, index) in [
+        (Op::Put, put),
+        (Op::Delete, delete),
+        (Op::DeleteRange, range),
+    ] {
+        if let Some(index) = index
+            && next.is_none_or(|(_, lowest)| ordered && index < lowest)
+        {
+            next = Some((op, index));
+        }
+    }
+    next.map(|(op, _)| op)
+}
+
+/// Whether the record at the key of a write, whose entry is `existing` if it
+/// has one, has the version id that the write expects, if it expects one: -1
+/// expects no record.
+fn has_expected_version(existing: Option<&StorageEntryView<'_>>, expected: Option<i64>) -> bool {
+    match (existing, expected) {
+        (_, None) => true,
+        (None, Some(expected)) => expected == -1,
+        (Some(existing), Some(expected)) => existing.version_id == expected,
+    }
+}
+
+/// Fails a put with `status`: it has no version, nor key.
+fn fail_put(response: &mut PutResponse, status: Status) {
+    response.status = status.into();
+    response.version = MessageField::none();
+    response.key = None;
+}
+
+/// Sets `field` to a copy of `value`, in the room that it has.
+fn set_bytes(field: &mut Option<Vec<u8>>, value: Option<&[u8]>) {
+    match value {
+        Some(value) => {
+            let field = field.get_or_insert_default();
+            field.clear();
+            field.extend_from_slice(value);
+        }
+        None => *field = None,
+    }
+}
+
+/// Puts `entry` in `key`, encoded into the batch.
+fn put_entry<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    entry: &StorageEntryView<'_>,
+) -> Result<(), kvstore::Error> {
+    sizes.clear();
+    let len = entry.compute_size(sizes) as usize;
+    batch.put_with(key, len, |mut buf| entry.write_to(sizes, &mut buf))
+}
+
+/// Puts in `key` the record of `number`, in ASCII, as the database records its
+/// own numbers: with the version id of no put, and created at `timestamp`.
+fn put_number<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    number: i64,
+    timestamp: u64,
+) -> Result<(), kvstore::Error> {
+    // The longest is i64::MIN, of 20 bytes
+    let mut ascii = [0; 20];
+    let mut rest = &mut ascii[..];
+    write!(rest, "{number}").expect("20 bytes take any i64");
+    let len = 20 - rest.len();
+    let entry = StorageEntryView {
+        value: &ascii[..len],
+        version_id: INVALID_OFFSET,
+        creation_timestamp: timestamp,
+        modification_timestamp: timestamp,
+        ..Default::default()
+    };
+    put_entry(batch, sizes, key, &entry)
+}
+
+/// The number that the database recorded in `key`, in ASCII, or `None` if it
+/// recorded none. Go reads it with `Sscanf`, which also takes the spaces
+/// before it and ignores what follows it, neither of which the database
+/// writes.
+async fn read_number<F: Fs>(
+    kv: &Kv<F>,
+    key: &'static [u8],
+    buf: &mut GetBuf,
+) -> Result<Option<i64>, Error> {
+    if !kv
+        .get(key, Comparison::Equal, IteratorOpts::NO_INTERNAL_KEYS, buf)
+        .await?
+    {
+        return Ok(None);
+    }
+    let entry = decode_entry(key, buf.value())?;
+    let number = std::str::from_utf8(entry.value)
+        .ok()
+        .and_then(|number| number.parse().ok());
+    number.map(Some).ok_or(Error::InvalidNumber { key })
+}
+
+/// The features that the database records as enabled.
+///
+/// Fails on a feature that this binary doesn't support, whether it is a binary
+/// rolled back over a database that enabled a newer feature, or the database
+/// came from a snapshot: applying the entries with the feature off would
+/// silently diverge from the replicas that have it.
+async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, Error> {
+    let mut features = Features::NONE;
+    // A prefix break rather than an upper bound: the bound that is safe
+    // differs between the key encodings
+    let mut it = kv
+        .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorOpts::SHOW_INTERNAL_KEYS)
+        .await?;
+    while it.is_valid() && it.key().starts_with(FEATURE_FLAG_PREFIX) {
+        let feature = feature_of_flag(it.key()).ok_or_else(|| Error::InvalidFeatureFlagKey {
+            key: it.key().to_vec(),
+        })?;
+        let Some(supported) = feature::supported(feature) else {
+            return Err(Error::UnsupportedFeatures(vec![feature]));
+        };
+        features.insert(supported);
+        it.next().await?;
+    }
+    Ok(features)
+}
+
+/// Writes into `key` the key of the flag of the feature `number`, which isn't
+/// negative.
+fn feature_flag_key(number: i32, key: &mut Vec<u8>) {
+    key.clear();
+    key.extend_from_slice(FEATURE_FLAG_PREFIX);
+    write!(key, "{number:010}").expect("a Vec takes every write");
+}
+
+/// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the
+/// notification batches and of the sessions: 16 hexadecimal digits, or, for a
+/// negative value, a sign and 15 digits of its magnitude, at least.
+pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
+    let written = if value < 0 {
+        write!(out, "-{:015x}", value.unsigned_abs())
+    } else {
+        write!(out, "{value:016x}")
+    };
+    written.expect("a Vec takes every write");
+}
+
+/// The feature whose flag has the key `key`, which ends with its number in 10
+/// digits, as [`feature_flag_key`] writes it, or `None` if it ends otherwise.
+fn feature_of_flag(key: &[u8]) -> Option<EnumValue<Feature>> {
+    let digits = key.strip_prefix(FEATURE_FLAG_PREFIX)?;
+    if digits.len() != 10 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let number: i32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    Some(EnumValue::from(number))
+}
+
+/// The entry of the record at `key`, which `value` holds.
+fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, Error> {
+    StorageEntryView::decode_view(value).map_err(|source| Error::CorruptedRecord {
+        key: key.to_vec(),
+        source,
+    })
+}
+
+/// The entry of the record at `key` that a write reads. A notification batch
+/// is not an entry: a write that reads one as a record is rejected, rather
+/// than the record found damaged.
+pub(crate) fn decode_record<'a>(
+    key: &[u8],
+    value: &'a [u8],
+) -> Result<StorageEntryView<'a>, Error> {
+    decode_entry(key, value).map_err(|e| match e {
+        Error::CorruptedRecord { key, .. } if key.starts_with(NOTIFICATIONS_PREFIX) => {
+            Error::WriteRejected(Rejection::InvalidSystemRecord { key })
+        }
+        e => e,
+    })
+}
+
+/// Why a write request was rejected: for its content, or for the records it
+/// applies to, rather than for a failure. Every replica that applies it to
+/// the same records rejects it the same way, and retrying it can't succeed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    /// A sequential put can't generate its key, for the reason given. With
+    /// `FEATURE_SEQUENCE_KEY_VALIDATION`, it fails the put alone instead.
+    InvalidSequentialKey(&'static str),
+    /// The write reads the notification batch at `key` as a record, e.g. a
+    /// range deletion without an end, with the natural key encoding. Each
+    /// replica trims the batches when it wants: the request is only rejected
+    /// where some are left.
+    InvalidSystemRecord {
+        /// The key of the batch.
+        key: Vec<u8>,
+    },
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Rejection::InvalidSequentialKey(reason) => {
+                write!(f, "invalid sequential key: {reason}")
+            }
+            Rejection::InvalidSystemRecord { key } => {
+                write!(
+                    f,
+                    "a write reads the notification record {} as a record",
+                    key.escape_ascii()
+                )
+            }
+        }
+    }
+}
+
+/// An error of the database.
+#[derive(Debug)]
+pub enum Error {
+    /// The store failed.
+    Store(kvstore::Error),
+    /// The record at `key` doesn't decode: it is damaged.
+    CorruptedRecord {
+        /// The key of the record.
+        key: Vec<u8>,
+        /// Why it doesn't decode.
+        source: DecodeError,
+    },
+    /// A record in which the database keeps a number, such as the commit
+    /// offset, holds something else.
+    InvalidNumber {
+        /// The key of the record.
+        key: &'static [u8],
+    },
+    /// A key of the flags of the features names no feature.
+    InvalidFeatureFlagKey {
+        /// The key.
+        key: Vec<u8>,
+    },
+    /// Features that this binary doesn't support, which the database enabled,
+    /// or which a control request enables.
+    UnsupportedFeatures(Vec<EnumValue<Feature>>),
+    /// The store holds `key`, a record of a split child, whose writes the
+    /// splits change: they are not ported yet.
+    SplitChild {
+        /// The key of the record.
+        key: &'static [u8],
+    },
+    /// A control request that the database doesn't apply: an unknown one, or
+    /// a step of a split's filter, which is not ported yet.
+    UnsupportedControlRequest,
+    /// A get with a comparison type that doesn't exist.
+    UnsupportedComparison(i32),
+    /// The shadow key `key`, of an ephemeral record of a session that ends,
+    /// doesn't unescape to the key of the record: the record can't be
+    /// deleted with its session.
+    InvalidShadowKey {
+        /// The shadow key.
+        key: Vec<u8>,
+    },
+    /// The write request was rejected, and recorded as applied, with no
+    /// effect.
+    WriteRejected(Rejection),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Store(e) => e.fmt(f),
+            Error::CorruptedRecord { key, source } => {
+                write!(
+                    f,
+                    "the record {} doesn't decode: {source}",
+                    key.escape_ascii()
+                )
+            }
+            Error::InvalidNumber { key } => {
+                write!(f, "the record {} holds no number", key.escape_ascii())
+            }
+            Error::InvalidFeatureFlagKey { key } => {
+                write!(f, "invalid feature flag key {}", key.escape_ascii())
+            }
+            Error::UnsupportedFeatures(features) => {
+                write!(f, "features not supported by this binary: {features:?}")
+            }
+            Error::SplitChild { key } => write!(
+                f,
+                "the database is a split child's, with the record {}: the splits are not \
+                 supported yet",
+                key.escape_ascii()
+            ),
+            Error::UnsupportedControlRequest => write!(f, "unsupported control request"),
+            Error::UnsupportedComparison(comparison) => {
+                write!(f, "unsupported comparison type: {comparison}")
+            }
+            Error::InvalidShadowKey { key } => {
+                write!(f, "invalid shadow key {}", key.escape_ascii())
+            }
+            Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Store(e) => Some(e),
+            Error::CorruptedRecord { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<kvstore::Error> for Error {
+    fn from(e: kvstore::Error) -> Self {
+        Error::Store(e)
+    }
+}
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

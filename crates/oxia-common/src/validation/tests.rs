@@ -51,3 +51,11 @@ fn test_validate_namespace() {
         }
     }
 }
+
+#[test]
+fn test_is_sequence_value() {
+    assert!(is_sequence_value(b"00000000000000000005"));
+    assert!(!is_sequence_value(b"05"));
+    assert!(!is_sequence_value(b"0000000000000000000x"));
+    assert!(!is_sequence_value(b"/0000000000000000000"));
+}
