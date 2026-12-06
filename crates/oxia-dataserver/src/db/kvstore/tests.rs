@@ -489,12 +489,14 @@ fn test_kv_get_past_internal_region_hierarchical() {
     });
 }
 
-/// A get reads the store at one point in time, though a batch commits while it
-/// waits on the disk. Floor is one read of roble's, where Go reads with Equal,
-/// then with Lower: the floor of "d" is "c" before the batch, and "d" after it,
-/// never "a". Not in the Go tests.
+/// A floor read answers at one point in time, though a batch that puts "d"
+/// and deletes "c" commits while it waits on the disk: the floor of "d" is "c"
+/// before the batch, and "d" after it, never "a". Floor is one read of
+/// roble's, which sees the store as it was when it started: "c". Go makes an
+/// exact get, which misses "d", and then a search of "d" and the keys below
+/// it, which finds "d" once the batch commits between the two.
 #[test]
-fn test_kv_get_floor_reads_one_view() {
+fn test_kv_get_floor_reads_one_point_in_time() {
     simulate(async |factory, fs| {
         let kv = new_cold_kv(&factory, 1, &[b"a", b"c", b"e"]).await;
         let mut buf = GetBuf::new();
@@ -508,6 +510,67 @@ fn test_kv_get_floor_reads_one_view() {
         let floor = hit.unwrap().then(|| (text(buf.key()), text(buf.value())));
         assert_eq!(floor, found("c", "v-c"));
         assert!(waits > 0);
+        kv.close().await.unwrap();
+    });
+}
+
+/// The floor of an internal key is the key itself when it exists, even without
+/// the internal keys, which are left out only below it.
+#[test]
+fn test_kv_get_floor_of_internal_key() {
+    const FIRST: &[u8] = b"__oxia/notifications/0001";
+    const MISSING: &[u8] = b"__oxia/notifications/0002";
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            put_all(&kv, &[FIRST, b"__oxia/notifications/0003"]).await;
+            // Before a regular key is put below the internal keys, and after
+            let a: &[u8] = b"a";
+            for below in [None, Some(a)] {
+                if let Some(key) = below {
+                    put_all(&kv, &[key]).await;
+                }
+                for (key, opts, expected) in [
+                    (FIRST, NO_INTERNAL_KEYS, Some(FIRST)),
+                    (MISSING, NO_INTERNAL_KEYS, below),
+                    (MISSING, SHOW_INTERNAL_KEYS, Some(FIRST)),
+                ] {
+                    let context = format!(
+                        "{} {} {opts:?}, below: {:?}",
+                        encoder.name(),
+                        text(key),
+                        below.map(text)
+                    );
+                    assert_eq!(
+                        get_key(&kv, key, Floor, opts).await,
+                        expected.map(text),
+                        "{context}"
+                    );
+                }
+            }
+            kv.close().await.unwrap();
+        }
+    });
+}
+
+/// The exact match of a floor read doesn't read the keys below it: "e", in
+/// the memtable, is found without an operation of the filesystem, where the
+/// tables of "b", and of "c" and "d", are. Go makes the table of "c" and "d"
+/// unreadable.
+#[test]
+fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
+    simulate(async |factory, fs| {
+        new_kv_with_two_tables(&factory).await;
+        // Opened by a factory whose caches are empty
+        let cold = Factory::new(factory.env.clone(), factory.options.clone());
+        let kv = cold.new_kv(NAMESPACE, 1, None).await.unwrap();
+        put_all(&kv, &[b"e"]).await;
+        let ops = fs.ops();
+        assert_eq!(get(&kv, b"e", Floor).await, found("e", "v-e"));
+        assert_eq!(fs.ops(), ops);
         kv.close().await.unwrap();
     });
 }
