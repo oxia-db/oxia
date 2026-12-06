@@ -287,6 +287,30 @@ buffers of their own. One range deletion that Go writes, roble refuses
 the notifications tracker, the waiters of the sequences, the range scans, the term and
 the splits.
 
+**A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
+service, under both its names, and the health service, on compio 0.19.2, once through
+the HTTP/2 server of hyper 1.13.0 and once through `h2` 0.4.21 alone, with state that
+isn't `Send`, over TCP and over TLS. Its code, a fake server that keeps the data in
+memory, is not in the repository. The Go, Java and Rust clients made every kind of call
+to both, on Linux and macOS, and the Go and Java ones stayed connected through idle
+spells of up to 25 seconds. The two were alike in what a call allocates, in how soon a
+cancel or a disconnection reaches the call, and in throughput, where the client was the
+limit. Nothing was compared with the Go server, and the internal port, its streams,
+client certificates and authentication were not tried. What decided is a stream that
+has to wait ([routing](3-routing.md) §8). hyper gives a frame's window back as soon as
+it hands the frame over, so it can hold a stream back only by leaving its frames unread
+in `h2`, which closes the connection when too many small frames wait: one stream of
+30-byte messages that waited closed it at a connection window of 8 MiB. With the
+largest connection window, on macOS, 100 such streams waited without closing it, each
+waiting frame taking about 290 bytes beyond its payload, and 200 closed it. Used
+directly, `h2` lets the router read the frames and keep their window: that held every
+load the spike tried, with only the payloads in memory, and the client went on when the
+window came back. In both, the transport has to set `TCP_NODELAY`, without which a
+small answer waits about 40 ms on Linux, and to keep the deadline of a call, which
+neither library reads. Left for phase 1 is the router's credit: the spike kept a window
+only in its own test methods, gave it all back at once after a pause, and never kept
+one while a message larger than the window arrived.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
