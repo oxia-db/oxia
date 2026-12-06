@@ -191,6 +191,9 @@ TestPebbleFactoryNewKVRejectsEmptyNamespace = { ported = "oxia_dataserver::db::k
 TestPebbleRangeScanNoLimits = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_no_limits" }
 TestPebbleReverseRangeScanNoLimits = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_reverse_range_scan_no_limits" }
 TestPebbbleFloorCeiling = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_floor_ceiling" }
+TestPebbleGetFloorReadsOnePointInTime = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_floor_reads_one_point_in_time" }
+TestPebbleGetFloorOfInternalKey = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_floor_of_internal_key" }
+TestPebbleGetFloorExactMatchDoesNotReadLowerKeys = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_floor_exact_match_does_not_read_lower_keys" }
 TestPebbleGetEmptyKey = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_empty_key" }
 TestPebbleGetEmptyEncodedKey = { not_applicable = "Go's natural encoding gives the empty key as a nil slice or as an empty one, which the lookups have to take alike. A Rust slice has no nil: test_kv_get_empty_key covers the empty key, which the natural encoding encodes to the empty key." }
 TestPebbleFindLowerInBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_find_lower_in_batch" }
