@@ -125,18 +125,18 @@ fn push_value(key: &mut Vec<u8>, value: u64) {
 /// versions without `FEATURE_SEQUENCE_LAST_KEY_SEPARATOR` read, where any key
 /// can be the last key of a sequence: every replica must read the same values.
 fn scan_sequence_value(value: &[u8]) -> Option<u64> {
-    let mut rest = value;
-    // A newline is not a space here: Go fails on it, as it fails on the bytes
-    // that are no digit
-    while let Some(c) = rest
-        .utf8_chunks()
-        .next()
-        .and_then(|chunk| chunk.valid().chars().next())
-        && c != '\n'
-        && is_go_space(c)
-    {
-        rest = &rest[c.len_utf8()..];
-    }
+    // The spaces are valid UTF-8: the first chunk holds them all, and one pass
+    // reads them. A newline is not a space here: Go fails on it, as it fails
+    // on the bytes that are no digit
+    let spaces = value.utf8_chunks().next().map_or(0, |chunk| {
+        chunk
+            .valid()
+            .chars()
+            .take_while(|&c| c != '\n' && is_go_space(c))
+            .map(char::len_utf8)
+            .sum()
+    });
+    let rest = &value[spaces..];
     let digits = rest
         .iter()
         .take(20)

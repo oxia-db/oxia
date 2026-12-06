@@ -56,6 +56,32 @@ fn test_scan_sequence_value() {
     }
 }
 
+/// A value after a long run of spaces reads as Go reads it, which gave each of
+/// these values. The spaces are read in one pass: a scan that reads the rest
+/// of the value again for each space takes minutes on these. Not in the Go
+/// tests.
+#[test]
+fn test_scan_sequence_value_skips_long_spaces() {
+    let spaces = b" ".repeat(1 << 20);
+    let mixed = " \u{3000}".repeat(1 << 18).into_bytes();
+    let cases: [(&str, Vec<u8>, Option<u64>); 6] = [
+        ("spaces", [&spaces[..], b"5"].concat(), Some(5)),
+        ("mixed-spaces", [&mixed[..], b"7"].concat(), Some(7)),
+        ("newline", [&spaces[..], b"\n5"].concat(), None),
+        // The 20 digits at most are counted after the spaces
+        (
+            "digits",
+            [&spaces[..], b"123456789012345678901"].concat(),
+            Some(12345678901234567890),
+        ),
+        ("invalid-byte", [&spaces[..], b"\xff5"].concat(), None),
+        ("only-spaces", spaces.clone(), None),
+    ];
+    for (name, value, expected) in cases {
+        assert_eq!(scan_sequence_value(&value), expected, "{name}");
+    }
+}
+
 /// A value of a sequence is appended with a dash, in 20 digits.
 #[test]
 fn test_push_value() {
