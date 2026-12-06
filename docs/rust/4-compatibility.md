@@ -273,7 +273,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | Notifications | One batch per write, sorted by key, the last operation of each key kept. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
-| Features | Features 1 to 9 each change the bytes of a write's batch, and 10 does on the child of a split. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
+| Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
 
 **Batches outside the checksum** are not chained: control requests, rejected writes, the
 term and its options, the split filters, and the trimming of old notifications. Those
@@ -385,12 +385,15 @@ them in the data server or the code it shares.
 
 - **A baseline.** The Rust workspace records the commit of `main` that the Rust code
   matches.
-- **What is owed.** Every commit after the baseline that touches the code being
-  converted is owed: ported, with its tests, or marked as not applying, with the reason.
-  With everything in Rust at the first release (D18), that is `oxiad`, `common`, `cmd`
-  and `tests`: the coordinator and the commands as well as the data server, and the
-  backups, which are still being written in Go (D34). When nothing is owed up to a
-  commit, the baseline moves to it.
+- **What is owed.** Every change after the baseline to Go code that is converted
+  already is owed: ported, with its tests, or marked as not applying, with the reason.
+  When nothing is owed up to a commit, the baseline moves to it.
+- **A change to code not converted yet** isn't owed: the step that converts that code
+  takes it in, as it reads the Go code at the baseline, and until then the ledger keeps
+  its tests owed. So the baseline follows `main` from step to step, while what is
+  converted grows to `oxiad`, `common`, `cmd` and `tests` by the first release (D18):
+  the coordinator and the commands as well as the data server, and the backups, which
+  are still being written in Go (D34).
 - **The tests' ledger** is the other half: a Go test added after the baseline is a
   line with no Rust counterpart ([testing](5-testing.md) §2).
 - **The protocol comes for free.** The Rust messages are generated from the same

@@ -23,7 +23,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+buffa.workspace = true
 crc-fast.workspace = true
+oxia-proto.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true

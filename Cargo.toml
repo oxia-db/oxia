@@ -42,6 +42,12 @@ protox = "0.10"
 # The store of a shard's database (D1). Its default feature adds metrics through
 # OpenTelemetry, which nothing reads yet.
 roble = { version = "0.2.0", default-features = false }
+# The logs (D23), which roble writes through too. Its default features add the
+# `#[instrument]` macro, which nothing uses.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# The format of the logs (D23), which only the tests read yet. Its default
+# features add the colours, and the records of the `log` crate.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [workspace.package]
 version = "0.0.0-dev"
@@ -63,4 +69,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "42ce5fdb413f5d07066090ff0b33bc64f926274d"
+baseline = "e2c8d613f29916897208ddf3b3300f4178f2810f"

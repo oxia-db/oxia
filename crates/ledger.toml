@@ -20,6 +20,9 @@
 # One table per Go package, and in it one entry per test:
 #   TestName = { ported = "<path of the Rust test>" }
 #   TestName = { not_applicable = "<why, and what covers the behaviour instead>" }
+# A test that a Rust test can't assert in full yet, as the rest needs code that
+# is not ported, has no entry: a comment in its place says what it still owes.
+#   # Owed: TestName, for <what is left>, which comes with <that code>. <the Rust test> checks <the rest>.
 
 ["common/compare"]
 TestCompareWithSlash = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
@@ -40,6 +43,7 @@ TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_g
 
 ["common/validation"]
 TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
+TestIsSequenceValue = { ported = "oxia_common::validation::tests::test_is_sequence_value" }
 
 ["oxiad/common/crc"]
 TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
@@ -47,6 +51,106 @@ TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
 TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
 TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
 TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
+
+["oxiad/common/feature"]
+TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
+TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
+
+["oxiad/dataserver/controller/lead"]
+TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
+TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_name_validation" }
+# Owed: TestSecondaryIndices_SessionEnd, for its run through the leader controller, its sessions and its list of an index, which come with them. test_secondary_indices_session_end checks the entries of the indexes that the end of a session leaves, in the store.
+TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
+TestSecondaryIndexesUpdateCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the deletions and the writes of the entries of the indexes: roble's batch fails a write only past the 4 GiB of a memtable, as for TestPebbleBatchPutFailsWhenSetFails of the kvstore. The callback reads nothing from the store for the indexes." }
+TestWrapperUpdateCallbackValidatePutStopsAtSessionRejection = { not_applicable = "Go's session callback validates nothing: its ValidatePut returns OK, which the test replaces to reach the wrapper's check of the status. The Rust callback validates the names of the indexes only, as test_secondary_index_name_validation checks." }
+TestWrapperUpdateCallbackGolden = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_wrapper_update_callback_golden" }
+TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
+# Owed: TestSessionKey, for its check of KeyToId, which comes with the session manager. test_session_key checks the keys.
+TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
+TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
+TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry" }
+TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the release of the read of the session, and the deletions of the shadow keys: a get of roble's batch has nothing to release, and the batch fails a deletion only past the 4 GiB of a memtable. A read of the session that fails fails the put, as test_session_update_operation_callback_on_put_fails_when_read_fails checks." }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
+TestShadowKeysRange = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_shadow_keys_range" }
+TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_is_session_key" }
+TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_shadow_skip_same_session_checksum" }
+
+["oxiad/dataserver/controller/statemachine"]
+TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }
+TestApplyLogEntry_ControlRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request" }
+TestApplyLogEntry_InvalidBytes = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_invalid_bytes" }
+# Owed: TestApplyLogEntry_RejectedWrite, for its split child, which comes with the split filters. test_apply_log_entry_rejected_write checks the leader and the follower.
+TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_multiple_entries" }
+# Owed: TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay, for its replay of the log, which comes with the log's reader. test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay checks the commit offset that the database reads back.
+TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_error" }
+TestApplyLogEntryWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_error" }
+TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_unknown_type" }
+
+["oxiad/dataserver/database"]
+TestDB_Notifications = { ported = "oxia_dataserver::db::tests::test_db_notifications" }
+# Owed: TestDB_NotificationsDisabled, for its check that the tracker refuses to read the notifications, which comes with the tracker. test_db_notifications_disabled checks that the writes record none.
+TestDB_NotificationsDeleteRange = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range" }
+TestDB_DeleteRangeNotificationRecords = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records" }
+TestDB_DeleteRangeNotificationRecordsChecksum = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records_checksum" }
+TestDB_DeleteRangeRegularAndInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_delete_range_regular_and_internal_keys" }
+# Owed: TestDB_DeleteRangeWithoutEnd, for its check that the term is left, which comes with the term. test_db_delete_range_without_end checks the rest.
+TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_internal_keys" }
+TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
+TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
+TestDBSimple = { ported = "oxia_dataserver::db::tests::test_db_simple" }
+TestDBGolden = { ported = "oxia_dataserver::db::tests::test_db_golden" }
+TestDBSameKeyMutations = { ported = "oxia_dataserver::db::tests::test_db_same_key_mutations" }
+TestDBGetClientIdentity = { ported = "oxia_dataserver::db::tests::test_db_get_client_identity" }
+TestDBList = { ported = "oxia_dataserver::db::tests::test_db_list" }
+TestDBDeleteRange = { ported = "oxia_dataserver::db::tests::test_db_delete_range" }
+TestDBDeleteRangeErrorClosesIterator = { ported = "oxia_dataserver::db::tests::test_db_delete_range_error_closes_iterator" }
+TestDBDeleteRangeInvertedRange = { ported = "oxia_dataserver::db::tests::test_db_delete_range_inverted_range" }
+TestDB_RejectedWrite = { ported = "oxia_dataserver::db::tests::test_db_rejected_write" }
+TestDB_FailedWriteIsNotRejected = { ported = "oxia_dataserver::db::tests::test_db_failed_write_is_not_rejected" }
+TestDB_ReadCommitOffset = { ported = "oxia_dataserver::db::tests::test_db_read_commit_offset" }
+TestDB_EnabledFeaturePersistence = { ported = "oxia_dataserver::db::tests::test_db_enabled_feature_persistence" }
+TestDB_OrderedWrites = { ported = "oxia_dataserver::db::tests::test_db_ordered_writes" }
+TestDB_SecondaryIndexNameValidation = { ported = "oxia_dataserver::db::tests::test_db_secondary_index_name_validation" }
+TestDB_RecoverFeatureFlagsRejectsMalformedKeys = { ported = "oxia_dataserver::db::tests::test_db_recover_feature_flags_rejects_malformed_keys" }
+TestDB_RecoverFeatureFlagsRejectsUnsupportedFeature = { ported = "oxia_dataserver::db::tests::test_db_recover_feature_flags_rejects_unsupported_feature" }
+TestDB_ProcessControlRequestRejectsUnsupportedFeature = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unsupported_feature" }
+TestDB_FloorCeiling = { ported = "oxia_dataserver::db::tests::test_db_floor_ceiling" }
+TestDBGetUnsupportedComparisonType = { ported = "oxia_dataserver::db::tests::test_db_get_unsupported_comparison_type" }
+TestDB_SequentialKeys = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys" }
+TestDB_SequentialKeysReadFailure = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_read_failure" }
+TestDB_SequentialKeysOverflow = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_overflow" }
+TestDB_SequenceTailSharedPrefix = { ported = "oxia_dataserver::db::tests::test_db_sequence_tail_shared_prefix" }
+TestDBSequentialKeysTailNotOfTheSequence = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_tail_not_of_the_sequence" }
+# Owed: TestDB_SequenceKeyValidation, for its check of the waiters of the sequence, which come with the waiters. test_db_sequence_key_validation checks the rest.
+TestDB_SequenceKeyMissingDeltas = { ported = "oxia_dataserver::db::tests::test_db_sequence_key_missing_deltas" }
+TestDb_versionId = { ported = "oxia_dataserver::db::tests::test_db_version_id" }
+TestDBVersionIDWithError = { ported = "oxia_dataserver::db::tests::test_db_version_id_with_error" }
+# Owed: TestDB_SequentialKeysNotification and TestDB_SequentialKeysNotificationRejectedWrite, for their checks of the waiters of the sequence, which come with the waiters. test_db_sequential_keys_notification and test_db_sequential_keys_notification_rejected_write check the keys that the writes generate.
+TestDB_OverrideVersionId = { ported = "oxia_dataserver::db::tests::test_db_override_version_id" }
+TestDB_ChecksumPersistence = { ported = "oxia_dataserver::db::tests::test_db_checksum_persistence" }
+TestDB_ChecksumUpdatesOnWrite = { ported = "oxia_dataserver::db::tests::test_db_checksum_updates_on_write" }
+TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
+# Owed: TestDB_ShowInternalKeys, for its checks of the range scans, which come with them. test_db_show_internal_keys checks the lists and the gets.
+TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a record without its value into an entry of the pool, and copies out the strings that would point into the buffer, which the test overwrites. Rust decodes a record as a view of its bytes, which the borrow checker keeps alive and unchanged while the view lives: nothing is copied, and nothing outlives the bytes. The tests that read the records check the fields, e.g. test_db_get_client_identity." }
+TestDeserializeMetadataFailureDropsValue = { not_applicable = "As TestDeserializeMetadata, for the entry of the pool, which must not keep the value of a record that fails to decode. Such a record gives no view: the read fails, as test_db_get_fails_on_corrupted_record checks." }
+TestApplyPutDetachesRequestValue = { not_applicable = "Go's put fills an entry of the pool with the value of the request, then detaches it, so that the next decode into the entry doesn't write into the payload of the request. Rust has no pool of entries: a put encodes its record from the views of the request into the batch, and the borrow checker keeps the request from being written while it is borrowed." }
+TestNewDBFailsOnInvalidNamespace = { ported = "oxia_dataserver::db::tests::test_new_db_fails_on_invalid_namespace" }
+# Owed: TestNewDBFailsOnCorruptedInternalRecord, for its records of the split filters and of the notifications tracker, which come with them. test_new_db_fails_on_corrupted_internal_record checks the other records.
+TestDBProcessControlRequestRejectsUnknownType = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unknown_type" }
+TestDBProcessWriteFailsWhenDeleteRangeCallbackFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_delete_range_callback_fails" }
+TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::tests::test_db_process_write_logs_operations_at_debug_level" }
+TestDBGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_get_fails_on_corrupted_record" }
+# Owed: TestNewDBFailsWhenReadFails, for its failed read of the last notification, which comes with the tracker. test_new_db_fails_when_read_fails checks the read of the features.
+TestDBProcessControlRequestFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_fails_when_write_fails" }
+TestDBProcessWriteFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_write_fails" }
+TestDBProcessWriteFailsWhenRejectedWriteFailsToBeRecorded = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_rejected_write_fails_to_be_recorded" }
+TestDBProcessWriteDeleteFailsWhenWriteFails = { not_applicable = "As TestPebbleBatchDeleteFailsWhenDeleteFails of the kvstore: roble's batch fails a deletion only past the 4 GiB of a memtable. A write whose commit fails leaves the database as it was, as test_db_process_write_fails_when_write_fails checks." }
+TestDBProcessWriteDeleteRangeFailsWhenStorageFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_delete_range_fails_when_storage_fails" }
+TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand into the batch, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of its marshal, with the cache of the notifications." }
+TestGetStorageEntryMetadataFailsWhenReleaseFails = { not_applicable = "A get of roble's batch returns its value with nothing to release: Go injects the failure of the closer of Pebble's Get, after a record and after a damaged one. A damaged record fails the write without rejecting it, as test_db_failed_write_is_not_rejected checks." }
+TestNotificationBatchGoldenBytes = { ported = "oxia_dataserver::db::notifications::tests::test_notification_batch_golden_bytes" }
+TestNotificationsSealDeduplicates = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_seal_deduplicates" }
 
 ["oxiad/dataserver/database/kvstore"]
 TestPebbleMemTablesLeaveTheBlockCache = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_mem_tables_leave_the_block_cache" }
@@ -102,11 +206,9 @@ TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble
 TestPebbleHierarchicalScanStop = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_hierarchical_scan_stop" }
 TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum" }
 TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
-# Still owed: its check of the namespace of the snapshot loader, with the loader.
-TestPebbleRejectsInvalidNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_rejects_invalid_namespace" }
+# Owed: TestPebbleRejectsInvalidNamespace, for its check of the namespace of the snapshot loader, which comes with the loader. test_factory_new_kv_rejects_invalid_namespace checks the one of a new store.
 TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
-# Still owed: its check that the factory removes the snapshots, with the snapshots.
-TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
+# Owed: TestNewPebbleKVFactoryUsesDefaultOptions, for its check that the factory removes the snapshots, which comes with the snapshots. test_factory_uses_default_options checks the default options, and the directory of the stores.
 TestPebbleFactoryTakeMemTableSlotFailsWhenAllTaken = { not_applicable = "As TestPebbleMemTableSlots." }
 TestPebbleNewKVFailsWhenMarkerCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_fails_when_marker_cannot_be_created" }
 TestPebbleGetPanicsOnUnknownComparison = { not_applicable = "Comparison is an enum, which has no unknown value." }
