@@ -100,6 +100,7 @@ fn test_apply_log_entry_rejected_write() {
         let mut follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
             .await
             .unwrap();
+        let mut response = WriteResponse::default();
         // Fewer deltas than the parts of the sequence, the second time
         for (offset, request) in [sequential_put(&[1, 1]), sequential_put(&[1])]
             .into_iter()
@@ -114,9 +115,14 @@ fn test_apply_log_entry_rejected_write() {
                 )),
                 _ => assert!(applied.is_ok()),
             }
-            let entry = write_entry(offset, request);
-            let checksum = apply(&mut follower, &entry, &mut NoOpCallback).await;
+            let entry = write_entry(offset, request).encode_to_vec();
+            let entry = LogEntryView::decode_view(&entry).unwrap();
+            let checksum =
+                apply_log_entry(&mut follower, &entry, &mut NoOpCallback, &mut response).await;
             assert_eq!(checksum.unwrap(), None, "{offset}");
+            // The rejected write says nothing, rather than what the write
+            // before it said. Not in the Go test
+            assert_eq!(response.puts.is_empty(), offset == 1, "{offset}");
         }
 
         for db in [leader, follower] {

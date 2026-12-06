@@ -30,7 +30,7 @@ use std::fmt;
 use std::io::Write as _;
 
 use buffa::{
-    DecodeError, EnumValue, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
+    DecodeError, EnumValue, Message, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
 };
 use oxia_common::compare::Encoder;
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
@@ -282,6 +282,27 @@ impl<F: Fs> Db<F> {
     /// other error, nothing is committed. Either way, the response says
     /// nothing.
     pub async fn process_write(
+        &mut self,
+        request: WriteRequestView<'_>,
+        commit_offset: i64,
+        timestamp: u64,
+        callback: &mut impl UpdateCallback,
+        response: &mut WriteResponse,
+    ) -> Result<(), Error> {
+        let result = self
+            .apply_write(request, commit_offset, timestamp, callback, response)
+            .await;
+        if result.is_err() {
+            // What the operations before the failure did isn't committed: Go
+            // returns no response
+            response.clear();
+        }
+        result
+    }
+
+    /// Applies the write of [`Db::process_write`]. On an error, `response`
+    /// still says what the operations before it did.
+    async fn apply_write(
         &mut self,
         request: WriteRequestView<'_>,
         commit_offset: i64,

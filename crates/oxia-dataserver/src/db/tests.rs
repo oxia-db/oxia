@@ -2325,6 +2325,55 @@ fn test_db_process_write_reuses_response() {
     });
 }
 
+/// A write that fails says nothing in its response, as Go returns none: not
+/// what its operations before the failure did, which isn't committed, nor
+/// what an earlier write said in the same response (D39). Not in the Go
+/// tests.
+#[test]
+fn test_db_process_write_failure_clears_response() {
+    let earlier = puts(vec![put("a", "v"), put("b", "v")]);
+    let cases = [
+        (
+            // Without FEATURE_SEQUENCE_KEY_VALIDATION, a sequential put
+            // without a partition key rejects the request
+            "rejected",
+            puts(vec![
+                put("c", "v"),
+                PutRequest {
+                    partition_key: None,
+                    ..sequential("s", &[1])
+                },
+            ]),
+            1,
+        ),
+        // The put of a record that doesn't decode fails the request
+        ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
+    ];
+    for (name, request, commit_offset) in cases {
+        simulate(async |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            put_raw(&db, b"x", &[0x08, 0x01]).await;
+            let mut response = WriteResponse::default();
+            for (offset, request) in [(0, &earlier), (1, &request)] {
+                let bytes = request.encode_to_vec();
+                let view = WriteRequestView::decode_view(&bytes).unwrap();
+                let written = db
+                    .process_write(view, offset, 0, &mut NoOpCallback, &mut response)
+                    .await;
+                assert_eq!(written.is_err(), offset == 1, "{name}: {offset}");
+            }
+            assert_eq!(response, WriteResponse::default(), "{name}");
+            assert!(!key_exists(&db, b"c").await, "{name}");
+            assert_eq!(
+                db.read_commit_offset().await.unwrap(),
+                commit_offset,
+                "{name}"
+            );
+            db.close().await.unwrap();
+        });
+    }
+}
+
 /// Once its buffers and its response have grown, a write allocates nothing of
 /// its own (D39): as many times as the same reads and writes of a batch of
 /// the store, in the same order, with the same bytes, which allocate. Not in
