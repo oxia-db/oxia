@@ -2916,6 +2916,30 @@ fn test_db_range_scan_without_values() {
     });
 }
 
+/// A list and a range scan with an inclusive end also return the key at their
+/// end. Go checks it through the public endpoint and the leader's indexes, in
+/// their tests. Not in the Go tests of the database.
+#[test]
+fn test_db_list_and_range_scan_end_inclusive() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(["a", "b", "c", "d"].map(|key| put(key, key)).to_vec());
+        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+
+        let request = ListRequest {
+            end_inclusive: true,
+            ..list_range("a", "c")
+        };
+        assert_eq!(list(&db, &request).await, ["a", "b", "c"]);
+        let request = RangeScanRequest {
+            end_inclusive: true,
+            ..scan_range("a", "c")
+        };
+        assert_eq!(keys_of(&range_scan(&db, &request).await), ["a", "b", "c"]);
+        db.close().await.unwrap();
+    });
+}
+
 /// A range scan returns the records as the store held them when it was made:
 /// a write that commits while it runs changes nothing that it returns. Go's
 /// reads of a split child count on it. Not in the Go tests.

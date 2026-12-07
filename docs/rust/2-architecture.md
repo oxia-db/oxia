@@ -294,12 +294,12 @@ bet on small shards.
   in time, allocates about forty times: it needs a `get_into` of the snapshot's, or one
   of the store's at the point in time of a read before it. The reads of an index, which
   read the record of each entry on the snapshot of their iterator, allocate five times
-  for each record, and twice for an entry whose record is gone. Making a scan allocates
-  eight or nine times, though roble can remake one in the allocations it has, inside.
-  A scan that runs off either end drops the buffers of its key, and a seek past the
-  tables of a level drops the iterator of its table: its next move allocates them
-  again, twice and nine times. Once warm, the other gets of the store and a scan's
-  seeks and steps allocate nothing.
+  for each record on top of what a get allocates, and twice for an entry whose record
+  is gone. Making a scan allocates eight or nine times, though roble can remake one in
+  the allocations it has, inside. A scan that runs off either end drops the buffers of
+  its key, and a seek past the tables of a level drops the iterator of its table: its
+  next move allocates them again, twice and nine times. Once warm, the other gets of
+  the store and a scan's seeks and steps allocate nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
   allocates seven times.
