@@ -2129,3 +2129,76 @@ func pebbleBatchRepr(encoder compare.Encoder, writes []batchWrite) ([]byte, erro
 	}
 	return batch.Repr(), nil
 }
+
+func TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey(t *testing.T) {
+	var shard int64 = 1
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, _ := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			walFactory := newTestWalFactory(t)
+
+			lc, _ := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpc.NewMockRpcClient(), walFactory, kvFactory,
+				&proto.NewTermOptions{KeySorting: keySorting})
+			_, _ = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+			_, _ = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              1,
+				ReplicationFactor: 1,
+				FollowerMaps:      nil,
+			})
+
+			// Many records share the secondary key "m", with one record on each
+			// side of it
+			puts := []*proto.PutRequest{
+				{Key: "l", Value: []byte("l"), SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "l"}}},
+				{Key: "n", Value: []byte("n"), SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "n"}}},
+			}
+			for i := range 50 {
+				key := fmt.Sprintf("m-%02d", i)
+				puts = append(puts, &proto.PutRequest{
+					Key:              key,
+					Value:            []byte(key),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "m"}},
+				})
+			}
+			_, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shard, Puts: puts})
+			assert.NoError(t, err)
+
+			tests := []struct {
+				key            string
+				expectedKey    string
+				expectedSecKey string
+			}{
+				{"l", "m-00", "m"},
+				{"m", "n", "n"},
+				{"n", "", ""},
+			}
+			for _, tc := range tests {
+				resps, err := readAll(context.Background(), lc, &proto.ReadRequest{
+					Shard: &shard,
+					Gets: []*proto.GetRequest{{
+						Key:                tc.key,
+						ComparisonType:     proto.KeyComparisonType_HIGHER,
+						SecondaryIndexName: pb.String("idx"),
+					}},
+				})
+				assert.NoError(t, err)
+				assert.Equal(t, 1, len(resps))
+
+				res := resps[0]
+				if tc.expectedKey == "" {
+					assert.Equal(t, proto.Status_KEY_NOT_FOUND, res.Status, "higher than %q", tc.key)
+					continue
+				}
+				assert.Equal(t, proto.Status_OK, res.Status, "higher than %q", tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "higher than %q", tc.key)
+				assert.Equal(t, tc.expectedSecKey, res.GetSecondaryIndexKey(), "higher than %q", tc.key)
+			}
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
