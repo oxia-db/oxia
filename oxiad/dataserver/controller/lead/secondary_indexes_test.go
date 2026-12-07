@@ -1933,6 +1933,7 @@ func TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey(t *testing.T) {
 	}{
 		{comparison: proto.KeyComparisonType_LOWER, key: "", entry: indexPrefix},
 		{comparison: proto.KeyComparisonType_CEILING, key: "a", entry: indexPrefix + "b"},
+		{comparison: proto.KeyComparisonType_HIGHER, key: "", entry: indexPrefix + "a"},
 	} {
 		t.Run(tc.comparison.String(), func(t *testing.T) {
 			db, _ := newReadErrorsTestDB(t)
