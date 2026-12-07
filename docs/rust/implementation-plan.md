@@ -189,12 +189,13 @@ with no error that a version upgrade wouldn't give.
 
 ### Phase 4: performance
 
-- The hop: batching, wakes, and what the measurements of phase 0 asked for.
+- The hop: batching, wakes, how often a core drains its inbox, and the measurements of
+  phase 0 again, on the benchmark's hardware and with more than two cores (§5).
 - The cache's budget moving between cores, in place of the even split of the first
   version ([architecture](2-architecture.md) §5).
 - Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
-  Rust data servers ([routing](3-routing.md) §12).
+  Rust data servers (D45, [routing](3-routing.md) §12).
 
 **Checkpoint.** The benchmark is run again, on the same hardware as the Go server:
 throughput higher, and latency lower (D13). The benchmark is oxia-db/benchmark, and
@@ -311,6 +312,52 @@ neither library reads. Left for phase 1 is the router's credit: the spike kept a
 only in its own test methods, gave it all back at once after a pause, and never kept
 one while a message larger than the window arrived.
 
+**The hop: one inbox per core, and connections aware of the core in phase 4 (D45).**
+The spike ran on compio 0.19.2, on a Linux virtual machine of 6 vCPUs on a Mac (aarch64,
+io_uring), each core pinned to a vCPU. A core that parks there is a thread of the host
+that sleeps, so its wakes don't tell what the benchmark's hardware will do. Its code is
+not in the repository. Its inbox was the unbounded channel of `futures`, which allocates
+a node for each frame where D39 asks the data path not to, and that is in every number.
+
+Without the network, one core sent requests to the other's inbox, and the answers came
+back to its own. One at a time and 100 µs apart, a hop took 37 µs at the median, 2–5 µs
+more than two threads of that machine take to wake each other through an eventfd and
+back, and 22–24 µs more CPU than the same request served on its own core: a park and a
+wake on each side. With 64 requests in flight, it took 0.5–0.6 µs more CPU, and a core
+parked once in a hundred requests: a burst costs one wake ([routing](3-routing.md) §5).
+A spin of 10 or 50 µs before parking, run without a CPU quota, took a hop between
+requests sent back to back from 37 µs to 1–2 µs, but shortened it by 11% at most at gaps
+of 100 µs and 1 ms, where the rule set before the runs asked for a fifth, for up to 4.3
+times the CPU: a core parks without spinning. With five cores sending to one, the
+receiver's CPU per request went from 0.25 µs to 0.34–0.35 µs, and to 0.33–0.34 µs with a
+queue per sender instead. Where the rise comes from was not traced, but a queue per pair
+of cores doesn't remove it: one inbox per core stands.
+
+Through gRPC, the spike's `h2` server ran on two cores, each with a shard, and the Go
+client read 64-byte values held in memory, over TLS, at 5,000, 25,000 and 75,000 reads a
+second, in three rounds. A read that hopped cost 35–45%, 39–42% and 23–25% more server
+CPU than one served on its own core. Parks don't explain it, as there were about as
+many, and where it goes was not traced. At the median, a read that hopped took
+130–224 µs longer. In one round instrumented for it, where the hop added 155–183 µs to
+the client's median, 99–132 µs of it passed in the server, most of that in the two
+inboxes. At low load, a frame waited there about twice as long as without gRPC, and the
+hop without gRPC doubled the same way when loads that wake and sleep, as the client
+does, ran on the other vCPUs. Under load, a frame waited 26–31 µs in each inbox, which
+fits the receiving core's loop coming back to its inbox once per round, though no run
+varied the loop. The rule set before the runs brought connections aware of the shard's
+core forward above 30%, which two of the three rates passed. They stay in phase 4 (D45).
+
+A core that only accepted connections, with both shards on the other core, was compared
+with two cores that each did both, where half the reads hop, as with today's clients. It
+used 1–7%, 19–22% and 29–30% less CPU per request at the three rates, but one core that
+did everything, with no hop, used less again, in the one round it ran: the saving comes
+from gathering the work on fewer cores, not from keeping TLS away from the shards. Its
+median was 60–414 µs higher, its p99 tied or higher, and at 75,000 reads a second its
+core was 75% busy while the shards' core was 16–17%. Every core accepts, as
+[routing](3-routing.md) §2 proposes. Nothing was compared with the Go server, and the
+spike didn't run more than two cores through gRPC, requests that reach the log and the
+database, a shard hotter than the other, or the benchmark's hardware.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
@@ -328,7 +375,7 @@ all at once: not too many things are done in parallel (D38).
 | Risk | What limits it |
 |---|---|
 | HTTP/2 on compio is slower or less complete than expected. | The first spike. The transport is one crate behind the frames, so it can be replaced. |
-| The hop costs more than the Go server's own handoffs. | The second spike; the one-in-N local path; connections aware of the core, later. |
+| The hop costs more than the Go server's own handoffs. | The second spike, and the hop measured again in phase 4, on the benchmark's hardware; the one-in-N local path; connections aware of the core, in phase 4 (D45). |
 | A hot shard has one core, and can't move (D11). | Splits. Placement at restart. Measured in phase 4. |
 | A difference in batch bytes shows up only in a mixed cluster. | The third spike, and a comparison test for every feature set, in CI from phase 0. |
 | roble has not run in production. | Go Pebble opens what roble writes, so a node can go back to Go (D4). roble's own tests against Pebble. |
