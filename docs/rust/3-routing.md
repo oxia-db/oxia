@@ -4,8 +4,9 @@
 > Previous: [2. Architecture](2-architecture.md). Next: [4. Compatibility](4-compatibility.md).
 
 How a gRPC request reaches the event loop that owns its shard, and how the answer gets
-back. Everything here is a proposal except what D2, D6, D9, D10, D11 and D44 fix, and
-its costs are **unmeasured** (§13).
+back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D45 fix.
+What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
+(§13).
 
 ## 1. The problem
 
@@ -123,26 +124,33 @@ core's inbox, which keeps each sender's order (§5).
 
 ## 5. The queues between cores
 
-**Unmeasured.** Each core has one inbox, a queue with many senders and one receiver.
-Every other core and the control thread send to it, and one task on the core drains it
-and hands each frame to the stream it belongs to, which is local state of that core.
+Each core has one inbox, a queue with many senders and one receiver. Every other core
+and the control thread send to it, and one task on the core drains it and hands each
+frame to the stream it belongs to, which is local state of that core. The spike of
+phase 0 measured it, with two cores and with up to five senders
+([implementation plan](implementation-plan.md) §5).
 
 - **One wake for a burst.** A sender wakes the receiving core only when its drain task
   is parked. Under load the task rarely parks, so a batch of frames costs one wake or
-  none. compio has no `MSG_RING`: one runtime wakes another through its eventfd. Here
-  that is paid per burst, and what it costs, idle and loaded, is the first thing the
-  spike measures.
+  none. compio has no `MSG_RING`: one runtime wakes another through its eventfd. In the
+  spike, a hop between idle cores cost a park and a wake on each side, 22–24 µs more
+  CPU than a request served on its own core, where with 64 requests in flight it cost
+  0.5–0.6 µs more, and a core parked once in a hundred requests.
+- **No spin before parking.** A core that spins a while before it parks is quicker
+  only for a frame that arrives during the spin. In the spike, a spin of 10 or 50 µs
+  shortened a hop between requests 100 µs or 1 ms apart by 11% at most, and the longer
+  one took about four times the CPU.
 - **Not one queue per stream.** With one waker per stream, every response to a
   different stream could be a wake of its own.
-- **Not one queue per pair of cores, to begin with.** A queue for each ordered pair has
-  one sender, so two senders never touch the same memory, which is how Seastar does it.
-  An inbox has its senders meet at the queue's tail: one atomic exchange per frame, on
-  a cache line that the sending cores pass around. That costs only when many cores send
-  to one core at a high rate. With the two cores of the benchmark's data servers
-  ([goals](1-goals.md) §2), the two designs are the same queue. And the inbox is
-  simpler: one queue and one waker per core, where the pairs grow with the square of
-  the cores, and nothing to keep fair between senders. A queue per pair is the answer
-  if the spike shows the senders contending (§13).
+- **Not one queue per pair of cores.** A queue for each ordered pair has one sender, so
+  two senders never touch the same memory, which is how Seastar does it. An inbox has
+  its senders meet at the queue's tail: one atomic exchange per frame, on a cache line
+  that the sending cores pass around. With the two cores of the benchmark's data
+  servers ([goals](1-goals.md) §2), the two designs are the same queue. With five cores
+  sending to one, in the spike, the receiver's CPU per request rose about as much with a
+  queue per sender as with the inbox. And the inbox is simpler: one queue and one waker
+  per core, where the pairs grow with the square of the cores, and nothing to keep fair
+  between senders.
 - **Not the HTTP/2 library's own handles.** A shard's core could be handed a stream's
   body and read it directly, if the library's handles can cross threads. But `h2` keeps
   the state of all the streams of a connection behind one mutex (`Arc<Mutex<Inner>>` in
@@ -151,6 +159,12 @@ and hands each frame to the stream it belongs to, which is local state of that c
   exists to remove.
 - **Bounded by credit, not by the queue.** A queue never refuses a frame. What bounds
   the frames in flight is each stream's credit (§8).
+
+**A frame waits for the loop.** The drain task runs when the receiving core's loop comes
+to it: compio takes the wakes from other threads once per round of its loop, and queues
+them behind the tasks that are already waiting. Under load, in the spike, a frame waited
+26–31 µs in each inbox at the median, which fits that wait, though no run varied the
+loop. Whether a core should drain its inbox more often is for phase 4.
 
 ## 6. The table of shards
 
@@ -294,8 +308,8 @@ in one process don't see each other ([architecture](2-architecture.md) §6).
 
 ## 12. Later: clients that know the shard's core
 
-Not in the first version (D6). Recorded here so that the first version doesn't close the
-door:
+Not in the first version (D6), and not before phase 4, which takes it up if the hop's
+cost calls for it (D45). Recorded here so that the first version doesn't close the door:
 
 - **Where it is told.** In the shard assignments, as optional protobuf fields (D10).
   A client gets a shard's leader and how to reach its core in one update. Old clients
@@ -390,13 +404,20 @@ the connection, which changes nothing on the wire at all.
    §5). The transport is `h2` used directly (D44). The routing stands as written, but
    for how §8 holds a stream back: the router reads its frames and keeps their window,
    where it was to stop reading them.
-2. **What a hop costs. Unmeasured**, idle and under load, and with it whether a core
-   should spin briefly before it parks. And whether many cores sending to one core's
-   inbox contend enough to want a queue per pair of cores (§5).
-3. **Should every core accept connections?** The alternative is a few cores for
-   connections and the rest for shards. It keeps TLS and HTTP/2 away from a hot shard's
-   core, and it makes every request hop, where one in as many as there are cores doesn't
-   today. The spike can run both.
+2. **What a hop costs: measured on two cores**
+   ([implementation plan](implementation-plan.md) §5). One inbox per core, and no spin
+   before a core parks (§5). Connections aware of the shard's core stay in phase 4
+   (D45). Still open, for phase 4: the hop through gRPC with more than two cores and on
+   the benchmark's hardware, and whether a core should drain its inbox more often.
+3. **Should every core accept connections? Measured with an even load**
+   ([implementation plan](implementation-plan.md) §5). The alternative is a few cores
+   for connections and the rest for shards, which makes every request hop. Against two
+   cores that each accept, with today's clients, a core that only accepted used less
+   CPU per request, but by gathering the work of both on itself: one core that did
+   everything used less again. Its median was 60–414 µs higher, its p99 tied or higher,
+   and at the highest rate its core was 75% busy while the shards' core was 16–17%. So
+   every core accepts, as §2 has it. Still open: a hot shard, whose core the alternative
+   would spare TLS and HTTP/2.
 4. **Placing by count.** The core with the fewest shards is not the core with the least
    load. With no moves (D11), a bad placement lasts until a restart. Is the size of a
    shard on disk, known at startup, worth using?
