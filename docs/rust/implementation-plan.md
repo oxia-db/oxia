@@ -285,8 +285,7 @@ notifications into the batch, from the views of the request. What allocates is t
 decoding of the views (above), and the reads of a batch, which return their values in
 buffers of their own. One range deletion that Go writes, roble refuses
 ([architecture](2-architecture.md) §5). Left for later are the proposals of the leader,
-the notifications tracker, the waiters of the sequences, the range scans, the term and
-the splits.
+the notifications tracker, the waiters of the sequences, the term and the splits.
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through
