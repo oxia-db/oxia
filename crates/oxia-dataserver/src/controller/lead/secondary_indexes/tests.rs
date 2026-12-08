@@ -1312,9 +1312,10 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
 /// fails: as it starts, or as it moves, which reads the next entries and, for
 /// a range scan, their records. It is then on no entry. A get through an index
 /// fails as its reads do too: a FLOOR that fails its seek doesn't go on to the
-/// entry before, which Go's did once. Go fails the making of the iterator and
-/// the reads of the records with a hook on the database; making a prefix
-/// iterator reads nothing here, as for
+/// entry before, which Go's did once, nor does a LOWER that fails to read the
+/// entries of a shorter key answer with the entry before the search key. Go
+/// fails the making of the iterator and the reads of the records with a hook
+/// on the database; making a prefix iterator reads nothing here, as for
 /// TestDBKeyPrefixIteratorFailsWhenScanFails. The secondary keys and the
 /// values are long, so that each entry and each record takes reads of its
 /// own. The entries of the index "a" sort first, and fill the block that the
@@ -1352,8 +1353,15 @@ fn test_secondary_index_reads_fail_on_read_error() {
             let context = format!("{at:?}: {list_failures:?} {scan_failures:?}");
             assert!(0 < listed && listed < scanned, "{context}");
         }
-        for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
-            let get = get_request("idx", format!("s1{long}"), comparison);
+        for (comparison, key) in [
+            (KeyComparisonType::EQUAL, format!("s1{long}")),
+            (KeyComparisonType::FLOOR, format!("s1{long}")),
+            // The walk back from the search key finds the entry of "/0", and
+            // then LOWER reads the entries of the secondary key of "/1", which
+            // the requested key extends
+            (KeyComparisonType::LOWER, format!("s1{long}\x01")),
+        ] {
+            let get = get_request("idx", key, comparison);
             let get_failures = read_failures(&stores, async |db| {
                 let response = get_index(db, &get).await;
                 response.map_err(|err| (FailedAt::Start, err))
@@ -1533,11 +1541,15 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             ("md5", KeyComparisonType::FLOOR, "b", None),
             ("md5", KeyComparisonType::LOWER, "b", None),
             ("md5", KeyComparisonType::EQUAL, "aa", None),
+            // Nor for the shorter key "b", which "b\x01" extends
+            ("md5", KeyComparisonType::LOWER, "b\x01", None),
             // Above it, not the entries of "schemaId"
             ("md5", KeyComparisonType::CEILING, "x", None),
             ("md5", KeyComparisonType::HIGHER, "x", None),
             ("md5", KeyComparisonType::HIGHER, "m", None),
             ("md5", KeyComparisonType::EQUAL, "zz", None),
+            // Nor past the entry of "m", which "m\x01" extends
+            ("md5", KeyComparisonType::CEILING, "m\x01", None),
             // An index without entries
             ("missing", KeyComparisonType::FLOOR, "x", None),
             ("missing", KeyComparisonType::CEILING, "b", None),
@@ -1671,8 +1683,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
 /// the requested one with the separator, which sort among the entries of the
 /// key, in either key sorting: the entries of "a\x01" sort before the one of
 /// "a", and the ones of "a\x01x" after it. Not in the Go test: the record of
-/// "c", where the skip of the entries of "b\x01" lands, and the gets of HIGHER
-/// and of the key that extends "b\x01" with the separator.
+/// "c", where the skip of the entries of "b\x01" lands, and the get of HIGHER.
 #[test]
 fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
@@ -1707,11 +1718,6 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 (KeyComparisonType::EQUAL, "0", None),
                 // HIGHER finds the longer keys, which come after the key
                 (KeyComparisonType::HIGHER, "a", found("/b", "a\x01")),
-                // As Go's, though "c" comes after the key and "b\x01" before
-                // it: the entries of "b\x01" sort after the search key, so
-                // CEILING stops on them and LOWER seeks before them
-                (KeyComparisonType::CEILING, "b\x01\x01", None),
-                (KeyComparisonType::LOWER, "b\x01\x01", found("/c", "a\x01x")),
             ] {
                 let response = get_index(&db, &get_request("my-idx", key, comparison))
                     .await
@@ -1722,6 +1728,131 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
             db.close().await.unwrap();
         });
     }
+}
+
+/// A get through an index finds the shorter keys that the requested key
+/// extends with the separator, whose entries can sort after its search key, in
+/// either key sorting: the ones of "b\x01" ("b\x01\x01%2Fd") after the search
+/// key of "b\x01\x01" ("b\x01\x01\x01"), and the ones of "a" ("a\x01%2Fa")
+/// after the one of "a\x01" ("a\x01\x01").
+#[test]
+fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        simulate(async |stores| {
+            let mut db = stores.open(encoder).await;
+            let records = [
+                ("/a", "a"),
+                ("/b", "a\x01"),
+                ("/c", "a\x01x"),
+                ("/d", "b\x01"),
+                ("/e", "c"),
+            ];
+            let write = records.map(|(key, secondary_key)| PutRequest {
+                secondary_indexes: vec![index("idx", secondary_key)],
+                ..put(key, key)
+            });
+            let mut callback = WrapperUpdateCallback::default();
+            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+                .await
+                .unwrap();
+
+            let c = || found("/c", "a\x01x");
+            let d = || found("/d", "b\x01");
+            let e = || found("/e", "c");
+            for (comparison, key, expected) in [
+                // "b\x01" is the greatest key before "b\x01\x01", and "c" the
+                // least after
+                (KeyComparisonType::FLOOR, "b\x01\x01", d()),
+                (KeyComparisonType::LOWER, "b\x01\x01", d()),
+                (KeyComparisonType::CEILING, "b\x01\x01", e()),
+                (KeyComparisonType::HIGHER, "b\x01\x01", e()),
+                // "b\x01\x01" has no entries: LOWER goes on with "b\x01"
+                (KeyComparisonType::LOWER, "b\x01\x01\x01", d()),
+                // No entry sorts before the search key of "a\x01": LOWER seeks
+                // the last entry of "a", back over the ones of "a\x01x"
+                (KeyComparisonType::LOWER, "a\x01", found("/a", "a")),
+                // "a\x01x" sorts between "a" and "a\x01z"
+                (KeyComparisonType::LOWER, "a\x01z", c()),
+                // CEILING steps over the entries of "a\x01" and of "a"
+                (KeyComparisonType::CEILING, "a\x01\x01", c()),
+                // LOWER looks at the longest shorter key first: "a\x01", then
+                // "a". Not in the Go test
+                (KeyComparisonType::LOWER, "a\x01\x01", found("/b", "a\x01")),
+            ] {
+                let response = get_index(&db, &get_request("idx", key, comparison))
+                    .await
+                    .unwrap();
+                let context = format!("{encoder:?} {comparison:?} {key:?}");
+                assert_eq!(got(&response), expected, "{context}");
+            }
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A get through an index with LOWER finds the entry of a shorter key that the
+/// requested key extends with the separator as Go's does, in either key
+/// sorting: the entry that its walk back from the search key finds, if it is
+/// one of the key, which is the last one before the search key rather than the
+/// last one of the key; or else the last entry of the key, which can sort
+/// right before the search key of a longer key. The entries of "a" are
+/// "a\x010" and "a\x01x", around the search key of "a\x015", "a\x015\x01",
+/// and the one of "x" sorts right before the search key of "a\x01x". Not in
+/// the Go tests.
+#[test]
+fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        simulate(async |stores| {
+            let mut db = stores.open(encoder).await;
+            let records = [("0", "a"), ("x", "a"), ("/c", "a\x01x")];
+            let write = records.map(|(key, secondary_key)| PutRequest {
+                secondary_indexes: vec![index("idx", secondary_key)],
+                ..put(key, key)
+            });
+            let mut callback = WrapperUpdateCallback::default();
+            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+                .await
+                .unwrap();
+
+            for (key, expected) in [("a\x015", found("0", "a")), ("a\x01", found("x", "a"))] {
+                let request = get_request("idx", key, KeyComparisonType::LOWER);
+                let response = get_index(&db, &request).await.unwrap();
+                assert_eq!(got(&response), expected, "{encoder:?} {key:?}");
+            }
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A get through an index with LOWER answers with the entry that its walk
+/// back from the search key finds when the last entry of the shorter key that
+/// the requested key extends has no key of a record, as Go's does. With the
+/// hierarchical sorting, the search key of "a\x01\x01/" sorts one level after
+/// the entries of "a" and of "a\x01": the walk finds the entry of "a", and the
+/// shorter key "a\x01" has only an entry without a key of a record. Not in the
+/// Go tests.
+#[test]
+fn test_secondary_index_get_lower_ignores_shorter_key_entry_without_primary_key() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let write = puts(vec![PutRequest {
+            secondary_indexes: vec![index("idx", "a")],
+            ..put("/c", "0")
+        }]);
+        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
+        put_records(&kv, &[(b"__oxia/idx/idx/a\x01\x01", b"")]).await;
+        kv.close().await.unwrap();
+        let db = stores.open(Encoder::Hierarchical).await;
+
+        let request = get_request("idx", "a\x01\x01/", KeyComparisonType::LOWER);
+        let response = get_index(&db, &request).await.unwrap();
+        assert_eq!(got(&response), found("/c", "a"));
+        db.close().await.unwrap();
+    });
 }
 
 /// A get through an index seeks past the entries of each secondary key that
@@ -1812,7 +1943,9 @@ fn test_secondary_index_get_unsupported_comparison_type() {
 }
 
 /// A get through an index fails on an entry whose key of a record doesn't
-/// unescape, as it finds it.
+/// unescape, as it finds it: LOWER too, as the last entry of a shorter key
+/// that the requested key extends with the separator, which the Go test
+/// doesn't check.
 #[test]
 fn test_secondary_index_get_fails_on_malformed_primary_key() {
     simulate(async |stores| {
@@ -1822,10 +1955,15 @@ fn test_secondary_index_get_fails_on_malformed_primary_key() {
         kv.close().await.unwrap();
         let db = stores.open(Encoder::Natural).await;
 
-        let request = get_request("idx", "s", KeyComparisonType::EQUAL);
-        let err = get_index(&db, &request).await.unwrap_err();
-        let invalid = matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry);
-        assert!(invalid, "{err}");
+        for (comparison, requested) in [
+            (KeyComparisonType::EQUAL, "s"),
+            (KeyComparisonType::LOWER, "s\x01"),
+        ] {
+            let request = get_request("idx", requested, comparison);
+            let err = get_index(&db, &request).await.unwrap_err();
+            let invalid = matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry);
+            assert!(invalid, "{comparison:?}: {err}");
+        }
         db.close().await.unwrap();
     });
 }
@@ -1920,13 +2058,16 @@ fn test_secondary_index_get_returns_keys_of_entry_without_record() {
 /// Once its working space and its response have grown, a get through an index
 /// allocates nothing of its own (D39): as many times as the same moves of its
 /// prefix iterator and the read of the record, over a seek past the entry of
-/// a longer secondary key, a step forward, and a step back. Not in the Go
-/// tests.
+/// a longer secondary key, a step forward, a step back, the seeks of LOWER
+/// to the last entry of a shorter key that the requested key extends, back
+/// over the entry of a longer one, and the step of CEILING over the entry of
+/// a shorter key. Not in the Go tests.
 #[test]
 fn test_secondary_index_get_allocations() {
     /// A move of a prefix iterator.
     enum Move {
         SeekGe(&'static [u8]),
+        SeekLt(&'static [u8]),
         Next,
         Prev,
     }
@@ -1934,12 +2075,14 @@ fn test_secondary_index_get_allocations() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         // In the order of their entries: the one of "b\x01#", which extends
-        // "b" with the separator, sorts before the one of "b"
+        // "b" with the separator, sorts before the one of "b", and the one of
+        // "c\x01x", which extends "c", after the one of "c"
         let records = [
             ("/aaaaaaaa", "aaaaaaaa"),
             ("/c", "b\x01#"),
             ("/b", "b"),
             ("/d", "c"),
+            ("/e", "c\x01x"),
         ];
         let write = records.map(|(key, secondary_key)| PutRequest {
             secondary_indexes: vec![index("idx", secondary_key)],
@@ -1956,7 +2099,7 @@ fn test_secondary_index_get_allocations() {
         read.await.unwrap();
         drop(it);
 
-        let cases = [
+        let cases: [(_, _, _, &[Move]); 5] = [
             (
                 KeyComparisonType::EQUAL,
                 "b",
@@ -1978,6 +2121,22 @@ fn test_secondary_index_get_allocations() {
                 ("/b", "b"),
                 &[Move::SeekGe(b"__oxia/idx/idx/bb\x01"), Move::Prev],
             ),
+            (
+                KeyComparisonType::LOWER,
+                "c\x01",
+                ("/d", "c"),
+                &[
+                    Move::SeekLt(b"__oxia/idx/idx/c\x01\x01"),
+                    Move::SeekLt(b"__oxia/idx/idx/c\x02"),
+                    Move::SeekLt(b"__oxia/idx/idx/c\x01x\x01"),
+                ],
+            ),
+            (
+                KeyComparisonType::CEILING,
+                "c\x01",
+                ("/e", "c\x01x"),
+                &[Move::SeekGe(b"__oxia/idx/idx/c\x01\x01"), Move::Next],
+            ),
         ];
         let mut buf = IndexGetBuf::default();
         for (comparison, key, (primary_key, secondary_key), moves) in cases {
@@ -1998,6 +2157,7 @@ fn test_secondary_index_get_allocations() {
                 for step in moves {
                     let _ = match step {
                         Move::SeekGe(key) => poll_now(it.seek_ge(key)),
+                        Move::SeekLt(key) => poll_now(it.seek_lt(key)),
                         Move::Next => poll_now(it.next()),
                         Move::Prev => poll_now(it.prev()),
                     };
