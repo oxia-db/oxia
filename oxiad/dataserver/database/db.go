@@ -138,6 +138,10 @@ type DB interface {
 	// CompareKeys compares two keys in the order the shard sorts them
 	CompareKeys(a, b string) int
 
+	// KeySorting returns the key sorting of the shard: NATURAL or
+	// HIERARCHICAL, never UNKNOWN
+	KeySorting() proto.KeySortingType
+
 	ReadCommitOffset() (int64, error)
 
 	// Flush makes the writes to the database durable: it runs without a WAL of
@@ -952,6 +956,10 @@ func (it *listPrefixIterator) Close() error {
 
 func (d *db) CompareKeys(a, b string) int {
 	return d.kv.CompareKeys(a, b)
+}
+
+func (d *db) KeySorting() proto.KeySortingType {
+	return d.kv.KeySorting()
 }
 
 func (d *db) ReadCommitOffset() (int64, error) {

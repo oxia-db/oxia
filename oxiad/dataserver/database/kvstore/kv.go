@@ -190,6 +190,10 @@ type KV interface {
 	// depends on the key sorting
 	CompareKeys(a, b string) int
 
+	// KeySorting returns the key sorting of the store: NATURAL or
+	// HIERARCHICAL, never UNKNOWN
+	KeySorting() proto.KeySortingType
+
 	Snapshot() (Snapshot, error)
 
 	Flush() error

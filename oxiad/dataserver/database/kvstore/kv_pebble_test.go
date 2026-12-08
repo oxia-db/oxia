@@ -368,6 +368,27 @@ func TestPebbleCompareKeys(t *testing.T) {
 	}
 }
 
+// A store opened without a key sorting keeps the one it has, and is
+// hierarchical when it is new.
+func TestPebbleKeySorting(t *testing.T) {
+	factory, err := NewPebbleKVFactory(NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	kv, err := factory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_UNKNOWN)
+	require.NoError(t, err)
+	assert.Equal(t, proto.KeySortingType_HIERARCHICAL, kv.KeySorting())
+	require.NoError(t, kv.Close())
+
+	for shard, sorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		for _, open := range []proto.KeySortingType{sorting, proto.KeySortingType_UNKNOWN} {
+			kv, err = factory.NewKV(constant.DefaultNamespace, int64(shard)+1, open)
+			require.NoError(t, err)
+			assert.Equal(t, sorting, kv.KeySorting(), "opened with %v", open)
+			require.NoError(t, kv.Close())
+		}
+	}
+	assert.NoError(t, factory.Close())
+}
+
 // The hierarchical sorting keeps the keys with a prefix in one range per level,
 // with other keys between the ranges: here, the entries of the neighbouring
 // indexes and other internal keys. However it is positioned and moved, the
