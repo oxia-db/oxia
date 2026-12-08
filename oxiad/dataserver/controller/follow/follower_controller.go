@@ -166,10 +166,9 @@ func initDatabase(namespace string, shardId int64, newTermOptions *proto.NewTerm
 		tmpTo := database.ToDbOption(newTermOptions)
 		to = &tmpTo
 	}
-	keySorting := proto.KeySortingType_UNKNOWN
-	if to != nil {
-		keySorting = to.KeySorting
-	}
+	// The term options leave the key sorting out: it comes from the request.
+	// Without one, the database keeps the key sorting it has
+	keySorting := newTermOptions.GetKeySorting()
 	db, err = database.NewDB(namespace, shardId, factory, keySorting, storageOptions.Notification.Retention.ToDuration(), commontime.SystemClock)
 	if err != nil {
 		return constant.I64NegativeOne, constant.I64NegativeOne, nil, err
@@ -420,6 +419,16 @@ func (fc *followerController) NewTerm(req *proto.NewTermRequest) (*proto.NewTerm
 	fc.splitHashRange = nil
 	fc.splitParentHashRange = nil
 
+	// The database takes the key sorting of the term, as a leader opens its
+	// database with it: a database created without a term, e.g. for a stream
+	// of the leader that reached the node first, sorts hierarchically
+	if keySorting := newTermOptions.GetKeySorting(); keySorting != proto.KeySortingType_UNKNOWN &&
+		keySorting != fc.db.KeySorting() {
+		if err = fc.convertDatabase(newTermOptions); err != nil {
+			return nil, errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "database conversion failed")
+		}
+	}
+
 	dbOption := database.ToDbOption(newTermOptions)
 	fc.db.EnableNotifications(dbOption.NotificationsEnabled)
 	if err = fc.db.UpdateTerm(req.Term, dbOption); err != nil {
@@ -447,6 +456,34 @@ func (fc *followerController) NewTerm(req *proto.NewTermRequest) (*proto.NewTerm
 		FeaturesEnabled: fc.db.EnabledFeatures(),
 		CommitOffset:    &commitOffset,
 	}, nil
+}
+
+// convertDatabase opens the database again with the key sorting of a new term,
+// which converts it. If it can't, it opens the database as it is, for the next
+// new term to convert. Must be called while holding the lock.
+func (fc *followerController) convertDatabase(newTermOptions *proto.NewTermOptions) error {
+	// The follower keeps its commit offset: flush the entries it applied,
+	// which a close that fails could lose
+	if err := fc.db.Flush(); err != nil {
+		return err
+	}
+	// Pebble closes the database even when Close reports an error, so a failed
+	// close is recovered by opening it again as well
+	err := fc.db.Close()
+	if err == nil {
+		_, _, fc.db, err = initDatabase(fc.namespace, fc.shardId, newTermOptions, fc.storageOptions, fc.kvFactory)
+	}
+	if err == nil {
+		return nil
+	}
+	fc.log.Warn("Recovering database after failed conversion", slog.Any("error", err))
+	_, _, db, initErr := initDatabase(fc.namespace, fc.shardId, nil, fc.storageOptions, fc.kvFactory)
+	fc.db = db
+	if initErr != nil {
+		fc.log.Error("Failed to recover database, follower is in a broken state", slog.Any("error", initErr))
+		return multierr.Append(err, initErr)
+	}
+	return err
 }
 
 func (fc *followerController) Truncate(req *proto.TruncateRequest) (*proto.TruncateResponse, error) {

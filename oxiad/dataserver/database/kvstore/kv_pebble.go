@@ -888,6 +888,13 @@ func (p *Pebble) CompareKeys(a, b string) int {
 	return bytes.Compare(p.keyEncoder.Encode(a), p.keyEncoder.Encode(b))
 }
 
+func (p *Pebble) KeySorting() proto.KeySortingType {
+	if p.keyEncoder == compare.EncoderNatural {
+		return proto.KeySortingType_NATURAL
+	}
+	return proto.KeySortingType_HIERARCHICAL
+}
+
 func (p *Pebble) Snapshot() (Snapshot, error) {
 	return newPebbleSnapshot(p)
 }

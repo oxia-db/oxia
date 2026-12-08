@@ -3461,6 +3461,18 @@ func TestFollowerControllerNewFollowerControllerAppliesNewTermOptions(t *testing
 	assert.NoError(t, fc.Close())
 }
 
+// A follower created with the options of a new term opens its database with
+// the key sorting of the term.
+func TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory,
+		&proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL})
+	require.NoError(t, err)
+	assert.True(t, sortsNaturally(fc))
+
+	assert.NoError(t, fc.Close())
+}
+
 func TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails(t *testing.T) {
 	walFactory, kvFactory := newHookFactories(t)
 	kvFactory.setHooks(func(h *kvHooks) { h.newKV = func() error { return errors.New("open failed") } })
@@ -3652,6 +3664,145 @@ func TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock(t *tes
 	assert.ErrorIs(t, <-newTermErr, constant.ErrInvalidTerm)
 	assert.EqualValues(t, 3, fc.Term())
 	assert.NoError(t, fc.Close())
+}
+
+// A follower created without options, e.g. for a stream of the leader that
+// reaches the node before the new term of the coordinator, opens an empty
+// database with the default key sorting. The new term converts the database to
+// its own key sorting, which the database keeps when it opens again.
+func TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+	assert.Equal(t, proto.ServingStatus_NOT_MEMBER, fc.Status())
+	assert.False(t, sortsNaturally(fc))
+
+	natural := &proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL}
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1, Options: natural})
+	require.NoError(t, err)
+	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
+	assert.True(t, sortsNaturally(fc))
+
+	// A new term without a key sorting, or with the same one, leaves the
+	// database open
+	kvFactory.setHooks(func(h *kvHooks) { h.newKV = func() error { return errors.New("reopened") } })
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 2})
+	require.NoError(t, err)
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 3, Options: natural})
+	require.NoError(t, err)
+	kvFactory.setHooks(func(h *kvHooks) { h.newKV = nil })
+	assert.NoError(t, fc.Close())
+
+	fc, err = NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, fc.Term())
+	assert.True(t, sortsNaturally(fc))
+	assert.NoError(t, fc.Close())
+}
+
+// A follower converts a database that holds records too, and applies the next
+// entries of the leader to the converted database.
+func TestFollowerControllerNewTermConvertsDatabaseWithRecords(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc := newReplicatingFollower(t, walFactory, kvFactory)
+	appendUncommittedEntries(t, fc, 2)
+	stream, closeStream := openStream(t, fc)
+	stream.AddRequest(&proto.Append{Term: 1, CommitOffset: 1})
+	require.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+	closeStream()
+
+	_, err := fc.NewTerm(&proto.NewTermRequest{Term: 2,
+		Options: &proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL}})
+	require.NoError(t, err)
+	assert.True(t, sortsNaturally(fc))
+	assert.EqualValues(t, 1, fc.CommitOffset())
+	assert.Equal(t, "1", readValue(t, fc, "a"))
+
+	_, err = fc.Truncate(&proto.TruncateRequest{Term: 2, HeadEntryId: &proto.EntryId{Term: 1, Offset: 1}})
+	require.NoError(t, err)
+	stream = rpc.NewMockServerReplicateStream()
+	appendErr := make(chan error, 1)
+	go func() { appendErr <- fc.AppendEntries(stream, 2) }()
+	stream.AddRequest(createAddRequest(t, 2, 2, map[string]string{"a": "2"}, 2))
+	require.Eventually(t, func() bool { return fc.CommitOffset() == 2 }, 10*time.Second, 10*time.Millisecond)
+	stream.Cancel()
+	assert.ErrorIs(t, <-appendErr, context.Canceled)
+	assert.Equal(t, "2", readValue(t, fc, "a"))
+
+	assert.NoError(t, fc.Close())
+}
+
+// A follower that fails to convert its database to the key sorting of a new
+// term keeps the database as it is, and converts it at the next new term.
+func TestFollowerControllerNewTermRecoversFromFailedConversion(t *testing.T) {
+	natural := &proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL}
+	for _, test := range []struct {
+		name string
+		fail func(hooks *hookKVFactory, kvFactory *closeFailingKVFactory)
+		err  string
+	}{
+		{"flush", func(hooks *hookKVFactory, _ *closeFailingKVFactory) {
+			hooks.setHooks(func(h *kvHooks) { h.flush = func() error { return errors.New("flush failed") } })
+		}, "flush failed"},
+		{"close", func(_ *hookKVFactory, kvFactory *closeFailingKVFactory) {
+			kvFactory.failNextClose.Store(true)
+		}, "leaked iterators"},
+		{"open", func(hooks *hookKVFactory, _ *closeFailingKVFactory) {
+			// The open that converts the database fails, not the one that
+			// recovers it
+			var opens atomic.Int64
+			hooks.setHooks(func(h *kvHooks) {
+				h.newKV = func() error {
+					if opens.Add(1) == 1 {
+						return errors.New("open failed")
+					}
+					return nil
+				}
+			})
+		}, "open failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			walFactory, hooks := newHookFactories(t)
+			kvFactory := &closeFailingKVFactory{Factory: hooks}
+			fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory,
+				nil)
+			require.NoError(t, err)
+
+			test.fail(hooks, kvFactory)
+			_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1, Options: natural})
+			assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+			assert.ErrorContains(t, err, test.err)
+			assert.Equal(t, proto.ServingStatus_NOT_MEMBER, fc.Status())
+			assert.False(t, sortsNaturally(fc))
+
+			hooks.setHooks(func(h *kvHooks) { *h = kvHooks{} })
+			_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1, Options: natural})
+			require.NoError(t, err)
+			assert.True(t, sortsNaturally(fc))
+			assert.NoError(t, fc.Close())
+		})
+	}
+}
+
+// A follower that fails to convert its database, and then to open it again, is
+// left without a database.
+func TestFollowerControllerNewTermFailsToRecoverDatabase(t *testing.T) {
+	walFactory, kvFactory := newHookFactories(t)
+	fc, err := NewFollowerController(&option.StorageOptions{}, constant.DefaultNamespace, 0, walFactory, kvFactory, nil)
+	require.NoError(t, err)
+
+	kvFactory.setHooks(func(h *kvHooks) { h.newKV = func() error { return errors.New("open failed") } })
+	_, err = fc.NewTerm(&proto.NewTermRequest{Term: 1,
+		Options: &proto.NewTermOptions{KeySorting: proto.KeySortingType_NATURAL}})
+	assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+	assert.ErrorContains(t, err, "open failed")
+	fci := fc.(*followerController)
+	assert.Nil(t, fci.db)
+
+	// Close needs the database: release the rest
+	fci.cancel()
+	fci.waitGroup.Wait()
+	assert.NoError(t, fci.wal.Close())
 }
 
 // A follower that replicates from a leader is no longer fenced: it can't get
@@ -4162,6 +4313,21 @@ func openStream(t *testing.T, fc FollowerController) (*rpc.MockServerReplicateSt
 		stream.Cancel()
 		assert.ErrorIs(t, <-appendErr, context.Canceled)
 	}
+}
+
+// sortsNaturally reports whether the database of the follower sorts the keys
+// naturally: the hierarchical sorting puts /key/b before /key/a/1.
+func sortsNaturally(fc FollowerController) bool {
+	return fc.(*followerController).db.CompareKeys("/key/a/1", "/key/b") < 0
+}
+
+// readValue returns the value of a key in the database of the follower.
+func readValue(t *testing.T, fc FollowerController, key string) string {
+	t.Helper()
+	res, err := fc.(*followerController).db.Get(&proto.GetRequest{Key: key, IncludeValue: true})
+	require.NoError(t, err)
+	require.Equal(t, proto.Status_OK, res.Status)
+	return string(res.Value)
 }
 
 // snapshotChunks returns the chunks of a snapshot of the term, with the
