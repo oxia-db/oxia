@@ -20,7 +20,10 @@ use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_common::crc::Checksum;
 use oxia_common::feature::SUPPORTED;
-use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRangeRequest, DeleteRequest, ListRequest, PutRequest, RangeScanRequest, WriteRequest,
+    WriteResponse,
+};
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::{LogEntry, LogEntryView};
 use roble::roble_format::files::{FileType, parse_filename};
@@ -35,8 +38,8 @@ use crate::controller::statemachine::apply_log_entry;
 use crate::db::Db;
 use crate::db::kvstore::{self, IteratorOpts, Kv};
 use crate::db::tests::{
-    GO_BATCH_FEATURES, NAMESPACE, Stores, feature_enable, go_batches, index, poll_now, put,
-    put_statuses, puts, simulate, simulate_with_wal, text, write_with,
+    GO_BATCH_FEATURES, NAMESPACE, Stores, feature_enable, go_batches, index, list, poll_now, put,
+    put_statuses, puts, range_scan, simulate, simulate_with_wal, status, text, write_with,
 };
 
 /// The session of the tests.
@@ -112,10 +115,9 @@ fn test_secondary_index_name_validation() {
 
 /// The end of a session deletes the entries of the indexes of its ephemeral
 /// records with FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, and leaves them
-/// otherwise. Go lists the records through the indexes, whose reads aren't
-/// ported: the test reads the entries of the indexes, which name the records
-/// that Go lists, from the store. The session is the key of the session that
-/// the session manager writes, without the manager.
+/// otherwise, which the lists through the indexes return. The test reads the
+/// entries from the store too. The session is the key of the session that the
+/// session manager writes, without the manager.
 #[test]
 fn test_secondary_indices_session_end() {
     let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
@@ -124,6 +126,8 @@ fn test_secondary_indices_session_end() {
             "feature enabled",
             vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
             vec![entry("my-idx", "1", b"/persistent")],
+            vec!["/persistent"],
+            vec![],
         ),
         (
             "feature disabled",
@@ -133,9 +137,11 @@ fn test_secondary_indices_session_end() {
                 entry("my-idx", "1", b"/persistent"),
                 entry("other-idx", "0", b"/ephemeral"),
             ],
+            vec!["/ephemeral", "/persistent"],
+            vec!["/ephemeral"],
         ),
     ];
-    for (name, features, entries) in cases {
+    for (name, features, entries, my_index, other_index) in cases {
         simulate(async |stores| {
             let mut db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
@@ -178,6 +184,13 @@ fn test_secondary_indices_session_end() {
             expected.push("/persistent".to_string());
             expected.sort();
             assert_eq!(keys(&db).await, expected, "{name}");
+            let list = |index| list_request(Some(index), "", b"\xff", false);
+            assert_eq!(list_index(&db, &list("my-idx")).await, my_index, "{name}");
+            assert_eq!(
+                list_index(&db, &list("other-idx")).await,
+                other_index,
+                "{name}"
+            );
             db.close().await.unwrap();
         });
     }
@@ -593,6 +606,877 @@ fn test_wrapper_update_callback_golden_changes_with_each_feature() {
     assert_eq!(changing, expected);
 }
 
+/// The keys of the entry of an index are its secondary key, as the client
+/// gave it, and the key of its record, escaped: the name of the index ends at
+/// the first '/', and the secondary key at the last separator.
+#[test]
+fn test_parse_secondary_index_key() {
+    let primary_key = b"/primary\x01key";
+    let mut escaped = Vec::new();
+    path_escape(primary_key, &mut escaped);
+    let cases: [(&str, &[u8], &[u8]); 6] = [
+        ("standard", b"index/secondary", b"secondary"),
+        (
+            "separator in secondary key",
+            b"index/first\x01second",
+            b"first\x01second",
+        ),
+        ("empty secondary key", b"index/", b""),
+        (
+            "newline in secondary key",
+            b"index/first\nsecond",
+            b"first\nsecond",
+        ),
+        (
+            "slash in secondary key",
+            b"index/first/second",
+            b"first/second",
+        ),
+        (
+            "separator in index name",
+            b"in\x01dex/secondary",
+            b"secondary",
+        ),
+    ];
+    let mut key = Vec::new();
+    for (name, index_and_secondary_key, secondary_key) in cases {
+        let entry = [INDEX_KEY_PREFIX, index_and_secondary_key, b"\x01", &escaped].concat();
+        let parsed = parse_secondary_index_key(&entry, &mut key).unwrap();
+        assert_eq!(parsed, Some(secondary_key), "{name}");
+        assert_eq!(key, primary_key, "{name}");
+    }
+}
+
+/// A key without a separator after the name of its index, or without a '/'
+/// that ends the name, or that isn't the key of an index, is not the key of
+/// an entry. One whose key of a record doesn't unescape fails.
+#[test]
+fn test_parse_secondary_index_key_rejects_malformed_key() {
+    let mut key = Vec::new();
+    for entry in [
+        &b"__oxia/idx/index/secondary"[..],
+        // The only separator is in the index name
+        b"__oxia/idx/in\x01dex/secondary",
+        // No '/' ends the index name
+        b"__oxia/idx/index\x01primary",
+        b"__oxia/session/index/secondary\x01primary",
+    ] {
+        let parsed = parse_secondary_index_key(entry, &mut key).unwrap();
+        assert_eq!(parsed, None, "{}", text(entry));
+    }
+
+    let entry = b"__oxia/idx/index/secondary\x01%zz";
+    let err = parse_secondary_index_key(entry, &mut key).unwrap_err();
+    assert!(matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry));
+    assert_eq!(
+        err.to_string(),
+        r"invalid secondary index key __oxia/idx/index/secondary\x01%zz"
+    );
+}
+
+/// A list through an index returns the keys of the records whose secondary
+/// key is in its range, until they are deleted, one by one or by a range.
+#[test]
+fn test_secondary_indices_list() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        let list = |start, end| list_request(Some("my-idx"), start, end, false);
+
+        assert_eq!(list_index(&db, &list("1", "3")).await, ["/b", "/c"]);
+        let wrong_index = list_request(Some("wrong-idx"), "/a", "/d", false);
+        assert!(list_index(&db, &wrong_index).await.is_empty());
+
+        // Individual delete
+        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+            .await
+            .unwrap();
+        let listed = list_index(&db, &list("0", "99999")).await;
+        assert_eq!(listed, ["/a", "/c", "/d", "/e"]);
+
+        // Range delete
+        let delete_range = WriteRequest {
+            delete_ranges: vec![DeleteRangeRequest {
+                start_inclusive: b"/a".to_vec(),
+                end_exclusive: b"/d".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_with(&mut db, &delete_range, 2, 0, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(list_index(&db, &list("0", "99999")).await, ["/d", "/e"]);
+        db.close().await.unwrap();
+    });
+}
+
+/// A list returns a record once for each of its entries in the range, in the
+/// order of their secondary keys.
+#[test]
+fn test_secondary_indices_multiple_keys_for_same_idx() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut callback = WrapperUpdateCallback::default();
+        let records = ["a", "b", "c", "d", "e"].map(|key| PutRequest {
+            secondary_indexes: vec![index("idx", key), index("idx", &key.to_uppercase())],
+            ..put(format!("/{key}"), "0")
+        });
+        write_with(&mut db, &puts(records.into()), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        let list = |start, end| list_request(Some("idx"), start, end, false);
+
+        assert_eq!(list_index(&db, &list("b", "d")).await, ["/b", "/c"]);
+        // Using alternate values on the same index
+        assert_eq!(list_index(&db, &list("B", "D")).await, ["/b", "/c"]);
+        // Repeated primary keys when multiple indexes
+        let listed = list_index(&db, &list("A", "z")).await;
+        let expected = ["/a", "/b", "/c", "/d", "/e", "/a", "/b", "/c", "/d", "/e"];
+        assert_eq!(listed, expected);
+
+        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+            .await
+            .unwrap();
+        let listed = list_index(&db, &list("a", "z")).await;
+        assert_eq!(listed, ["/a", "/c", "/d", "/e"]);
+        db.close().await.unwrap();
+    });
+}
+
+/// The secondary key is stored as the client gave it, so it can be empty or
+/// hold the separator of the key of the record: neither changes which record
+/// an entry points to. Go gets the records through the index too, which
+/// comes with the gets.
+#[test]
+fn test_secondary_indices_secondary_key_with_separator() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut sneaky = b"k1\x01".to_vec();
+        path_escape(b"/not-a-real-key", &mut sneaky);
+        let sneaky = String::from_utf8(sneaky).unwrap();
+        let write = puts(vec![
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", &sneaky)],
+                ..put("/a", "0")
+            },
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", "")],
+                ..put("/b", "1")
+            },
+        ]);
+        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+
+        let list = list_request(Some("my-idx"), "", b"\xff", false);
+        assert_eq!(list_index(&db, &list).await, ["/b", "/a"]);
+        // With their secondary keys, the empty one included
+        let scan = scan_request(Some("my-idx"), "", b"\xff", false);
+        let expected = [
+            scanned_record("/b", "", Some("1")),
+            scanned_record("/a", &sneaky, Some("0")),
+        ];
+        assert_eq!(scanned(&scan_index(&db, &scan).await), expected);
+        db.close().await.unwrap();
+    });
+}
+
+/// A range scan through an index returns the records whose secondary key is
+/// in its range, in the order of their secondary keys, with them, until the
+/// records are deleted, one by one or by a range.
+#[test]
+fn test_secondary_indices_range_scan() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        let scan = async |db: &Db<SimFs>, start, end| {
+            let records = scan_index(db, &scan_request(Some("my-idx"), start, end, false)).await;
+            scanned(&records)
+        };
+        let record = |key, i| scanned_record(key, i, Some(i));
+
+        let expected = [record("/b", "1"), record("/c", "2")];
+        assert_eq!(scan(&db, "1", "3").await, expected);
+        let wrong_index = scan_request(Some("wrong-idx"), "/a", "/d", false);
+        assert!(scan_index(&db, &wrong_index).await.is_empty());
+
+        // Individual delete
+        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+            .await
+            .unwrap();
+        let expected = [
+            record("/a", "0"),
+            record("/c", "2"),
+            record("/d", "3"),
+            record("/e", "4"),
+        ];
+        assert_eq!(scan(&db, "0", "99999").await, expected);
+
+        // Range delete
+        let delete_range = WriteRequest {
+            delete_ranges: vec![DeleteRangeRequest {
+                start_inclusive: b"/a".to_vec(),
+                end_exclusive: b"/d".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_with(&mut db, &delete_range, 2, 0, &mut callback)
+            .await
+            .unwrap();
+        let expected = [record("/d", "3"), record("/e", "4")];
+        assert_eq!(scan(&db, "0", "99999").await, expected);
+        db.close().await.unwrap();
+    });
+}
+
+/// A range scan that leaves the values out returns the records with their
+/// versions and their secondary keys.
+#[test]
+fn test_secondary_index_range_scan_without_values() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let write = puts(vec![
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", "1")],
+                ..put("/a", "0")
+            },
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", "0")],
+                ..put("/b", "1")
+            },
+        ]);
+        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+
+        let request = RangeScanRequest {
+            include_values: Some(false),
+            ..scan_request(Some("my-idx"), "0", "2", false)
+        };
+        let records = scan_index(&db, &request).await;
+        let expected = [
+            scanned_record("/b", "0", None),
+            scanned_record("/a", "1", None),
+        ];
+        assert_eq!(scanned(&records), expected);
+        assert!(records.iter().all(|record| record.version.is_set()));
+        db.close().await.unwrap();
+    });
+}
+
+/// A range scan through an index reads the records as they were when it
+/// started, like the entries of the index: a record deleted since, or moved
+/// to another secondary key, comes as it was, with its entry.
+#[test]
+fn test_secondary_index_range_scan_returns_records_as_of_start() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+            .await
+            .unwrap();
+
+        let bytes = scan_request(Some("my-idx"), "0", "9", false).encode_to_vec();
+        let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        // Once the scan started
+        let write = WriteRequest {
+            puts: vec![PutRequest {
+                secondary_indexes: vec![index("my-idx", "8")],
+                ..put("/c", "8")
+            }],
+            ..deletes(&[b"/b", b"/e"])
+        };
+        write_with(&mut db, &write, 1, 0, &mut callback)
+            .await
+            .unwrap();
+        let mut keys = Vec::new();
+        while it.is_valid() {
+            let record = it.record();
+            assert_eq!(status(record.status), Status::OK, "{}", text(it.key()));
+            assert_eq!(
+                record.value,
+                record.secondary_index_key,
+                "{}",
+                text(it.key())
+            );
+            keys.push(text(it.key()));
+            it.next().await.unwrap();
+        }
+        assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
+        drop(it);
+        db.close().await.unwrap();
+    });
+}
+
+/// Without FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the end of a session
+/// deletes its ephemeral records but leaves the entries of their indexes, and
+/// no write deletes them later: a list returns their keys, and a range scan
+/// skips them. The session is the key of the session that the session manager
+/// writes, without the manager.
+#[test]
+fn test_secondary_index_range_scan_skips_leaked_entries() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let mut callback = WrapperUpdateCallback::default();
+        let session = session_of(SESSION_ID);
+        write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        let write = puts(vec![
+            PutRequest {
+                session_id: Some(SESSION_ID),
+                secondary_indexes: vec![index("my-idx", "0")],
+                ..put("/ephemeral", "0")
+            },
+            PutRequest {
+                secondary_indexes: vec![index("my-idx", "1")],
+                ..put("/persistent", "1")
+            },
+        ]);
+        write_with(&mut db, &write, 1, 0, &mut callback)
+            .await
+            .unwrap();
+        write_with(&mut db, &deletes(&[&session]), 2, 0, &mut callback)
+            .await
+            .unwrap();
+
+        // The index still lists the record of the ended session
+        let list = list_request(Some("my-idx"), "0", "9", false);
+        assert_eq!(list_index(&db, &list).await, ["/ephemeral", "/persistent"]);
+        let records = scan_index(&db, &scan_request(Some("my-idx"), "0", "9", false)).await;
+        let expected = [scanned_record("/persistent", "1", Some("1"))];
+        assert_eq!(scanned(&records), expected);
+        assert_eq!(status(records[0].status), Status::OK);
+        db.close().await.unwrap();
+    });
+}
+
+/// A range scan through an index is on the record of an entry: its key is the
+/// key of the record, not the one of the entry.
+#[test]
+fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let write = puts(vec![PutRequest {
+            secondary_indexes: vec![index("idx", "s")],
+            ..put("/a", "v")
+        }]);
+        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+
+        let bytes = scan_request(Some("idx"), "a", "z", false).encode_to_vec();
+        let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        assert!(it.is_valid());
+        assert_eq!(it.key(), b"/a");
+        assert!(!it.next().await.unwrap());
+        assert!(!it.is_valid());
+        drop(it);
+        db.close().await.unwrap();
+    });
+}
+
+/// Every record is indexed by its own key, so a list or a range scan through
+/// the index returns the same records as one of the keys, in either key
+/// sorting. The hierarchical sorting groups the entries of an index by level,
+/// and other internal keys sort between the groups: here, the entries of a
+/// second index, and the shadow key of the ephemeral record. Most ranges go
+/// from a level to another, and some start or end on "/", or end on a key
+/// ending in "//", like the ranges of the children of a key. The session is
+/// the key of the session that the session manager writes, without the
+/// manager.
+#[test]
+fn test_secondary_indices_list_follows_key_sorting() {
+    let keys = [
+        "a", "b", "a/b", "b/c", "/", "/a", "/b", "/a/b", "a/b/c", "/a/b/c",
+    ];
+    let ephemeral = "b";
+    let ranges = [
+        ("a", "b/d"),
+        ("", "/a/b"),
+        ("/c", "a/b/d"),
+        ("c", "/"),
+        ("/", "//"),
+        ("/a/", "/a//"),
+        ("a/", "c"),
+        ("", "z"),
+        ("b", "a"),
+    ];
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        simulate(async |stores| {
+            let mut db = stores.open(encoder).await;
+            let mut callback = WrapperUpdateCallback::default();
+            let session = session_of(SESSION_ID);
+            write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+                .await
+                .unwrap();
+            let records = keys.map(|key| PutRequest {
+                session_id: (key == ephemeral).then_some(SESSION_ID),
+                secondary_indexes: vec![index("idx", key), index("other", key)],
+                ..put(key, key)
+            });
+            let response = write_with(&mut db, &puts(records.into()), 1, 0, &mut callback)
+                .await
+                .unwrap();
+            assert_eq!(put_statuses(&response), [Status::OK; 10]);
+
+            for (start, end) in ranges {
+                let context = format!("{encoder:?} [{start:?}, {end:?})");
+                let listed = list(&db, &list_request(None, start, end, false)).await;
+                let through_index = list_request(Some("idx"), start, end, false);
+                assert_eq!(
+                    list_index(&db, &through_index).await,
+                    listed,
+                    "List {context}"
+                );
+
+                let scanned_keys = |records: &[GetResponse]| {
+                    let records = scanned(records).into_iter();
+                    // Each record has its key as value
+                    let key_of = |(key, _, value): (String, String, Option<String>)| {
+                        assert_eq!(Some(&key), value.as_ref(), "{context}");
+                        key
+                    };
+                    records.map(key_of).collect::<Vec<_>>()
+                };
+                let records = range_scan(&db, &scan_request(None, start, end, false)).await;
+                let through_index = scan_request(Some("idx"), start, end, false);
+                let records_through_index = scan_index(&db, &through_index).await;
+                let expected = scanned_keys(&records);
+                assert_eq!(
+                    scanned_keys(&records_through_index),
+                    expected,
+                    "RangeScan {context}"
+                );
+            }
+
+            // A range through an index ends before its first entry when the
+            // end key is empty, while on the keys an empty end key means no
+            // upper bound
+            for start in ["", "a", "/"] {
+                let list = list_request(Some("idx"), start, "", false);
+                assert!(list_index(&db, &list).await.is_empty(), "{start:?}");
+                let scan = scan_request(Some("idx"), start, "", false);
+                assert!(scan_index(&db, &scan).await.is_empty(), "{start:?}");
+            }
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A range through an index with an inclusive end returns the records of the
+/// range without its end, followed by the records whose secondary key is the
+/// end, unless the start is after the end. The secondary keys aren't unique,
+/// and many extend others: with a byte below '~', like "k-12" for "k-1", with
+/// the separator of the entries of the indexes, or with a byte below it. None
+/// of them may come with the records of the end, in either key sorting, nor
+/// may the entries of another index or the shadow key of an ephemeral record,
+/// which the hierarchical sorting puts between the levels of the entries. On
+/// the keys, a range with an inclusive end returns the record of the end too.
+/// The session is the key of the session that the session manager writes,
+/// without the manager.
+#[test]
+fn test_secondary_index_list_and_range_scan_end_inclusive() {
+    let secondary_keys = [
+        "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0", "k-2",
+        "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
+    ];
+    let bounds: Vec<&str> = secondary_keys
+        .into_iter()
+        .chain(["k", "k-1~~", "a/", "~"])
+        .collect();
+    // Two records for each secondary key. An entry of an index has the
+    // escaped key of its record, so the record with a '/' in its key comes
+    // first
+    let records: Vec<(String, &str)> = (secondary_keys.iter().enumerate())
+        .flat_map(|(i, &secondary_key)| {
+            [format!("p-{i:02}"), format!("p/{i:02}")].map(|key| (key, secondary_key))
+        })
+        .collect();
+    let ephemeral = &records[0].0;
+    // Records without an index, with keys that end in "//" or extend others
+    let unindexed = ["q/", "q//", "q-1", "q-1\x00"];
+    let primary_bounds: Vec<&str> = unindexed
+        .into_iter()
+        .chain(["p-00", "p-05", "p/00", "p/05~", "p", "q", "r"])
+        .collect();
+
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        let compare_keys = |a: &str, b: &str| {
+            let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
+            let a = encoder.encode(a.as_bytes(), &mut a_buf);
+            a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
+        };
+        simulate(async |stores| {
+            let mut db = stores.open(encoder).await;
+            let mut callback = WrapperUpdateCallback::default();
+            let session = session_of(SESSION_ID);
+            write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+                .await
+                .unwrap();
+            let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
+                session_id: (key == ephemeral).then_some(SESSION_ID),
+                secondary_indexes: vec![index("idx", secondary_key), index("other", secondary_key)],
+                ..put(key, key)
+            });
+            let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
+            let response = write_with(&mut db, &puts(all), 1, 0, &mut callback)
+                .await
+                .unwrap();
+            assert!(
+                put_statuses(&response)
+                    .iter()
+                    .all(|&status| status == Status::OK)
+            );
+
+            let list = async |index, start, end, end_inclusive| {
+                let request = list_request(index, start, end, end_inclusive);
+                match index {
+                    Some(_) => list_index(&db, &request).await,
+                    None => self::list(&db, &request).await,
+                }
+            };
+            let scan = async |index, start, end, end_inclusive| {
+                let request = scan_request(index, start, end, end_inclusive);
+                match index {
+                    Some(_) => scanned(&scan_index(&db, &request).await),
+                    None => scanned(&range_scan(&db, &request).await),
+                }
+            };
+
+            // The records in the order of their entries in the index: for the
+            // keys that no other key extends with a byte up to the separator,
+            // and that don't end in "//", which the hierarchical sorting puts
+            // one level after the key, it's the order of the secondary keys
+            let escaped = |key: &str| {
+                let mut escaped = Vec::new();
+                path_escape(key.as_bytes(), &mut escaped);
+                escaped
+            };
+            let mut ordered = records.clone();
+            ordered.sort_by(|(a, a_secondary_key), (b, b_secondary_key)| {
+                let by_secondary_key = compare_keys(a_secondary_key, b_secondary_key);
+                by_secondary_key.then_with(|| escaped(a).cmp(&escaped(b)))
+            });
+            let plain = |key: &str| !key.contains(['\x00', '\x01']) && !key.ends_with("//");
+
+            let idx = Some("idx");
+            // The point lookup of the motivation: none of the keys that extend
+            // "k-1" comes with it
+            assert_eq!(list(idx, "k-1", "k-1", true).await, ["p/00", "p-00"]);
+            assert!(list(idx, "k-1", "k-1", false).await.is_empty());
+
+            for &start in &bounds {
+                for &end in &bounds {
+                    let context = format!("{encoder:?} [{start:?}, {end:?}]");
+                    let mut expected = list(idx, start, end, false).await;
+                    let mut expected_scan = scan(idx, start, end, false).await;
+                    if compare_keys(start, end).is_le() {
+                        for (key, secondary_key) in &ordered {
+                            if *secondary_key == end {
+                                expected.push(key.clone());
+                                expected_scan.push(scanned_record(key, end, Some(key)));
+                            }
+                        }
+                    }
+                    let listed = list(idx, start, end, true).await;
+                    assert_eq!(listed, expected, "List {context}");
+                    let scanned = scan(idx, start, end, true).await;
+                    assert_eq!(scanned, expected_scan, "RangeScan {context}");
+
+                    if !plain(start) || !plain(end) {
+                        continue;
+                    }
+                    // Through the plain keys, the range is the one of the key
+                    // sorting
+                    let in_range: Vec<&String> = (ordered.iter())
+                        .filter(|(_, secondary_key)| {
+                            plain(secondary_key)
+                                && compare_keys(start, secondary_key).is_le()
+                                && compare_keys(secondary_key, end).is_le()
+                        })
+                        .map(|(key, _)| key)
+                        .collect();
+                    let secondary_key_of =
+                        |key: &String| records.iter().find(|(k, _)| k == key).unwrap().1;
+                    let listed_plain: Vec<&String> = (listed.iter())
+                        .filter(|key| plain(secondary_key_of(key)))
+                        .collect();
+                    assert_eq!(listed_plain, in_range, "List {context} of the plain keys");
+                }
+            }
+
+            // On the keys, the end is a key like any other
+            let stored = |key: &str| {
+                unindexed.contains(&key) || records.iter().any(|(stored, _)| stored == key)
+            };
+            for &start in &primary_bounds {
+                for &end in &primary_bounds {
+                    let context = format!("{encoder:?} [{start:?}, {end:?}]");
+                    let mut expected = list(None, start, end, false).await;
+                    let mut expected_scan = scan(None, start, end, false).await;
+                    if compare_keys(start, end).is_le() && stored(end) {
+                        expected.push(text(end.as_bytes()));
+                        expected_scan.push(scanned_record(end, "", Some(end)));
+                    }
+                    let listed = list(None, start, end, true).await;
+                    assert_eq!(listed, expected, "List {context}");
+                    let scanned = scan(None, start, end, true).await;
+                    assert_eq!(scanned, expected_scan, "RangeScan {context}");
+                }
+            }
+            // With an inclusive end, an empty end is the empty key, not an
+            // open end
+            assert!(list(None, "", "", true).await.is_empty());
+            assert!(scan(None, "", "", true).await.is_empty());
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// With the hierarchical sorting, the entries of a key ending in "//" are one
+/// level after the end bound of the key. A range with an inclusive end seeks
+/// to them, rather than step through the rest of the level and the start of
+/// the next one, and stops after them, before the entries of the keys that
+/// extend the end key with the byte after the separator. Go counts the steps
+/// of the iterator with a hook on the database: the test counts its reads of
+/// the disk, which are those of a seek to the entries of the end key and a
+/// step past them. The other secondary keys are long, so that a step through
+/// their entries would read more.
+#[test]
+fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let long = "x".repeat(10_000);
+        let mut records = vec![("p-a".to_string(), "a//".to_string())];
+        for i in 0..100 {
+            // After the end bound of "a//", in its level
+            records.push((format!("p-b{i:03}"), format!("b/{i:03}{long}")));
+            // In the next level, before the entries of "a//"
+            records.push((format!("p-c{i:03}"), format!("0/0/{i:03}{long}")));
+            // After the entries of "a//"
+            records.push((format!("p-d{i:03}"), format!("a//\x02{i:03}{long}")));
+        }
+        let write = records.iter().map(|(key, secondary_key)| PutRequest {
+            secondary_indexes: vec![index("idx", secondary_key)],
+            ..put(key, key)
+        });
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &puts(write.collect()), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        // The entries go to the disk
+        db.close().await.unwrap();
+
+        let db = open_cold(&stores).await;
+        let ops = stores.fs.ops();
+        let list = list_request(Some("idx"), "a//", "a//", true);
+        assert_eq!(list_index(&db, &list).await, ["p-a"]);
+        let list_ops = stores.fs.ops() - ops;
+        db.close().await.unwrap();
+
+        let db = open_cold(&stores).await;
+        let ops = stores.fs.ops();
+        let mut it = db
+            .key_prefix_iterator(b"__oxia/idx/idx/", b"__oxia/idx/idx/a//\x02")
+            .unwrap();
+        it.seek_ge(b"__oxia/idx/idx/a//").await.unwrap();
+        assert!(it.seek_ge(b"__oxia/idx/idx/a//\x01").await.unwrap());
+        assert!(!it.next().await.unwrap());
+        assert_eq!(list_ops, stores.fs.ops() - ops);
+        drop(it);
+        db.close().await.unwrap();
+    });
+}
+
+/// A list or a range scan through an index fails when a read of the disk
+/// fails: as it starts, or as it moves, which reads the next entries and, for
+/// a range scan, their records. It is then on no entry. Go fails the making
+/// of the iterator and the reads of the records with a hook on the database;
+/// making a prefix iterator reads nothing here, as for
+/// TestDBKeyPrefixIteratorFailsWhenScanFails. The secondary keys and the
+/// values are long, so that each entry and each record takes reads of its
+/// own. The entries of the index "a" sort first, and fill the block that the
+/// open of the database reads after its features: the list reads its first
+/// entry from the disk too.
+#[test]
+fn test_secondary_index_reads_fail_on_read_error() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let long = "x".repeat(100_000);
+        let records = (0..3).map(|i| PutRequest {
+            secondary_indexes: vec![
+                index("a", &format!("a{i}{long}")),
+                index("idx", &format!("s{i}{long}")),
+            ],
+            ..put(format!("/{i}"), &long)
+        });
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &puts(records.collect()), 0, 0, &mut callback)
+            .await
+            .unwrap();
+        // The entries and the records go to the disk
+        db.close().await.unwrap();
+
+        let list = list_request(Some("idx"), "s", "t", false);
+        let list_failures =
+            read_failures(&stores, async |db| try_list_index(db, &list).await).await;
+        let scan = scan_request(Some("idx"), "s", "t", false);
+        let scan_failures =
+            read_failures(&stores, async |db| try_scan_index(db, &scan).await).await;
+        for at in [FailedAt::Start, FailedAt::Move] {
+            // A range scan also fails on the reads of the records
+            let listed = failed_at(&list_failures, at);
+            let scanned = failed_at(&scan_failures, at);
+            let context = format!("{at:?}: {list_failures:?} {scan_failures:?}");
+            assert!(0 < listed && listed < scanned, "{context}");
+        }
+    });
+}
+
+/// A list through an index fails on an entry whose key doesn't hold a
+/// secondary key and the escaped key of a record, as it moves onto it, and is
+/// then on no entry. Go's iterator panics as it reads the keys of such an
+/// entry. Not in the Go tests otherwise.
+#[test]
+fn test_secondary_index_list_fails_on_malformed_entry() {
+    simulate(async |stores| {
+        let kv = new_kv(&stores, 1, Encoder::Natural).await;
+        let entries: [&[u8]; 3] = [
+            b"__oxia/idx/idx/r\x01%2Fr",
+            // No separator after the secondary key
+            b"__oxia/idx/idx/s",
+            // The key of the record doesn't unescape
+            b"__oxia/idx/idx/t\x01%zz",
+        ];
+        put_records(&kv, &entries.map(|entry| (entry, &b""[..]))).await;
+        kv.close().await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        let list = |start, end| list_request(Some("idx"), start, end, false);
+
+        assert_eq!(list_index(&db, &list("r", "s")).await, ["/r"]);
+        for (start, end, failed_at, entry) in [
+            ("s", "t", FailedAt::Start, entries[1]),
+            ("r", "t", FailedAt::Move, entries[1]),
+            ("t", "u", FailedAt::Start, entries[2]),
+        ] {
+            let context = format!("[{start}, {end})");
+            let (at, err) = try_list_index(&db, &list(start, end)).await.unwrap_err();
+            assert_eq!(at, failed_at, "{context}");
+            let invalid = matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry);
+            assert!(invalid, "{context}: {err}");
+        }
+        // A range scan reads the entries as a list does
+        let scan = scan_request(Some("idx"), "s", "t", false);
+        let (at, err) = try_scan_index(&db, &scan).await.unwrap_err();
+        assert_eq!(at, FailedAt::Start);
+        assert!(matches!(err, Error::InvalidIndexEntryKey { .. }), "{err}");
+        db.close().await.unwrap();
+    });
+}
+
+/// Once its buffers have grown, a list through an index allocates nothing of
+/// its own as it moves (D39), over a range with an inclusive end too, which
+/// seeks to the entries of its end key and skips those of the keys that
+/// extend it: as many times as the same moves of its prefix iterator. A range
+/// scan allocates as it moves what the list does and the read of the record
+/// of the entry does. Not in the Go tests.
+#[test]
+fn test_secondary_index_reads_allocations() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        // In the order of their entries. The first is the longest, so that its
+        // keys grow the buffers
+        let records = [
+            ("/aaaaaaaa", "aaaaaaaa"),
+            // Between the end bound of "b" and the entries of "b"
+            ("/b", "b\x00"),
+            ("/c", "b"),
+            // Extends "b" with the separator
+            ("/d", "b\x01x"),
+        ];
+        let write = records.map(|(key, secondary_key)| PutRequest {
+            secondary_indexes: vec![index("idx", secondary_key)],
+            ..put(key, "v")
+        });
+        let mut callback = WrapperUpdateCallback::default();
+        write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            .await
+            .unwrap();
+
+        // To the entry of "/c", seeking past the one of "/b", then past the
+        // end, skipping the one of "/d"
+        let bytes = list_request(Some("idx"), "a", "b", true).encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        let mut it = secondary_index_list(&db, &view).await.unwrap();
+        assert_eq!(it.key(), b"/aaaaaaaa");
+        let (to_c, moved) = allocations(|| poll_now(it.next()));
+        assert!(matches!(moved, Poll::Ready(Ok(true))));
+        assert_eq!(it.key(), b"/c");
+        let (past_end, moved) = allocations(|| poll_now(it.next()));
+        assert!(matches!(moved, Poll::Ready(Ok(false))));
+        drop(it);
+
+        // The same moves of its prefix iterator
+        let prefix = b"__oxia/idx/idx/";
+        let mut raw = db
+            .key_prefix_iterator(prefix, b"__oxia/idx/idx/b\x02")
+            .unwrap();
+        let start = poll_now(raw.seek_ge(b"__oxia/idx/idx/a"));
+        assert!(matches!(start, Poll::Ready(Ok(true))));
+        let (raw_to_c, moved) = allocations(|| {
+            let _ = poll_now(raw.next());
+            poll_now(raw.seek_ge(b"__oxia/idx/idx/b\x01"))
+        });
+        assert!(matches!(moved, Poll::Ready(Ok(true))));
+        assert_eq!(raw.key(), b"__oxia/idx/idx/b\x01%2Fc");
+        let (raw_past_end, moved) = allocations(|| {
+            let _ = poll_now(raw.next());
+            poll_now(raw.next())
+        });
+        assert!(matches!(moved, Poll::Ready(Ok(false))));
+        assert_eq!((to_c, past_end), (raw_to_c, raw_past_end));
+        drop(raw);
+
+        let bytes = scan_request(Some("idx"), "a", "c", false).encode_to_vec();
+        let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+        let mut scan = secondary_index_range_scan(&db, &view).await.unwrap();
+        let bytes = list_request(Some("idx"), "a", "c", false).encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        let mut list = secondary_index_list(&db, &view).await.unwrap();
+        let mut reader = db.key_prefix_iterator(b"", b"").unwrap();
+        let mut response = GetResponse::default();
+        // The first record grows the buffers of the response
+        let read = poll_now(reader.record(b"/aaaaaaaa", b"aaaaaaaa", true, &mut response));
+        assert!(matches!(read, Poll::Ready(Ok(()))));
+        for (key, secondary_key) in &records[1..] {
+            let (scan_n, moved) = allocations(|| poll_now(scan.next()));
+            assert!(matches!(moved, Poll::Ready(Ok(true))), "{key}");
+            let (list_n, moved) = allocations(|| poll_now(list.next()));
+            assert!(matches!(moved, Poll::Ready(Ok(true))), "{key}");
+            let (record_n, read) = allocations(|| {
+                let (key, secondary_key) = (key.as_bytes(), secondary_key.as_bytes());
+                poll_now(reader.record(key, secondary_key, true, &mut response))
+            });
+            assert!(matches!(read, Poll::Ready(Ok(()))), "{key}");
+            assert_eq!(scan.record(), &response, "{key}");
+            assert_eq!(scan_n, list_n + record_n, "{key}");
+        }
+        drop((scan, list, reader));
+        db.close().await.unwrap();
+    });
+}
+
 /// Writes to `batch` what `callback` does for `put`, over the record whose
 /// entry is `existing`, if any.
 async fn callback_on_put(
@@ -721,4 +1605,197 @@ fn feature_enable_entry(features: &[Feature]) -> Vec<u8> {
         ..Default::default()
     }
     .encode_to_vec()
+}
+
+/// Where a read through an index failed: as it started, or as it moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailedAt {
+    Start,
+    Move,
+}
+
+/// The request of a list of the keys from `start` up to `end`, included if
+/// `end_inclusive`, through the index `index` if any.
+fn list_request(
+    index: Option<&str>,
+    start: impl AsRef<[u8]>,
+    end: impl AsRef<[u8]>,
+    end_inclusive: bool,
+) -> ListRequest {
+    ListRequest {
+        secondary_index_name: index.map(Into::into),
+        start_inclusive: start.as_ref().to_vec(),
+        end_exclusive: end.as_ref().to_vec(),
+        end_inclusive,
+        ..Default::default()
+    }
+}
+
+/// The request of a range scan of the records from `start` up to `end`,
+/// included if `end_inclusive`, through the index `index` if any.
+fn scan_request(
+    index: Option<&str>,
+    start: impl AsRef<[u8]>,
+    end: impl AsRef<[u8]>,
+    end_inclusive: bool,
+) -> RangeScanRequest {
+    RangeScanRequest {
+        secondary_index_name: index.map(Into::into),
+        start_inclusive: start.as_ref().to_vec(),
+        end_exclusive: end.as_ref().to_vec(),
+        end_inclusive,
+        ..Default::default()
+    }
+}
+
+/// The keys of the records that `request` lists through its index, as text.
+async fn list_index(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
+    try_list_index(db, request).await.unwrap()
+}
+
+/// The keys of the records that `request` lists through its index, as text,
+/// or where it failed, with its error. Once it failed, it is on no entry.
+async fn try_list_index(
+    db: &Db<SimFs>,
+    request: &ListRequest,
+) -> Result<Vec<String>, (FailedAt, Error)> {
+    let bytes = request.encode_to_vec();
+    let view = ListRequestView::decode_view(&bytes).unwrap();
+    let mut it = secondary_index_list(db, &view)
+        .await
+        .map_err(|err| (FailedAt::Start, err))?;
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(text(it.key()));
+        if let Err(err) = it.next().await {
+            assert!(!it.is_valid());
+            return Err((FailedAt::Move, err));
+        }
+    }
+    Ok(keys)
+}
+
+/// The records that `request` scans through its index.
+async fn scan_index(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
+    try_scan_index(db, request).await.unwrap()
+}
+
+/// The records that `request` scans through its index, or where it failed,
+/// with its error. Once it failed, it is on no record.
+async fn try_scan_index(
+    db: &Db<SimFs>,
+    request: &RangeScanRequest,
+) -> Result<Vec<GetResponse>, (FailedAt, Error)> {
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut it = secondary_index_range_scan(db, &view)
+        .await
+        .map_err(|err| (FailedAt::Start, err))?;
+    let mut records = Vec::new();
+    while it.is_valid() {
+        assert_eq!(it.key(), it.record().key.as_deref().unwrap());
+        records.push(it.record().clone());
+        if let Err(err) = it.next().await {
+            assert!(!it.is_valid());
+            return Err((FailedAt::Move, err));
+        }
+    }
+    Ok(records)
+}
+
+/// The key, the secondary key and the value of each of `records`, as text:
+/// the secondary key is empty for a record that a range scan of the keys
+/// returns.
+fn scanned(records: &[GetResponse]) -> Vec<(String, String, Option<String>)> {
+    let text_of = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(text);
+    let fields = |record: &GetResponse| {
+        let key = text_of(&record.key).unwrap();
+        let secondary_key = text_of(&record.secondary_index_key).unwrap_or_default();
+        (key, secondary_key, text_of(&record.value))
+    };
+    records.iter().map(fields).collect()
+}
+
+/// What [`scanned`] gives for a record at `key`, with the secondary key
+/// `secondary_key` and the value `value`.
+fn scanned_record(
+    key: &str,
+    secondary_key: &str,
+    value: Option<&str>,
+) -> (String, String, Option<String>) {
+    let text_of = |s: &str| text(s.as_bytes());
+    (text_of(key), text_of(secondary_key), value.map(text_of))
+}
+
+/// The puts of the records "/a" to "/e", with the values "0" to "4", which
+/// are their secondary keys in the index `name`.
+fn indexed_puts(name: &str) -> WriteRequest {
+    let records = ["/a", "/b", "/c", "/d", "/e"].into_iter().zip(0..);
+    puts(
+        records
+            .map(|(key, i)| PutRequest {
+                secondary_indexes: vec![index(name, &i.to_string())],
+                ..put(key, i.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// The write that deletes the records at `keys`.
+fn deletes(keys: &[&[u8]]) -> WriteRequest {
+    let delete = |key: &&[u8]| DeleteRequest {
+        key: key.to_vec(),
+        ..Default::default()
+    };
+    WriteRequest {
+        deletes: keys.iter().map(delete).collect(),
+        ..Default::default()
+    }
+}
+
+/// Opens the database of shard 1 with empty caches: its reads go to the disk.
+async fn open_cold(stores: &Stores) -> Db<SimFs> {
+    Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+        .await
+        .unwrap()
+}
+
+/// Runs `read` again and again on the database of shard 1, opened with empty
+/// caches, with the n-th operation of the filesystem failing, from the first,
+/// until a run doesn't reach it. A run either returns what a run without
+/// failures returns, or fails with the simulated failure. Returns where each
+/// failed run failed.
+async fn read_failures<T: PartialEq + std::fmt::Debug>(
+    stores: &Stores,
+    mut read: impl AsyncFnMut(&Db<SimFs>) -> Result<T, (FailedAt, Error)>,
+) -> Vec<FailedAt> {
+    let db = open_cold(stores).await;
+    let expected = read(&db).await.unwrap();
+    db.close().await.unwrap();
+    let mut failures = Vec::new();
+    for n in 1.. {
+        let db = open_cold(stores).await;
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let result = read(&db).await;
+        stores.fs.stop_failing();
+        let reached = stores.fs.ops() - ops >= n;
+        match result {
+            Ok(read) => assert_eq!(read, expected, "{n}"),
+            Err((at, err)) => {
+                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                failures.push(at);
+            }
+        }
+        db.close().await.unwrap();
+        if !reached {
+            break;
+        }
+    }
+    failures
+}
+
+/// How many of `failures` failed at `at`.
+fn failed_at(failures: &[FailedAt], at: FailedAt) -> usize {
+    failures.iter().filter(|&&failure| failure == at).count()
 }

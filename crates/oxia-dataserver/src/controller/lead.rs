@@ -15,15 +15,20 @@
 //! The leader of a shard, as `oxiad/dataserver/controller/lead` is in Go: here
 //! only the callback of the writes, [`WrapperUpdateCallback`], which keeps the
 //! shadow keys of the sessions and the entries of the secondary indexes in
-//! step with the records. The followers apply the writes with it too.
+//! step with the records, and the lists and range scans through the indexes,
+//! [`secondary_index_list`] and [`secondary_index_range_scan`]. The followers
+//! apply the writes with the callback too.
 //!
-//! Not ported yet: the leader controller, the session manager, and the reads
+//! Not ported yet: the leader controller, the session manager, and the gets
 //! through the secondary indexes.
 
 mod secondary_indexes;
 mod session_manager;
 
-pub use self::secondary_indexes::WrapperUpdateCallback;
+pub use self::secondary_indexes::{
+    IndexListIter, IndexRangeScanIter, WrapperUpdateCallback, secondary_index_list,
+    secondary_index_range_scan,
+};
 
 #[cfg(test)]
 mod tests;
