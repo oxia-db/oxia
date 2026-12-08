@@ -12,6 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# oxia-rs (D14), the Rust binary, beside oxia. Built for musl, which links it
+# statically, as alpine needs.
+FROM rust:1.100-alpine AS oxia-rs
+
+# git, for the version that `oxia-rs version` prints (crates/oxia-cli/build.rs)
+RUN apk add --no-cache musl-dev git
+
+WORKDIR /src/oxia
+
+COPY . .
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/oxia/target \
+    cargo build --release --locked --bin oxia-rs \
+    && cp target/release/oxia-rs /oxia-rs
+
 FROM golang:1.27-alpine AS build
 
 RUN apk add --no-cache make git build-base bash
@@ -34,10 +50,11 @@ RUN apk upgrade --no-cache
 WORKDIR /oxia
 
 COPY --from=build /src/oxia/bin/oxia /oxia/bin/oxia
+COPY --from=oxia-rs /oxia-rs /oxia/bin/oxia-rs
 COPY --from=build /src/oxia/conf/coordinator.yaml /oxia/conf/coordinator.yaml
 COPY --from=build /src/oxia/conf/dataserver.yaml /oxia/conf/dataserver.yaml
 ENV PATH=$PATH:/oxia/bin
 
-RUN oxia completion bash > ~/.bashrc
+RUN oxia completion bash > ~/.bashrc && oxia-rs completion bash >> ~/.bashrc
 
 CMD [ "/bin/bash" ]
