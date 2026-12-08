@@ -32,7 +32,7 @@ use oxia_proto::proto::{
     ControlRequest, ControlRequestView, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest,
     SplitFilterRequest, StorageEntry,
 };
-use oxia_proto::replication::LogEntry;
+use oxia_proto::replication::{KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView};
 use oxia_runtime::Simulation;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
@@ -177,13 +177,15 @@ fn test_db_go_batches() {
 }
 
 /// The databases that Rust writes as it applies the entries of the Go
-/// databases hold the records that Pebble reads from them, with either key
-/// encoding: the entries apply the same, through the same tables. The first
-/// enables every feature, so the record of the checksum, which the last batch
-/// writes, chains the bytes of every batch that applied a write: they are the
-/// ones that Go commits. A second run closes the database and opens it again
-/// before each entry: it reads back what the writes chain, the last version
-/// id, the checksum and the features.
+/// databases, then records their term, hold the records that Pebble reads from
+/// them, with either key encoding: the entries apply the same, through the
+/// same tables. The first enables every feature, so the record of the
+/// checksum, which the last entry writes, chains the bytes of every batch that
+/// applied a write: they are the ones that Go commits. The term has the time
+/// of Go's clock, which stays at the time of the first entry. A second run
+/// closes the database and opens it again after each entry and after the
+/// term: it reads back what the writes chain, the last version id, the
+/// checksum and the features, and the term.
 #[test]
 fn test_db_golden() {
     for reopen in [false, true] {
@@ -218,10 +220,17 @@ fn test_db_golden() {
                         db = open().await;
                     }
                 }
+                let options = golden_term_options(encoder);
+                db.update_term(1, &options, GOLDEN_TIMESTAMP).await.unwrap();
+                if reopen {
+                    db.close().await.unwrap();
+                    db = open().await;
+                }
 
+                let context = format!("shard {shard}, reopen {reopen}");
+                assert_eq!(db.read_term().await.unwrap(), (1, options), "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
-                let context = format!("shard {shard}, reopen {reopen}");
                 assert_eq!(records.len(), go_records.len(), "{context}");
                 for ((key, value), (_, go_key, go_value)) in records.iter().zip(&go_records) {
                     let context = format!("{context}, key {}", go_key.escape_ascii());
@@ -1556,8 +1565,7 @@ fn test_db_process_write_put_fails_with_callback_status() {
 /// with the natural encoding, and its write is rejected at the first
 /// notification batch; with the hierarchical one, its end is the smallest
 /// key, and it deletes nothing. Up to [`DELETE_RANGE_THRESHOLD`] keys, the
-/// range is deleted key by key, and with a range deletion past it. Go also
-/// checks that the term is left: it is not ported yet.
+/// range is deleted key by key, and with a range deletion past it.
 #[test]
 fn test_db_delete_range_without_end() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
@@ -1566,6 +1574,11 @@ fn test_db_delete_range_without_end() {
                 simulate(async |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
                     let mut db = stores.open(encoder).await;
+                    let options = TermOptions {
+                        notifications_enabled: true,
+                        ..TermOptions::default()
+                    };
+                    db.update_term(1, &options, 0).await.unwrap();
                     if enabled {
                         db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
@@ -1605,8 +1618,9 @@ fn test_db_delete_range_without_end() {
                         };
                         assert_eq!(status_of(&db, key).await, expected, "{name}: {key}");
                     }
-                    // The internal keys are left: the notification batches, and
-                    // the commit offset, at the range deletion
+                    // The internal keys are left: the term, the notification
+                    // batches, and the commit offset, at the range deletion
+                    assert_eq!(db.read_term().await.unwrap().0, 1, "{name}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                     assert_eq!(db.read_commit_offset().await.unwrap(), 1, "{name}");
                     db.close().await.unwrap();
@@ -3273,8 +3287,8 @@ enum GoldenEntry {
 }
 
 /// The entries of the Go databases, as Go's `goldenEntries`, each with whether
-/// the database is flushed after it. The last two are left to the closing
-/// flush, whose table shadows records of the earlier ones: an overwrite of
+/// the database is flushed after it. The last two are left to the last flush,
+/// whose table shadows records of the earlier ones: an overwrite of
 /// "/a", the deletion of "/a/b", and the deletion of a range of more keys than
 /// are deleted one by one.
 fn golden_entries() -> Vec<(GoldenEntry, bool)> {
@@ -3321,6 +3335,28 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
     ]
 }
 
+/// The options of the term that the Go databases record after their entries:
+/// those that `ToDbOption` takes from a new term of the shard's key sorting
+/// with every feature.
+fn golden_term_options(encoder: Encoder) -> TermOptions {
+    let key_sorting = match encoder {
+        Encoder::Hierarchical => KeySortingType::HIERARCHICAL,
+        Encoder::Natural => KeySortingType::NATURAL,
+    };
+    let request = NewTermOptions {
+        enable_notifications: true,
+        key_sorting: key_sorting.into(),
+        features: feature::SUPPORTED
+            .iter()
+            .map(|&feature| feature.into())
+            .collect(),
+        ..Default::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = NewTermOptionsView::decode_view(&bytes).unwrap();
+    TermOptions::of_new_term(Some(&view))
+}
+
 /// The stores of a test, on a simulated filesystem.
 pub(crate) struct Stores {
     pub(crate) factory: Factory<SimFs>,
@@ -3357,7 +3393,9 @@ pub(crate) fn simulate_with_wal<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
     simulate_stores(true, test)
 }
 
-fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
+/// Runs `test` in a simulation, on stores that keep a log of their writes if
+/// `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
+pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let env = StoreEnv::new(fs.clone(), simulation.runtime());
@@ -3673,14 +3711,14 @@ pub(crate) fn index(name: &str, key: &str) -> SecondaryIndex {
 }
 
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
-async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
+pub(crate) async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
     let mut batch = db.kv.write_batch();
     batch.put(key, value).unwrap();
     batch.commit().await.unwrap();
 }
 
 /// The bytes of a storage entry that holds `value`, as Go's `marshalEntry`.
-fn entry_of(value: &str) -> Vec<u8> {
+pub(crate) fn entry_of(value: &str) -> Vec<u8> {
     StorageEntry {
         value: value.into(),
         ..Default::default()

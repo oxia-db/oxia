@@ -125,6 +125,19 @@ and doesn't have to: the Go server has converted on opening since 0.15.0, and an
 to the Rust server starts from 0.15 or later (D20, §5). A store it still finds in that
 encoding, one that no server opened since, is refused with an error that says so.
 
+**The term.** `__oxia/term` holds the shard's term, in decimal ASCII, and
+`__oxia/term-options` its options, in the JSON that Go's `encoding/json` writes for
+`TermOptions`, e.g. `{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}`: the
+features sorted by number, `null` when there are none, and the key sorting 0, which
+`ToDbOption` leaves out. Both are internal values (§3), committed in a batch of their
+own, and the store is flushed after it: no entry of the log holds the term. The golden
+databases that Go's `TestDBGolden` writes hold a term with every feature. The releases
+before 0.15 wrote only `NotificationsEnabled`, 0.15 to 0.17 `KeySorting` too, and the
+later ones `Features`: a field that is missing reads as its default, and a term without
+options has the default ones. Go's reader also matches the names in any case, and takes
+`null` for a bool or a number, which no release writes: the Rust one ignores a name in
+another case, as it does an unknown one, and refuses those `null`s.
+
 ### 2.2 The log
 
 Oxia's own write-ahead log, which roble has no part in.

@@ -61,7 +61,8 @@ oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
-# The output of `oxia-rs version -o json`.
+# The output of `oxia-rs version -o json`, and the options of a shard's term,
+# which its database keeps as Go writes them.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The store of a shard's database (D1), with its metrics, which a store records
