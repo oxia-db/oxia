@@ -19,7 +19,7 @@ use oxia_proto::replication::NewTermOptions;
 
 use super::*;
 use crate::db::INVALID_OFFSET;
-use crate::db::tests::{NAMESPACE, dump, entry_of, put_raw, simulate, simulate_with_wal};
+use crate::db::tests::{NAMESPACE, dump, entry_of, put_raw, simulate, simulate_stores};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its options, after it opens again.
@@ -44,10 +44,11 @@ fn test_db_update_term() {
     });
 }
 
-/// The term is recorded as Go records it: in ASCII, and its options in the
-/// JSON that Go's `encoding/json` writes for them, which a run of Go gave for
-/// each case, each in an entry with the version id of no put, created at the
-/// time of the update. Not in the Go tests.
+/// The term is recorded as Go records it: in `__oxia/term`, in ASCII, and its
+/// options in `__oxia/term-options`, in the JSON that Go's `encoding/json`
+/// writes for them, which a run of Go gave for each case, each in an entry
+/// with the version id of no put, created at the time of the update. Not in
+/// the Go tests.
 #[test]
 fn test_db_update_term_records() {
     let cases = [
@@ -87,8 +88,8 @@ fn test_db_update_term_records() {
                 .encode_to_vec()
             };
             let records = [
-                (TERM_KEY.to_vec(), entry(b"12")),
-                (TERM_OPTIONS_KEY.to_vec(), entry(json.as_bytes())),
+                (b"__oxia/term".to_vec(), entry(b"12")),
+                (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
             ];
             assert_eq!(dump(&db).await, records, "{json}");
             assert_eq!(db.read_term().await.unwrap(), (12, options), "{json}");
@@ -147,56 +148,64 @@ fn test_db_update_term_survives_crash() {
 /// A term whose update fails is recorded with its options or not at all, and
 /// is recorded, durably, when it is updated again. Go fails each of the puts
 /// into the batch, which fail only past 4 GiB in roble. The simulated
-/// filesystem fails each of the operations of the commit, in the log of a
-/// store that keeps one, and of the flush, in turn. A store whose MANIFEST
-/// failed records nothing more until it opens again, where Go panics, through
-/// the logger it gives Pebble: the database opens again after a crash.
+/// filesystem fails each of the operations of the update in turn: of the
+/// commit, in the log of a store that keeps one, and of the flush. A store
+/// whose MANIFEST failed records nothing more until it opens again, where Go
+/// panics, through the logger it gives Pebble: the database opens again after
+/// a crash, which keeps the term if the store's log or the flush made it
+/// durable.
 #[test]
 fn test_db_update_term_fails_when_write_fails() {
     let options = options(true, 0, &[]);
     let none = (INVALID_TERM, TermOptions::default());
     let recorded = (5, options.clone());
-    let mut failures = 0;
-    for n in 1.. {
-        let (failed, errored) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            let ops = stores.fs.ops();
-            stores.fs.fail_at(n);
-            let updated = db.update_term(5, &options, 0).await;
-            stores.fs.stop_failing();
-            let failed = stores.fs.ops() - ops >= n;
-            let errored = updated.is_err();
-            if let Err(err) = updated {
-                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                let read = db.read_term().await.unwrap();
-                assert!(read == none || read == recorded, "{n}: {read:?}");
+    for use_wal in [false, true] {
+        let mut failures = 0;
+        for n in 1.. {
+            let (failed, errored) = simulate_stores(use_wal, async |stores| {
+                let name = format!("use_wal: {use_wal}, n: {n}");
+                let mut db = stores.open(Encoder::Natural).await;
+                let ops = stores.fs.ops();
+                stores.fs.fail_at(n);
+                let updated = db.update_term(5, &options, 0).await;
+                stores.fs.stop_failing();
+                let failed = stores.fs.ops() - ops >= n;
+                let errored = updated.is_err();
+                if let Err(err) = updated {
+                    assert!(
+                        err.to_string().contains("simulated failure"),
+                        "{name}: {err}"
+                    );
+                    let read = db.read_term().await.unwrap();
+                    assert!(read == none || read == recorded, "{name}: {read:?}");
+                    drop(db);
+                    stores.fs.crash();
+
+                    db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+                        .await
+                        .unwrap();
+                    let read = db.read_term().await.unwrap();
+                    assert!(read == none || read == recorded, "{name}: {read:?}");
+                    db.update_term(5, &options, 0).await.unwrap();
+                }
+                assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
                 drop(db);
                 stores.fs.crash();
 
-                db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+                let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
                     .await
                     .unwrap();
-                let read = db.read_term().await.unwrap();
-                assert!(read == none || read == recorded, "{n}: {read:?}");
-                db.update_term(5, &options, 0).await.unwrap();
+                assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
+                db.close().await.unwrap();
+                (failed, errored)
+            });
+            failures += usize::from(errored);
+            if !failed {
+                break;
             }
-            assert_eq!(db.read_term().await.unwrap(), recorded, "{n}");
-            drop(db);
-            stores.fs.crash();
-
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
-            assert_eq!(db.read_term().await.unwrap(), recorded, "{n}");
-            db.close().await.unwrap();
-            (failed, errored)
-        });
-        failures += usize::from(errored);
-        if !failed {
-            break;
         }
+        assert!(failures > 0, "use_wal: {use_wal}");
     }
-    assert!(failures > 0);
 }
 
 /// A term recorded without options, as the releases before them recorded it,
@@ -208,7 +217,7 @@ fn test_db_read_term_without_options() {
         let db = stores.open(Encoder::Natural).await;
         let value = r#"{"NotificationsEnabled":true}"#;
         put_raw(&db, b"a", &entry_of(value)).await;
-        put_raw(&db, TERM_KEY, &entry_of("5")).await;
+        put_raw(&db, b"__oxia/term", &entry_of("5")).await;
         assert_eq!(db.read_term().await.unwrap(), (5, TermOptions::default()));
         db.close().await.unwrap();
     });
@@ -228,16 +237,16 @@ fn test_db_read_term_fails_on_corrupted_records() {
     for (name, term, options) in cases {
         simulate(async |stores| {
             let db = stores.open(Encoder::Natural).await;
-            put_raw(&db, TERM_KEY, &term).await;
+            put_raw(&db, b"__oxia/term", &term).await;
             if let Some(options) = &options {
-                put_raw(&db, TERM_OPTIONS_KEY, options).await;
+                put_raw(&db, b"__oxia/term-options", options).await;
             }
             let err = db.read_term().await.unwrap_err();
             let message = err.to_string();
             let expected = match &err {
-                Error::InvalidNumber { key } => name == "term" && *key == TERM_KEY,
+                Error::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",
                 Error::CorruptedRecord { key, .. } => {
-                    name == "options-entry" && key == TERM_OPTIONS_KEY
+                    name == "options-entry" && key == b"__oxia/term-options"
                 }
                 Error::InvalidTermOptions(_) => {
                     name == "options-json"
@@ -312,6 +321,14 @@ fn test_term_options_from_json() {
             Some(options(false, 0, &[])),
         ),
         (r#"{"Features":[-1]}"#, Some(options(false, 0, &[-1]))),
+        // Go reads a name in another case as the field, and a null bool or
+        // number as missing, which no release writes
+        (
+            r#"{"notificationsenabled":true}"#,
+            Some(options(false, 0, &[])),
+        ),
+        (r#"{"NotificationsEnabled":null}"#, None),
+        (r#"{"KeySorting":null}"#, None),
         (r#"{"KeySorting":-7}"#, Some(options(false, -7, &[]))),
         ("", None),
         ("{", None),

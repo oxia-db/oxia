@@ -116,8 +116,12 @@ struct Json {
 impl<F: Fs> Db<F> {
     /// Records `term`, with its `options`, created at `timestamp`, and flushes
     /// the store: a new term isn't an entry of the log, which would apply it
-    /// again after a crash. When the flush fails, the term is committed, but
-    /// not durable, as in Go.
+    /// again after a crash.
+    ///
+    /// After an error, the term may be recorded, with its options, or not, and
+    /// durably or not. The store may also record nothing more until the
+    /// database opens again: a store whose MANIFEST failed refuses the next
+    /// commits, where Go panics.
     pub async fn update_term(
         &mut self,
         term: i64,

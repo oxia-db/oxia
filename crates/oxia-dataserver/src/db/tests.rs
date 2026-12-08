@@ -3362,7 +3362,9 @@ pub(crate) fn simulate_with_wal<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
     simulate_stores(true, test)
 }
 
-fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
+/// Runs `test` in a simulation, on stores that keep a log of their writes if
+/// `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
+pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let env = StoreEnv::new(fs.clone(), simulation.runtime());

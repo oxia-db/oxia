@@ -134,8 +134,8 @@ own, and the store is flushed after it: no entry of the log holds the term. The 
 before 0.15 wrote only `NotificationsEnabled`, 0.15 to 0.17 `KeySorting` too, and the
 later ones `Features`: a field that is missing reads as its default, and a term without
 options has the default ones. Go's reader also matches the names in any case, and takes
-`null` for a bool or a number, which no release writes: the Rust one takes the names as
-they are written, and refuses those `null`s.
+`null` for a bool or a number, which no release writes: the Rust one ignores a name in
+another case, as it does an unknown one, and refuses those `null`s.
 
 ### 2.2 The log
 
