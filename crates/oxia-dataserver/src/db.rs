@@ -482,12 +482,12 @@ impl<F: Fs> Db<F> {
             .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
             .await?
         {
-            set_not_found(response);
+            set_not_found(response, None, None);
             return Ok(());
         }
         let entry = decode_entry(buf.key(), buf.value())?;
         let key = (comparison != Comparison::Equal).then_some(buf.key());
-        set_found(response, key, &entry, request.include_value);
+        set_found(response, key, None, &entry, request.include_value);
         Ok(())
     }
 
@@ -585,7 +585,7 @@ impl<F: Fs> RangeScanIter<F> {
         } else {
             decode_entry(key, value)?
         };
-        set_found(response, Some(key), &entry, self.include_values);
+        set_found(response, Some(key), None, &entry, self.include_values);
         Ok(())
     }
 }
@@ -631,20 +631,30 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Writes to `response` the record at `key`, wherever it sorts, as a get
-    /// with EQUAL finds it at the point in time of the iterator: its version,
-    /// and its value if `include_value`. The iterator stays where it is.
+    /// with EQUAL finds it at the point in time of the iterator, for the entry
+    /// of an index at `secondary_key` that points to it: its version, and its
+    /// value if `include_value`, or KEY_NOT_FOUND, with `key` and
+    /// `secondary_key` either way, as Go's reads of an index return it. The
+    /// iterator stays where it is.
     pub async fn record(
         &mut self,
         key: &[u8],
+        secondary_key: &[u8],
         include_value: bool,
         response: &mut GetResponse,
     ) -> Result<(), Error> {
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;
-                set_found(response, None, &entry, include_value);
+                set_found(
+                    response,
+                    Some(key),
+                    Some(secondary_key),
+                    &entry,
+                    include_value,
+                );
             }
-            None => set_not_found(response),
+            None => set_not_found(response, Some(key), Some(secondary_key)),
         }
         Ok(())
     }
@@ -1009,11 +1019,12 @@ fn fail_put(response: &mut PutResponse, status: Status) {
 }
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
-/// the version of the entry, its value if `include_value`, and `key` if the
-/// response returns it.
+/// the version of the entry, its value if `include_value`, and the `key` and
+/// the `secondary_key` that the response returns, if any.
 fn set_found(
     response: &mut GetResponse,
     key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
     entry: &StorageEntryView<'_>,
     include_value: bool,
 ) {
@@ -1027,16 +1038,17 @@ fn set_found(
     set_bytes(&mut version.client_identity, entry.client_identity);
     set_bytes(&mut response.value, include_value.then_some(entry.value));
     set_bytes(&mut response.key, key);
-    response.secondary_index_key = None;
+    set_bytes(&mut response.secondary_index_key, secondary_key);
 }
 
-/// Writes to `response` that a read found no record.
-fn set_not_found(response: &mut GetResponse) {
+/// Writes to `response` that a read found no record, with the `key` and the
+/// `secondary_key` that the response returns all the same, if any.
+fn set_not_found(response: &mut GetResponse, key: Option<&[u8]>, secondary_key: Option<&[u8]>) {
     response.status = Status::KEY_NOT_FOUND.into();
     response.version = MessageField::none();
     response.value = None;
-    response.key = None;
-    response.secondary_index_key = None;
+    set_bytes(&mut response.key, key);
+    set_bytes(&mut response.secondary_index_key, secondary_key);
 }
 
 /// Sets `field` to a copy of `value`, in the room that it has.

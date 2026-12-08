@@ -3130,11 +3130,13 @@ fn test_db_range_scan_allocations() {
 
         // A prefix iterator reads a record with a get of its snapshot, which
         // returns what it finds in buffers of its own: five more allocations
-        // for a record, and two for a key that has none
+        // for a record in the memtable, and two for a key that has none. The
+        // first record grows the buffer of the secondary key
         let mut it = db.key_prefix_iterator(b"", b"").unwrap();
+        it.record(b"a", b"s", true, &mut response).await.unwrap();
         let mut counts = Vec::new();
         for key in [b"a", b"b", b"c", b"d", b"x"] {
-            let (n, read) = allocations(|| poll_now(it.record(key, true, &mut response)));
+            let (n, read) = allocations(|| poll_now(it.record(key, b"s", true, &mut response)));
             assert!(matches!(read, Poll::Ready(Ok(()))));
             counts.push(n);
         }
@@ -3144,9 +3146,10 @@ fn test_db_range_scan_allocations() {
 }
 
 /// A prefix iterator moves over the keys with its prefix, and reads the record
-/// of any key as a get with EQUAL finds it when the iterator was made. Go
-/// reads them through the gets and the scans of the indexes, in the leader's
-/// tests. Not in the Go tests.
+/// of any key as a get with EQUAL finds it when the iterator was made, with the
+/// keys of the entry of the index that points to it. Go reads them through the
+/// gets and the scans of the indexes, in the leader's tests. Not in the Go
+/// tests.
 #[test]
 fn test_db_key_prefix_iterator() {
     simulate(async |stores| {
@@ -3190,10 +3193,11 @@ fn test_db_key_prefix_iterator() {
         write(&mut db, &request, 1).await.unwrap();
 
         let mut response = GetResponse::default();
-        for (request, expected) in requests.iter().zip(expected) {
-            // As a read of an index leaves it
-            response.secondary_index_key = Some(b"s".to_vec());
-            it.record(&request.key, request.include_value, &mut response)
+        for (request, mut expected) in requests.iter().zip(expected) {
+            // With the keys of the entry of the index, found or not
+            expected.key = Some(request.key.to_vec());
+            expected.secondary_index_key = Some(b"s".to_vec());
+            it.record(&request.key, b"s", request.include_value, &mut response)
                 .await
                 .unwrap();
             assert_eq!(response, expected, "{request:?}");
@@ -3225,7 +3229,7 @@ fn test_prefix_iterator_record_fails_on_read_error() {
             let mut response = GetResponse::default();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let read = it.record(b"a", true, &mut response).await;
+            let read = it.record(b"a", b"s", true, &mut response).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match read {
