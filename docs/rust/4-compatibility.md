@@ -130,7 +130,8 @@ encoding, one that no server opened since, is refused with an error that says so
 `TermOptions`, e.g. `{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}`: the
 features sorted by number, `null` when there are none, and the key sorting 0, which
 `ToDbOption` leaves out. Both are internal values (§3), committed in a batch of their
-own, and the store is flushed after it: no entry of the log holds the term. The releases
+own, and the store is flushed after it: no entry of the log holds the term. The golden
+databases that Go's `TestDBGolden` writes hold a term with every feature. The releases
 before 0.15 wrote only `NotificationsEnabled`, 0.15 to 0.17 `KeySorting` too, and the
 later ones `Features`: a field that is missing reads as its default, and a term without
 options has the default ones. Go's reader also matches the names in any case, and takes

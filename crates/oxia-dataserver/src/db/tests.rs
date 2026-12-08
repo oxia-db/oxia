@@ -32,7 +32,7 @@ use oxia_proto::proto::{
     ControlRequest, ControlRequestView, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest,
     SplitFilterRequest, StorageEntry,
 };
-use oxia_proto::replication::LogEntry;
+use oxia_proto::replication::{KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView};
 use oxia_runtime::Simulation;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
@@ -177,13 +177,15 @@ fn test_db_go_batches() {
 }
 
 /// The databases that Rust writes as it applies the entries of the Go
-/// databases hold the records that Pebble reads from them, with either key
-/// encoding: the entries apply the same, through the same tables. The first
-/// enables every feature, so the record of the checksum, which the last batch
-/// writes, chains the bytes of every batch that applied a write: they are the
-/// ones that Go commits. A second run closes the database and opens it again
-/// before each entry: it reads back what the writes chain, the last version
-/// id, the checksum and the features.
+/// databases, then records their term, hold the records that Pebble reads from
+/// them, with either key encoding: the entries apply the same, through the
+/// same tables. The first enables every feature, so the record of the
+/// checksum, which the last entry writes, chains the bytes of every batch that
+/// applied a write: they are the ones that Go commits. The term has the time
+/// of Go's clock, which stays at the time of the first entry. A second run
+/// closes the database and opens it again after each entry and after the
+/// term: it reads back what the writes chain, the last version id, the
+/// checksum and the features, and the term.
 #[test]
 fn test_db_golden() {
     for reopen in [false, true] {
@@ -218,10 +220,17 @@ fn test_db_golden() {
                         db = open().await;
                     }
                 }
+                let options = golden_term_options(encoder);
+                db.update_term(1, &options, GOLDEN_TIMESTAMP).await.unwrap();
+                if reopen {
+                    db.close().await.unwrap();
+                    db = open().await;
+                }
 
+                let context = format!("shard {shard}, reopen {reopen}");
+                assert_eq!(db.read_term().await.unwrap(), (1, options), "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
-                let context = format!("shard {shard}, reopen {reopen}");
                 assert_eq!(records.len(), go_records.len(), "{context}");
                 for ((key, value), (_, go_key, go_value)) in records.iter().zip(&go_records) {
                     let context = format!("{context}, key {}", go_key.escape_ascii());
@@ -3278,8 +3287,8 @@ enum GoldenEntry {
 }
 
 /// The entries of the Go databases, as Go's `goldenEntries`, each with whether
-/// the database is flushed after it. The last two are left to the closing
-/// flush, whose table shadows records of the earlier ones: an overwrite of
+/// the database is flushed after it. The last two are left to the last flush,
+/// whose table shadows records of the earlier ones: an overwrite of
 /// "/a", the deletion of "/a/b", and the deletion of a range of more keys than
 /// are deleted one by one.
 fn golden_entries() -> Vec<(GoldenEntry, bool)> {
@@ -3324,6 +3333,28 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
         ),
         (GoldenEntry::Write(puts(vec![put("/c", "c")])), false),
     ]
+}
+
+/// The options of the term that the Go databases record after their entries:
+/// those that `ToDbOption` takes from a new term of the shard's key sorting
+/// with every feature.
+fn golden_term_options(encoder: Encoder) -> TermOptions {
+    let key_sorting = match encoder {
+        Encoder::Hierarchical => KeySortingType::HIERARCHICAL,
+        Encoder::Natural => KeySortingType::NATURAL,
+    };
+    let request = NewTermOptions {
+        enable_notifications: true,
+        key_sorting: key_sorting.into(),
+        features: feature::SUPPORTED
+            .iter()
+            .map(|&feature| feature.into())
+            .collect(),
+        ..Default::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = NewTermOptionsView::decode_view(&bytes).unwrap();
+    TermOptions::of_new_term(Some(&view))
 }
 
 /// The stores of a test, on a simulated filesystem.
