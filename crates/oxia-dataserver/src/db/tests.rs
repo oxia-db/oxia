@@ -41,6 +41,7 @@ use roble::{DefaultEnv, Options};
 
 use super::kvstore::{FactoryOptions, StoreEnv};
 use super::notifications::notification_key;
+use super::sequences::waiters::tests::{receive_now, received, sequences};
 use super::*;
 
 /// The databases that the Go database writes, and the records that Pebble
@@ -1285,9 +1286,8 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
 
 /// A sequential put that can't generate its key rejects the whole write, and
 /// with `FEATURE_SEQUENCE_KEY_VALIDATION` it fails alone, with
-/// INVALID_ARGUMENT and no key, while the rest of the write applies. Go also
-/// checks that the waiters of the sequence are not notified: they are not
-/// ported yet.
+/// INVALID_ARGUMENT and no key, while the rest of the write applies. Either
+/// way, the waiters of the sequence get no key.
 #[test]
 fn test_db_sequence_key_validation() {
     let no_partition = PutRequest {
@@ -1324,6 +1324,9 @@ fn test_db_sequence_key_validation() {
             let setup = puts(vec![sequential("max", &[u64::MAX - 1]), put("plain-", "")]);
             write(&mut db, &setup, 0).await.unwrap();
             let mut keys = list_all(&db).await;
+            let mut waiter = db.get_sequence_updates(&sequential_put.key).await.unwrap();
+            // Drop the last key of the sequence
+            let _ = receive_now(&mut waiter);
 
             let request = puts(vec![sequential_put, put("valid", "0")]);
             let err = write(&mut db, &request, 1).await.unwrap_err();
@@ -1342,6 +1345,7 @@ fn test_db_sequence_key_validation() {
             assert_eq!(db.read_commit_offset().await.unwrap(), 2, "{name}");
             keys.push("valid".into());
             assert_eq!(list_all(&db).await, keys, "{name}");
+            assert_eq!(receive_now(&mut waiter), Poll::Pending, "{name}");
             db.close().await.unwrap();
         });
     }
@@ -1370,15 +1374,20 @@ fn test_db_sequence_key_missing_deltas() {
     });
 }
 
-/// The keys that Go checks the waiters of the sequence are notified of: each
-/// sequential put of a write continues from the one before it, in the batch.
-/// The waiters are not ported yet.
+/// A waiter of a sequence gets the key of each write that commits one: of a
+/// write with several, the last, since each sequential put continues from the
+/// one before it, in the batch. A new waiter gets the last key of the
+/// sequence.
 #[test]
 fn test_db_sequential_keys_notification() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
+        assert_eq!(receive_now(&mut waiter), Poll::Pending);
+
         let key = sequential_key(&mut db, sequential("a", &[3]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[3])));
+        assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[3])));
 
         let request = puts(vec![sequential("a", &[5]), sequential("a", &[10])]);
         let response = write(&mut db, &request, 0).await.unwrap();
@@ -1388,19 +1397,28 @@ fn test_db_sequential_keys_notification() {
             .map(|put| text(put.key.as_deref().unwrap()))
             .collect();
         assert_eq!(keys, [seq_key("a", &[8]), seq_key("a", &[18])]);
+        assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[18])));
+        assert_eq!(receive_now(&mut waiter), Poll::Pending);
+        drop(waiter);
+
+        let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
+        assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[18])));
         db.close().await.unwrap();
     });
 }
 
-/// Neither a rejected sequential put nor a write rejected after its sequential
-/// put leaves a key behind, which Go checks on the waiters of the sequence:
-/// they are not ported yet.
+/// The waiters of a sequence only get the keys that its sequential puts
+/// commit: neither a rejected sequential put nor a write rejected after its
+/// sequential put gives them a key, nor does the next write, which commits a
+/// put of the key of the sequence that is not sequential.
 #[test]
 fn test_db_sequential_keys_notification_rejected_write() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
         let key = sequential_key(&mut db, sequential("a", &[1, 1]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[1, 1])));
+        assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[1, 1])));
 
         let no_partition = PutRequest {
             partition_key: None,
@@ -1415,8 +1433,114 @@ fn test_db_sequential_keys_notification_rejected_write() {
             let err = write(&mut db, request, offset).await.unwrap_err();
             assert!(matches!(err, Error::WriteRejected(_)), "{offset}: {err}");
             assert_eq!(list_all(&db).await, [seq_key("a", &[1, 1])], "{offset}");
+            assert_eq!(receive_now(&mut waiter), Poll::Pending, "{offset}");
         }
+        write(&mut db, &puts(vec![put("a", "")]), 3).await.unwrap();
+        assert_eq!(receive_now(&mut waiter), Poll::Pending);
         db.close().await.unwrap();
+    });
+}
+
+/// The waiters of a sequence get the key of a write only once it commits:
+/// none from a write that fails, whichever of its operations fails. Not in the
+/// Go tests.
+#[test]
+fn test_db_sequential_keys_notification_failed_write() {
+    let request = puts(vec![sequential("a", &[1])]);
+    let mut failures = 0;
+    for n in 1.. {
+        let (failed, errored) = simulate_with_wal(async |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let written = write(&mut db, &request, 0).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            let errored = written.is_err();
+            match written {
+                Ok(_) => {
+                    let key = seq_key("a", &[1]);
+                    assert_eq!(receive_now(&mut waiter), received(key), "{n}");
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    assert_eq!(receive_now(&mut waiter), Poll::Pending, "{n}");
+                }
+            }
+            db.close().await.unwrap();
+            (failed, errored)
+        });
+        failures += usize::from(errored);
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
+}
+
+/// A waiter starts from the highest key of its sequence, which takes values up
+/// to the max of a u64: past the max of an i64 too.
+#[test]
+fn test_db_get_sequence_updates_above_max_int64() {
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        simulate(async |stores| {
+            let mut db = stores.open(encoder).await;
+            for delta in [5, 1 << 63] {
+                write(&mut db, &puts(vec![sequential("a", &[delta])]), 0)
+                    .await
+                    .unwrap();
+            }
+            let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
+            let last = seq_key("a", &[5 + (1 << 63)]);
+            assert_eq!(receive_now(&mut waiter), received(last), "{encoder:?}");
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A waiter starts from the last key of its sequence: when reading it fails,
+/// the request fails, and leaves no waiter behind. Go makes the table of the
+/// sequence unreadable, or fails the scan; the simulated filesystem fails each
+/// of the operations of the read in turn, from a cache that is empty.
+#[test]
+fn test_db_get_sequence_updates_read_failure() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        // The keys of the sequence, in a table of their own
+        for value in [1, 2] {
+            put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
+        }
+        db.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        let mut failures = 0;
+        for n in 1.. {
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+                .await
+                .unwrap();
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let waiter = db.get_sequence_updates(b"a").await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            match waiter {
+                Ok(mut waiter) => {
+                    let last = seq_key("a", &[2]);
+                    assert_eq!(receive_now(&mut waiter), received(last), "{n}");
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    assert!(sequences(&db.sequence_waiters).is_empty(), "{n}");
+                    failures += 1;
+                }
+            }
+            db.close().await.unwrap();
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
     });
 }
 
@@ -2412,6 +2536,9 @@ fn test_db_process_write_allocations() {
             dbs.push(db);
         }
         let [mut db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        // A waiter of the sequence, which holds its last key, in a buffer that
+        // the write reuses
+        let mut waiter = db.get_sequence_updates(b"s").await.unwrap();
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
@@ -2422,6 +2549,7 @@ fn test_db_process_write_allocations() {
 
         // What the write put, as it stored it
         let sequence_key = seq_key("s", &[2]);
+        assert_eq!(receive_now(&mut waiter), received(&sequence_key));
         let sequence_end = seq_key("s", &[u64::MAX]);
         let notifications_key = batch_key(3);
         let keys: [&[u8]; 6] = [
