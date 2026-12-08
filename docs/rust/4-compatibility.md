@@ -362,7 +362,7 @@ any moment, including after a crash:
   conflicts with: on Linux an open file description lock over the same range, which
   still belongs to the open and not to the process, and elsewhere `flock`, which those
   systems already check against `fcntl`. Its tests run each engine against the other's
-  lock, in both directions. The Rust server needs the roble release that has it.
+  lock, in both directions. It shipped in roble 0.3.0.
 - **From 0.15 or later** (D20). The Go server has converted a store's key encoding on
   opening since 0.15.0, and roble can't read the encoding before it (§2.1). So a node
   goes to the Rust server from a Go release of 0.15 or later, on which its shards have

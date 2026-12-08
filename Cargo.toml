@@ -66,7 +66,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider.
-roble = { version = "0.2.0", default-features = false, features = ["opentelemetry"] }
+roble = { version = "0.3.1", default-features = false, features = ["opentelemetry"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }

@@ -729,8 +729,8 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
 /// Once its buffers have grown and the blocks it reads are in the cache, a get
 /// allocates nothing, whatever it compares and whichever keys it shows (D39),
 /// but when it lands on an internal key that it leaves out, with regular keys
-/// on their other side: it reads again on a snapshot, which allocates. Not in
-/// the Go tests.
+/// on their other side: it reads again on a snapshot, and allocates what
+/// making the snapshot does. Not in the Go tests.
 #[test]
 fn test_kv_get_allocations() {
     // The gets that read again on a snapshot, without the internal keys. With
@@ -762,6 +762,7 @@ fn test_kv_get_allocations() {
             )
             .await;
             kv.flush().await.unwrap();
+            let (made, _) = allocations(|| kv.db.snapshot().unwrap());
 
             let mut buf = GetBuf::new();
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
@@ -776,7 +777,8 @@ fn test_kv_get_allocations() {
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
                         let snapshot = opts == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
-                        assert_eq!(n > 0, snapshot, "{context}: {n} allocations");
+                        let expected = if snapshot { made } else { 0 };
+                        assert_eq!(n, expected, "{context}: allocations");
                     }
                 }
             }
@@ -1332,6 +1334,57 @@ fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
             it.lookup(b"/a").await.unwrap();
             assert_eq!(it.key(), b"__oxia/idx/i/x\x01%2Fa");
             assert!(!it.next().await.unwrap());
+            kv.close().await.unwrap();
+        }
+    });
+}
+
+/// Once its buffers have grown and the blocks it reads are in the cache, a
+/// lookup allocates nothing, whether it finds the key or not, in the tables
+/// and in the memtable, with writes since the iterator was made (D39). Not in
+/// the Go tests.
+#[test]
+fn test_kv_prefix_iterator_lookup_allocations() {
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            put_all(&kv, &[b"/a", b"/a/b", b"__oxia/idx/i/x\x01%2Fa"]).await;
+            kv.flush().await.unwrap();
+            put_all(&kv, &[b"/c", b"/d"]).await;
+
+            let mut it = kv.key_prefix_iterator(b"__oxia/idx/i/", b"").unwrap();
+            let mut batch = kv.write_batch();
+            batch.put(b"/a", b"updated").unwrap();
+            batch.delete(b"/c").unwrap();
+            batch.put(b"/new", b"new").unwrap();
+            batch.commit().await.unwrap();
+
+            // In the tables, in the memtable, and in neither, each with a
+            // write since the iterator was made and without
+            let keys: [(&[u8], bool); 6] = [
+                (b"/a", true),
+                (b"/a/b", true),
+                (b"/c", true),
+                (b"/d", true),
+                (b"/new", false),
+                (b"/b", false),
+            ];
+            // The first round grows the buffers and reads the blocks
+            for round in 0..2 {
+                for (key, found) in keys {
+                    let (n, poll) = allocations(|| poll_now(it.lookup(key)));
+                    let context = format!("{} round {round} {}", encoder.name(), text(key));
+                    let Poll::Ready(Ok(value)) = poll else {
+                        panic!("{context}");
+                    };
+                    let want = found.then(|| format!("v-{}", text(key)));
+                    assert_eq!(value.map(text), want, "{context}");
+                    assert!(round == 0 || n == 0, "{context}: {n} allocations");
+                }
+            }
             kv.close().await.unwrap();
         }
     });

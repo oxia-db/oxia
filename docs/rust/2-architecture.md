@@ -277,8 +277,6 @@ bet on small shards.
 
 **What roble owes before a real node switches:**
 
-- The release with the lock that Pebble's conflicts with, which roble already has
-  ([compatibility](4-compatibility.md) §5).
 - The sharing of a cache budget between the caches of several threads, or the support
   for it, as above. This one is owed by phase 4, not by the first switch.
 - Its write-stall metrics, which its own list of metrics still owes, now that the
@@ -287,17 +285,19 @@ bet on small shards.
   one. The conversion of a store to another key encoding, the restore of its backup, the
   installation of a snapshot and the cleanup of the snapshots do them, and their tests
   wait for them. Its `destroy` empties the directory of a store, which Go removes.
-- Reads that don't allocate (D39). A get of a batch and of a snapshot returns the value
-  it found in a buffer of its own, where the store's `get_into` takes the caller's, and
-  making a snapshot allocates too. So a get of the store that lands on an internal key
-  it leaves out, and reads past them on a snapshot so that its two reads see one point
-  in time, allocates about forty times: it needs a `get_into` of the snapshot's, or one
-  of the store's at the point in time of a read before it. Making a scan allocates
-  eight or nine times, though roble can remake one in the allocations it has, inside.
-  A scan that runs off either end drops the buffers of its key, and a seek past the
-  tables of a level drops the iterator of its table: its next move allocates them
-  again, twice and nine times. Once warm, the other gets of the store and a scan's
-  seeks and steps allocate nothing.
+- Reads that don't allocate (D39). A get of a batch returns the value it found in a
+  buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
+  and making a snapshot allocates once. So a get of the store that lands on an internal
+  key it leaves out, and reads past them on a snapshot so that its two reads see one
+  point in time, allocates once, for the snapshot: to allocate nothing, it needs a
+  snapshot made without allocating, or a get of the store's at the point in time of a
+  read before it. Making a scan allocates eight or nine times, though roble can remake
+  one in the allocations it has, inside. A seek past the tables of a level, or before
+  them, puts the level on no table and drops the iterator of the table it was on,
+  though not its block cursor since roble 0.3.1: the moves after it allocate four
+  times, twice for the next one and twice for the first that goes back. Once warm, the
+  other gets of the store, the lookups of a prefix iterator, and a scan's seeks and
+  steps allocate nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
   allocates seven times. While the store records its metrics, a commit allocates twice
