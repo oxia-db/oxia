@@ -33,13 +33,22 @@ buffa-build = "0.9"
 compio = "0.19.2"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# What roble records its metrics with, for its `Producer`, which exports the
+# histograms through a reader of the SDK. At roble's version: the producer
+# exports those of its own version's registry.
+nanometer = { version = "0.1", features = ["sdk"] }
 # The meter provider that the stores export their metrics through (D21), at the
-# version that roble and nanometer pin (docs/rust/implementation-plan.md §2).
-# Its default features add traces and logs.
+# version that roble and nanometer pin, patched below
+# (docs/rust/implementation-plan.md §2). Its default features add traces and
+# logs.
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics"] }
-# The SDK, whose manual reader the tests collect the metrics with: the feature
-# adds it to the metrics. Its default features add traces and logs.
-opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["experimental_metrics_custom_reader"] }
+# The SDK, whose manual reader the tests collect the metrics with, and which
+# takes nanometer's producer: the features add both to the metrics. Its default
+# features add traces and logs.
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = [
+    "experimental_metrics_custom_reader",
+    "experimental_metrics_producer",
+] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-proto = { path = "crates/oxia-proto" }
@@ -55,6 +64,15 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # The format of the logs (D23), which only the tests read yet. Its default
 # features add the colours, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+# OpenTelemetry 0.33.1 with `MetricProducer` re-added, which nanometer's producer
+# needs, until a release has it
+# (https://github.com/open-telemetry/opentelemetry-rust/pull/3802). Both crates,
+# as nanometer patches them: patching only the SDK pulls in a second copy of the
+# API crate.
+[patch.crates-io]
+opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
+opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 
 [workspace.package]
 version = "0.0.0-dev"

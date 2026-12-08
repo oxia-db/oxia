@@ -77,9 +77,12 @@ Rust client takes it as a pinned commit of this repository.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
-pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. The
-license header is the repository's, "The Oxia Authors". roble is a dependency like any
-other, from crates.io, and patched to a local path when both change together.
+pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. Both
+OpenTelemetry crates are patched, as nanometer patches them, to that version with
+`MetricProducer` added back: nanometer exports the histograms through it, and no
+release of OpenTelemetry has it yet. The license header is the repository's, "The Oxia
+Authors". roble is a dependency like any other, from crates.io, and patched to a local
+path when both change together.
 
 CI gains a Rust job beside the Go ones: tests on Linux, where io_uring runs, and on
 macOS for development, and coverage on every pull request. The Go jobs don't change. A
@@ -265,10 +268,10 @@ through their writes, and the marker of a store's key encoding. Its tests, porte
 on roble's simulated filesystem, and the writes of the batches that the Go database
 commits, made through it, give the same bytes. A factory given a meter provider exports
 the metrics of its stores through it, roble's own (D21), with the labels that Go gives
-the metrics of a shard. Only the counters reach it: nanometer exports the histograms,
-the latencies among them, through a `MetricProducer`, which the published OpenTelemetry
-SDK doesn't have, so the stores record them, reading the clock for each get, and
-nothing exports them. Left for later are Oxia's own metrics of a store, and the
+the metrics of a shard. The counters go out through the provider, and the histograms,
+the latencies among them, through nanometer's `Producer`, which a reader of the
+OpenTelemetry SDK takes (§2): the tests give it to theirs, and the server will give it
+to its own. Left for later are Oxia's own metrics of a store, and the
 conversion of a store to another key encoding and the snapshots, which rename and
 remove directories, something roble's filesystem doesn't do: until then, a store that
 a conversion of the Go server left with a backup is refused. Once warm, a get and a

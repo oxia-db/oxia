@@ -770,6 +770,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "378861974743b6642127bcd7c066bad3d1746f1de35795cf5d97df7d033d0da0"
 dependencies = [
  "opentelemetry",
+ "opentelemetry_sdk",
  "quanta",
 ]
 
@@ -791,8 +792,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "opentelemetry"
 version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c1f1a6ac9c875a4941e4c7c085b61e8f4daa326de03b4701768c3491a6ad9ee"
+source = "git+https://github.com/merlimat/opentelemetry-rust?branch=metric-producer-0.33.1#e97672b6d680d410651ef8fe2992be29565a7c8e"
 dependencies = [
  "js-sys",
  "tracing",
@@ -801,8 +801,7 @@ dependencies = [
 [[package]]
 name = "opentelemetry_sdk"
 version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "372a912db2974d1990207006fd0e3aa0ef3fd4ad3be43c65cfaadf2206866061"
+source = "git+https://github.com/merlimat/opentelemetry-rust?branch=metric-producer-0.33.1#e97672b6d680d410651ef8fe2992be29565a7c8e"
 dependencies = [
  "futures-channel",
  "futures-executor",
@@ -832,6 +831,7 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "compio",
+ "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
  "oxia-alloc-counter",

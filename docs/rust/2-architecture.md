@@ -333,10 +333,11 @@ user of it (D3).
   whatever subscriber the host installed. Two servers in one process share nothing but
   the allocator, and for now nanometer's registry: nanometer, which roble records its
   metrics with, exports a metric through the first provider in the process that it was
-  created with, so the stores of a second server export theirs through the first
-  server's provider. A registry per provider is nanometer's to add. The Go tests that
-  start three data servers in one process become Rust tests the same way, and so does
-  the simulation.
+  created with, so the stores of a second server export their counters through the
+  first server's provider, and the histograms of both go out through any reader that
+  has nanometer's `Producer`. A registry per provider is nanometer's to add. The Go
+  tests that start three data servers in one process become Rust tests the same way,
+  and so does the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

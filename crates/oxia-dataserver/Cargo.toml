@@ -33,6 +33,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 compio.workspace = true
+nanometer.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-alloc-counter.workspace = true
 roble = { workspace = true, features = ["sim"] }

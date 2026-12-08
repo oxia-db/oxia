@@ -127,7 +127,8 @@ fn test_factory_uses_default_options() {
 
 /// A factory given a meter provider exports roble's metrics through it: those
 /// of a store, with the labels that Go gives the metrics of a shard, and those
-/// of the cache. Once warm, a get and the moves of an iterator still allocate
+/// of the cache. The histograms reach the reader through nanometer's
+/// `Producer`. Once warm, a get and the moves of an iterator still allocate
 /// nothing as they record (D39). Not in the Go tests, whose metrics of a store
 /// are Oxia's own (`TestPebbleReadWriteOpsMetrics`).
 ///
@@ -136,7 +137,11 @@ fn test_factory_uses_default_options() {
 /// second provider would find none.
 #[test]
 fn test_factory_meter_provider_exports_roble_metrics() {
-    let reader = Reader(Arc::new(ManualReader::builder().build()));
+    let reader = Reader(Arc::new(
+        ManualReader::builder()
+            .with_producer(nanometer::Producer::new())
+            .build(),
+    ));
     let provider = SdkMeterProvider::builder()
         .with_reader(reader.clone())
         .build();
@@ -148,12 +153,16 @@ fn test_factory_meter_provider_exports_roble_metrics() {
         put_all(&kv, &[b"a", b"b", b"c"]).await;
         kv.flush().await.unwrap();
 
-        let puts = [
+        let shard = [
             KeyValue::new("oxia_namespace", NAMESPACE),
             KeyValue::new("shard", 1_i64),
-            KeyValue::new("roble.operation.type", "put"),
         ];
+        let puts = [&shard[..], &[KeyValue::new("roble.operation.type", "put")]].concat();
         assert_eq!(collected(&reader, "roble.write.operations", &puts), 3);
+        // The histograms, from nanometer's producer: the time the batch took to
+        // write, and its number of entries
+        assert_eq!(collected(&reader, "roble.write.duration", &shard), 1);
+        assert_eq!(collected(&reader, "roble.write.entries", &shard), 1);
         let blocks = [KeyValue::new("roble.cache", "block")];
         assert_eq!(collected(&reader, "roble.cache.limit", &blocks), 1 << 20);
 
@@ -2371,9 +2380,9 @@ fn assert_iterator_at(it: &PrefixIter<SimFs>, keys: &[&Vec<u8>], i: Option<usize
     }
 }
 
-/// The sum of the points of the metric `name` that carry `attributes`, at a
-/// collection of `reader`. Counters and up-down counters only: nanometer
-/// exports the histograms through its `Producer`, which this SDK doesn't take.
+/// What the points of the metric `name` that carry `attributes` add up to, at
+/// a collection of `reader`: the values of a counter or an up-down counter, or
+/// the counts of a histogram.
 fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
     let mut metrics = ResourceMetrics::default();
     reader.collect(&mut metrics).unwrap();
@@ -2389,7 +2398,18 @@ fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
                     sum.data_points()
                         .map(|p| (p.attributes().cloned().collect(), p.value())),
                 ),
-                data => panic!("{name} is not a sum: {data:?}"),
+                // A latency, in seconds
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                AggregatedMetrics::U64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                data => panic!("{name} is neither a sum nor a histogram: {data:?}"),
             }
         }
     }
