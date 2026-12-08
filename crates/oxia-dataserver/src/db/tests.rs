@@ -1556,8 +1556,7 @@ fn test_db_process_write_put_fails_with_callback_status() {
 /// with the natural encoding, and its write is rejected at the first
 /// notification batch; with the hierarchical one, its end is the smallest
 /// key, and it deletes nothing. Up to [`DELETE_RANGE_THRESHOLD`] keys, the
-/// range is deleted key by key, and with a range deletion past it. Go also
-/// checks that the term is left: it is not ported yet.
+/// range is deleted key by key, and with a range deletion past it.
 #[test]
 fn test_db_delete_range_without_end() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
@@ -1566,6 +1565,11 @@ fn test_db_delete_range_without_end() {
                 simulate(async |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
                     let mut db = stores.open(encoder).await;
+                    let options = TermOptions {
+                        notifications_enabled: true,
+                        ..TermOptions::default()
+                    };
+                    db.update_term(1, &options, 0).await.unwrap();
                     if enabled {
                         db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
@@ -1605,8 +1609,9 @@ fn test_db_delete_range_without_end() {
                         };
                         assert_eq!(status_of(&db, key).await, expected, "{name}: {key}");
                     }
-                    // The internal keys are left: the notification batches, and
-                    // the commit offset, at the range deletion
+                    // The internal keys are left: the term, the notification
+                    // batches, and the commit offset, at the range deletion
+                    assert_eq!(db.read_term().await.unwrap().0, 1, "{name}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                     assert_eq!(db.read_commit_offset().await.unwrap(), 1, "{name}");
                     db.close().await.unwrap();
@@ -3673,14 +3678,14 @@ pub(crate) fn index(name: &str, key: &str) -> SecondaryIndex {
 }
 
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
-async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
+pub(crate) async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
     let mut batch = db.kv.write_batch();
     batch.put(key, value).unwrap();
     batch.commit().await.unwrap();
 }
 
 /// The bytes of a storage entry that holds `value`, as Go's `marshalEntry`.
-fn entry_of(value: &str) -> Vec<u8> {
+pub(crate) fn entry_of(value: &str) -> Vec<u8> {
     StorageEntry {
         value: value.into(),
         ..Default::default()
