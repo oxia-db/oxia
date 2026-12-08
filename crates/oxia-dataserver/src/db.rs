@@ -20,10 +20,11 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
-//! Not ported yet: the tracker of the notifications, with its cache and its
-//! trimmer, the splits, with what the reads of a split child leave out, the
-//! checkpoints, the metrics, and the logs other than those of the operations
-//! that a write applies. A store that a split left with a filter is refused.
+//! Not ported yet: the trimmer of the notifications, the splits, with what the
+//! reads of a split child leave out, the checkpoints, the metrics, and the logs
+//! other than those of the operations that a write applies and of a reader of
+//! the notifications that waits. A store that a split left with a filter is
+//! refused.
 
 use std::fmt;
 use std::io::Write as _;
@@ -47,7 +48,7 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 
 use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
-use self::notifications::NOTIFICATIONS_PREFIX;
+use self::notifications::{NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker};
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 
@@ -56,7 +57,7 @@ mod notifications;
 mod sequences;
 mod term;
 
-pub use self::notifications::Notifications;
+pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
 pub use self::term::{INVALID_TERM, TermOptions};
 
@@ -187,7 +188,10 @@ pub struct Db<F: Fs = FileFs> {
     /// `FEATURE_DB_CHECKSUM` chains.
     committed_checksum: Checksum,
     features: Features,
-    notifications_enabled: bool,
+    /// The tracker of the notification batches. The database owns it: its
+    /// writes give it the batches they commit, and it ends the readers when
+    /// the database closes or drops.
+    notifications_tracker: Tracker,
     /// What the writes work with, kept from one write to the next (D39).
     scratch: Scratch,
     /// The waiters of the sequences. The database owns them: its writes give
@@ -253,13 +257,20 @@ impl<F: Fs> Db<F> {
                 return Err(Error::SplitChild { key });
             }
         }
+        let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
+        let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
         Ok(Db {
             kv,
             shard,
             committed_version_id,
             committed_checksum,
             features,
-            notifications_enabled: true,
+            notifications_tracker: Tracker::new(
+                last_notification_offset,
+                trimmed_notifications_offset,
+            ),
             scratch: Scratch::default(),
             sequence_waiters: SequenceWaiters::default(),
         })
@@ -270,9 +281,10 @@ impl<F: Fs> Db<F> {
         Ok(self.kv.close().await?)
     }
 
-    /// Enables or disables the notifications, which the writes record.
+    /// Enables or disables the notifications, which the writes record, and
+    /// the readers read. A reader that waits keeps waiting.
     pub fn enable_notifications(&mut self, enabled: bool) {
-        self.notifications_enabled = enabled;
+        self.notifications_tracker.set_enabled(enabled);
     }
 
     /// The features that the shard enabled.
@@ -333,7 +345,7 @@ impl<F: Fs> Db<F> {
     ) -> Result<(), Error> {
         let mut batch = self.kv.write_batch();
         self.scratch.notifications.start(
-            self.notifications_enabled,
+            self.notifications_tracker.enabled(),
             self.shard,
             commit_offset,
             timestamp,
@@ -346,8 +358,14 @@ impl<F: Fs> Db<F> {
             version_id: self.committed_version_id,
             timestamp,
             callback,
+            records_deleted: false,
         };
-        match write.apply(request, response).await {
+        let applied = write.apply(request, response).await;
+        if write.records_deleted {
+            // Whether the write commits or not
+            self.notifications_tracker.records_deleted();
+        }
+        match applied {
             Err(Error::WriteRejected(rejection)) => {
                 drop(batch);
                 return self.reject_write(rejection, commit_offset, timestamp).await;
@@ -389,6 +407,8 @@ impl<F: Fs> Db<F> {
         batch.commit().await?;
         self.committed_version_id = version_id;
         self.committed_checksum = checksum;
+        self.notifications_tracker
+            .committed(&self.scratch.notifications);
         // Only once committed, as in Go: a waiter must never get a key that
         // no record has, e.g. of a write that failed after its sequential put
         for (sequence, key) in self.scratch.sequence_updates.iter() {
@@ -581,6 +601,42 @@ impl<F: Fs> Db<F> {
         }
         Ok(waiter)
     }
+
+    /// A reader of the notification batches from offset `start` on, which
+    /// waits for them apart from the database, and reads them with
+    /// [`Db::read_next_notifications`]. A negative offset reads from the first
+    /// batch retained, like 0. The first reader makes the writes cache their
+    /// batches for the readers, as Go's first read does.
+    pub fn notifications_reader(&self, start: i64) -> NotificationsReader {
+        self.notifications_tracker.reader(start)
+    }
+
+    /// Reads into `batches` the next batches of `reader`, at most 100, and
+    /// moves it past them, once it waited for the first one, as Go's
+    /// `ReadNextNotifications` reads once it waited.
+    ///
+    /// Returns `false`, without any batch, when the database retains none from
+    /// there on, e.g. as the retention deleted them, after moving the reader
+    /// past the last batch committed: the reader waits for the next one,
+    /// rather than reading again at once, busy-spinning.
+    ///
+    /// Fails with [`Error::NotificationsTrimmed`] if the retention deleted
+    /// batches from there on that the read would skip.
+    pub async fn read_next_notifications(
+        &self,
+        reader: &mut NotificationsReader,
+        batches: &mut NotificationBatches,
+    ) -> Result<bool, Error> {
+        self.notifications_tracker
+            .read_next(&self.kv, reader, batches)
+            .await
+    }
+
+    /// The offset of the last notification batch that the retention deleted,
+    /// or -1.
+    pub fn trimmed_notifications_offset(&self) -> i64 {
+        self.notifications_tracker.trimmed_offset()
+    }
 }
 
 /// The records of a range scan, from [`Db::range_scan`]. A method that moves
@@ -705,6 +761,9 @@ struct Write<'w, 'b, F: Fs, C> {
     version_id: i64,
     timestamp: u64,
     callback: &'w mut C,
+    /// Whether a range deletion of internal keys deleted notification
+    /// batches, which can't stay cached.
+    records_deleted: bool,
 }
 
 /// The kinds of operations of a write request.
@@ -985,7 +1044,9 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         let mut it = self.batch.range_scan(start, end).await?;
         while it.is_valid() {
             let key = it.key();
-            if !(internal_keys && key.starts_with(NOTIFICATIONS_PREFIX)) {
+            if internal_keys && key.starts_with(NOTIFICATIONS_PREFIX) {
+                self.records_deleted = true;
+            } else {
                 count += 1;
                 if count <= DELETE_RANGE_THRESHOLD {
                     range_keys.extend_from_slice(key);
@@ -1316,6 +1377,11 @@ pub enum Error {
         /// The key.
         key: Vec<u8>,
     },
+    /// A key of the notification batches holds no offset.
+    InvalidNotificationKey {
+        /// The key.
+        key: Vec<u8>,
+    },
     /// Features that this binary doesn't support, which the database enabled,
     /// or which a control request enables.
     UnsupportedFeatures(Vec<EnumValue<Feature>>),
@@ -1347,6 +1413,18 @@ pub enum Error {
     /// The write request was rejected, and recorded as applied, with no
     /// effect.
     WriteRejected(Rejection),
+    /// A reader of the notifications waits while they are disabled.
+    NotificationsDisabled,
+    /// The retention deleted the notification batches up to offset
+    /// `trimmed`, some of which a read from offset `start` would skip.
+    NotificationsTrimmed {
+        /// The offset of the last batch that the retention deleted.
+        trimmed: i64,
+        /// The offset that the read starts from.
+        start: i64,
+    },
+    /// The database is closed: its readers of the notifications end.
+    Closed,
 }
 
 impl fmt::Display for Error {
@@ -1369,6 +1447,9 @@ impl fmt::Display for Error {
             Error::InvalidFeatureFlagKey { key } => {
                 write!(f, "invalid feature flag key {}", key.escape_ascii())
             }
+            Error::InvalidNotificationKey { key } => {
+                write!(f, "invalid notification batch key {}", key.escape_ascii())
+            }
             Error::UnsupportedFeatures(features) => {
                 write!(f, "features not supported by this binary: {features:?}")
             }
@@ -1389,6 +1470,13 @@ impl fmt::Display for Error {
                 write!(f, "invalid secondary index key {}", key.escape_ascii())
             }
             Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
+            Error::NotificationsDisabled => write!(f, "notifications disabled"),
+            Error::NotificationsTrimmed { trimmed, start } => write!(
+                f,
+                "the retention deleted the notifications up to offset {trimmed}, reading from \
+                 offset {start}"
+            ),
+            Error::Closed => write!(f, "the database is closed"),
         }
     }
 }

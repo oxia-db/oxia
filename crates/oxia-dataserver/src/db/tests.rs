@@ -16,8 +16,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 
 use buffa::{Message, MessageView};
 use oxia_alloc_counter::allocations;
@@ -257,11 +258,10 @@ fn test_new_db_fails_on_invalid_namespace() {
 /// The database refuses to open on an internal record that it can't read
 /// back, rather than serve the shard from a wrong state, and the failed open
 /// releases the store. Without the records of the splits, whose stores are
-/// refused (test_db_open_refuses_split_child), and of the notifications
-/// tracker, which are not ported yet.
+/// refused (test_db_open_refuses_split_child).
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 4] = [
+    let cases: [(&str, &[u8], Vec<u8>, &str); 6] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -280,6 +280,18 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             b"__oxia/features/1",
             entry_of("1"),
             "invalid feature flag key",
+        ),
+        (
+            "notification-key",
+            b"__oxia/notifications/!",
+            entry_of(""),
+            "invalid notification batch key",
+        ),
+        (
+            "trimmed-notifications",
+            notifications::TRIMMED_NOTIFICATIONS_KEY,
+            entry_of("abc"),
+            "holds no number",
         ),
     ];
     for (name, key, value, message) in cases {
@@ -342,7 +354,10 @@ fn test_db_open_refuses_split_child() {
 /// the shard: the next open gets it. Go fails the scan of the feature flags,
 /// and the get of the last notification, which the tracker reads: the
 /// simulated filesystem fails each of the operations of an open in turn, from
-/// a cache that is empty.
+/// a cache that is empty, with the last notification batch in a table that
+/// only its get reads. The open of the store ignores a failure to remove the
+/// files that it no longer needs: a failure after its operations fails the
+/// open.
 #[test]
 fn test_new_db_fails_when_read_fails() {
     simulate(async |stores| {
@@ -351,7 +366,15 @@ fn test_new_db_fails_when_read_fails() {
             .await
             .unwrap();
         write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
+        db.kv.flush().await.unwrap();
+        put_raw(&db, &batch_key(2), b"").await;
         db.close().await.unwrap();
+
+        let ops = stores.fs.ops();
+        let factory = stores.cold_factory();
+        let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
+        let store_ops = stores.fs.ops() - ops;
+        kv.close().await.unwrap();
 
         let mut failures = 0;
         for n in 1.. {
@@ -361,14 +384,19 @@ fn test_new_db_fails_when_read_fails() {
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match opened {
-                Ok(db) => db.close().await.unwrap(),
+                Ok(db) => {
+                    assert!(!failed || n <= store_ops, "{n}: the failure is ignored");
+                    db.close().await.unwrap();
+                }
                 Err(err) => {
                     assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                     failures += 1;
-                    let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                    db.unwrap().close().await.unwrap();
                 }
             }
+            // The next open gets the store, and removes the files that a
+            // failure left
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            db.unwrap().close().await.unwrap();
             if !failed {
                 break;
             }
@@ -1145,12 +1173,13 @@ fn test_db_sequential_keys() {
 #[test]
 fn test_db_sequential_keys_read_failure() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
         db.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let request = puts(vec![sequential("a", &[1])]);
@@ -1517,12 +1546,13 @@ fn test_db_get_sequence_updates_above_max_int64() {
 #[test]
 fn test_db_get_sequence_updates_read_failure() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
         db.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let mut failures = 0;
@@ -1787,9 +1817,7 @@ fn test_db_delete_range_without_end_past_threshold() {
 
 /// Each write records the notifications of its keys in a batch of its own,
 /// at its offset, with the shard and the time of the write, and for each key
-/// its last notification, with the version id of its put. Go reads the
-/// batches from an offset on through the tracker, which is not ported yet:
-/// the test reads them from the store.
+/// its last notification, with the version id of its put.
 #[test]
 fn test_db_notifications() {
     simulate(async |stores| {
@@ -1799,8 +1827,9 @@ fn test_db_notifications() {
         let version =
             |response: &WriteResponse, i: usize| Some(response.puts[i].version.version_id);
         let summaries = async |db: &Db<SimFs>, start| {
-            let batches = notification_batches(db, start).await;
-            batches.iter().map(summary).collect::<Vec<_>>()
+            let mut reader = db.notifications_reader(start);
+            let batches = read_notifications(db, &mut reader).await.unwrap();
+            batches.unwrap().iter().map(summary).collect::<Vec<_>>()
         };
 
         let t0 = 1000;
@@ -1870,22 +1899,154 @@ fn test_db_notifications() {
     });
 }
 
-/// With the notifications disabled, a write records no batch. Go also checks
-/// that the tracker refuses to read them: it is not ported yet.
+/// With the notifications disabled, a write records no batch, and a reader
+/// fails.
 #[test]
 fn test_db_notifications_disabled() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         db.enable_notifications(false);
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
-        assert!(notification_batches(&db, INVALID_OFFSET).await.is_empty());
+        assert!(notification_batch(&db, 0).await.is_none());
+        let mut reader = db.notifications_reader(0);
+        let read = read_notifications(&db, &mut reader).await;
+        assert!(
+            matches!(read, Err(Error::NotificationsDisabled)),
+            "{read:?}"
+        );
+        db.close().await.unwrap();
+    });
+}
+
+/// A wait ends when it is dropped, as Go's when its context is cancelled: the
+/// reader waits again, and reads the batches once they are committed.
+#[test]
+fn test_db_notifications_cancel_wait() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let mut reader = db.notifications_reader(5);
+        assert!(poll_now(reader.wait()).is_pending());
+        assert!(poll_now(reader.wait()).is_pending());
+
+        for offset in 1..=5 {
+            write_notification(&mut db, offset).await;
+        }
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![5]));
+        db.close().await.unwrap();
+    });
+}
+
+/// A commit wakes the reader that found its batch missing, as Go's wakes one
+/// between the check and the wait: the check and the wait of a reader are
+/// one poll, which a commit can't come between.
+#[test]
+fn test_db_notifications_commit_before_waiter_parks() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let mut reader = db.notifications_reader(1);
+        let wakes = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut wait = pin!(reader.wait());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            write(&mut db, &puts(vec![put("b", "0")]), 1).await.unwrap();
+            assert_eq!(wakes.count(), 1);
+            assert!(matches!(wait.poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![1]));
+        db.close().await.unwrap();
+    });
+}
+
+/// Closing the database wakes the reader that waits, which fails, as Go's
+/// close wakes one between the check and the wait. A reader whose batch is
+/// committed fails too, once the database is closed.
+#[test]
+fn test_db_notifications_close_before_waiter_parks() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let mut waiting = db.notifications_reader(1);
+        let mut committed = db.notifications_reader(0);
+        let wakes = Arc::new(WakeCounter::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = pin!(waiting.wait());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+        db.close().await.unwrap();
+        assert_eq!(wakes.count(), 1);
+        assert!(matches!(
+            wait.poll(&mut cx),
+            Poll::Ready(Err(Error::Closed))
+        ));
+        let read = poll_now(committed.wait());
+        assert!(matches!(read, Poll::Ready(Err(Error::Closed))), "{read:?}");
+    });
+}
+
+/// A database whose last entries are control requests, which have no
+/// notification batch, waits for the batch after the last one it stores
+/// once it is opened again.
+#[test]
+fn test_db_notifications_wait_after_control_only_tail_reopen() {
+    let record_checksum = ControlRequest {
+        value: RecordChecksumRequest::default().into(),
+        ..Default::default()
+    };
+    let feature_enable = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
+    for request in [record_checksum, feature_enable] {
+        simulate(async |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+            control_at(&mut db, &request, 1, 0).await.unwrap();
+            db.close().await.unwrap();
+
+            let mut db = stores.open(Encoder::Natural).await;
+            let mut reader = db.notifications_reader(1);
+            let read = read_notifications(&db, &mut reader).await.unwrap();
+            assert!(read.is_none(), "{request:?}");
+
+            write(&mut db, &puts(vec![put("b", "1")]), 2).await.unwrap();
+            let batches = read_notifications(&db, &mut reader).await.unwrap();
+            assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A read returns at most 100 batches, and the reader then reads the ones
+/// after them.
+#[test]
+fn test_db_notifications_read_batch_limit() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let limit = notifications::MAX_READ_BATCHES as i64;
+        let total = limit + 50;
+        for offset in 0..total {
+            write(&mut db, &puts(vec![put("a", "v")]), offset)
+                .await
+                .unwrap();
+        }
+
+        let mut reader = db.notifications_reader(0);
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let expected: Vec<i64> = (0..limit).collect();
+        assert_eq!(batches.as_deref().map(offsets), Some(expected));
+        let rest = read_notifications(&db, &mut reader).await.unwrap();
+        let expected: Vec<i64> = (limit..total).collect();
+        assert_eq!(rest.as_deref().map(offsets), Some(expected));
         db.close().await.unwrap();
     });
 }
 
 /// A range deletion notifies its start, with the end of the range, and no
-/// version id. Go reads the batch through the tracker, which is not ported
-/// yet: the test reads it from the store.
+/// version id.
 #[test]
 fn test_db_notifications_delete_range() {
     simulate(async |stores| {
@@ -1903,7 +2064,9 @@ fn test_db_notifications_delete_range() {
         write_with(&mut db, &request, 1, t1, &mut NoOpCallback)
             .await
             .unwrap();
-        let batches = notification_batches(&db, 1).await;
+        let mut reader = db.notifications_reader(1);
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let batches = batches.unwrap();
         let range_deleted = NotificationType::KEY_RANGE_DELETED;
         let notification = ("a".into(), range_deleted, None, Some("c".into()));
         assert_eq!(
@@ -1917,8 +2080,7 @@ fn test_db_notifications_delete_range() {
 /// The notification batches are not storage entries. Without
 /// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range deletion that covers
 /// them rejects the write, where some are left. With it, a range of internal
-/// keys deletes them. Go reads the first batch through the tracker, which is
-/// not ported yet: the test reads it from the store.
+/// keys deletes them.
 #[test]
 fn test_db_delete_range_notification_records() {
     let cases = [
@@ -1970,9 +2132,7 @@ fn test_db_delete_range_notification_records() {
 
 /// Each replica trims its notification batches when it wants. A range
 /// deletion of them doesn't depend on which are left: its batch feeds the
-/// checksum, which stays the same on every replica. Go reads the first batch
-/// through the tracker, which is not ported yet: the test reads it from the
-/// store.
+/// checksum, which stays the same on every replica.
 #[test]
 fn test_db_delete_range_notification_records_checksum() {
     let cases = [
@@ -2036,9 +2196,7 @@ fn test_db_delete_range_notification_records_checksum() {
 /// With `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, a range deletion that
 /// covers both regular keys and internal keys gets INVALID_ARGUMENT, before
 /// the callbacks run and before its notification: it would delete the term,
-/// the features and the other internal keys with the regular ones. Go reads
-/// the batches through the tracker, which is not ported yet: the test reads
-/// them from the store.
+/// the features and the other internal keys with the regular ones.
 #[test]
 fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
@@ -2065,7 +2223,9 @@ fn test_db_delete_range_regular_and_internal_keys() {
             }
 
             // No notification of the range
-            let batches = notification_batches(&db, 0).await;
+            let mut reader = db.notifications_reader(0);
+            let batches = read_notifications(&db, &mut reader).await.unwrap();
+            let batches = batches.unwrap();
             assert_eq!(batches.len(), 2, "{encoder:?}");
             assert!(batches[1].notifications.is_empty(), "{encoder:?}");
             db.close().await.unwrap();
@@ -2343,11 +2503,12 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
 #[test]
 fn test_db_process_write_delete_range_fails_when_storage_fails() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
         }
         db.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let request = WriteRequest {
@@ -2597,9 +2758,11 @@ fn test_db_process_write_allocations() {
                 it.next().await?;
             }
             batch.delete(b"c2/x")?;
-            for i in 2..5 {
+            for i in 2..4 {
                 put(&mut batch, i)?;
             }
+            // The notification batch is encoded into a buffer of its own
+            batch.put(keys[4], &values[4])?;
             batch.checksum(Checksum(0));
             put(&mut batch, 5)?;
             batch.commit().await
@@ -3128,11 +3291,12 @@ fn test_db_range_scan_reads_one_point_in_time() {
 #[test]
 fn test_db_range_scan_fails_when_read_fails() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         for key in ["a", "b", "c"] {
             put_raw(&db, key.as_bytes(), &entry_of(key)).await;
         }
         db.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let bytes = scan_range("a", "z").encode_to_vec();
@@ -3361,9 +3525,10 @@ fn test_db_key_prefix_iterator() {
 #[test]
 fn test_prefix_iterator_record_fails_on_read_error() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &entry_of("v")).await;
         db.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let mut failures = 0;
@@ -3562,7 +3727,7 @@ pub(crate) async fn write_with(
 }
 
 /// Applies `request` at `offset`, at the time 0, with the no-op callback.
-async fn write(
+pub(crate) async fn write(
     db: &mut Db<SimFs>,
     request: &WriteRequest,
     offset: i64,
@@ -3745,7 +3910,7 @@ fn delete_statuses(response: &WriteResponse) -> Vec<Status> {
 }
 
 /// The status of each range deletion of `response`.
-fn delete_range_statuses(response: &WriteResponse) -> Vec<Status> {
+pub(crate) fn delete_range_statuses(response: &WriteResponse) -> Vec<Status> {
     response
         .delete_ranges
         .iter()
@@ -3816,14 +3981,14 @@ fn key_or_empty(key: Result<String, Rejection>) -> String {
     }
 }
 
-fn delete(key: &str) -> DeleteRequest {
+pub(crate) fn delete(key: &str) -> DeleteRequest {
     DeleteRequest {
         key: key.into(),
         ..Default::default()
     }
 }
 
-fn delete_range(start: &str, end: &str) -> DeleteRangeRequest {
+pub(crate) fn delete_range(start: &str, end: &str) -> DeleteRangeRequest {
     DeleteRangeRequest {
         start_inclusive: start.into(),
         end_exclusive: end.into(),
@@ -3872,6 +4037,14 @@ pub(crate) async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     records
 }
 
+/// Records a notification batch in a table of its own, after the tables of
+/// the records that a test reads: opening the database reads the last batch,
+/// rather than a block of those records, which stay out of its cache.
+async fn flush_notification_batch(db: &mut Db<SimFs>) {
+    write(db, &WriteRequest::default(), 0).await.unwrap();
+    db.kv.flush().await.unwrap();
+}
+
 /// Whether the store holds `key`, as Go's `keyExists`.
 async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
     stored_value(db, key).await.is_some()
@@ -3879,7 +4052,7 @@ async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
 
 /// The value of `key` as it is stored, or `None` if the store doesn't hold
 /// it.
-async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
+pub(crate) async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let mut buf = GetBuf::new();
     let found = db
@@ -3910,25 +4083,8 @@ pub(crate) async fn notification_batch(db: &Db<SimFs>, offset: i64) -> Option<No
     found.then(|| NotificationBatch::decode_from_slice(buf.value()).unwrap())
 }
 
-/// The notification batches stored from the one of the write at `start` on,
-/// as Go's tracker reads them for the clients, without its limit.
-async fn notification_batches(db: &Db<SimFs>, start: i64) -> Vec<NotificationBatch> {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-    let mut it = db
-        .kv
-        .range_scan(&batch_key(start), b"", opts)
-        .await
-        .unwrap();
-    let mut batches = Vec::new();
-    while it.is_valid() && it.key().starts_with(NOTIFICATIONS_PREFIX) {
-        batches.push(NotificationBatch::decode_from_slice(it.value()).unwrap());
-        it.next().await.unwrap();
-    }
-    batches
-}
-
 /// The key of the notification batch of the write at `offset`.
-fn batch_key(offset: i64) -> Vec<u8> {
+pub(crate) fn batch_key(offset: i64) -> Vec<u8> {
     let mut key = Vec::new();
     notification_key(offset, &mut key);
     key
@@ -3950,23 +4106,55 @@ fn summary(batch: &NotificationBatch) -> (i64, i64, u64, Vec<NotificationOf>) {
     (batch.shard, batch.offset, batch.timestamp, notifications)
 }
 
-/// The offset of the first notification batch stored, or -1 if none is. It
-/// reads the store, where Go's `firstNotification` reads the tracker: the
-/// tracker returns the first batch stored.
-async fn first_notification(db: &Db<SimFs>) -> i64 {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-    let it = db
-        .kv
-        .range_scan(NOTIFICATIONS_PREFIX, b"", opts)
-        .await
-        .unwrap();
-    if !it.is_valid() {
-        return -1;
+/// The offset of the first notification batch retained, or -1 if none is, as
+/// Go's `firstNotification`: it reads from the batch after the last one that
+/// the retention deleted, which waits once every batch is deleted.
+pub(crate) async fn first_notification(db: &Db<SimFs>) -> i64 {
+    let mut reader = db.notifications_reader(db.trimmed_notifications_offset() + 1);
+    match read_notifications(db, &mut reader).await.unwrap() {
+        Some(batches) => batches[0].offset,
+        None => -1,
     }
-    let Some(digits) = it.key().strip_prefix(NOTIFICATIONS_PREFIX) else {
-        return -1;
-    };
-    i64::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap()
+}
+
+/// Reads the next batches of `reader` as Go's `ReadNextNotifications` does,
+/// and decodes them as the clients get them, as Go's `readNotifications`, or
+/// returns `None` where that read waits, rather than wait.
+pub(crate) async fn read_notifications(
+    db: &Db<SimFs>,
+    reader: &mut NotificationsReader,
+) -> Result<Option<Vec<NotificationBatch>>, Error> {
+    let mut batches = NotificationBatches::default();
+    loop {
+        match poll_now(reader.wait()) {
+            Poll::Pending => return Ok(None),
+            Poll::Ready(waited) => waited?,
+        }
+        if db.read_next_notifications(reader, &mut batches).await? {
+            break;
+        }
+    }
+    let decoded = batches
+        .iter()
+        .map(|(offset, bytes)| {
+            let batch = NotificationBatch::decode_from_slice(bytes).unwrap();
+            assert_eq!(batch.offset, offset);
+            batch
+        })
+        .collect();
+    Ok(Some(decoded))
+}
+
+/// The offsets of `batches`.
+pub(crate) fn offsets(batches: &[NotificationBatch]) -> Vec<i64> {
+    batches.iter().map(|batch| batch.offset).collect()
+}
+
+/// Applies at `offset` a put of the key `k<offset>`, as Go's
+/// `writeNotification`.
+pub(crate) async fn write_notification(db: &mut Db<SimFs>, offset: i64) {
+    let request = puts(vec![put(format!("k{offset}"), "v")]);
+    write(db, &request, offset).await.unwrap();
 }
 
 /// The keys of the notifications of `batch`, as text.
@@ -4075,10 +4263,10 @@ impl UpdateCallback for FakeCallback {
 /// The text that a subscriber of the tests logs: each writer that it makes
 /// appends to it.
 #[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Logs(Arc<Mutex<Vec<u8>>>);
 
 impl Logs {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }
@@ -4091,6 +4279,22 @@ impl io::Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// A waker that counts the times it wakes.
+#[derive(Debug, Default)]
+pub(crate) struct WakeCounter(AtomicUsize);
+
+impl WakeCounter {
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Wake for WakeCounter {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 

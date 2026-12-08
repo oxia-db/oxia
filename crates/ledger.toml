@@ -138,7 +138,11 @@ TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemac
 
 ["oxiad/dataserver/database"]
 TestDB_Notifications = { ported = "oxia_dataserver::db::tests::test_db_notifications" }
-# Owed: TestDB_NotificationsDisabled, for its check that the tracker refuses to read the notifications, which comes with the tracker. test_db_notifications_disabled checks that the writes record none.
+TestDB_NotificationsCancelWait = { ported = "oxia_dataserver::db::tests::test_db_notifications_cancel_wait" }
+TestDB_NotificationsCommitBeforeWaiterParks = { ported = "oxia_dataserver::db::tests::test_db_notifications_commit_before_waiter_parks" }
+TestDB_NotificationsCloseBeforeWaiterParks = { ported = "oxia_dataserver::db::tests::test_db_notifications_close_before_waiter_parks" }
+TestDB_NotificationsWaitAfterControlOnlyTailReopen = { ported = "oxia_dataserver::db::tests::test_db_notifications_wait_after_control_only_tail_reopen" }
+TestDB_NotificationsDisabled = { ported = "oxia_dataserver::db::tests::test_db_notifications_disabled" }
 TestDB_NotificationsDeleteRange = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range" }
 TestDB_DeleteRangeNotificationRecords = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records" }
 TestDB_DeleteRangeNotificationRecordsChecksum = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records_checksum" }
@@ -146,6 +150,7 @@ TestDB_DeleteRangeRegularAndInternalKeys = { ported = "oxia_dataserver::db::test
 TestDB_DeleteRangeWithoutEnd = { ported = "oxia_dataserver::db::tests::test_db_delete_range_without_end" }
 TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_internal_keys" }
 TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
+TestDB_NotificationsReadBatchLimit = { ported = "oxia_dataserver::db::tests::test_db_notifications_read_batch_limit" }
 TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
 TestDB_SequenceUpdatesReadFailure = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestPrefixIteratorRecordFailsOnReadError = { ported = "oxia_dataserver::db::tests::test_prefix_iterator_record_fails_on_read_error" }
@@ -197,7 +202,7 @@ TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a
 TestDeserializeMetadataFailureDropsValue = { not_applicable = "As TestDeserializeMetadata, for the entry of the pool, which must not keep the value of a record that fails to decode. Such a record gives no view: the read fails, as test_db_get_fails_on_corrupted_record checks." }
 TestApplyPutDetachesRequestValue = { not_applicable = "Go's put fills an entry of the pool with the value of the request, then detaches it, so that the next decode into the entry doesn't write into the payload of the request. Rust has no pool of entries: a put encodes its record from the views of the request into the batch, and the borrow checker keeps the request from being written while it is borrowed." }
 TestNewDBFailsOnInvalidNamespace = { ported = "oxia_dataserver::db::tests::test_new_db_fails_on_invalid_namespace" }
-# Owed: TestNewDBFailsOnCorruptedInternalRecord, for its records of the split filters and of the notifications tracker, which come with them. test_new_db_fails_on_corrupted_internal_record checks the other records.
+# Owed: TestNewDBFailsOnCorruptedInternalRecord, for its records of the split filters and of the notifications that a split child inherits, which come with the splits. test_new_db_fails_on_corrupted_internal_record checks the other records.
 TestDBProcessControlRequestRejectsUnknownType = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unknown_type" }
 TestDBProcessWriteFailsWhenDeleteRangeCallbackFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_delete_range_callback_fails" }
 TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::tests::test_db_process_write_logs_operations_at_debug_level" }
@@ -206,7 +211,7 @@ TestDBRangeScanReturnsNotificationsAsStored = { ported = "oxia_dataserver::db::t
 TestDBRangeScanFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_range_scan_fails_on_corrupted_record" }
 TestDBReadTermWithoutOptions = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_without_options" }
 TestDBReadTermFailsOnCorruptedRecords = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_fails_on_corrupted_records" }
-# Owed: TestNewDBFailsWhenReadFails, for its failed read of the last notification, which comes with the tracker. test_new_db_fails_when_read_fails checks the read of the features.
+TestNewDBFailsWhenReadFails = { ported = "oxia_dataserver::db::tests::test_new_db_fails_when_read_fails" }
 TestDBProcessControlRequestFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_fails_when_write_fails" }
 TestDBProcessWriteFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_write_fails" }
 TestDBProcessWriteFailsWhenRejectedWriteFailsToBeRecorded = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_rejected_write_fails_to_be_recorded" }
@@ -218,8 +223,23 @@ TestDBUpdateTermFailsWhenMarshalFails = { not_applicable = "The options are a bo
 TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand into the batch, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of its marshal, with the cache of the notifications." }
 TestDBGetSequenceUpdatesFailsWhenScanFails = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestGetStorageEntryMetadataFailsWhenReleaseFails = { not_applicable = "A get of roble's batch returns its value with nothing to release: Go injects the failure of the closer of Pebble's Get, after a record and after a damaged one. A damaged record fails the write without rejecting it, as test_db_failed_write_is_not_rejected checks." }
+TestNotificationsCache_Read = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_read" }
+TestNotificationsCache_ReadLimit = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_read_limit" }
+TestNotificationsCache_DropsOldestBeyondCount = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_drops_oldest_beyond_count" }
+TestNotificationsCache_DropsOldestBeyondBytes = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_drops_oldest_beyond_bytes" }
+TestNotificationsCache_Restart = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_restart" }
 TestNotificationBatchGoldenBytes = { ported = "oxia_dataserver::db::notifications::tests::test_notification_batch_golden_bytes" }
 TestNotificationsSealDeduplicates = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_seal_deduplicates" }
+TestParseNotificationBatch = { ported = "oxia_dataserver::db::notifications::tests::test_parse_notification_batch" }
+TestDB_NotificationsReadFromCache = { ported = "oxia_dataserver::db::notifications::tests::test_db_notifications_read_from_cache" }
+TestDB_NotificationsCacheChecksum = { ported = "oxia_dataserver::db::notifications::tests::test_db_notifications_cache_checksum" }
+TestDB_NotificationsCacheStartsAfterUncachedBatch = { not_applicable = "In Go, a first read on another goroutine can make the cache between the check of a write and its commit, which commits its batch without the bytes for the cache: the test commits one so, and the cache starts after it. A Rust reader is made through a shared borrow of the database, which no write holds, and every write encodes its batch into the buffer that the tracker caches: none commits without its bytes. test_db_notifications_read_from_cache checks the cached batches." }
+TestDB_NotificationsBehindTheCache = { ported = "oxia_dataserver::db::notifications::tests::test_db_notifications_behind_the_cache" }
+TestDB_DeleteRangeNotificationRecordsCached = { ported = "oxia_dataserver::db::notifications::tests::test_db_delete_range_notification_records_cached" }
+TestParseNotificationBatchRejectsMalformedData = { ported = "oxia_dataserver::db::notifications::tests::test_parse_notification_batch_rejects_malformed_data" }
+TestNotificationsTrackerReadNextNotificationsFailsOnCorruptedBatch = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch" }
+TestNotificationsTrackerReadNextNotificationsLogsWaitAtDebugLevel = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level" }
+TestNotificationsTrackerReadNextNotificationsFailsWhenReadFails = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_fails_when_read_fails" }
 TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key" }
 TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 

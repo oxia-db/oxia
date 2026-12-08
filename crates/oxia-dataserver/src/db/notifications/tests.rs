@@ -12,10 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::{Message, MessageField};
-use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
+use std::task::Poll;
+
+use buffa::{Message, MessageField, MessageView};
+use oxia_alloc_counter::allocations;
+use oxia_common::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{
+    Notification, NotificationBatch, NotificationEntry, Status, WriteRequest, WriteRequestView,
+    WriteResponse,
+};
+use oxia_proto::replication::Feature;
+use roble::sim::SimFs;
 
 use super::*;
+use crate::db::tests::{
+    Logs, NAMESPACE, batch_key, delete, delete_range, delete_range_statuses, first_notification,
+    notification_keys, poll_now, put, put_raw, puts, read_notifications, simulate, stored_value,
+    write, write_notification, write_with,
+};
+use crate::db::{Db, NoOpCallback};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes
@@ -182,6 +197,358 @@ fn test_notification_key() {
     }
 }
 
+/// The offset of a batch and the number of its notifications are read without
+/// decoding it, and a batch cut short fails, as in Go.
+#[test]
+fn test_parse_notification_batch() {
+    let modified = NotificationType::KEY_MODIFIED;
+    let keys: Vec<String> = (0..30).map(|i| format!("key-{i}")).collect();
+    let many: Vec<Add> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (modified, key.as_bytes(), Some(i as i64), None))
+        .collect();
+    let cases: [(i64, i64, u64, &[Add]); 4] = [
+        (0, 0, 0, &[]),
+        (5, 42, 1234567890, &[]),
+        (
+            3,
+            11,
+            100,
+            &[
+                (modified, b"a", Some(7), None),
+                (NotificationType::KEY_DELETED, b"z", None, None),
+            ],
+        ),
+        (2, 1 << 40, 1, &many),
+    ];
+    for (i, (shard, offset, timestamp, adds)) in cases.into_iter().enumerate() {
+        let mut notifications = notifications(shard, offset, timestamp, adds);
+        let encoded = seal_and_encode(&mut notifications);
+        let parsed = parse_notification_batch(&encoded).unwrap();
+        assert_eq!(parsed, (offset, adds.len()), "batch {i}");
+        if let Some((_, cut)) = encoded.split_last() {
+            assert!(parse_notification_batch(cut).is_err(), "batch {i}");
+        }
+    }
+}
+
+/// The readers that keep up read the batches from the cache, as the database
+/// stores them.
+#[test]
+fn test_db_notifications_read_from_cache() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let mut reader = db.notifications_reader(0);
+        let mut stored = Vec::new();
+        for offset in 0..3 {
+            write_notification(&mut db, offset).await;
+            let value = stored_value(&db, &batch_key(offset)).await.unwrap();
+            stored.push((offset, value));
+        }
+
+        // Deleted behind the back of the tracker: only the cache has them now.
+        // A read from the store would find none
+        let mut batch = db.kv.write_batch();
+        batch
+            .delete_range(&batch_key(0), LAST_NOTIFICATION_KEY)
+            .unwrap();
+        batch.commit().await.unwrap();
+
+        let mut batches = NotificationBatches::default();
+        let read = db.read_next_notifications(&mut reader, &mut batches);
+        assert!(read.await.unwrap());
+        let read: Vec<(i64, Vec<u8>)> = batches
+            .iter()
+            .map(|(offset, bytes)| (offset, bytes.to_vec()))
+            .collect();
+        assert_eq!(read, stored);
+        assert_eq!(batches.notifications(), 3);
+        db.close().await.unwrap();
+    });
+}
+
+/// A leader caches the batches once it has readers, while its followers never
+/// do: the records, which feed the checksum of the database, are the same
+/// either way.
+#[test]
+fn test_db_notifications_cache_checksum() {
+    simulate(async |stores| {
+        let mut replicas = Vec::new();
+        for namespace in ["leader", "follower"] {
+            let mut db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            replicas.push(db);
+        }
+        cache_notifications(&replicas[0]);
+
+        for offset in 0..5 {
+            let request = WriteRequest {
+                puts: vec![put(format!("k{offset}"), "v")],
+                deletes: vec![delete(&format!("k{}", offset - 1))],
+                ..Default::default()
+            };
+            for db in &mut replicas {
+                write_with(db, &request, offset, offset as u64, &mut NoOpCallback)
+                    .await
+                    .unwrap();
+            }
+            assert!(!replicas[0].checksum().is_zero());
+            let checksums = [replicas[0].checksum(), replicas[1].checksum()];
+            assert_eq!(checksums[0], checksums[1], "offset {offset}");
+        }
+        assert!(caching(&replicas[0]));
+        assert!(!caching(&replicas[1]));
+        for db in replicas {
+            db.close().await.unwrap();
+        }
+    });
+}
+
+/// A reader further behind than the cache reads from the store.
+#[test]
+fn test_db_notifications_behind_the_cache() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        cache_notifications(&db);
+
+        let total = cache::MAX_BATCHES as i64 + 10;
+        for offset in 0..total {
+            write_notification(&mut db, offset).await;
+        }
+
+        // From the store, then from the cache
+        for start in [0, total - 5] {
+            let mut reader = db.notifications_reader(start);
+            let batches = read_notifications(&db, &mut reader).await.unwrap();
+            let batches = batches.unwrap();
+            assert!(!batches.is_empty());
+            for (offset, batch) in (start..).zip(&batches) {
+                assert_eq!(batch.offset, offset);
+                assert_eq!(notification_keys(batch), [format!("k{offset}")]);
+            }
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// A range deletion over the internal keys drops the cached batches, whose
+/// records it might delete.
+#[test]
+fn test_db_delete_range_notification_records_cached() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+        cache_notifications(&db);
+
+        for offset in 0..3 {
+            write_notification(&mut db, offset).await;
+        }
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range(
+                "__oxia/notifications/",
+                "__oxia/notifications/~",
+            )],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 3).await.unwrap();
+        assert_eq!(delete_range_statuses(&response), [Status::OK]);
+
+        // Only the batch of the range deletion itself is left
+        assert_eq!(first_notification(&db).await, 3);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_parse_notification_batch_rejects_malformed_data() {
+    // A tag cut short, and the offset cut short after its tag
+    for data in [&[0xff][..], &[0x10, 0xff]] {
+        assert!(parse_notification_batch(data).is_err(), "{data:?}");
+    }
+}
+
+/// A read fails on a batch that the store holds damaged.
+#[test]
+fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        put_raw(&db, &batch_key(0), &[0xff]).await;
+        db.close().await.unwrap();
+
+        // Reopened, the database reads the batch from the store
+        let db = stores.open(Encoder::Natural).await;
+        let mut reader = db.notifications_reader(0);
+        let err = read_notifications(&db, &mut reader).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::CorruptedRecord { key, .. } if *key == batch_key(0)),
+            "{err}"
+        );
+        db.close().await.unwrap();
+    });
+}
+
+/// A reader that waits logs it at the debug level, with Go's message.
+#[test]
+fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level() {
+    // As in test_db_process_write_logs_operations_at_debug_level: with a
+    // second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        simulate(async |stores| {
+            let db = stores.open(Encoder::Natural).await;
+            let mut reader = db.notifications_reader(0);
+            assert!(poll_now(reader.wait()).is_pending());
+            db.close().await.unwrap();
+        });
+    });
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::db::notifications: "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "DEBUG oxia_dataserver::db::notifications: Waiting for notification to be available \
+             start_offset=0 last_notification_offset=-1"
+        ]
+    );
+}
+
+/// A read fails when the store fails to read the batches, rather than return
+/// those that it read. Go fails the making of the iterator, and the read of
+/// the value of the first batch: the simulated filesystem fails each of the
+/// operations of the read in turn, from a cache that is empty, with the
+/// batches in a table that the open doesn't read.
+#[test]
+fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        for offset in 0..3 {
+            let created = NotificationType::KEY_CREATED;
+            let adds: [Add; 1] = [(created, b"a", Some(offset), None)];
+            let mut notifications = notifications(1, offset, 0, &adds);
+            let batch = seal_and_encode(&mut notifications);
+            put_raw(&db, &batch_key(offset), &batch).await;
+        }
+        db.kv.flush().await.unwrap();
+        // The last batch, in a table of its own, which the open reads
+        write_notification(&mut db, 3).await;
+        db.close().await.unwrap();
+
+        let mut failures = 0;
+        for n in 1.. {
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+                .await
+                .unwrap();
+            let mut reader = db.notifications_reader(0);
+            let mut batches = NotificationBatches::default();
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let read = db.read_next_notifications(&mut reader, &mut batches).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            match read {
+                Ok(found) => {
+                    assert!(!failed, "{n}: the failure is ignored");
+                    assert!(found);
+                    let offsets: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
+                    assert_eq!(offsets, [0, 1, 2, 3]);
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    failures += 1;
+                }
+            }
+            db.close().await.unwrap();
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
+    });
+}
+
+/// Once the cache holds its most batches, a write that caches its batch
+/// allocates as many times as one that doesn't (D39): it encodes the batch
+/// into a buffer that it reuses, which the cache copies into the room of the
+/// batch that it drops. Not in the Go tests.
+#[test]
+fn test_notifications_tracker_cached_write_allocations() {
+    simulate(async |stores| {
+        let mut dbs = Vec::new();
+        for namespace in ["cached", "uncached"] {
+            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            dbs.push(db);
+        }
+        cache_notifications(&dbs[0]);
+        // Batches of the same size, beyond the first ones, which fill the
+        // cache
+        let request = puts(vec![put("k", "v")]);
+        let total = 2 * cache::MAX_BATCHES as i64;
+        for db in &mut dbs {
+            for offset in 0..total {
+                write(db, &request, offset).await.unwrap();
+            }
+        }
+
+        let bytes = request.encode_to_vec();
+        let mut counts = Vec::new();
+        for db in &mut dbs {
+            let view = WriteRequestView::decode_view(&bytes).unwrap();
+            let mut response = WriteResponse::default();
+            let (n, poll) = allocations(|| {
+                poll_now(db.process_write(view, total, 0, &mut NoOpCallback, &mut response))
+            });
+            assert!(matches!(poll, Poll::Ready(Ok(()))));
+            counts.push(n);
+        }
+        assert_eq!(counts[0], counts[1]);
+        assert!(caching(&dbs[0]));
+        for db in dbs {
+            db.close().await.unwrap();
+        }
+    });
+}
+
+/// A read from the cache, into batches whose buffers have grown, allocates
+/// nothing (D39). Not in the Go tests.
+#[test]
+fn test_notifications_tracker_cached_read_allocations() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let mut reader = db.notifications_reader(0);
+        let mut batches = NotificationBatches::default();
+        // Batches of the same size
+        for offsets in [0..4, 4..8] {
+            for offset in offsets.clone() {
+                write_notification(&mut db, offset).await;
+            }
+            let (n, read) =
+                allocations(|| poll_now(db.read_next_notifications(&mut reader, &mut batches)));
+            assert!(matches!(read, Poll::Ready(Ok(true))));
+            let read: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
+            assert_eq!(read, Vec::from_iter(offsets.clone()));
+            assert_eq!(n == 0, offsets.start > 0, "{offsets:?}: {n}");
+        }
+        db.close().await.unwrap();
+    });
+}
+
 /// A notification to add: its type, key, version id and range end.
 type Add<'a> = (NotificationType, &'a [u8], Option<i64>, Option<&'a [u8]>);
 
@@ -193,6 +560,17 @@ fn notifications(shard: i64, offset: i64, timestamp: u64, adds: &[Add]) -> Notif
         notifications.add(kind, key, version_id, key_range_last);
     }
     notifications
+}
+
+/// Makes `db` cache the batches that it commits from then on, as its first
+/// reader does, as Go's `cacheNotifications`.
+fn cache_notifications(db: &Db<SimFs>) {
+    db.notifications_reader(i64::MAX);
+}
+
+/// Whether `db` caches the batches that it commits.
+fn caching(db: &Db<SimFs>) -> bool {
+    db.notifications_tracker.cache.borrow().is_some()
 }
 
 /// Seals the notifications, and encodes the batch.
