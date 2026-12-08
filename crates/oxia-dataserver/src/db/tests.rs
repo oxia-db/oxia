@@ -3470,7 +3470,7 @@ pub(crate) async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 }
 
 /// The keys that `request` lists, as text.
-async fn list(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
+pub(crate) async fn list(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
     let mut it = db.list(&view).await.unwrap();
@@ -3498,7 +3498,7 @@ fn list_range(start: &str, end: &str) -> ListRequest {
 }
 
 /// The records that `request` scans.
-async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
+pub(crate) async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
     let mut it = db.range_scan(&view).await.unwrap();

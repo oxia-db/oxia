@@ -279,6 +279,11 @@ impl<F: Fs> Db<F> {
         self.committed_checksum
     }
 
+    /// The encoding of the keys, which gives their order in the store.
+    pub fn encoder(&self) -> Encoder {
+        self.kv.encoder()
+    }
+
     /// Applies the write request of the log entry at `commit_offset`, in a
     /// batch of its own, and writes what it did to `response`.
     ///
@@ -1280,6 +1285,13 @@ pub enum Error {
         /// The shadow key.
         key: Vec<u8>,
     },
+    /// The key `key` of an entry of a secondary index doesn't hold a
+    /// secondary key and the key of a record, escaped: a read of the index
+    /// can't return the record of the entry.
+    InvalidIndexEntryKey {
+        /// The key of the entry.
+        key: Vec<u8>,
+    },
     /// The write request was rejected, and recorded as applied, with no
     /// effect.
     WriteRejected(Rejection),
@@ -1317,6 +1329,9 @@ impl fmt::Display for Error {
             }
             Error::InvalidShadowKey { key } => {
                 write!(f, "invalid shadow key {}", key.escape_ascii())
+            }
+            Error::InvalidIndexEntryKey { key } => {
+                write!(f, "invalid secondary index key {}", key.escape_ascii())
             }
             Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
         }
