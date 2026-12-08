@@ -21,10 +21,9 @@
 //! the databases that the Go database writes, and to the batches it commits.
 //!
 //! Not ported yet: the tracker of the notifications, with its cache and its
-//! trimmer, the waiters of the sequences, the splits, with what the reads of a
-//! split child leave out, the checkpoints, the metrics, and the logs other
-//! than those of the operations that a write applies. A store that a split
-//! left with a filter is refused.
+//! trimmer, the splits, with what the reads of a split child leave out, the
+//! checkpoints, the metrics, and the logs other than those of the operations
+//! that a write applies. A store that a split left with a filter is refused.
 
 use std::fmt;
 use std::io::Write as _;
@@ -50,6 +49,7 @@ use roble::{FileFs, Fs};
 use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
 use self::notifications::NOTIFICATIONS_PREFIX;
 use self::sequences::SequenceError;
+use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 
 pub mod kvstore;
 mod notifications;
@@ -57,6 +57,7 @@ mod sequences;
 mod term;
 
 pub use self::notifications::Notifications;
+pub use self::sequences::waiters::SequenceWaiter;
 pub use self::term::{INVALID_TERM, TermOptions};
 
 /// The offset of no log entry: the commit offset of a database that applied
@@ -189,6 +190,10 @@ pub struct Db<F: Fs = FileFs> {
     notifications_enabled: bool,
     /// What the writes work with, kept from one write to the next (D39).
     scratch: Scratch,
+    /// The waiters of the sequences. The database owns them: its writes give
+    /// them the keys they commit, and they end when it closes or drops. Each
+    /// waiter borrows them, from the task that waits on it, until it drops.
+    sequence_waiters: SequenceWaiters,
 }
 
 /// The buffers of the writes.
@@ -201,6 +206,9 @@ struct Scratch {
     /// other, and where each ends.
     range_keys: Vec<u8>,
     range_key_ends: Vec<usize>,
+    /// The keys that the sequential puts generated, for the waiters of their
+    /// sequences once the write commits.
+    sequence_updates: SequenceUpdates,
     /// The sizes of the messages of an entry, as it is encoded.
     sizes: SizeCache,
 }
@@ -253,6 +261,7 @@ impl<F: Fs> Db<F> {
             features,
             notifications_enabled: true,
             scratch: Scratch::default(),
+            sequence_waiters: SequenceWaiters::default(),
         })
     }
 
@@ -329,6 +338,7 @@ impl<F: Fs> Db<F> {
             commit_offset,
             timestamp,
         );
+        self.scratch.sequence_updates.clear();
         let mut write = Write {
             batch: &mut batch,
             scratch: &mut self.scratch,
@@ -379,6 +389,11 @@ impl<F: Fs> Db<F> {
         batch.commit().await?;
         self.committed_version_id = version_id;
         self.committed_checksum = checksum;
+        // Only once committed, as in Go: a waiter must never get a key that
+        // no record has, e.g. of a write that failed after its sequential put
+        for (sequence, key) in self.scratch.sequence_updates.iter() {
+            self.sequence_waiters.updated(sequence, key);
+        }
         Ok(())
     }
 
@@ -551,6 +566,20 @@ impl<F: Fs> Db<F> {
     pub async fn read_commit_offset(&self) -> Result<i64, Error> {
         let offset = read_number(&self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
         Ok(offset.unwrap_or(INVALID_OFFSET))
+    }
+
+    /// A waiter of the last key of `sequence`, as Go's `GetSequenceUpdates`:
+    /// it gets the last key that the database holds, if any, then the key of
+    /// every write that commits one.
+    pub async fn get_sequence_updates(&self, sequence: &[u8]) -> Result<SequenceWaiter, Error> {
+        // Registered before the read, as in Go: a write that commits during
+        // the read gives the waiter its key, which the read's doesn't override
+        let waiter = self.sequence_waiters.register(sequence);
+        let mut key = Vec::new();
+        if sequences::read_last_key(&self.kv, sequence, &mut key).await? {
+            waiter.offer_read(&key);
+        }
+        Ok(waiter)
     }
 }
 
@@ -847,6 +876,9 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         version.session_id = put.session_id;
         set_bytes(&mut version.client_identity, put.client_identity);
         set_bytes(&mut response.key, sequential.then_some(key));
+        if sequential {
+            self.scratch.sequence_updates.push(put.key, key);
+        }
         tracing::debug!(
             key = %key.escape_ascii(),
             version_id,

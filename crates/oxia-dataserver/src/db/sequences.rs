@@ -14,9 +14,8 @@
 
 //! The keys of the sequences, as `db_sequences.go` generates them in Go: a put
 //! with sequence key deltas has the database generate its key, from the last
-//! key of the sequence of its prefix, the put's key.
-//!
-//! Not ported yet: the waiters of the updates of a sequence.
+//! key of the sequence of its prefix, the put's key. The [`waiters`] of a
+//! sequence get its last key.
 
 use std::io::Write as _;
 
@@ -26,7 +25,9 @@ use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::kvstore::{self, WriteBatch};
+use super::kvstore::{self, IteratorOpts, Kv, WriteBatch};
+
+pub(super) mod waiters;
 
 /// Why a sequential put has no key.
 #[derive(Debug)]
@@ -111,6 +112,29 @@ pub(super) async fn generate_key<F: Fs>(
         push_value(key, last + delta);
     }
     Ok(())
+}
+
+/// Reads into `key` the last key of `sequence`, as Go's `GetSequenceUpdates`
+/// does for a new waiter, and returns whether it has one: the highest key from
+/// the first value of the sequence to below its max, whatever put wrote it.
+pub(super) async fn read_last_key<F: Fs>(
+    kv: &Kv<F>,
+    sequence: &[u8],
+    key: &mut Vec<u8>,
+) -> Result<bool, kvstore::Error> {
+    let mut lower = sequence.to_vec();
+    push_value(&mut lower, 0);
+    let mut upper = sequence.to_vec();
+    push_value(&mut upper, u64::MAX);
+    let it = kv
+        .key_range_scan_reverse(&lower, &upper, IteratorOpts::NO_INTERNAL_KEYS)
+        .await?;
+    if !it.is_valid() {
+        return Ok(false);
+    }
+    key.clear();
+    key.extend_from_slice(it.key());
+    Ok(true)
 }
 
 /// Appends a value of a sequence to `key`: a dash, then the value in 20

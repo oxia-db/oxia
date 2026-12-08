@@ -43,6 +43,11 @@ TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }
 TestCmdPrintsJSON = { ported = "oxia_rs::version::tests::test_cmd_prints_json" }
 TestCmdRejectsUnknownOutput = { ported = "oxia_rs::version::tests::test_cmd_rejects_unknown_output" }
 
+["common/channel"]
+TestOverrideChannel = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_the_last_key" }
+TestOverrideChannelReceiveContextCanceled = { not_applicable = "Go's Receive waits until a value comes or its context is canceled. The receive of a SequenceWaiter, which keeps the last key in place of Go's OverrideChannel, has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_sequences_wait_tracker drops each receive that waits, and the next one gets the key." }
+TestOverrideChannelClose = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_its_key_once_ended" }
+
 ["common/compare"]
 TestCompareWithSlash = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
 TestEncodeDecode = { ported = "oxia_common::compare::tests::test_encode_decode" }
@@ -142,7 +147,12 @@ TestDB_DeleteRangeWithoutEnd = { ported = "oxia_dataserver::db::tests::test_db_d
 TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_internal_keys" }
 TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
 TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
+TestDB_SequenceUpdatesReadFailure = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestPrefixIteratorRecordFailsOnReadError = { ported = "oxia_dataserver::db::tests::test_prefix_iterator_record_fails_on_read_error" }
+TestSequencesWaitTracker = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequences_wait_tracker" }
+TestSequencesWaitTrackerMultipleClose = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequences_wait_tracker_multiple_close" }
+TestSequencesWaitTrackerCloseRacingWaiterClose = { not_applicable = "Go's waiter and tracker close on two goroutines, under the lock of the tracker: the test races them, and checks that the channel of the waiter closes once. The waiters of a shard live on its core, where a waiter drops and the database ends the waiters one after the other, never at once: test_sequences_wait_tracker_multiple_close checks a waiter that drops once the database has ended it." }
+TestSequencesWaitTrackerAddSequenceWaiterKeepsNewerKey = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequences_wait_tracker_add_sequence_waiter_keeps_newer_key" }
 TestDBSimple = { ported = "oxia_dataserver::db::tests::test_db_simple" }
 TestDBGolden = { ported = "oxia_dataserver::db::tests::test_db_golden" }
 TestDBSameKeyMutations = { ported = "oxia_dataserver::db::tests::test_db_same_key_mutations" }
@@ -169,13 +179,15 @@ TestDB_SequentialKeysReadFailure = { ported = "oxia_dataserver::db::tests::test_
 TestDB_SequentialKeysOverflow = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_overflow" }
 TestDB_SequenceTailSharedPrefix = { ported = "oxia_dataserver::db::tests::test_db_sequence_tail_shared_prefix" }
 TestDBSequentialKeysTailNotOfTheSequence = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_tail_not_of_the_sequence" }
-# Owed: TestDB_SequenceKeyValidation, for its check of the waiters of the sequence, which come with the waiters. test_db_sequence_key_validation checks the rest.
+TestDB_SequenceKeyValidation = { ported = "oxia_dataserver::db::tests::test_db_sequence_key_validation" }
 TestDB_SequenceKeyMissingDeltas = { ported = "oxia_dataserver::db::tests::test_db_sequence_key_missing_deltas" }
 TestDBRangeScan = { ported = "oxia_dataserver::db::tests::test_db_range_scan" }
 TestDBRangeScanWithoutValues = { ported = "oxia_dataserver::db::tests::test_db_range_scan_without_values" }
 TestDb_versionId = { ported = "oxia_dataserver::db::tests::test_db_version_id" }
 TestDBVersionIDWithError = { ported = "oxia_dataserver::db::tests::test_db_version_id_with_error" }
-# Owed: TestDB_SequentialKeysNotification and TestDB_SequentialKeysNotificationRejectedWrite, for their checks of the waiters of the sequence, which come with the waiters. test_db_sequential_keys_notification and test_db_sequential_keys_notification_rejected_write check the keys that the writes generate.
+TestDB_SequentialKeysNotification = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_notification" }
+TestDB_SequentialKeysNotificationRejectedWrite = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys_notification_rejected_write" }
+TestDBGetSequenceUpdatesAboveMaxInt64 = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_above_max_int64" }
 TestDB_OverrideVersionId = { ported = "oxia_dataserver::db::tests::test_db_override_version_id" }
 TestDB_ChecksumPersistence = { ported = "oxia_dataserver::db::tests::test_db_checksum_persistence" }
 TestDB_ChecksumUpdatesOnWrite = { ported = "oxia_dataserver::db::tests::test_db_checksum_updates_on_write" }
@@ -204,6 +216,7 @@ TestDBKeyPrefixIteratorFailsWhenScanFails = { not_applicable = "As TestPebbleKey
 TestDBUpdateTermFailsWhenWriteFails = { ported = "oxia_dataserver::db::term::tests::test_db_update_term_fails_when_write_fails" }
 TestDBUpdateTermFailsWhenMarshalFails = { not_applicable = "The options are a bool and integers, whose JSON serde writes without failing: Go injects the failure of its marshal. A term whose update fails is recorded with its options or not at all, as test_db_update_term_fails_when_write_fails checks." }
 TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand into the batch, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of its marshal, with the cache of the notifications." }
+TestDBGetSequenceUpdatesFailsWhenScanFails = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestGetStorageEntryMetadataFailsWhenReleaseFails = { not_applicable = "A get of roble's batch returns its value with nothing to release: Go injects the failure of the closer of Pebble's Get, after a record and after a damaged one. A damaged record fails the write without rejecting it, as test_db_failed_write_is_not_rejected checks." }
 TestNotificationBatchGoldenBytes = { ported = "oxia_dataserver::db::notifications::tests::test_notification_batch_golden_bytes" }
 TestNotificationsSealDeduplicates = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_seal_deduplicates" }
