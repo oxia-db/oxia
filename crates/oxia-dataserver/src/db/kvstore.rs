@@ -169,7 +169,10 @@ impl<F: Fs> Factory<F> {
     ///
     /// roble records them with nanometer, which exports a metric through the
     /// first provider in the process that it was created with: the factories
-    /// of a process have to share one.
+    /// of a process have to share one. Only the counters and the up-down
+    /// counters reach the provider: nanometer exports the histograms, the
+    /// latencies among them, through a `MetricProducer`, which the published
+    /// OpenTelemetry SDK doesn't have, so they are recorded and not exported.
     pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
         self.caches = self.caches.meter_provider(&*provider, &[]);
         self.meter_provider = Some(provider);

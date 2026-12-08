@@ -265,7 +265,10 @@ through their writes, and the marker of a store's key encoding. Its tests, porte
 on roble's simulated filesystem, and the writes of the batches that the Go database
 commits, made through it, give the same bytes. A factory given a meter provider exports
 the metrics of its stores through it, roble's own (D21), with the labels that Go gives
-the metrics of a shard. Left for later are Oxia's own metrics of a store, and the
+the metrics of a shard. Only the counters reach it: nanometer exports the histograms,
+the latencies among them, through a `MetricProducer`, which the published OpenTelemetry
+SDK doesn't have, so the stores record them, reading the clock for each get, and
+nothing exports them. Left for later are Oxia's own metrics of a store, and the
 conversion of a store to another key encoding and the snapshots, which rename and
 remove directories, something roble's filesystem doesn't do: until then, a store that
 a conversion of the Go server left with a backup is refused. Once warm, a get and a
