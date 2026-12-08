@@ -974,6 +974,8 @@ dependencies = [
  "oxia-proto",
  "oxia-runtime",
  "roble",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

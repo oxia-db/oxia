@@ -21,10 +21,9 @@
 //! the databases that the Go database writes, and to the batches it commits.
 //!
 //! Not ported yet: the tracker of the notifications, with its cache and its
-//! trimmer, the term, the splits, with what the reads of a split child leave
-//! out, the checkpoints, the metrics, and the logs other than those of the
-//! operations that a write applies. A store that a split left with a filter is
-//! refused.
+//! trimmer, the splits, with what the reads of a split child leave out, the
+//! checkpoints, the metrics, and the logs other than those of the operations
+//! that a write applies. A store that a split left with a filter is refused.
 
 use std::fmt;
 use std::io::Write as _;
@@ -55,9 +54,11 @@ use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 pub mod kvstore;
 mod notifications;
 mod sequences;
+mod term;
 
 pub use self::notifications::Notifications;
 pub use self::sequences::waiters::SequenceWaiter;
+pub use self::term::{INVALID_TERM, TermOptions};
 
 /// The offset of no log entry: the commit offset of a database that applied
 /// none, as Go's `wal.InvalidOffset`. It is also the version id of the records
@@ -1117,8 +1118,27 @@ fn put_entry<F: Fs>(
     batch.put_with(key, len, |mut buf| entry.write_to(sizes, &mut buf))
 }
 
+/// Puts in `key` the record of `value`, as the database records its own: with
+/// the version id of no put, and created at `timestamp`.
+fn put_internal<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    value: &[u8],
+    timestamp: u64,
+) -> Result<(), kvstore::Error> {
+    let entry = StorageEntryView {
+        value,
+        version_id: INVALID_OFFSET,
+        creation_timestamp: timestamp,
+        modification_timestamp: timestamp,
+        ..Default::default()
+    };
+    put_entry(batch, sizes, key, &entry)
+}
+
 /// Puts in `key` the record of `number`, in ASCII, as the database records its
-/// own numbers: with the version id of no put, and created at `timestamp`.
+/// own numbers.
 fn put_number<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     sizes: &mut SizeCache,
@@ -1131,14 +1151,7 @@ fn put_number<F: Fs>(
     let mut rest = &mut ascii[..];
     write!(rest, "{number}").expect("20 bytes take any i64");
     let len = 20 - rest.len();
-    let entry = StorageEntryView {
-        value: &ascii[..len],
-        version_id: INVALID_OFFSET,
-        creation_timestamp: timestamp,
-        modification_timestamp: timestamp,
-        ..Default::default()
-    };
-    put_entry(batch, sizes, key, &entry)
+    put_internal(batch, sizes, key, &ascii[..len], timestamp)
 }
 
 /// The number that the database recorded in `key`, in ASCII, or `None` if it
@@ -1296,6 +1309,8 @@ pub enum Error {
         /// The key of the record.
         key: &'static [u8],
     },
+    /// The record of the options of the term holds no options in JSON.
+    InvalidTermOptions(serde_json::Error),
     /// A key of the flags of the features names no feature.
     InvalidFeatureFlagKey {
         /// The key.
@@ -1348,6 +1363,9 @@ impl fmt::Display for Error {
             Error::InvalidNumber { key } => {
                 write!(f, "the record {} holds no number", key.escape_ascii())
             }
+            Error::InvalidTermOptions(e) => {
+                write!(f, "the options of the term don't parse: {e}")
+            }
             Error::InvalidFeatureFlagKey { key } => {
                 write!(f, "invalid feature flag key {}", key.escape_ascii())
             }
@@ -1380,6 +1398,7 @@ impl std::error::Error for Error {
         match self {
             Error::Store(e) => Some(e),
             Error::CorruptedRecord { source, .. } => Some(source),
+            Error::InvalidTermOptions(e) => Some(e),
             _ => None,
         }
     }

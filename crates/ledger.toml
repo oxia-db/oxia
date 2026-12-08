@@ -141,7 +141,7 @@ TestDB_NotificationsDeleteRange = { ported = "oxia_dataserver::db::tests::test_d
 TestDB_DeleteRangeNotificationRecords = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records" }
 TestDB_DeleteRangeNotificationRecordsChecksum = { ported = "oxia_dataserver::db::tests::test_db_delete_range_notification_records_checksum" }
 TestDB_DeleteRangeRegularAndInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_delete_range_regular_and_internal_keys" }
-# Owed: TestDB_DeleteRangeWithoutEnd, for its check that the term is left, which comes with the term. test_db_delete_range_without_end checks the rest.
+TestDB_DeleteRangeWithoutEnd = { ported = "oxia_dataserver::db::tests::test_db_delete_range_without_end" }
 TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_internal_keys" }
 TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
 TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
@@ -168,6 +168,8 @@ TestDB_SecondaryIndexNameValidation = { ported = "oxia_dataserver::db::tests::te
 TestDB_RecoverFeatureFlagsRejectsMalformedKeys = { ported = "oxia_dataserver::db::tests::test_db_recover_feature_flags_rejects_malformed_keys" }
 TestDB_RecoverFeatureFlagsRejectsUnsupportedFeature = { ported = "oxia_dataserver::db::tests::test_db_recover_feature_flags_rejects_unsupported_feature" }
 TestDB_ProcessControlRequestRejectsUnsupportedFeature = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unsupported_feature" }
+TestDb_UpdateTermPinnedFeatures = { ported = "oxia_dataserver::db::term::tests::test_db_update_term_pinned_features" }
+TestDb_UpdateTerm = { ported = "oxia_dataserver::db::term::tests::test_db_update_term" }
 TestDB_FloorCeiling = { ported = "oxia_dataserver::db::tests::test_db_floor_ceiling" }
 TestDBGetUnsupportedComparisonType = { ported = "oxia_dataserver::db::tests::test_db_get_unsupported_comparison_type" }
 TestDB_SequentialKeys = { ported = "oxia_dataserver::db::tests::test_db_sequential_keys" }
@@ -200,6 +202,8 @@ TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::
 TestDBGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_get_fails_on_corrupted_record" }
 TestDBRangeScanReturnsNotificationsAsStored = { ported = "oxia_dataserver::db::tests::test_db_range_scan_returns_notifications_as_stored" }
 TestDBRangeScanFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_range_scan_fails_on_corrupted_record" }
+TestDBReadTermWithoutOptions = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_without_options" }
+TestDBReadTermFailsOnCorruptedRecords = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_fails_on_corrupted_records" }
 # Owed: TestNewDBFailsWhenReadFails, for its failed read of the last notification, which comes with the tracker. test_new_db_fails_when_read_fails checks the read of the features.
 TestDBProcessControlRequestFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_fails_when_write_fails" }
 TestDBProcessWriteFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_write_fails" }
@@ -207,6 +211,8 @@ TestDBProcessWriteFailsWhenRejectedWriteFailsToBeRecorded = { ported = "oxia_dat
 TestDBProcessWriteDeleteFailsWhenWriteFails = { not_applicable = "As TestPebbleBatchDeleteFailsWhenDeleteFails of the kvstore: roble's batch fails a deletion only past the 4 GiB of a memtable. A write whose commit fails leaves the database as it was, as test_db_process_write_fails_when_write_fails checks." }
 TestDBProcessWriteDeleteRangeFailsWhenStorageFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_delete_range_fails_when_storage_fails" }
 TestDBKeyPrefixIteratorFailsWhenScanFails = { not_applicable = "As TestPebbleKeyPrefixIteratorFailsWhenIteratorCannotBeCreated of the kvstore: making a roble snapshot and a scan of it reads nothing. Go also checks ListPrefix, which the Rust database doesn't have: the list of an index reads with key_prefix_iterator. A read of the iterator that fails fails, as test_prefix_iterator_record_fails_on_read_error checks." }
+TestDBUpdateTermFailsWhenWriteFails = { ported = "oxia_dataserver::db::term::tests::test_db_update_term_fails_when_write_fails" }
+TestDBUpdateTermFailsWhenMarshalFails = { not_applicable = "The options are a bool and integers, whose JSON serde writes without failing: Go injects the failure of its marshal. A term whose update fails is recorded with its options or not at all, as test_db_update_term_fails_when_write_fails checks." }
 TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand into the batch, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of its marshal, with the cache of the notifications." }
 TestDBGetSequenceUpdatesFailsWhenScanFails = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestGetStorageEntryMetadataFailsWhenReleaseFails = { not_applicable = "A get of roble's batch returns its value with nothing to release: Go injects the failure of the closer of Pebble's Get, after a record and after a damaged one. A damaged record fails the write without rejecting it, as test_db_failed_write_is_not_rejected checks." }
