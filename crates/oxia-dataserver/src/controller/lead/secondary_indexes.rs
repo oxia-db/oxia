@@ -578,13 +578,19 @@ pub struct IndexGetBuf {
     search_key: Vec<u8>,
     /// The encoding of the search key, which the entries compare with.
     encoded_search_key: Vec<u8>,
-    /// The key past the entries of a secondary key that extends the requested
-    /// one with the separator.
+    /// The key of a seek over the entries of other secondary keys: past those
+    /// of a key that extends the requested one with the separator, and for
+    /// LOWER, to the end of those of a shorter key that the requested one
+    /// extends, and back over those of the keys that extend that one.
     skip_to: Vec<u8>,
     /// The entry that the get is on, cut down to the form of the search key,
     /// and its encoding.
     entry: Vec<u8>,
     encoded_entry: Vec<u8>,
+    /// The encoding of the search key of a shorter key that the requested key
+    /// extends with the separator, which LOWER compares with the entry it
+    /// found.
+    encoded_shorter_key: Vec<u8>,
     /// The key of the record of the entry that the get is on, unescaped, and
     /// the secondary key of the entry.
     primary_key: Vec<u8>,
@@ -615,7 +621,11 @@ async fn get_from<F: Fs>(
     // escaped key of the record. With the separator, the search key sorts
     // right before the entries of the requested key in either key sorting.
     // Without it, the search key for "/", or for a key ending in "//", would
-    // end in "//", which the hierarchical sorting doesn't count as a level
+    // end in "//", which the hierarchical sorting doesn't count as a level.
+    // The entries of a shorter key that the requested key extends with the
+    // separator can sort after the search key though, like the ones of "a"
+    // after the search key of "a\x01": every byte of an escaped key of a
+    // record sorts after the separator
     buf.search_key.clear();
     buf.search_key.extend_from_slice(&buf.prefix);
     buf.search_key.extend_from_slice(request.key);
@@ -694,7 +704,9 @@ async fn skip_longer_secondary_keys<F: Fs>(
 /// Walks `it` from where the seek left it to the entry that the get of
 /// `request` finds, as Go's `doSecondaryGet` does, and reads the keys of the
 /// entry into `buf`. Returns whether it found an entry with the key of a
-/// record.
+/// record. LOWER then looks at the shorter keys that the requested key
+/// extends with the separator, whose entries the walk back from the search
+/// key misses.
 async fn find_entry<F: Fs>(
     it: &mut PrefixIter<F>,
     encoder: Encoder,
@@ -714,12 +726,7 @@ async fn find_entry<F: Fs>(
     let comparison = request.comparison_type.as_known();
     let search_key = encoder.encode(search_key, encoded_search_key);
     while it.is_valid() {
-        secondary_key.clear();
-        match parse_secondary_index_key(it.key(), primary_key)? {
-            Some(key) => secondary_key.extend_from_slice(key),
-            // Not the key of an entry: Go reads it as one without keys
-            None => primary_key.clear(),
-        }
+        read_keys(it.key(), primary_key, secondary_key)?;
         // The entries compare as the search key, cut down to the prefix, the
         // secondary key and the separator, in the order of the store
         entry.clear();
@@ -730,14 +737,21 @@ async fn find_entry<F: Fs>(
         let found = !primary_key.is_empty();
         match comparison {
             Some(KeyComparisonType::EQUAL) => return Ok(found && order == Ordering::Equal),
-            Some(KeyComparisonType::CEILING) => return Ok(found && order != Ordering::Greater),
+            // After the search key, an entry that sorts before it is one of a
+            // shorter key that the requested key extends: CEILING steps over it
+            Some(KeyComparisonType::CEILING) if order != Ordering::Greater => return Ok(found),
             Some(KeyComparisonType::FLOOR) if found && order != Ordering::Less => return Ok(true),
-            Some(KeyComparisonType::LOWER) if order == Ordering::Greater => return Ok(found),
+            Some(KeyComparisonType::LOWER) if order == Ordering::Greater => {
+                // A shorter key that the requested key extends can sort
+                // between the secondary key of the entry and the requested key
+                let shorter = last_entry_of_shorter_key(it, encoder, true, buf).await?;
+                return Ok(shorter || found);
+            }
             Some(KeyComparisonType::HIGHER) if order == Ordering::Less => return Ok(found),
             Some(KeyComparisonType::FLOOR | KeyComparisonType::LOWER) => {
                 it.prev().await?;
             }
-            Some(KeyComparisonType::HIGHER) => {
+            Some(KeyComparisonType::CEILING | KeyComparisonType::HIGHER) => {
                 it.next().await?;
             }
             None => {
@@ -745,6 +759,114 @@ async fn find_entry<F: Fs>(
                 return Err(Error::UnsupportedComparison(comparison));
             }
         }
+    }
+    if comparison == Some(KeyComparisonType::LOWER) {
+        // No key before the requested one has an entry before the search key,
+        // but a shorter key that the requested key extends can have some after
+        return last_entry_of_shorter_key(it, encoder, false, buf).await;
+    }
+    Ok(false)
+}
+
+/// Reads the keys of the entry at `key` into `primary_key` and
+/// `secondary_key`, as Go's `ParseSecondaryIndexKey` does: a key that is not
+/// one of an entry, as one without keys. Fails if the key of the record
+/// doesn't unescape.
+fn read_keys(
+    key: &[u8],
+    primary_key: &mut Vec<u8>,
+    secondary_key: &mut Vec<u8>,
+) -> Result<(), Error> {
+    secondary_key.clear();
+    match parse_secondary_index_key(key, primary_key)? {
+        Some(key) => secondary_key.extend_from_slice(key),
+        // Not the key of an entry: Go reads it as one without keys
+        None => primary_key.clear(),
+    }
+    Ok(())
+}
+
+/// Moves `it` to the last entry of the longest secondary key that the
+/// requested key extends with the separator, among those that have entries
+/// and, if `after_entry`, whose search key sorts after the entry that `buf`
+/// holds, as Go's `lastEntryOfShorterKey` does, and reads its keys into `buf`.
+/// Returns whether that entry has the key of a record: if it hasn't, or if
+/// there is none, `buf` keeps the keys it held, and LOWER answers as without
+/// the shorter keys, as Go's does. The search key of a shorter key is the
+/// start of the one of the requested key, up to the separator that ends the
+/// shorter key.
+async fn last_entry_of_shorter_key<F: Fs>(
+    it: &mut PrefixIter<F>,
+    encoder: Encoder,
+    after_entry: bool,
+    buf: &mut IndexGetBuf,
+) -> Result<bool, Error> {
+    let IndexGetBuf {
+        prefix,
+        search_key,
+        skip_to,
+        entry,
+        encoded_entry,
+        encoded_shorter_key,
+        primary_key,
+        secondary_key,
+        ..
+    } = buf;
+    let entry = if after_entry {
+        Some(encoder.encode(entry, encoded_entry))
+    } else {
+        None
+    };
+    let key = &search_key[prefix.len()..search_key.len() - 1];
+    let separators = key.iter().enumerate().rev();
+    for (end, _) in separators.filter(|&(_, &b)| b == SEPARATOR) {
+        let shorter = &search_key[..=prefix.len() + end];
+        if let Some(entry) = entry
+            && encoder.encode(shorter, encoded_shorter_key) <= entry
+        {
+            break;
+        }
+        if seek_last_entry_of(it, shorter, skip_to).await? {
+            // An entry that is the search key itself has no key of a record
+            if it.key() == shorter {
+                return Ok(false);
+            }
+            read_keys(it.key(), primary_key, secondary_key)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Moves `it` to the last entry of the secondary key whose search key is
+/// `search_key`, as Go's `seekLastEntryOf` does, and returns whether there is
+/// one. The entries of the keys that extend it with the separator sort among
+/// its own: it seeks back over them, to the keys it holds in `skip_to`.
+async fn seek_last_entry_of<F: Fs>(
+    it: &mut PrefixIter<F>,
+    search_key: &[u8],
+    skip_to: &mut Vec<u8>,
+) -> Result<bool, Error> {
+    // Its entries sort before the key followed by the byte after the separator
+    skip_to.clear();
+    skip_to.extend_from_slice(&search_key[..search_key.len() - 1]);
+    skip_to.push(ENTRIES_END);
+    it.seek_lt(skip_to).await?;
+    while it.is_valid() {
+        let key = it.key();
+        let Some(rest) = key.strip_prefix(search_key) else {
+            return Ok(false);
+        };
+        // The escaped key of a record has no separator: one after the search
+        // key ends a longer secondary key
+        let Some(end) = rest.iter().rposition(|&b| b == SEPARATOR) else {
+            return Ok(true);
+        };
+        // Before the search key of the longer key, and so before its entries
+        // and the ones of the keys that extend it
+        skip_to.clear();
+        skip_to.extend_from_slice(&key[..search_key.len() + end + 1]);
+        it.seek_lt(skip_to).await?;
     }
     Ok(false)
 }
