@@ -247,6 +247,7 @@ TestPebbleRangeScan = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_r
 TestPebbleRangeScanWithSlashOrder = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_with_slash_order" }
 TestPebbleRangeScanIncludeUpperBound = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_range_scan_include_upper_bound" }
 TestPebbleCompareKeys = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_compare_keys" }
+TestPebbleKeySorting = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_sorting" }
 TestPebbleKeyPrefixIterator = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_prefix_iterator" }
 TestPebblePrefixIteratorLookupReadsAtIteratorView = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_prefix_iterator_lookup_reads_at_iterator_view" }
 TestPebbbleGetWithinBatch = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_within_batch" }
