@@ -300,7 +300,9 @@ bet on small shards.
   seeks and steps allocate nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
-  allocates seven times.
+  allocates seven times. While the store records its metrics, a commit allocates twice
+  more, and once more each time its entries double past four: it lists the kinds of its
+  entries to count them, and its memtables to count their records.
 - The statistics of a scan, its seeks and its steps, which the test of the prefix
   iterator that seeks over the keys between its ranges counts.
 - A range deletion whose start isn't below its end, which roble's batch refuses and
@@ -312,8 +314,8 @@ bet on small shards.
   where Go's does.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
-the directories, the statistics and the metrics
-([implementation plan](implementation-plan.md) §5).
+the directories, the statistics, the write-stall metrics and Oxia's own metrics of a
+store ([implementation plan](implementation-plan.md) §5).
 
 ## 6. Embedding
 
@@ -329,8 +331,12 @@ user of it (D3).
 - **Several in one process.** Nothing is a process global: not the metrics, which take
   a meter provider as roble's do; not the failpoints; not the log output, which goes to
   whatever subscriber the host installed. Two servers in one process share nothing but
-  the allocator. The Go tests that start three data servers in one process become Rust
-  tests the same way, and so does the simulation.
+  the allocator, and for now nanometer's registry: nanometer, which roble records its
+  metrics with, exports a metric through the first provider in the process that it was
+  created with, so the stores of a second server export theirs through the first
+  server's provider. A registry per provider is nanometer's to add. The Go tests that
+  start three data servers in one process become Rust tests the same way, and so does
+  the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

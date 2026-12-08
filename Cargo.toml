@@ -33,15 +33,22 @@ buffa-build = "0.9"
 compio = "0.19.2"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# The meter provider that the stores export their metrics through (D21), at the
+# version that roble and nanometer pin (docs/rust/implementation-plan.md §2).
+# Its default features add traces and logs.
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics"] }
+# The SDK, whose manual reader the tests collect the metrics with: the feature
+# adds it to the metrics. Its default features add traces and logs.
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["experimental_metrics_custom_reader"] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
-# The store of a shard's database (D1). Its default feature adds metrics through
-# OpenTelemetry, which nothing reads yet.
-roble = { version = "0.2.0", default-features = false }
+# The store of a shard's database (D1), with its metrics, which a store records
+# only when its factory is given a meter provider.
+roble = { version = "0.2.0", default-features = false, features = ["opentelemetry"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }

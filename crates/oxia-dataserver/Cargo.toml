@@ -24,6 +24,7 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
+opentelemetry.workspace = true
 oxia-common.workspace = true
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
@@ -32,6 +33,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 compio.workspace = true
+opentelemetry_sdk.workspace = true
 oxia-alloc-counter.workspace = true
 roble = { workspace = true, features = ["sim"] }
 tracing-subscriber.workspace = true

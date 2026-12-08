@@ -263,13 +263,15 @@ its value is zero, and its generator didn't compile the map fields.
 roble: the key encodings, the internal keys that reads leave out, the batches that read
 through their writes, and the marker of a store's key encoding. Its tests, ported, pass
 on roble's simulated filesystem, and the writes of the batches that the Go database
-commits, made through it, give the same bytes. Left for later are the metrics, and the
+commits, made through it, give the same bytes. A factory given a meter provider exports
+the metrics of its stores through it, roble's own (D21), with the labels that Go gives
+the metrics of a shard. Left for later are Oxia's own metrics of a store, and the
 conversion of a store to another key encoding and the snapshots, which rename and
 remove directories, something roble's filesystem doesn't do: until then, a store that
 a conversion of the Go server left with a backup is refused. Once warm, a get and a
-scan's seeks and steps allocate nothing, but a get that reads past the internal keys
-on a snapshot. What roble allocates elsewhere, and what else it owes, is in
-[architecture](2-architecture.md) §5.
+scan's seeks and steps allocate nothing, whether the store records its metrics or not,
+but a get that reads past the internal keys on a snapshot. What roble allocates
+elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 
 **The bytes of a write: the same.** The `db` module applies the writes and the control
 requests as the Go database does, with the callback that keeps the shadow keys of the

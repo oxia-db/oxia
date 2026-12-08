@@ -25,16 +25,21 @@
 //! Snappy below, and the format of `FormatVirtualSSTables`.
 //!
 //! Not ported yet: the conversion of a store to another key encoding, the
-//! snapshots of a store and their installation, and the metrics. The
-//! conversion and the snapshots move and remove directories, which roble's
-//! filesystem doesn't do.
+//! snapshots of a store and their installation, and Oxia's own metrics of a
+//! store, such as `oxia_server_kv_write_ops`. The conversion and the snapshots
+//! move and remove directories, which roble's filesystem doesn't do. The
+//! store's metrics are roble's (D21), which a factory exports when it is given
+//! a meter provider.
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::future::Future;
 use std::ops::Bound;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
@@ -132,11 +137,13 @@ impl FactoryOptions {
 }
 
 /// Opens the stores of the shards of a core, which share one block cache.
-#[derive(Debug)]
 pub struct Factory<F: Fs = FileFs> {
     env: StoreEnv<F>,
     options: FactoryOptions,
     caches: Caches<F>,
+    /// What the stores export their metrics through. Without one, they record
+    /// none, and read no clock for them.
+    meter_provider: Option<Arc<dyn MeterProvider + Send + Sync>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -151,7 +158,22 @@ impl<F: Fs> Factory<F> {
             env,
             options,
             caches,
+            meter_provider: None,
         }
+    }
+
+    /// Exports roble's metrics through `provider` (D21): those of each store,
+    /// with the labels that Go gives the metrics of a shard, and those of the
+    /// cache that the stores share, without labels, so that the caches of the
+    /// cores add up.
+    ///
+    /// roble records them with nanometer, which exports a metric through the
+    /// first provider in the process that it was created with: the factories
+    /// of a process have to share one.
+    pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
+        self.caches = self.caches.meter_provider(&*provider, &[]);
+        self.meter_provider = Some(provider);
+        self
     }
 
     /// The directory of the store of a shard. The namespace must have passed
@@ -176,14 +198,34 @@ impl<F: Fs> Factory<F> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
         let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
-        let options = Options::new()
+        let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.options.wal())
             .create_if_missing(true);
+        if let Some(provider) = &self.meter_provider {
+            // The labels of Go's `metric.LabelsForShard`
+            options = options.meter_provider(&**provider).metric_attributes(&[
+                KeyValue::new("oxia_namespace", namespace.to_owned()),
+                KeyValue::new("shard", shard),
+            ]);
+        }
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv { db, encoder }),
             Err(source) => Err(Error::Open { dir, source }),
         }
+    }
+}
+
+// Written out rather than derived: a meter provider has nothing worth printing
+// but whether there is one.
+impl<F: Fs + fmt::Debug> fmt::Debug for Factory<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Factory")
+            .field("env", &self.env)
+            .field("options", &self.options)
+            .field("caches", &self.caches)
+            .field("metered", &self.meter_provider.is_some())
+            .finish()
     }
 }
 
