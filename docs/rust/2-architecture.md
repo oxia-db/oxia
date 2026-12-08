@@ -292,11 +292,11 @@ bet on small shards.
   point in time, allocates once, for the snapshot: to allocate nothing, it needs a
   snapshot made without allocating, or a get of the store's at the point in time of a
   read before it. Making a scan allocates eight or nine times, though roble can remake
-  one in the allocations it has, inside. A seek past the tables of a level, or before
-  them, puts the level on no table and drops the iterator of the table it was on,
-  though not its block cursor since roble 0.3.1: the moves after it allocate four
-  times, twice for the next one and twice for the first that goes back. Once warm, the
-  other gets of the store, the lookups of a prefix iterator, and a scan's seeks and
+  one in the allocations it has, inside. Once warm, a scan's seeks and steps still
+  allocate once to three times in some cases, which the tests' stores show: a seek to
+  the key the scan is on, a seek past the end, the moves after a seek that left a level
+  on no table, and the moves that jump over the internal keys. Once warm, the other
+  gets of the store, the lookups of a prefix iterator, and a scan's other seeks and
   steps allocate nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
