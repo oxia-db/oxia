@@ -1048,7 +1048,11 @@ fn set_found(
 
 /// Writes to `response` that a read found no record, with the `key` and the
 /// `secondary_key` that the response returns all the same, if any.
-fn set_not_found(response: &mut GetResponse, key: Option<&[u8]>, secondary_key: Option<&[u8]>) {
+pub(crate) fn set_not_found(
+    response: &mut GetResponse,
+    key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
+) {
     response.status = Status::KEY_NOT_FOUND.into();
     response.version = MessageField::none();
     response.value = None;

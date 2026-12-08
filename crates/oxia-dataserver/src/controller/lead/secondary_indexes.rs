@@ -20,23 +20,27 @@
 //!
 //! A list or a range scan through an index reads the entries of the index in
 //! the range of its secondary keys, and a range scan reads the record of each
-//! entry, at the same point in time as the entries.
+//! entry, at the same point in time as the entries. A get through an index
+//! finds an entry by its secondary key, and reads its record at the same point
+//! in time too.
 //!
-//! Not ported yet: the gets through an index, and the entries that the reads
-//! of a split child leave out.
+//! Not ported yet: the entries that the reads of a split child leave out.
+
+use std::cmp::Ordering;
 
 use oxia_common::compare::Encoder;
 use oxia_common::feature::Features;
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::{
-    GetResponse, ListRequestView, PutRequestView, RangeScanRequestView, SecondaryIndexView, Status,
+    GetRequestView, GetResponse, KeyComparisonType, ListRequestView, PutRequestView,
+    RangeScanRequestView, SecondaryIndexView, Status,
 };
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 
 use crate::db::kvstore::WriteBatch;
-use crate::db::{Db, Error, Notifications, PrefixIter, UpdateCallback};
+use crate::db::{Db, Error, Notifications, PrefixIter, UpdateCallback, set_not_found};
 
 use super::session_manager;
 
@@ -539,6 +543,210 @@ impl<F: Fs> IndexRangeScanIter<F> {
         }
         Ok(false)
     }
+}
+
+/// Writes to `response` the record whose entry in the index of `request` the
+/// comparison of the request finds from its key, as Go's `secondaryIndexGet`:
+/// the record as it was when the get found the entry, with its key and the
+/// secondary key of the entry, or KEY_NOT_FOUND without them if the get finds
+/// no entry with the key of a record. The entries compare by their secondary
+/// keys, in the order of the store. Fails on an entry whose key of a record
+/// doesn't unescape, and, as Go's does, with an unknown comparison once it is
+/// on an entry.
+pub async fn secondary_index_get<F: Fs>(
+    db: &Db<F>,
+    request: &GetRequestView<'_>,
+    buf: &mut IndexGetBuf,
+    response: &mut GetResponse,
+) -> Result<(), Error> {
+    buf.set_index(request.secondary_index_name.unwrap_or_default());
+    // The iterator only visits the entries of the index, which the
+    // hierarchical key sorting groups by level (see `IndexListIter::new`)
+    let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
+    get_from(&mut it, db.encoder(), request, buf, response).await
+}
+
+/// The working space of the gets through an index: a caller that keeps it
+/// across them makes a get allocate nothing of its own once it has grown
+/// (D39).
+#[derive(Debug, Default)]
+pub struct IndexGetBuf {
+    /// The prefix of the entries of the index.
+    prefix: Vec<u8>,
+    /// The key that the get seeks from: the prefix, the requested key and the
+    /// separator.
+    search_key: Vec<u8>,
+    /// The encoding of the search key, which the entries compare with.
+    encoded_search_key: Vec<u8>,
+    /// The key past the entries of a secondary key that extends the requested
+    /// one with the separator.
+    skip_to: Vec<u8>,
+    /// The entry that the get is on, cut down to the form of the search key,
+    /// and its encoding.
+    entry: Vec<u8>,
+    encoded_entry: Vec<u8>,
+    /// The key of the record of the entry that the get is on, unescaped, and
+    /// the secondary key of the entry.
+    primary_key: Vec<u8>,
+    secondary_key: Vec<u8>,
+}
+
+impl IndexGetBuf {
+    /// Holds the prefix of the entries of the index `name`.
+    fn set_index(&mut self, name: &[u8]) {
+        self.prefix.clear();
+        self.prefix.extend_from_slice(INDEX_KEY_PREFIX);
+        self.prefix.extend_from_slice(name);
+        self.prefix.push(b'/');
+    }
+}
+
+/// The get of `request` from `it`, an iterator over the entries of the index
+/// whose prefix `buf` holds: it finds the entry, and reads its record from
+/// `it`, at the point in time of the entry.
+async fn get_from<F: Fs>(
+    it: &mut PrefixIter<F>,
+    encoder: Encoder,
+    request: &GetRequestView<'_>,
+    buf: &mut IndexGetBuf,
+    response: &mut GetResponse,
+) -> Result<(), Error> {
+    // The entries are the prefix, the secondary key, the separator and the
+    // escaped key of the record. With the separator, the search key sorts
+    // right before the entries of the requested key in either key sorting.
+    // Without it, the search key for "/", or for a key ending in "//", would
+    // end in "//", which the hierarchical sorting doesn't count as a level
+    buf.search_key.clear();
+    buf.search_key.extend_from_slice(&buf.prefix);
+    buf.search_key.extend_from_slice(request.key);
+    buf.search_key.push(SEPARATOR);
+    seek_search_key(it, request.comparison_type.as_known(), buf).await?;
+    if !find_entry(it, encoder, request, buf).await? {
+        set_not_found(response, None, None);
+        return Ok(());
+    }
+    it.record(
+        &buf.primary_key,
+        &buf.secondary_key,
+        request.include_value,
+        response,
+    )
+    .await
+}
+
+/// Moves `it` to where the get of `comparison` from the search key that `buf`
+/// holds starts its walk, as Go's `doSecondaryGet` does: to the last entry
+/// before the search key for LOWER, and otherwise to the first one at or after
+/// it, past the entries of the longer secondary keys but for HIGHER, or for
+/// FLOOR to the last one before it if there is none.
+async fn seek_search_key<F: Fs>(
+    it: &mut PrefixIter<F>,
+    comparison: Option<KeyComparisonType>,
+    buf: &mut IndexGetBuf,
+) -> Result<(), Error> {
+    if comparison == Some(KeyComparisonType::LOWER) {
+        it.seek_lt(&buf.search_key).await?;
+        return Ok(());
+    }
+    it.seek_ge(&buf.search_key).await?;
+    if comparison != Some(KeyComparisonType::HIGHER) {
+        skip_longer_secondary_keys(it, buf).await?;
+    }
+    if comparison == Some(KeyComparisonType::FLOOR) && !it.is_valid() {
+        it.seek_lt(&buf.search_key).await?;
+    }
+    Ok(())
+}
+
+/// Moves `it`, at or after the search key that `buf` holds, past the entries
+/// of the secondary keys that extend the requested key with the separator,
+/// which sort among the entries of the key, with a seek for each key. If the
+/// requested key has no entry, it moves back to the search key, where the get
+/// goes on.
+async fn skip_longer_secondary_keys<F: Fs>(
+    it: &mut PrefixIter<F>,
+    buf: &mut IndexGetBuf,
+) -> Result<(), Error> {
+    let mut skipped = false;
+    while it.is_valid() {
+        let key = it.key();
+        // The escaped key of a record has no separator: one after the search
+        // key ends a longer secondary key
+        let rest = key.strip_prefix(buf.search_key.as_slice());
+        let Some(end) = rest.and_then(|rest| rest.iter().rposition(|&b| b == SEPARATOR)) else {
+            break;
+        };
+        // Its entries, and the ones of the keys that extend it, sort before it
+        // followed by the byte after the separator
+        buf.skip_to.clear();
+        buf.skip_to
+            .extend_from_slice(&key[..buf.search_key.len() + end]);
+        buf.skip_to.push(ENTRIES_END);
+        it.seek_ge(&buf.skip_to).await?;
+        skipped = true;
+    }
+    if skipped && !(it.is_valid() && it.key().starts_with(&buf.search_key)) {
+        it.seek_ge(&buf.search_key).await?;
+    }
+    Ok(())
+}
+
+/// Walks `it` from where the seek left it to the entry that the get of
+/// `request` finds, as Go's `doSecondaryGet` does, and reads the keys of the
+/// entry into `buf`. Returns whether it found an entry with the key of a
+/// record.
+async fn find_entry<F: Fs>(
+    it: &mut PrefixIter<F>,
+    encoder: Encoder,
+    request: &GetRequestView<'_>,
+    buf: &mut IndexGetBuf,
+) -> Result<bool, Error> {
+    let IndexGetBuf {
+        prefix,
+        search_key,
+        encoded_search_key,
+        entry,
+        encoded_entry,
+        primary_key,
+        secondary_key,
+        ..
+    } = buf;
+    let comparison = request.comparison_type.as_known();
+    let search_key = encoder.encode(search_key, encoded_search_key);
+    while it.is_valid() {
+        secondary_key.clear();
+        match parse_secondary_index_key(it.key(), primary_key)? {
+            Some(key) => secondary_key.extend_from_slice(key),
+            // Not the key of an entry: Go reads it as one without keys
+            None => primary_key.clear(),
+        }
+        // The entries compare as the search key, cut down to the prefix, the
+        // secondary key and the separator, in the order of the store
+        entry.clear();
+        entry.extend_from_slice(prefix);
+        entry.extend_from_slice(secondary_key);
+        entry.push(SEPARATOR);
+        let order = Ord::cmp(search_key, encoder.encode(entry, encoded_entry));
+        let found = !primary_key.is_empty();
+        match comparison {
+            Some(KeyComparisonType::EQUAL) => return Ok(found && order == Ordering::Equal),
+            Some(KeyComparisonType::CEILING) => return Ok(found && order != Ordering::Greater),
+            Some(KeyComparisonType::FLOOR) if found && order != Ordering::Less => return Ok(true),
+            Some(KeyComparisonType::LOWER) if order == Ordering::Greater => return Ok(found),
+            Some(KeyComparisonType::HIGHER) if order == Ordering::Less => return Ok(found),
+            Some(KeyComparisonType::FLOOR | KeyComparisonType::LOWER) => {
+                it.prev().await?;
+            }
+            Some(KeyComparisonType::HIGHER) => {
+                it.next().await?;
+            }
+            None => {
+                let comparison = request.comparison_type.to_i32();
+                return Err(Error::UnsupportedComparison(comparison));
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The key that bounds a range through an index at a secondary key: the prefix
