@@ -25,23 +25,28 @@
 //! Snappy below, and the format of `FormatVirtualSSTables`.
 //!
 //! Not ported yet: the conversion of a store to another key encoding, the
-//! snapshots of a store and their installation, and the metrics. The
-//! conversion and the snapshots move and remove directories, which roble's
-//! filesystem doesn't do.
+//! snapshots of a store and their installation, and Oxia's own metrics of a
+//! store, such as `oxia_server_kv_write_ops`. The conversion and the snapshots
+//! move and remove directories, which roble's filesystem doesn't do. The
+//! store's metrics are roble's (D21), which a factory exports when it is given
+//! a meter provider.
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::future::Future;
 use std::ops::Bound;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
 use oxia_common::validation::{InvalidNamespace, validate_namespace};
 use oxia_runtime::Runtime;
 use roble::{
-    Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Found, Fs, IndexedBatch, Options, Scan, Snapshot, Wal,
+    Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Snapshot, Wal,
 };
 
 pub use roble::Comparison;
@@ -132,11 +137,13 @@ impl FactoryOptions {
 }
 
 /// Opens the stores of the shards of a core, which share one block cache.
-#[derive(Debug)]
 pub struct Factory<F: Fs = FileFs> {
     env: StoreEnv<F>,
     options: FactoryOptions,
     caches: Caches<F>,
+    /// What the stores export their metrics through. Without one, they record
+    /// none, and read no clock for them.
+    meter_provider: Option<Arc<dyn MeterProvider + Send + Sync>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -151,7 +158,25 @@ impl<F: Fs> Factory<F> {
             env,
             options,
             caches,
+            meter_provider: None,
         }
+    }
+
+    /// Exports roble's metrics through `provider` (D21): those of each store,
+    /// with the labels that Go gives the metrics of a shard, and those of the
+    /// cache that the stores share, without labels, so that the caches of the
+    /// cores add up.
+    ///
+    /// roble records them with nanometer, which exports a metric through the
+    /// first provider in the process that it was created with: the factories
+    /// of a process have to share one. Only the counters and the up-down
+    /// counters go through the provider: the histograms, the latencies among
+    /// them, go out through `nanometer::Producer`, which the caller registers
+    /// on its reader. Without it, they are recorded and not exported.
+    pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
+        self.caches = self.caches.meter_provider(&*provider, &[]);
+        self.meter_provider = Some(provider);
+        self
     }
 
     /// The directory of the store of a shard. The namespace must have passed
@@ -176,14 +201,34 @@ impl<F: Fs> Factory<F> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
         let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
-        let options = Options::new()
+        let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.options.wal())
             .create_if_missing(true);
+        if let Some(provider) = &self.meter_provider {
+            // The labels of Go's `metric.LabelsForShard`
+            options = options.meter_provider(&**provider).metric_attributes(&[
+                KeyValue::new("oxia_namespace", namespace.to_owned()),
+                KeyValue::new("shard", shard),
+            ]);
+        }
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv { db, encoder }),
             Err(source) => Err(Error::Open { dir, source }),
         }
+    }
+}
+
+// Written out rather than derived: a meter provider has nothing worth printing
+// but whether there is one.
+impl<F: Fs + fmt::Debug> fmt::Debug for Factory<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Factory")
+            .field("env", &self.env)
+            .field("options", &self.options)
+            .field("caches", &self.caches)
+            .field("metered", &self.meter_provider.is_some())
+            .finish()
     }
 }
 
@@ -246,7 +291,8 @@ impl<F: Fs> Kv<F> {
     /// allocates nothing once `buf` has grown (D39). A read that lands on an
     /// internal key it leaves out, with regular keys on their other side, is
     /// made again on a snapshot, which jumps over them at one point in time
-    /// too, and allocates.
+    /// too: it reads into `buf` as well, and allocates only to make the
+    /// snapshot.
     pub async fn get(
         &self,
         key: &[u8],
@@ -258,9 +304,7 @@ impl<F: Fs> Kv<F> {
             read,
             encoded,
             key: found,
-            from_snapshot,
         } = buf;
-        *from_snapshot = None;
         found.clear();
         let mut k = self.encoder.encode(key, encoded);
         if let (start, None) = self.encoder.internal_key_range()
@@ -281,11 +325,13 @@ impl<F: Fs> Kv<F> {
             found.extend_from_slice(self.encoder.decode(read.key(), encoded));
             return Ok(true);
         }
-        let Some(past) = self.get_past_internal_keys(k, comparison, opts).await? else {
+        if !self
+            .get_past_internal_keys(k, comparison, opts, read)
+            .await?
+        {
             return Ok(false);
-        };
-        found.extend_from_slice(self.encoder.decode(&past.key, encoded));
-        *from_snapshot = Some(past);
+        }
+        found.extend_from_slice(self.encoder.decode(read.key(), encoded));
         Ok(true)
     }
 
@@ -305,34 +351,35 @@ impl<F: Fs> Kv<F> {
     }
 
     /// Makes a read with `comparison` from the encoded key `k` again on a
-    /// snapshot, once a read of the store landed on an internal key that it
-    /// leaves out, and jumps over the internal keys if it lands on one again.
-    /// The jump and the read before it see the store at one point in time:
-    /// with a read of the store each, a batch that commits between the two
-    /// could move the key that each point in time has out of their sight.
+    /// snapshot, into `buf`, once a read of the store landed on an internal
+    /// key that it leaves out, and jumps over the internal keys if it lands on
+    /// one again. Returns whether it found a key. The jump and the read before
+    /// it see the store at one point in time: with a read of the store each, a
+    /// batch that commits between the two could move the key that each point
+    /// in time has out of their sight.
     async fn get_past_internal_keys(
         &self,
         k: &[u8],
         comparison: Comparison,
         opts: IteratorOpts,
-    ) -> roble::Result<Option<Found>> {
+        buf: &mut roble::GetBuf,
+    ) -> roble::Result<bool> {
         let (start, end) = self.encoder.internal_key_range();
         let (past, how) = match comparison {
             Comparison::Ceiling | Comparison::Higher => match end {
                 Some(end) => (end, Comparison::Ceiling),
                 // They run to the end of the keyspace: the read found no key
                 // after `k` but them
-                None => return Ok(None),
+                None => return Ok(false),
             },
             _ => (start, Comparison::Lower),
         };
         let snapshot = self.db.snapshot()?;
-        match snapshot.get(k, comparison).await? {
-            Some(found) if self.leaves_out(&found.key, k, comparison, opts) => {
-                snapshot.get(past, how).await
-            }
-            found => Ok(found),
+        let found = snapshot.get_into(k, comparison, buf).await?;
+        if found && self.leaves_out(buf.key(), k, comparison, opts) {
+            return snapshot.get_into(past, how, buf).await;
         }
+        Ok(found)
     }
 
     /// The keys from `lower` up to `upper`, with their values, positioned on
@@ -419,7 +466,7 @@ impl<F: Fs> Kv<F> {
             ranges,
             key: Vec::new(),
             buf,
-            found: None,
+            found: roble::GetBuf::new(),
         })
     }
 
@@ -560,17 +607,16 @@ fn bound(upper: Option<&[u8]>) -> Bound<&[u8]> {
 /// The working space of [`Kv::get`], which the caller keeps from one read to
 /// the next: once its buffers have grown to the size of the keys and values, a
 /// read allocates nothing (D39), unless it reads past the internal keys on a
-/// snapshot.
+/// snapshot, which allocates to make the snapshot.
 #[derive(Debug, Default)]
 pub struct GetBuf {
+    /// The read of the store, or of the snapshot that reads past the internal
+    /// keys.
     read: roble::GetBuf,
     /// The key read, encoded, then the key found, decoded, when the decoding
     /// is not the key itself.
     encoded: Vec<u8>,
     key: Vec<u8>,
-    /// What a read past the internal keys found on a snapshot, which returns
-    /// it in buffers of its own.
-    from_snapshot: Option<Found>,
 }
 
 impl GetBuf {
@@ -586,10 +632,7 @@ impl GetBuf {
 
     /// Its value.
     pub fn value(&self) -> &[u8] {
-        match &self.from_snapshot {
-            Some(found) => &found.value,
-            None => self.read.value(),
-        }
+        self.read.value()
     }
 }
 
@@ -747,8 +790,9 @@ pub struct PrefixIter<F: Fs = FileFs> {
     /// The key of a seek or of a lookup, encoded, or the start of a range, or
     /// else the key it is on, decoded.
     buf: Vec<u8>,
-    /// What the last lookup found.
-    found: Option<Found>,
+    /// What the last lookup found, in buffers that it keeps from one lookup to
+    /// the next.
+    found: roble::GetBuf,
 }
 
 impl<F: Fs> PrefixIter<F> {
@@ -790,11 +834,15 @@ impl<F: Fs> PrefixIter<F> {
 
     /// The value of `key`, wherever it sorts, as the store held it when the
     /// iterator was made, or `None` if it held none. The iterator stays where
-    /// it is.
+    /// it is. Once the buffers of the lookups have grown and the blocks they
+    /// read are in the cache, a lookup allocates nothing (D39).
     pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, Error> {
         let encoded = self.encoder.encode(key, &mut self.buf);
-        self.found = self.snapshot.get(encoded, Comparison::Equal).await?;
-        Ok(self.found.as_ref().map(|found| found.value.as_slice()))
+        let found = self
+            .snapshot
+            .get_into(encoded, Comparison::Equal, &mut self.found)
+            .await?;
+        Ok(found.then(|| self.found.value()))
     }
 
     /// Moves the scan from a key between two ranges to the start of the next

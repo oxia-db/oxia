@@ -15,12 +15,20 @@
 use std::fmt::Debug;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::Weak;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use super::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use super::*;
 use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches, poll_now};
 use buffa::Message;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+use opentelemetry_sdk::metrics::reader::MetricReader;
+use opentelemetry_sdk::metrics::{
+    InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
+};
 use oxia_alloc_counter::allocations;
 use oxia_proto::proto::StorageEntry;
 use oxia_runtime::Simulation;
@@ -114,6 +122,80 @@ fn test_factory_uses_default_options() {
         kv.close().await.unwrap();
         let marker = fs.durable(&dir.join("oxia-key-encoding-format"));
         assert_eq!(marker.as_deref(), Some(b"hierarchical".as_slice()));
+    });
+}
+
+/// A factory given a meter provider exports roble's metrics through it: those
+/// of a store, with the labels that Go gives the metrics of a shard, and those
+/// of the cache. The histograms reach the reader through nanometer's
+/// `Producer`. Once warm, a get and the moves of an iterator still allocate
+/// nothing as they record (D39). Not in the Go tests, whose metrics of a store
+/// are Oxia's own (`TestPebbleReadWriteOpsMetrics`).
+///
+/// The only test with a provider: nanometer exports a metric through the first
+/// provider in the process that it was created with, and the reader of a
+/// second provider would find none.
+#[test]
+fn test_factory_meter_provider_exports_roble_metrics() {
+    let reader = Reader(Arc::new(
+        ManualReader::builder()
+            .with_producer(nanometer::Producer::new())
+            .build(),
+    ));
+    let provider = SdkMeterProvider::builder()
+        .with_reader(reader.clone())
+        .build();
+    simulate(async |factory, _| {
+        assert!(format!("{factory:?}").contains("metered: false"));
+        let factory = factory.meter_provider(Arc::new(provider));
+        assert!(format!("{factory:?}").contains("metered: true"));
+        let kv = new_kv(&factory, Encoder::Hierarchical).await;
+        put_all(&kv, &[b"a", b"b", b"c"]).await;
+        kv.flush().await.unwrap();
+
+        let shard = [
+            KeyValue::new("oxia_namespace", NAMESPACE),
+            KeyValue::new("shard", 1_i64),
+        ];
+        let puts = [&shard[..], &[KeyValue::new("roble.operation.type", "put")]].concat();
+        assert_eq!(collected(&reader, "roble.write.operations", &puts), 3);
+        // The histograms, from nanometer's producer: the time the batch took to
+        // write, and its number of entries
+        assert_eq!(collected(&reader, "roble.write.duration", &shard), 1);
+        assert_eq!(collected(&reader, "roble.write.entries", &shard), 1);
+        let blocks = [KeyValue::new("roble.cache", "block")];
+        assert_eq!(collected(&reader, "roble.cache.limit", &blocks), 1 << 20);
+
+        // Warm: the blocks in the cache, and the buffers of the iterator grown,
+        // which takes it two rounds, as in test_key_iter_allocations
+        let moves = async |it: &mut KeyIter<SimFs>| {
+            it.seek_ge(b"a").await?;
+            it.next().await?;
+            it.prev().await?;
+            it.seek_lt(b"c").await
+        };
+        let comparisons = [Equal, Floor, Ceiling, Lower, Higher];
+        let mut buf = GetBuf::new();
+        let mut it = kv.range_scan(b"", b"", NO_INTERNAL_KEYS).await.unwrap();
+        for _ in 0..2 {
+            for comparison in comparisons {
+                kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)
+                    .await
+                    .unwrap();
+            }
+            moves(&mut it).await.unwrap();
+        }
+        for comparison in comparisons {
+            let (n, poll) =
+                allocations(|| poll_now(kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)));
+            assert!(matches!(poll, Poll::Ready(Ok(true))), "{comparison:?}");
+            assert_eq!(n, 0, "the allocations of a get {comparison:?}");
+        }
+        let (n, poll) = allocations(|| poll_now(moves(&mut it)));
+        assert!(matches!(poll, Poll::Ready(Ok(true))));
+        assert_eq!(n, 0, "the allocations of the moves of an iterator");
+        drop(it);
+        kv.close().await.unwrap();
     });
 }
 
@@ -647,8 +729,8 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
 /// Once its buffers have grown and the blocks it reads are in the cache, a get
 /// allocates nothing, whatever it compares and whichever keys it shows (D39),
 /// but when it lands on an internal key that it leaves out, with regular keys
-/// on their other side: it reads again on a snapshot, which allocates. Not in
-/// the Go tests.
+/// on their other side: it reads again on a snapshot, and allocates what
+/// making the snapshot does. Not in the Go tests.
 #[test]
 fn test_kv_get_allocations() {
     // The gets that read again on a snapshot, without the internal keys. With
@@ -680,6 +762,7 @@ fn test_kv_get_allocations() {
             )
             .await;
             kv.flush().await.unwrap();
+            let (made, _) = allocations(|| kv.db.snapshot().unwrap());
 
             let mut buf = GetBuf::new();
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
@@ -694,7 +777,8 @@ fn test_kv_get_allocations() {
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
                         let snapshot = opts == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
-                        assert_eq!(n > 0, snapshot, "{context}: {n} allocations");
+                        let expected = if snapshot { made } else { 0 };
+                        assert_eq!(n, expected, "{context}: allocations");
                     }
                 }
             }
@@ -1250,6 +1334,57 @@ fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
             it.lookup(b"/a").await.unwrap();
             assert_eq!(it.key(), b"__oxia/idx/i/x\x01%2Fa");
             assert!(!it.next().await.unwrap());
+            kv.close().await.unwrap();
+        }
+    });
+}
+
+/// Once its buffers have grown and the blocks it reads are in the cache, a
+/// lookup allocates nothing, whether it finds the key or not, in the tables
+/// and in the memtable, with writes since the iterator was made (D39). Not in
+/// the Go tests.
+#[test]
+fn test_kv_prefix_iterator_lookup_allocations() {
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            put_all(&kv, &[b"/a", b"/a/b", b"__oxia/idx/i/x\x01%2Fa"]).await;
+            kv.flush().await.unwrap();
+            put_all(&kv, &[b"/c", b"/d"]).await;
+
+            let mut it = kv.key_prefix_iterator(b"__oxia/idx/i/", b"").unwrap();
+            let mut batch = kv.write_batch();
+            batch.put(b"/a", b"updated").unwrap();
+            batch.delete(b"/c").unwrap();
+            batch.put(b"/new", b"new").unwrap();
+            batch.commit().await.unwrap();
+
+            // In the tables, in the memtable, and in neither, each with a
+            // write since the iterator was made and without
+            let keys: [(&[u8], bool); 6] = [
+                (b"/a", true),
+                (b"/a/b", true),
+                (b"/c", true),
+                (b"/d", true),
+                (b"/new", false),
+                (b"/b", false),
+            ];
+            // The first round grows the buffers and reads the blocks
+            for round in 0..2 {
+                for (key, found) in keys {
+                    let (n, poll) = allocations(|| poll_now(it.lookup(key)));
+                    let context = format!("{} round {round} {}", encoder.name(), text(key));
+                    let Poll::Ready(Ok(value)) = poll else {
+                        panic!("{context}");
+                    };
+                    let want = found.then(|| format!("v-{}", text(key)));
+                    assert_eq!(value.map(text), want, "{context}");
+                    assert!(round == 0 || n == 0, "{context}: {n} allocations");
+                }
+            }
             kv.close().await.unwrap();
         }
     });
@@ -2298,6 +2433,46 @@ fn assert_iterator_at(it: &PrefixIter<SimFs>, keys: &[&Vec<u8>], i: Option<usize
     }
 }
 
+/// What the points of the metric `name` that carry `attributes` add up to, at
+/// a collection of `reader`: the values of a counter or an up-down counter, or
+/// the counts of a histogram.
+fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
+    let mut metrics = ResourceMetrics::default();
+    reader.collect(&mut metrics).unwrap();
+    let mut points: Vec<(Vec<KeyValue>, i64)> = Vec::new();
+    for scope in metrics.scope_metrics() {
+        for metric in scope.metrics().filter(|metric| metric.name() == name) {
+            match metric.data() {
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value() as i64)),
+                ),
+                AggregatedMetrics::I64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value())),
+                ),
+                // A latency, in seconds
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                AggregatedMetrics::U64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                data => panic!("{name} is neither a sum nor a histogram: {data:?}"),
+            }
+        }
+    }
+    points
+        .iter()
+        .filter(|(carried, _)| attributes.iter().all(|a| carried.contains(a)))
+        .map(|(_, value)| value)
+        .sum()
+}
+
 /// How the two keys compare in the order of the store.
 fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
     kv.compare_keys(a, b, &mut Vec::new(), &mut Vec::new())
@@ -2330,5 +2505,32 @@ enum VisitError {
 impl From<Error> for VisitError {
     fn from(_: Error) -> Self {
         VisitError::Store
+    }
+}
+
+/// A reader of the metrics that the test keeps a handle to, to collect them
+/// when it reads them: the provider owns the one it is given.
+#[derive(Clone, Debug)]
+struct Reader(Arc<ManualReader>);
+
+impl MetricReader for Reader {
+    fn register_pipeline(&self, pipeline: Weak<Pipeline>) {
+        self.0.register_pipeline(pipeline);
+    }
+
+    fn collect(&self, metrics: &mut ResourceMetrics) -> OTelSdkResult {
+        self.0.collect(metrics)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.0.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self, kind: InstrumentKind) -> Temporality {
+        self.0.temporality(kind)
     }
 }

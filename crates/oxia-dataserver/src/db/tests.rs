@@ -3128,19 +3128,21 @@ fn test_db_range_scan_allocations() {
         }
         assert_eq!(counts, [0, 1, 1, 0]);
 
-        // A prefix iterator reads a record with a get of its snapshot, which
-        // returns what it finds in buffers of its own: five more allocations
-        // for a record in the memtable, and two for a key that has none. The
-        // first record grows the buffer of the secondary key
+        // A prefix iterator reads a record with a lookup, into a buffer that
+        // it keeps. Once that has grown, a record allocates what it does in a
+        // range scan, and a key without a record nothing. The record after it,
+        // "a", allocates its value again: KEY_NOT_FOUND unsets the value
         let mut it = db.key_prefix_iterator(b"", b"").unwrap();
-        it.record(b"a", b"s", true, &mut response).await.unwrap();
         let mut counts = Vec::new();
-        for key in [b"a", b"b", b"c", b"d", b"x"] {
-            let (n, read) = allocations(|| poll_now(it.record(key, b"s", true, &mut response)));
-            assert!(matches!(read, Poll::Ready(Ok(()))));
-            counts.push(n);
+        for _ in 0..2 {
+            counts.clear();
+            for key in [b"a", b"b", b"c", b"d", b"x"] {
+                let (n, read) = allocations(|| poll_now(it.record(key, b"s", true, &mut response)));
+                assert!(matches!(read, Poll::Ready(Ok(()))));
+                counts.push(n);
+            }
         }
-        assert_eq!(counts, [5, 6, 6, 5, 2]);
+        assert_eq!(counts, [1, 1, 1, 0, 0]);
         db.close().await.unwrap();
     });
 }

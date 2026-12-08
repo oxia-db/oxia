@@ -16,6 +16,7 @@
 [workspace]
 members = [
     "crates/oxia-alloc-counter",
+    "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
     "crates/oxia-proto",
@@ -28,26 +29,59 @@ resolver = "3"
 # which the data path doesn't do: its strings are bytes (oxia-proto).
 buffa = { version = "0.9", default-features = false, features = ["std"] }
 buffa-build = "0.9"
+# The command line of oxia-rs (D14), as cobra is Go's. Its default features
+# add the colours and the suggestions, which the Go binary has too.
+clap = { version = "4.6", features = ["derive"] }
+# The scripts of `oxia-rs completion`, as cobra writes Go's.
+clap_complete = "4.6"
 # roble's version (docs/rust/implementation-plan.md §2). Its default features
 # are its runtime and, on Linux, io_uring.
 compio = "0.19.2"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# What roble records its metrics with, for its `Producer`, which exports the
+# histograms through a reader of the SDK. At roble's version: the producer
+# exports those of its own version's registry.
+nanometer = { version = "0.1", features = ["sdk"] }
+# The meter provider that the stores export their metrics through (D21), at the
+# version that roble and nanometer pin, patched below
+# (docs/rust/implementation-plan.md §2). Its default features add traces and
+# logs.
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics"] }
+# The SDK, whose manual reader the tests collect the metrics with, and which
+# takes nanometer's producer: the features add both to the metrics. Its default
+# features add traces and logs.
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = [
+    "experimental_metrics_custom_reader",
+    "experimental_metrics_producer",
+] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
-# The store of a shard's database (D1). Its default feature adds metrics through
-# OpenTelemetry, which nothing reads yet.
-roble = { version = "0.2.0", default-features = false }
+# The output of `oxia-rs version -o json`.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The store of a shard's database (D1), with its metrics, which a store records
+# only when its factory is given a meter provider.
+roble = { version = "0.3.1", default-features = false, features = ["opentelemetry"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # The format of the logs (D23), which only the tests read yet. Its default
 # features add the colours, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+# OpenTelemetry 0.33.1 with `MetricProducer` re-added, which nanometer's producer
+# needs, until a release has it
+# (https://github.com/open-telemetry/opentelemetry-rust/pull/3802). Both crates,
+# as nanometer patches them: patching only the SDK pulls in a second copy of the
+# API crate.
+[patch.crates-io]
+opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
+opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 
 [workspace.package]
 version = "0.0.0-dev"
