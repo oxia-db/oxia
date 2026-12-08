@@ -1404,6 +1404,8 @@ fn test_db_sequential_keys_notification() {
         let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
         assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[18])));
         db.close().await.unwrap();
+        // Closing the database ends its waiters
+        assert_eq!(receive_now(&mut waiter), Poll::Ready(None));
     });
 }
 
