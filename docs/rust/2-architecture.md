@@ -296,8 +296,9 @@ bet on small shards.
   allocate once to three times in some cases, which the tests' stores show: a seek to
   the key the scan is on, a seek past the end, the moves after a seek that left a level
   on no table, and the moves that jump over the internal keys. Once warm, the other
-  gets of the store, the lookups of a prefix iterator, and a scan's other seeks and
-  steps allocate nothing.
+  gets of the store, the lookups of a prefix iterator, with which the reads of an
+  index read the record of each entry, and a scan's other seeks and steps allocate
+  nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
   allocates seven times. While the store records its metrics, a commit allocates twice

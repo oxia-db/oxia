@@ -20,11 +20,11 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
-//! Not ported yet: the range scans and the prefix iterators of the reads, the
-//! tracker of the notifications, with its cache and its trimmer, the waiters of
-//! the sequences, the term, the splits, the checkpoints, the metrics, and the
-//! logs other than those of the operations that a write applies. A store that
-//! a split left with a filter is refused.
+//! Not ported yet: the tracker of the notifications, with its cache and its
+//! trimmer, the waiters of the sequences, the term, the splits, with what the
+//! reads of a split child leave out, the checkpoints, the metrics, and the logs
+//! other than those of the operations that a write applies. A store that a
+//! split left with a filter is refused.
 
 use std::fmt;
 use std::io::Write as _;
@@ -38,8 +38,8 @@ use oxia_common::crc::Checksum;
 use oxia_common::feature::{self, Features};
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, GetRequestView,
-    GetResponse, KeyComparisonType, ListRequestView, PutRequestView, PutResponse, Status,
-    WriteRequestView, WriteResponse,
+    GetResponse, KeyComparisonType, ListRequestView, PutRequestView, PutResponse,
+    RangeScanRequestView, Status, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::__buffa::view::oneof::control_request;
 use oxia_proto::proto::ControlRequestView;
@@ -88,6 +88,11 @@ const SPLIT_KEYS: [&[u8]; 3] = [
 /// A range deletion with more records than this deletes them with one range
 /// deletion, rather than one deletion each.
 pub const DELETE_RANGE_THRESHOLD: usize = 100;
+
+/// The start of the keys whose records a range scan returns as they are
+/// stored: the notification batches, which are not entries. Without the slash
+/// that ends the keys of the batches, as Go's range scan matches them.
+const SCANNED_AS_STORED_PREFIX: &[u8] = b"__oxia/notifications";
 
 /// What a write does besides the records it puts and deletes, as Go's
 /// `UpdateOperationCallback`: the leader's keeps the shadow keys of the
@@ -272,6 +277,11 @@ impl<F: Fs> Db<F> {
     /// The checksum of the batches committed.
     pub fn checksum(&self) -> Checksum {
         self.committed_checksum
+    }
+
+    /// The encoding of the keys, which gives their order in the store.
+    pub fn encoder(&self) -> Encoder {
+        self.kv.encoder()
     }
 
     /// Applies the write request of the log entry at `commit_offset`, in a
@@ -472,35 +482,17 @@ impl<F: Fs> Db<F> {
                 ));
             }
         };
-        response.secondary_index_key = None;
         if !self
             .kv
             .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
             .await?
         {
-            response.status = Status::KEY_NOT_FOUND.into();
-            response.version = MessageField::none();
-            response.value = None;
-            response.key = None;
+            set_not_found(response, None, None);
             return Ok(());
         }
         let entry = decode_entry(buf.key(), buf.value())?;
-        response.status = Status::OK.into();
-        let version = response.version.get_or_insert_default();
-        version.version_id = entry.version_id;
-        version.modifications_count = entry.modifications_count;
-        version.created_timestamp = entry.creation_timestamp;
-        version.modified_timestamp = entry.modification_timestamp;
-        version.session_id = entry.session_id;
-        set_bytes(&mut version.client_identity, entry.client_identity);
-        set_bytes(
-            &mut response.value,
-            request.include_value.then_some(entry.value),
-        );
-        set_bytes(
-            &mut response.key,
-            (comparison != Comparison::Equal).then_some(buf.key()),
-        );
+        let key = (comparison != Comparison::Equal).then_some(buf.key());
+        set_found(response, key, None, &entry, request.include_value);
         Ok(())
     }
 
@@ -517,11 +509,159 @@ impl<F: Fs> Db<F> {
             .await?)
     }
 
+    /// The records that `request` scans, positioned on the first, as the
+    /// store holds them now: the writes committed after it don't change what
+    /// it returns.
+    pub async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<RangeScanIter<F>, Error> {
+        let opts = IteratorOpts {
+            include_internal_keys: request.include_internal_keys,
+            include_upper_bound: request.end_inclusive,
+        };
+        let it = self
+            .kv
+            .range_scan(request.start_inclusive, request.end_exclusive, opts)
+            .await?;
+        Ok(RangeScanIter {
+            it,
+            // Unset is true: the clients that don't know the field want them
+            include_values: request.include_values.unwrap_or(true),
+        })
+    }
+
+    /// The keys that start with `prefix` and sort before `end`, or all of
+    /// them if `end` is empty, internal keys included, as the store holds them
+    /// now, with the record of any key at the same point in time. The iterator
+    /// is positioned with `seek_ge` or `seek_lt`.
+    ///
+    /// The list of an index reads with it too, where Go makes another
+    /// (`ListPrefix`), which differs only by its metrics.
+    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, Error> {
+        Ok(PrefixIter {
+            it: self.kv.key_prefix_iterator(prefix, end)?,
+        })
+    }
+
     /// The offset of the last log entry that the database applied, or
     /// [`INVALID_OFFSET`] if it applied none.
     pub async fn read_commit_offset(&self) -> Result<i64, Error> {
         let offset = read_number(&self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
         Ok(offset.unwrap_or(INVALID_OFFSET))
+    }
+}
+
+/// The records of a range scan, from [`Db::range_scan`]. A method that moves
+/// it returns whether it is on a record: it is on none past the end of the
+/// range, and after an error.
+#[derive(Debug)]
+pub struct RangeScanIter<F: Fs = FileFs> {
+    it: KeyIter<F>,
+    include_values: bool,
+}
+
+impl<F: Fs> RangeScanIter<F> {
+    /// Whether it is on a record.
+    pub fn is_valid(&self) -> bool {
+        self.it.is_valid()
+    }
+
+    /// Moves to the next record.
+    pub async fn next(&mut self) -> Result<bool, Error> {
+        Ok(self.it.next().await?)
+    }
+
+    /// Writes the record it is on to `response`: its key, its version, and
+    /// its value unless the scan leaves the values out. A notification batch,
+    /// which is not an entry, is written as it is stored, with the version of
+    /// an empty entry.
+    ///
+    /// # Panics
+    ///
+    /// If the iterator is on no record.
+    pub fn record(&self, response: &mut GetResponse) -> Result<(), Error> {
+        let (key, value) = (self.it.key(), self.it.value());
+        let entry = if key.starts_with(SCANNED_AS_STORED_PREFIX) {
+            StorageEntryView {
+                value,
+                ..Default::default()
+            }
+        } else {
+            decode_entry(key, value)?
+        };
+        set_found(response, Some(key), None, &entry, self.include_values);
+        Ok(())
+    }
+}
+
+/// The keys that start with a prefix, from [`Db::key_prefix_iterator`], which
+/// also reads the records as the store held them when the iterator was made:
+/// the reads of an index find the records of its entries at the same point in
+/// time as the entries. A method that moves it returns whether it is on a key.
+#[derive(Debug)]
+pub struct PrefixIter<F: Fs = FileFs> {
+    it: kvstore::PrefixIter<F>,
+}
+
+impl<F: Fs> PrefixIter<F> {
+    /// Whether it is on a key.
+    pub fn is_valid(&self) -> bool {
+        self.it.is_valid()
+    }
+
+    /// The key it is on.
+    pub fn key(&self) -> &[u8] {
+        self.it.key()
+    }
+
+    /// Moves to the next key with the prefix.
+    pub async fn next(&mut self) -> Result<bool, Error> {
+        Ok(self.it.next().await?)
+    }
+
+    /// Moves to the previous key with the prefix.
+    pub async fn prev(&mut self) -> Result<bool, Error> {
+        Ok(self.it.prev().await?)
+    }
+
+    /// Moves to the first key with the prefix at or after `key`.
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+        Ok(self.it.seek_ge(key).await?)
+    }
+
+    /// Moves to the last key with the prefix before `key`.
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+        Ok(self.it.seek_lt(key).await?)
+    }
+
+    /// Writes to `response` the record at `key`, wherever it sorts, as a get
+    /// with EQUAL finds it at the point in time of the iterator, for the entry
+    /// of an index at `secondary_key` that points to it: its version, and its
+    /// value if `include_value`, or KEY_NOT_FOUND, with `key` and
+    /// `secondary_key` either way, as Go's reads of an index return it. The
+    /// iterator stays where it is.
+    pub async fn record(
+        &mut self,
+        key: &[u8],
+        secondary_key: &[u8],
+        include_value: bool,
+        response: &mut GetResponse,
+    ) -> Result<(), Error> {
+        match self.it.lookup(key).await? {
+            Some(value) => {
+                let entry = decode_entry(key, value)?;
+                set_found(
+                    response,
+                    Some(key),
+                    Some(secondary_key),
+                    &entry,
+                    include_value,
+                );
+            }
+            None => set_not_found(response, Some(key), Some(secondary_key)),
+        }
+        Ok(())
     }
 }
 
@@ -883,6 +1023,39 @@ fn fail_put(response: &mut PutResponse, status: Status) {
     response.key = None;
 }
 
+/// Writes to `response` that a read found the record whose entry is `entry`:
+/// the version of the entry, its value if `include_value`, and the `key` and
+/// the `secondary_key` that the response returns, if any.
+fn set_found(
+    response: &mut GetResponse,
+    key: Option<&[u8]>,
+    secondary_key: Option<&[u8]>,
+    entry: &StorageEntryView<'_>,
+    include_value: bool,
+) {
+    response.status = Status::OK.into();
+    let version = response.version.get_or_insert_default();
+    version.version_id = entry.version_id;
+    version.modifications_count = entry.modifications_count;
+    version.created_timestamp = entry.creation_timestamp;
+    version.modified_timestamp = entry.modification_timestamp;
+    version.session_id = entry.session_id;
+    set_bytes(&mut version.client_identity, entry.client_identity);
+    set_bytes(&mut response.value, include_value.then_some(entry.value));
+    set_bytes(&mut response.key, key);
+    set_bytes(&mut response.secondary_index_key, secondary_key);
+}
+
+/// Writes to `response` that a read found no record, with the `key` and the
+/// `secondary_key` that the response returns all the same, if any.
+fn set_not_found(response: &mut GetResponse, key: Option<&[u8]>, secondary_key: Option<&[u8]>) {
+    response.status = Status::KEY_NOT_FOUND.into();
+    response.version = MessageField::none();
+    response.value = None;
+    set_bytes(&mut response.key, key);
+    set_bytes(&mut response.secondary_index_key, secondary_key);
+}
+
 /// Sets `field` to a copy of `value`, in the room that it has.
 fn set_bytes(field: &mut Option<Vec<u8>>, value: Option<&[u8]>) {
     match value {
@@ -1112,6 +1285,13 @@ pub enum Error {
         /// The shadow key.
         key: Vec<u8>,
     },
+    /// The key `key` of an entry of a secondary index doesn't hold a
+    /// secondary key and the key of a record, escaped: a read of the index
+    /// can't return the record of the entry.
+    InvalidIndexEntryKey {
+        /// The key of the entry.
+        key: Vec<u8>,
+    },
     /// The write request was rejected, and recorded as applied, with no
     /// effect.
     WriteRejected(Rejection),
@@ -1149,6 +1329,9 @@ impl fmt::Display for Error {
             }
             Error::InvalidShadowKey { key } => {
                 write!(f, "invalid shadow key {}", key.escape_ascii())
+            }
+            Error::InvalidIndexEntryKey { key } => {
+                write!(f, "invalid secondary index key {}", key.escape_ascii())
             }
             Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
         }
