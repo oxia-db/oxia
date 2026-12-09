@@ -151,11 +151,17 @@ fn test_quorum_ack_tracker_max_cursors() {
 }
 
 /// A replication factor of 0, that of a request that leaves it unset, commits
-/// as one of 1, and leaves room for any number of cursors, as Go's unsigned
+/// as one of 1: the acks of its cursors commit nothing, as Go's count of an
+/// entry never equals the 0 acks required, and the commit offset follows the
+/// head offset. It leaves room for any number of cursors, as Go's unsigned
 /// arithmetic does.
 #[test]
 fn test_quorum_ack_tracker_replication_factor_zero() {
     let tracker = QuorumAckTracker::new(0, 1, INVALID_OFFSET);
+    let mut acker = tracker.new_cursor_acker(0).unwrap();
+    acker.ack(1);
+    assert_eq!(tracker.commit_offset(), INVALID_OFFSET);
+
     tracker.advance_head_offset(2);
     assert_eq!(tracker.commit_offset(), 2);
 

@@ -293,11 +293,13 @@ impl ProgressWaiter {
     /// `WaitForCommitOffset`.
     ///
     /// Fails once the tracker is closed, whether the entry is committed or
-    /// not: its term ended. With no follower to wait for, Go's wait ends at
-    /// once, whatever `offset` is: this one waits for the commit offset, which
-    /// then follows the head offset. They agree for the leader, which waits for
-    /// an entry once it synced it, but a wait for an entry that the leader
-    /// hasn't synced yet doesn't end before it.
+    /// not: its term ended.
+    ///
+    /// With no follower to wait for, Go's wait ends at once, whatever `offset`
+    /// is. This one waits for the commit offset, which then follows the
+    /// advances of the head offset, so that it never ends before the entry is
+    /// synced. They agree for the leader, which waits for an entry once it
+    /// advanced the head offset to it, or for one committed already.
     pub async fn wait_for_commit_offset(&mut self, offset: i64) -> Result<(), Error> {
         let committed = self.wait(|shared| shared.commit_offset.get() >= offset);
         if committed.await {
