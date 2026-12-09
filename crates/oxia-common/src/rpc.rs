@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The gRPC of the servers, from `oxiad/common/rpc`.
+//! gRPC, for the clients and the servers, as `common/rpc` and
+//! `oxiad/common/rpc` are in Go.
 //!
-//! Not ported yet: the servers and their transport, the health service, the
-//! instance id, and the authentication.
+//! Only the authority of a request is ported yet.
 
 pub mod authority;

@@ -141,6 +141,12 @@ fn test_get_authority() {
 
     // A request without the authority in its metadata, or without metadata
     assert_eq!(from_header(None), Err(Error::NotIdentified));
+    // An empty authority is one, which is not a host:port pair, as Go's lookup
+    // finds a value
+    let err = from_header(Some("")).unwrap_err();
+    let problem = Problem::NotHostPort("missing port in address");
+    let address = String::new();
+    assert_eq!(err, Error::Invalid { address, problem });
     assert_eq!(Error::NotIdentified.to_string(), "authority not identified");
 }
 
