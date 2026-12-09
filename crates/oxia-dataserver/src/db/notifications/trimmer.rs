@@ -69,8 +69,9 @@ impl<F: Fs> Db<F> {
         notification_key(trimmed + 1, &mut upper);
         let mut batch = self.kv.write_batch();
         batch.delete_range(&lower, &upper)?;
-        // A clock set before 1970 records the time 0
-        let timestamp = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let timestamp = now
+            .duration_since(UNIX_EPOCH)
+            .expect("now is past the time of the first batch");
         put_number(
             &mut batch,
             &mut self.scratch.sizes,
