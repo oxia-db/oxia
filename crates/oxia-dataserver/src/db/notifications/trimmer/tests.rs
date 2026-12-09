@@ -154,32 +154,39 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
     });
 }
 
-/// A pass fails on the entry of a client's put of the key of an offset
-/// without a batch, as one of a control request, which the binary search
-/// reads first over [0, 4]: the fields of an entry don't have the wire types
-/// of those of a batch, which Go's decode refuses too. Not in the Go tests.
+/// A pass fails on the entry of a client's put under the prefix of the
+/// batches, where the binary search reads it: at the key of an offset without
+/// a batch, as one of a control request, or at a key past those of the
+/// batches, which holds an offset. The fields of an entry don't have the wire
+/// types of those of a batch, which Go's decode refuses too: without a value,
+/// the time of its creation, which a leader stamps past the epoch, still
+/// differs. Not in the Go tests.
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
-    simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        for offset in [0, 1, 3, 4] {
-            put_batch(&db, offset, 1000).await;
-        }
-        // Without a batch of its own, past the others
-        db.enable_notifications(false);
-        let request = puts(vec![put(batch_key(2), "v")]);
-        write_with(&mut db, &request, 5, 1000, &mut NoOpCallback)
-            .await
-            .unwrap();
+    let past = b"__oxia/notifications/5".to_vec();
+    for (key, value) in [(batch_key(2), "v"), (batch_key(2), ""), (past, "")] {
+        simulate(async |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            for offset in [0, 1, 3, 4] {
+                put_batch(&db, offset, 1000).await;
+            }
+            // Without a batch of its own, past the others
+            db.enable_notifications(false);
+            let request = puts(vec![put(&key, value)]);
+            write_with(&mut db, &request, 5, 1000, &mut NoOpCallback)
+                .await
+                .unwrap();
 
-        let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
-        assert!(
-            matches!(&trimmed, Err(Error::CorruptedRecord { key, .. }) if *key == batch_key(2)),
-            "{trimmed:?}"
-        );
-        assert_untrimmed(&db, "").await;
-        db.close().await.unwrap();
-    });
+            let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
+            let name = format!("{:?}, {value:?}", String::from_utf8_lossy(&key));
+            assert!(
+                matches!(&trimmed, Err(Error::CorruptedRecord { key: found, .. }) if *found == key),
+                "{name}: {trimmed:?}"
+            );
+            assert_untrimmed(&db, &name).await;
+            db.close().await.unwrap();
+        });
+    }
 }
 
 /// A pass fails when the store fails, and deletes nothing, nor records a
