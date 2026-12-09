@@ -218,7 +218,7 @@ fn test_quorum_ack_tracker_wait_for_head_offset() {
 
     tracker.advance_head_offset(4);
     assert_eq!(wakes.count(), 2);
-    assert!(wait.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
 }
 
 #[test]
@@ -334,11 +334,11 @@ fn test_quorum_ack_tracker_clear_pending() {
     );
 }
 
-/// The close ends the waits for the head offset without an error, as Go's,
-/// and fails every wait for the commit offset after it, of a committed entry
-/// too. The head offset stays where it was.
+/// The close fails the waits, those for the head offset too, where Go's end
+/// without an error, and every wait after it, of what happened already too.
+/// The head offset stays where it was.
 #[test]
-fn test_quorum_ack_tracker_close_ends_the_waits() {
+fn test_quorum_ack_tracker_close_fails_the_waits() {
     let tracker = QuorumAckTracker::new(3, 1, INVALID_OFFSET);
     let (mut head, mut head_or_commit) = (tracker.waiter(), tracker.waiter());
     let (wakes, waker) = counting_waker();
@@ -351,20 +351,24 @@ fn test_quorum_ack_tracker_close_ends_the_waits() {
 
     tracker.close();
     assert_eq!(wakes.count(), 2);
-    assert!(head_wait.as_mut().poll(&mut cx).is_ready());
-    assert!(head_or_commit_wait.as_mut().poll(&mut cx).is_ready());
+    let closed = Poll::Ready(Err(Error::Closed));
+    assert_eq!(head_wait.as_mut().poll(&mut cx), closed);
+    assert_eq!(head_or_commit_wait.as_mut().poll(&mut cx), closed);
 
     tracker.advance_head_offset(2);
     assert_eq!(tracker.head_offset(), 1);
     let mut waiter = tracker.waiter();
-    let wait = poll_now(waiter.wait_for_commit_offset(INVALID_OFFSET));
-    assert_eq!(wait, Poll::Ready(Err(Error::Closed)));
+    assert_eq!(poll_now(waiter.wait_for_head_offset(1)), closed);
+    assert_eq!(
+        poll_now(waiter.wait_for_commit_offset(INVALID_OFFSET)),
+        closed
+    );
 }
 
-/// Dropping the tracker closes it: the waits that it leaves end, and the
+/// Dropping the tracker closes it: the waits that it leaves fail, and the
 /// acks of its cursors change nothing.
 #[test]
-fn test_quorum_ack_tracker_drop_ends_the_waits() {
+fn test_quorum_ack_tracker_drop_fails_the_waits() {
     let tracker = QuorumAckTracker::new(3, 1, INVALID_OFFSET);
     let mut acker = tracker.new_cursor_acker(INVALID_OFFSET).unwrap();
     let mut waiter = tracker.waiter();
@@ -510,19 +514,19 @@ fn test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance() {
         c1.ack(0);
         assert_eq!(tracker.commit_offset(), 0);
         assert_eq!(wakes.count(), 1);
-        assert!(wait.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
     }
 
     // A commit offset that advanced already ends the wait at once
     let wait = poll_now(waiter.wait_for_head_offset_or_commit_advance(1, INVALID_OFFSET));
-    assert!(wait.is_ready());
+    assert_eq!(wait, Poll::Ready(Ok(())));
 
     // A new entry ends it too
     let mut wait = pin!(waiter.wait_for_head_offset_or_commit_advance(1, 0));
     assert!(wait.as_mut().poll(&mut cx).is_pending());
     tracker.advance_head_offset(1);
     assert_eq!(wakes.count(), 2);
-    assert!(wait.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
 }
 
 /// A closed tracker doesn't count the acks of its cursors anymore.

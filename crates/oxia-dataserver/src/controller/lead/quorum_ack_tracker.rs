@@ -74,7 +74,7 @@ struct Shared {
     pending_acks: RefCell<VecDeque<BitSet>>,
     /// The number of cursors made: the index of the next one.
     cursors: Cell<u32>,
-    /// Whether the tracker is closed: the waits end, and the acknowledgments
+    /// Whether the tracker is closed: the waits fail, and the acknowledgments
     /// and the advances of the head offset change nothing.
     closed: Cell<bool>,
     /// The task of each waiter, while it waits, in the order the waiters came:
@@ -227,9 +227,9 @@ impl QuorumAckTracker {
         }
     }
 
-    /// Closes the tracker, as Go's `Close`: the waits for the commit offset
-    /// fail, the other waits end, and the acknowledgments and the advances of
-    /// the head offset change nothing from then on.
+    /// Closes the tracker, as Go's `Close`: the waits fail, and the
+    /// acknowledgments and the advances of the head offset change nothing from
+    /// then on.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.shared.wake_waiters();
@@ -237,7 +237,7 @@ impl QuorumAckTracker {
 }
 
 impl Drop for QuorumAckTracker {
-    /// Closes the tracker: the waiters that it leaves end.
+    /// Closes the tracker: the waits that it leaves fail.
     fn drop(&mut self) {
         self.close();
     }
@@ -280,6 +280,12 @@ impl CursorAcker {
 /// to check again what it waits for. Its waits take it mutably: it holds the
 /// task of one wait at a time.
 ///
+/// Its waits fail once the tracker is closed, whether what they wait for
+/// happened or not: the term ended. Go's waits for the head offset end then
+/// without an error, and its cursor stops on its context, which the end of the
+/// term cancels. A task has no context, and a wait that ends at once doesn't
+/// yield: a cursor that waited again would hold its core.
+///
 /// Dropping it removes it from the waiters.
 #[derive(Debug)]
 pub struct ProgressWaiter {
@@ -292,55 +298,45 @@ impl ProgressWaiter {
     /// Waits until the entry at `offset` is committed, as Go's
     /// `WaitForCommitOffset`.
     ///
-    /// Fails once the tracker is closed, whether the entry is committed or
-    /// not: its term ended.
-    ///
     /// With no follower to wait for, Go's wait ends at once, whatever `offset`
     /// is. This one waits for the commit offset, which then follows the
     /// advances of the head offset, so that it never ends before the entry is
     /// synced. They agree for the leader, which waits for an entry once it
     /// advanced the head offset to it, or for one committed already.
     pub async fn wait_for_commit_offset(&mut self, offset: i64) -> Result<(), Error> {
-        let committed = self.wait(|shared| shared.commit_offset.get() >= offset);
-        if committed.await {
-            Ok(())
-        } else {
-            Err(Error::Closed)
-        }
+        self.wait(|shared| shared.commit_offset.get() >= offset)
+            .await
     }
 
     /// Waits until the head offset reaches `offset`, as Go's
-    /// `WaitForHeadOffset`. It ends as well once the tracker is closed, as
-    /// Go's does.
-    pub async fn wait_for_head_offset(&mut self, offset: i64) {
-        self.wait(|shared| shared.head_offset.get() >= offset).await;
+    /// `WaitForHeadOffset`.
+    pub async fn wait_for_head_offset(&mut self, offset: i64) -> Result<(), Error> {
+        self.wait(|shared| shared.head_offset.get() >= offset).await
     }
 
     /// Waits until the head offset reaches `head_offset`, or the commit offset
     /// passes `commit_offset`, as Go's `WaitForHeadOffsetOrCommitAdvance`: the
     /// cursor of a follower that has sent every entry waits for the next one,
-    /// or for a commit offset to send on its own. It ends as well once the
-    /// tracker is closed, as Go's does.
+    /// or for a commit offset to send on its own.
     pub async fn wait_for_head_offset_or_commit_advance(
         &mut self,
         head_offset: i64,
         commit_offset: i64,
-    ) {
+    ) -> Result<(), Error> {
         self.wait(|shared| {
             shared.head_offset.get() >= head_offset || shared.commit_offset.get() > commit_offset
         })
-        .await;
+        .await
     }
 
-    /// Waits until `ready` holds, or the tracker is closed: whether `ready`
-    /// held.
-    async fn wait(&mut self, ready: impl Fn(&Shared) -> bool) -> bool {
+    /// Waits until `ready` holds, or fails once the tracker is closed.
+    async fn wait(&mut self, ready: impl Fn(&Shared) -> bool) -> Result<(), Error> {
         poll_fn(|cx| {
             if self.shared.closed.get() {
-                return Poll::Ready(false);
+                return Poll::Ready(Err(Error::Closed));
             }
             if ready(&self.shared) {
-                return Poll::Ready(true);
+                return Poll::Ready(Ok(()));
             }
             let mut slot = self.slot.borrow_mut();
             match &mut *slot {
@@ -362,7 +358,7 @@ impl Drop for ProgressWaiter {
     }
 }
 
-/// Why the tracker refuses a cursor, or fails a wait for the commit offset.
+/// Why the tracker refuses a cursor, or fails a wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The leader has a cursor for each of its followers already, as Go's
