@@ -151,6 +151,7 @@ TestDB_DeleteRangeWithoutEnd = { ported = "oxia_dataserver::db::tests::test_db_d
 TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_internal_keys" }
 TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
 TestDB_NotificationsReadBatchLimit = { ported = "oxia_dataserver::db::tests::test_db_notifications_read_batch_limit" }
+TestDB_NotificationsWaitWhenNothingRetained = { ported = "oxia_dataserver::db::tests::test_db_notifications_wait_when_nothing_retained" }
 TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
 TestDB_SequenceUpdatesReadFailure = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestPrefixIteratorRecordFailsOnReadError = { ported = "oxia_dataserver::db::tests::test_prefix_iterator_record_fails_on_read_error" }
@@ -220,13 +221,14 @@ TestDBProcessWriteDeleteRangeFailsWhenStorageFails = { ported = "oxia_dataserver
 TestDBKeyPrefixIteratorFailsWhenScanFails = { not_applicable = "As TestPebbleKeyPrefixIteratorFailsWhenIteratorCannotBeCreated of the kvstore: making a roble snapshot and a scan of it reads nothing. Go also checks ListPrefix, which the Rust database doesn't have: the list of an index reads with key_prefix_iterator. A read of the iterator that fails fails, as test_prefix_iterator_record_fails_on_read_error checks." }
 TestDBUpdateTermFailsWhenWriteFails = { ported = "oxia_dataserver::db::term::tests::test_db_update_term_fails_when_write_fails" }
 TestDBUpdateTermFailsWhenMarshalFails = { not_applicable = "The options are a bool and integers, whose JSON serde writes without failing: Go injects the failure of its marshal. A term whose update fails is recorded with its options or not at all, as test_db_update_term_fails_when_write_fails checks." }
-TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand into the batch, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of its marshal, with the cache of the notifications." }
+TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand, into a buffer that the write reuses, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of the marshal of the batch for the cache of the notifications." }
 TestDBGetSequenceUpdatesFailsWhenScanFails = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestGetStorageEntryMetadataFailsWhenReleaseFails = { not_applicable = "A get of roble's batch returns its value with nothing to release: Go injects the failure of the closer of Pebble's Get, after a record and after a damaged one. A damaged record fails the write without rejecting it, as test_db_failed_write_is_not_rejected checks." }
 TestNotificationsCache_Read = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_read" }
 TestNotificationsCache_ReadLimit = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_read_limit" }
 TestNotificationsCache_DropsOldestBeyondCount = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_drops_oldest_beyond_count" }
 TestNotificationsCache_DropsOldestBeyondBytes = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_drops_oldest_beyond_bytes" }
+TestNotificationsCache_DropUpTo = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_drop_up_to" }
 TestNotificationsCache_Restart = { ported = "oxia_dataserver::db::notifications::cache::tests::test_notifications_cache_restart" }
 TestNotificationBatchGoldenBytes = { ported = "oxia_dataserver::db::notifications::tests::test_notification_batch_golden_bytes" }
 TestNotificationsSealDeduplicates = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_seal_deduplicates" }
@@ -240,6 +242,20 @@ TestParseNotificationBatchRejectsMalformedData = { ported = "oxia_dataserver::db
 TestNotificationsTrackerReadNextNotificationsFailsOnCorruptedBatch = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch" }
 TestNotificationsTrackerReadNextNotificationsLogsWaitAtDebugLevel = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level" }
 TestNotificationsTrackerReadNextNotificationsFailsWhenReadFails = { ported = "oxia_dataserver::db::notifications::tests::test_notifications_tracker_read_next_notifications_fails_when_read_fails" }
+TestNotificationsTrackerTrimmingFailsWhenWriteFails = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_when_storage_fails" }
+TestNotificationsTrimmer = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer" }
+TestNotificationsTrimmer_TrimmedOffset = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trimmed_offset" }
+TestNotificationsTrimmerTrimNotificationsFailsOnCorruptedFirstBatch = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch" }
+TestNotificationsTrimmerTrimNotificationsFailsOnCorruptedBatchInBinarySearch = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search" }
+TestNotificationsTrimmerTrimNotificationsFailsWhenTrimmingFails = { not_applicable = "Go's listener fails to put the trimmed offset into the batch of the pass, which roble refuses only past the 4 GiB that a memtable holds, as TestPebbleBatchPutFailsWhenSetFails. A pass that fails deletes nothing and records no trimmed offset, as test_notifications_trimmer_trim_notifications_fails_when_storage_fails checks." }
+# Owed: TestNotificationsTrimmerRunKeepsTrimmingAfterFailure, for the task that runs a pass every tenth of the retention, within 500 ms and 5 minutes, and runs the next one after a pass fails, which comes with the tasks of a shard. test_notifications_trimmer_trim_notifications_fails_when_storage_fails checks that the pass after one that failed trims the batches.
+TestNotificationsTrimmerTrimNotificationsFailsWhenStorageFails = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_when_storage_fails" }
+TestNotificationsTrimmerGetFirstLastFailsOnInvalidKey = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_get_first_last_fails_on_invalid_key" }
+TestNotificationsTrimmerGetFirstLastFailsWhenCloseFails = { not_applicable = "Dropping a roble iterator can't fail: Go injects the failure of the close of Pebble's iterators, with batches and without." }
+TestNotificationsTrimmerGetFirstLastWhenBatchesVanish = { not_applicable = "Go's trimmer runs on a goroutine of its own, beside the writes, which can delete the batches that it found before it reads them: the test moves the bounds of its scan of the last batch off them. A pass holds the database mutably, as a write does: no batch is deleted while it runs, and its scan of the last batch finds the first one at least." }
+TestNotificationsTrimmerTrimNotificationsSkipsVanishedFirstBatch = { not_applicable = "As TestNotificationsTrimmerGetFirstLastWhenBatchesVanish, for the first batch, whose time a pass reads from the scan that finds it." }
+TestNotificationsTrimmerTrimNotificationsWithSparseOffsets = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_with_sparse_offsets" }
+TestNotificationsTrimmerReadFromPastLastBatch = { not_applicable = "Go's readFrom finds no batch from an offset once the batches after it were deleted, as in TestNotificationsTrimmerGetFirstLastWhenBatchesVanish: a pass reads from an offset at or before the last batch, which isn't deleted while it runs. test_notifications_trimmer_get_first_last_fails_on_invalid_key checks a read of the binary search that finds a key that holds no offset." }
 TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key" }
 TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 

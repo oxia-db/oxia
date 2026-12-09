@@ -292,9 +292,11 @@ grown, a write allocates nothing of its own: it encodes the records into the bat
 from the views of the request, and the notifications into a buffer that it reuses,
 which the tracker of the notifications caches for the readers. What allocates is the
 decoding of the views (above), and the reads of a batch, which return their values in
-buffers of their own. One range deletion that Go writes, roble refuses
+buffers of their own. A pass of the trimmer of the notifications deletes the batches
+past their retention, in a batch of its own, outside the checksum, while it holds the
+database as a write does. One range deletion that Go writes, roble refuses
 ([architecture](2-architecture.md) §5). Left for later are the proposals of the leader,
-the trimmer of the notifications and the splits.
+the task that runs the passes of the trimmer, and the splits.
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through

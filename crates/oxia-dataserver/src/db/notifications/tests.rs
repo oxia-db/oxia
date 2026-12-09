@@ -564,7 +564,7 @@ fn notifications(shard: i64, offset: i64, timestamp: u64, adds: &[Add]) -> Notif
 
 /// Makes `db` cache the batches that it commits from then on, as its first
 /// reader does, as Go's `cacheNotifications`.
-fn cache_notifications(db: &Db<SimFs>) {
+pub(super) fn cache_notifications(db: &Db<SimFs>) {
     db.notifications_reader(i64::MAX);
 }
 

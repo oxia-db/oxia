@@ -20,11 +20,11 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
-//! Not ported yet: the trimmer of the notifications, the splits, with what the
-//! reads of a split child leave out, the checkpoints, the metrics, and the logs
-//! other than those of the operations that a write applies and of a reader of
-//! the notifications that waits. A store that a split left with a filter is
-//! refused.
+//! Not ported yet: the task that runs the trimmer of the notifications, the
+//! splits, with what the reads of a split child leave out, the checkpoints, the
+//! metrics, and the logs other than those of the operations that a write
+//! applies and of a reader of the notifications that waits. A store that a
+//! split left with a filter is refused.
 
 use std::fmt;
 use std::io::Write as _;

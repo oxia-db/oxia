@@ -15,10 +15,10 @@
 //! The notifications of the writes, as Go's `notifications_tracker.go` has
 //! them: what each write does to the regular keys, which the database writes
 //! in the batch of the write, as the notification batch of its log entry, and
-//! the tracker of the batches, from which the subscribers read them.
+//! the tracker of the batches, from which the subscribers read them, and which
+//! the trimmer deletes once past their retention.
 //!
-//! Not ported yet: the trimmer, which deletes the batches past their
-//! retention, and the metrics of the reads.
+//! Not ported yet: the metrics of the reads.
 
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
@@ -41,6 +41,7 @@ use super::kvstore::{self, Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
 use super::{Error, INVALID_OFFSET, push_hex16};
 
 mod cache;
+mod trimmer;
 
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
@@ -330,8 +331,8 @@ pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
 
 /// The offset in `digits`, the end of the key of a batch, as
 /// [`notification_key`] writes it. Go reads it with `Sscanf`, which also takes
-/// the spaces before it and ignores what follows its 16 characters, neither of
-/// which the database writes.
+/// the spaces before it, and stops at the first character that is not a hex
+/// digit, or after 16: it reads 0 from `0z`, which the database doesn't write.
 fn offset_of(digits: &[u8]) -> Option<i64> {
     i64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
@@ -509,6 +510,16 @@ impl Tracker {
         }
         self.shared.last_offset.set(offset);
         self.shared.wake_readers();
+    }
+
+    /// Records that the retention deleted the batches up to `offset`,
+    /// included, once their deletion is committed: a read that would skip
+    /// them fails, and the cache drops them.
+    pub(super) fn trimmed(&self, offset: i64) {
+        self.trimmed_offset.set(offset);
+        if let Some(cache) = self.cache.borrow_mut().as_mut() {
+            cache.drop_up_to(offset);
+        }
     }
 
     /// Drops the cached batches, as a range deletion of internal keys

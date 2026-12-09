@@ -79,6 +79,19 @@ fn test_notifications_cache_drops_oldest_beyond_bytes() {
 }
 
 #[test]
+fn test_notifications_cache_drop_up_to() {
+    let mut cache = Cache::new(0);
+    for offset in [0, 2, 4, 6] {
+        add(&mut cache, offset, 1, 1);
+    }
+
+    cache.drop_up_to(3);
+    assert_eq!(read(&cache, 2), None);
+    // There is no batch at 3: from there on, the cache still has them all
+    assert_eq!(offsets(&cache, 3), Some(vec![4, 6]));
+}
+
+#[test]
 fn test_notifications_cache_restart() {
     let mut cache = Cache::new(0);
     add(&mut cache, 0, 1, 1);

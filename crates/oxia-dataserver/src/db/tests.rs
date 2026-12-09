@@ -2045,6 +2045,57 @@ fn test_db_notifications_read_batch_limit() {
     });
 }
 
+/// A read from where no batch is retained waits for the next one: the leader
+/// would read again at once a read that returns nothing, spinning until the
+/// next write to the shard.
+#[test]
+fn test_db_notifications_wait_when_nothing_retained() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        // No batch was ever written. i64::MIN is where the leader reads from
+        // for a start offset, exclusive, of i64::MAX
+        for start in [-5, i64::MIN] {
+            let mut reader = db.notifications_reader(start);
+            let read = read_notifications(&db, &mut reader).await.unwrap();
+            assert!(read.is_none(), "{start}");
+        }
+
+        write_notification(&mut db, 0).await;
+        write_notification(&mut db, 1).await;
+        // A negative start offset reads from the first batch retained
+        let mut reader = db.notifications_reader(-5);
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![0, 1]));
+
+        // Deletes every batch, without a trimmed offset, while the last
+        // notification offset stays at 1
+        let mut batch = db.kv.write_batch();
+        batch
+            .delete_range(&batch_key(0), &batch_key(i64::MAX))
+            .unwrap();
+        batch.commit().await.unwrap();
+        db.notifications_tracker.records_deleted();
+        for start in [-5, 0, 1] {
+            let mut reader = db.notifications_reader(start);
+            let read = read_notifications(&db, &mut reader).await.unwrap();
+            assert!(read.is_none(), "{start}");
+        }
+
+        // A reader that waits past the deleted batches gets the next one
+        let mut reader = db.notifications_reader(0);
+        assert!(
+            read_notifications(&db, &mut reader)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        write_notification(&mut db, 2).await;
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
+        db.close().await.unwrap();
+    });
+}
+
 /// A range deletion notifies its start, with the end of the range, and no
 /// version id.
 #[test]
