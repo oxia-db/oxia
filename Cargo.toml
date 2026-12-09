@@ -104,4 +104,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "76b31264dfe90568c697c617884cb7635acaa9d1"
+baseline = "68322da27bd908ab9a0ecdce4cffd3bd07573dcb"

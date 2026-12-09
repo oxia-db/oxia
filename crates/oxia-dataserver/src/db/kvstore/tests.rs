@@ -1661,6 +1661,28 @@ fn test_kv_compare_keys() {
     });
 }
 
+/// A store opened without a key encoding keeps the one it has, and is
+/// hierarchical when it is new.
+#[test]
+fn test_kv_key_sorting() {
+    simulate(async |factory, _| {
+        let kv = factory.new_kv(NAMESPACE, 0, None).await.unwrap();
+        assert_eq!(kv.encoder(), Encoder::Hierarchical);
+        kv.close().await.unwrap();
+
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            for open in [Some(encoder), None] {
+                let kv = factory
+                    .new_kv(NAMESPACE, shard as i64 + 1, open)
+                    .await
+                    .unwrap();
+                assert_eq!(kv.encoder(), encoder, "opened with {open:?}");
+                kv.close().await.unwrap();
+            }
+        }
+    });
+}
+
 /// The hierarchical encoding sorts the keys of the dataset as Go's comparer
 /// does. From `TestCompareWithDataset`, without the comparer, which Rust
 /// doesn't have.
