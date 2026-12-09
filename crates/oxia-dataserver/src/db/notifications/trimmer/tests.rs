@@ -213,9 +213,10 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
 /// none.
 #[test]
 fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
-    // The suffixes of the keys of the batches, and the one that holds no
-    // offset, which sorts among them
-    let cases: [(&str, &[&[u8]], &[u8]); 4] = [
+    // The name of a case, the suffixes of the keys of its batches, and the
+    // one that holds no offset, which sorts among them
+    type Case = (&'static str, &'static [&'static [u8]], &'static [u8]);
+    let cases: [Case; 4] = [
         ("first", &[b"0z"], b"0z"),
         ("first, not UTF-8", &[b"0\xff"], b"0\xff"),
         ("last", &[b"0000000000000000", b"6z"], b"6z"),
