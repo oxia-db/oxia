@@ -101,7 +101,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
 | The sync goroutine and its queue | One task that syncs while entries wait, then advances the synced offset and wakes who waits for it. One sync covers every entry appended before it started. |
 | The tracker's mutex and condition | Plain fields, and a list of who waits. |
-| The goroutine that applies and answers | One task, the only one that writes to the database. |
+| The goroutine that applies and answers | One task, the only one that writes to the database. It keeps the writes in the order of their offsets, and waits for the commit offset to reach them: the callbacks that Go queues in the tracker are its own. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
 | The three goroutines of a follower | Three tasks. |

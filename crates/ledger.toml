@@ -80,7 +80,32 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
 
+["oxiad/common/quorum"]
+TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_common::quorum::tests::test_majority_overlaps_any_other_majority" }
+
 ["oxiad/dataserver/controller/lead"]
+TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
+TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
+TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_no_follower" }
+TestQuorumAckTrackerRF2 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf2" }
+TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_ack_beyond_head" }
+TestQuorumAckTrackerRF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf3" }
+TestQuorumAckTrackerRF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf5" }
+TestQuorumAckTrackerMaxCursors = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_max_cursors" }
+TestQuorumAckTracker_WaitForHeadOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_head_offset" }
+TestQuorumAckTracker_WaitForCommitOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_commit_offset" }
+TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_adding_cursors_rf3" }
+TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_adding_cursors_rf5" }
+# Owed: TestNoOpCursorAcker_DoesNotAffectQuorum, for the acker of an observer, such as a split child, whose acks don't count, which comes with the splits.
+TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_clear_pending" }
+# Owed: TestQuorumAckTracker_CallbacksOffTheAckPath, for the applies of the committed entries, one at a time and in the order of their offsets, which come with the leader's task that applies them: Go's tracker queues the callbacks that apply them, the Rust one only wakes its waiters. test_cursor_acker_ack_wakes_each_waiter_once checks that the acks that commit entries wake the waiters, and run none of them.
+TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_out_of_order_wait" }
+# Owed: TestQuorumAckTracker_CloseWaitsForInFlightCallback, for the close of a term, which doesn't close the database while an entry is applied, which comes with the leader's task that applies the entries: Go's tracker runs the applies, and its close waits for the one in flight.
+TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack" }
+TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
+TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
+TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_cursor_acker_ack_after_tracker_close" }
+TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait ends when its context is canceled. A wait of a ProgressWaiter has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_progress_waiter_wait_dropped_while_pending checks that the next wait of the waiter ends once the entry is committed." }
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
 TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
 TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_name_validation" }
