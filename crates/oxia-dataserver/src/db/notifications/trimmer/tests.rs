@@ -49,12 +49,25 @@ fn test_notifications_trimmer() {
                 write_at(&mut db, offset, offset as u64).await;
             }
 
-            // The time of each pass, and the first batch retained after it
-            for (now, first) in [(0, 0), (3, 0), (15, 6), (75, 66), (120, -1)] {
+            // The time of each pass, and the first batch retained after it.
+            // Go's trimmer runs a pass every tenth of the retention: the
+            // second one at the time 15 finds the first batch left retained
+            for (now, first) in [(0, 0), (3, 0), (15, 6), (15, 6), (75, 66), (120, -1)] {
                 db.trim_notifications(at(now), retention).await.unwrap();
                 let name = format!("cached: {cached}, now: {now}");
                 assert_eq!(first_notification(&db).await, first, "{name}");
             }
+            // With every batch deleted, a read from one of them fails
+            let mut reader = db.notifications_reader(0);
+            let err = read_notifications(&db, &mut reader).await.unwrap_err();
+            let trimmed = matches!(
+                err,
+                Error::NotificationsTrimmed {
+                    trimmed: 99,
+                    start: 0
+                }
+            );
+            assert!(trimmed, "cached: {cached}: {err}");
             db.close().await.unwrap();
         });
     }
@@ -130,6 +143,34 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
         }
         // The first batch that the binary search reads over [0, 4]
         put_raw(&db, &batch_key(2), &[0xff]).await;
+
+        let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
+        assert!(
+            matches!(&trimmed, Err(Error::CorruptedRecord { key, .. }) if *key == batch_key(2)),
+            "{trimmed:?}"
+        );
+        assert_untrimmed(&db, "").await;
+        db.close().await.unwrap();
+    });
+}
+
+/// A pass fails on the entry of a client's put of the key of an offset
+/// without a batch, as one of a control request, which the binary search
+/// reads first over [0, 4]: the fields of an entry don't have the wire types
+/// of those of a batch, which Go's decode refuses too. Not in the Go tests.
+#[test]
+fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        for offset in [0, 1, 3, 4] {
+            put_batch(&db, offset, 1000).await;
+        }
+        // Without a batch of its own, past the others
+        db.enable_notifications(false);
+        let request = puts(vec![put(batch_key(2), "v")]);
+        write_with(&mut db, &request, 5, 1000, &mut NoOpCallback)
+            .await
+            .unwrap();
 
         let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
         assert!(

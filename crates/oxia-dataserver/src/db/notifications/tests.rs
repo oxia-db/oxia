@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::task::Poll;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use buffa::{Message, MessageField, MessageView};
 use oxia_alloc_counter::allocations;
@@ -26,9 +28,9 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::db::tests::{
-    Logs, NAMESPACE, batch_key, delete, delete_range, delete_range_statuses, first_notification,
-    notification_keys, poll_now, put, put_raw, puts, read_notifications, simulate, stored_value,
-    write, write_notification, write_with,
+    Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
+    first_notification, notification_keys, offsets, poll_now, put, put_raw, puts,
+    read_notifications, simulate, stored_value, write, write_notification, write_with,
 };
 use crate::db::{Db, NoOpCallback};
 
@@ -358,6 +360,89 @@ fn test_db_delete_range_notification_records_cached() {
 
         // Only the batch of the range deletion itself is left
         assert_eq!(first_notification(&db).await, 3);
+        db.close().await.unwrap();
+    });
+}
+
+/// A range deletion of some of the batches drops the cached ones, and the
+/// cache starts after the batch of the last write before it: a read of a
+/// batch that the deletion left reads it from the store. Not in the Go tests.
+#[test]
+fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+        cache_notifications(&db);
+
+        for offset in 0..3 {
+            write_notification(&mut db, offset).await;
+        }
+        // Up to the batch of the last write, excluded
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range(
+                "__oxia/notifications/",
+                "__oxia/notifications/0000000000000002",
+            )],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 3).await.unwrap();
+        assert_eq!(delete_range_statuses(&response), [Status::OK]);
+
+        let mut reader = db.notifications_reader(2);
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![2, 3]));
+        db.close().await.unwrap();
+    });
+}
+
+/// A write whose notifications are disabled makes no batch visible: once they
+/// are enabled again, a reader from its offset waits for the next batch,
+/// rather than read from the cache one that the store doesn't hold. Go gives
+/// the tracker no batch for such a write. Not in the Go tests.
+#[test]
+fn test_notifications_tracker_committed_skips_disabled_notifications() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        cache_notifications(&db);
+        write_notification(&mut db, 0).await;
+        db.enable_notifications(false);
+        write(&mut db, &puts(vec![put("a", "v")]), 1).await.unwrap();
+        db.enable_notifications(true);
+
+        let mut reader = db.notifications_reader(1);
+        assert!(
+            read_notifications(&db, &mut reader)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        write_notification(&mut db, 2).await;
+        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
+        db.close().await.unwrap();
+    });
+}
+
+/// A commit wakes every reader that waits for its batch, and none that left:
+/// each subscriber waits with a reader of its own. Not in the Go tests, whose
+/// readers wait on one condition variable, which a commit broadcasts to.
+#[test]
+fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let wakes: [Arc<WakeCounter>; 3] = Default::default();
+        let mut readers: Vec<_> = wakes.iter().map(|_| db.notifications_reader(0)).collect();
+        for (reader, wakes) in readers.iter_mut().zip(&wakes) {
+            let waker = Waker::from(Arc::clone(wakes));
+            let wait = pin!(reader.wait()).poll(&mut Context::from_waker(&waker));
+            assert!(wait.is_pending());
+        }
+        // The last one leaves
+        drop(readers.pop());
+
+        write_notification(&mut db, 0).await;
+        let counts: Vec<usize> = wakes.iter().map(|wakes| wakes.count()).collect();
+        assert_eq!(counts, [1, 1, 0]);
         db.close().await.unwrap();
     });
 }
