@@ -18,10 +18,14 @@
 //! step with the records, and the reads through the indexes:
 //! [`secondary_index_list`], [`secondary_index_range_scan`] and
 //! [`secondary_index_get`]. The followers apply the writes with the callback
-//! too.
+//! too. And the tracker of the offsets that the leader synced and that its
+//! followers acknowledged, [`quorum_ack_tracker::QuorumAckTracker`].
 //!
-//! Not ported yet: the leader controller and the session manager.
+//! Not ported yet: the leader controller, the cursors of the followers and the
+//! session manager.
 
+mod bitset;
+pub mod quorum_ack_tracker;
 mod secondary_indexes;
 mod session_manager;
 
