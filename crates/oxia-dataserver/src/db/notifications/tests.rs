@@ -428,17 +428,20 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
 }
 
 /// A read fails when the store fails to read the batches, rather than return
-/// those that it read. Go fails the making of the iterator, and the read of
-/// the value of the first batch: the simulated filesystem fails each of the
-/// operations of the read in turn, from a cache that is empty, with the
-/// batches in a table that the open doesn't read.
+/// those that it read, and the reader reads them again. Go fails the making
+/// of the iterator, and the read of the value of the first batch: the
+/// simulated filesystem fails each of the operations of the read in turn,
+/// from a cache that is empty, with the batches in blocks of their own, in a
+/// table that the open doesn't read. The read of each of them fails.
 #[test]
 fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        // A key longer than a block of a table, of 16 KiB
+        let key = vec![b'a'; 20 * 1024];
         for offset in 0..3 {
             let created = NotificationType::KEY_CREATED;
-            let adds: [Add; 1] = [(created, b"a", Some(offset), None)];
+            let adds: [Add; 1] = [(created, &key, Some(offset), None)];
             let mut notifications = notifications(1, offset, 0, &adds);
             let batch = seal_and_encode(&mut notifications);
             put_raw(&db, &batch_key(offset), &batch).await;
@@ -464,20 +467,25 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
                 Ok(found) => {
                     assert!(!failed, "{n}: the failure is ignored");
                     assert!(found);
-                    let offsets: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
-                    assert_eq!(offsets, [0, 1, 2, 3]);
                 }
                 Err(err) => {
                     assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                     failures += 1;
+                    // The reader is still at the first batch
+                    let found = db.read_next_notifications(&mut reader, &mut batches).await;
+                    assert!(found.unwrap(), "{n}");
                 }
             }
+            let offsets: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
+            assert_eq!(offsets, [0, 1, 2, 3], "{n}");
             db.close().await.unwrap();
             if !failed {
                 break;
             }
         }
-        assert!(failures > 0);
+        // The open of the table and its five reads, then the reads of the
+        // blocks of the three batches
+        assert_eq!(failures, 9);
     });
 }
 

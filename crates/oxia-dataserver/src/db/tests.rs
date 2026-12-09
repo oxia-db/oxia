@@ -1909,11 +1909,9 @@ fn test_db_notifications_disabled() {
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         assert!(notification_batch(&db, 0).await.is_none());
         let mut reader = db.notifications_reader(0);
-        let read = read_notifications(&db, &mut reader).await;
-        assert!(
-            matches!(read, Err(Error::NotificationsDisabled)),
-            "{read:?}"
-        );
+        let err = read_notifications(&db, &mut reader).await.unwrap_err();
+        assert!(matches!(err, Error::NotificationsDisabled), "{err}");
+        assert_eq!(err.to_string(), "notifications disabled");
         db.close().await.unwrap();
     });
 }
@@ -1985,8 +1983,11 @@ fn test_db_notifications_close_before_waiter_parks() {
             wait.poll(&mut cx),
             Poll::Ready(Err(Error::Closed))
         ));
-        let read = poll_now(committed.wait());
-        assert!(matches!(read, Poll::Ready(Err(Error::Closed))), "{read:?}");
+        let Poll::Ready(Err(err)) = poll_now(committed.wait()) else {
+            panic!("a reader of a closed database doesn't fail");
+        };
+        assert!(matches!(err, Error::Closed), "{err}");
+        assert_eq!(err.to_string(), "the database is closed");
     });
 }
 
