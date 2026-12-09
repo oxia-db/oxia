@@ -330,9 +330,11 @@ pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
 }
 
 /// The offset in `digits`, the end of the key of a batch, as
-/// [`notification_key`] writes it. Go reads it with `Sscanf`, which also takes
-/// the spaces before it, and stops at the first character that is not a hex
-/// digit, or after 16: it reads 0 from `0z`, which the database doesn't write.
+/// [`notification_key`] writes it: a hex number, of any length, with a sign
+/// or not. Go reads it with `Sscanf`, which also takes the spaces before it,
+/// and stops at the first character that is not a hex digit, or after 16:
+/// they differ only on keys that the database doesn't write, such as `0z`,
+/// which Go reads as 0.
 fn offset_of(digits: &[u8]) -> Option<i64> {
     i64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
