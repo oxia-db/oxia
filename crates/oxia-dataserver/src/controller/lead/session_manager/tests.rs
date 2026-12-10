@@ -348,11 +348,11 @@ fn test_read_sessions_orphaned_records() {
 }
 
 /// A new leader fails its election when it can't read the sessions: the list
-/// of their keys, or the read of an orphaned record. The simulated filesystem
-/// fails each of the operations of the reads in turn, from a cache that is
-/// empty, with the records in blocks of their own, in a table that the open
-/// doesn't read. Go's other case, a session whose metadata is gone by the
-/// time it's read, can't happen: the metadata is read with the key.
+/// of their keys, a step of that list, or the read of an orphaned record. The
+/// simulated filesystem fails each of the operations of the reads in turn,
+/// from a cache that is empty, with the records in blocks of their own. Go's
+/// other case, a session whose metadata is gone by the time it's read, can't
+/// happen: the metadata is read with the key.
 #[test]
 fn test_read_sessions_fails_when_reads_fail() {
     let mut failures = 0;
@@ -362,18 +362,19 @@ fn test_read_sessions_fails_when_reads_fail() {
             let mut callback = WrapperUpdateCallback::default();
             // Values longer than a block of a table, of 16 KiB
             let large = "x".repeat(20 * 1024);
+            // A first table, with the record that the end of session 99
+            // leaves behind
             let sessions = puts(vec![
-                put(session_of(SESSION_ID), metadata(60_000, &large)),
                 put(session_of(99), metadata(60_000, "")),
                 PutRequest {
                     session_id: Some(99),
                     ..put("orphan", &large)
                 },
-                // After the keys of the sessions, so that their list stops
-                // before the block of the orphaned record
+                // After the internal keys that the open reads past the keys
+                // of the sessions, so that it stops before the block of the
+                // orphaned record
                 put("a", &large),
             ]);
-            // The end of session 99 leaves its record behind
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
                     key: session_of(99),
@@ -388,9 +389,15 @@ fn test_read_sessions_fails_when_reads_fail() {
                     .unwrap();
             }
             db.close().await.unwrap();
-            // The commit offset, in a table of its own, which the open reads
+            // A second table, with the live sessions and the commit offset,
+            // which the open reads. The open also reads the block of the last
+            // session, and the list steps from the block of the first into
+            // that of the second
             let mut db = stores.open(Encoder::Natural).await;
-            write_with(&mut db, &puts(vec![put("x", "x")]), 2, 0, &mut callback)
+            let live = (0..3)
+                .map(|i| put(session_of(SESSION_ID + i), metadata(60_000, &large)))
+                .collect();
+            write_with(&mut db, &puts(live), 2, 0, &mut callback)
                 .await
                 .unwrap();
             db.close().await.unwrap();
@@ -408,7 +415,7 @@ fn test_read_sessions_fails_when_reads_fail() {
                 match stored {
                     Ok(stored) => {
                         assert!(!failed, "{n}: the read ignored a failure");
-                        assert_eq!(stored.sessions.len(), 1, "{n}");
+                        assert_eq!(stored.sessions.len(), 3, "{n}");
                         assert_eq!(stored.orphaned_records, [b"orphan"], "{n}");
                     }
                     Err(err) => {
