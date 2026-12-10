@@ -362,12 +362,13 @@ fn test_read_sessions_fails_when_reads_fail() {
             let mut callback = WrapperUpdateCallback::default();
             // Values longer than a block of a table, of 16 KiB
             let large = "x".repeat(20 * 1024);
-            // A first table, with the record that the end of session 99
-            // leaves behind
+            // A first table, with the record that the end of a session leaves
+            // behind. The session sorts after the live sessions, below
+            let ended = SESSION_ID + 3;
             let sessions = puts(vec![
-                put(session_of(99), metadata(60_000, "")),
+                put(session_of(ended), metadata(60_000, "")),
                 PutRequest {
-                    session_id: Some(99),
+                    session_id: Some(ended),
                     ..put("orphan", &large)
                 },
                 // After the internal keys that the open reads past the keys
@@ -377,7 +378,7 @@ fn test_read_sessions_fails_when_reads_fail() {
             ]);
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
-                    key: session_of(99),
+                    key: session_of(ended),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -391,8 +392,8 @@ fn test_read_sessions_fails_when_reads_fail() {
             db.close().await.unwrap();
             // A second table, with the live sessions and the commit offset,
             // which the open reads. The open also reads the block of the last
-            // session, and the list steps from the block of the first into
-            // that of the second
+            // session: the list starts in the block of the first, and steps
+            // into that of the second
             let mut db = stores.open(Encoder::Natural).await;
             let live = (0..3)
                 .map(|i| put(session_of(SESSION_ID + i), metadata(60_000, &large)))
