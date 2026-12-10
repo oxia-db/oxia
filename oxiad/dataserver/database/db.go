@@ -851,9 +851,11 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 
 	// Notifications are not using the stats headers so they would
 	// fail to deserialize. We just provide the content without the
-	// version object
+	// version object, copied out of the buffer of the iterator like
+	// the deserialize does: the scan batches the responses it sends,
+	// so they outlive the entry they were read from
 	if strings.HasPrefix(key, notificationsPrefix) {
-		se.Value = value
+		se.Value = bytes.Clone(value)
 	} else if err = Deserialize(value, se); err != nil {
 		return nil, err
 	}

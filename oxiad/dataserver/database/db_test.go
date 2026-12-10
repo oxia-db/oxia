@@ -2819,6 +2819,40 @@ func TestDBRangeScanReturnsNotificationsAsStored(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+// The scan batches the responses it sends, so they outlive the entry they
+// were read from: the value of a notification must not alias the buffer of
+// the iterator, which it overwrites once it moves.
+func TestDBRangeScanCopiesNotificationsOutOfTheIterator(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	for i := range 2 {
+		_, err := d.ProcessWrite(&proto.WriteRequest{
+			Puts: []*proto.PutRequest{{Key: fmt.Sprintf("k%d", i), Value: []byte("v")}},
+		}, int64(i), 0, NoOpCallback)
+		require.NoError(t, err)
+	}
+	stored := dumpKV(t, d)
+	kv.recycleValues.Store(true)
+
+	it, err := d.RangeScan(&proto.RangeScanRequest{
+		StartInclusive:      notificationsPrefix + "/",
+		EndExclusive:        notificationsPrefix + "0",
+		IncludeInternalKeys: true,
+	})
+	require.NoError(t, err)
+	var responses []*proto.GetResponse
+	for ; it.Valid(); it.Next() {
+		res, err := it.Value()
+		require.NoError(t, err)
+		responses = append(responses, res)
+	}
+	require.NoError(t, it.Close())
+
+	require.Len(t, responses, 2)
+	for _, res := range responses {
+		assert.Equal(t, stored[res.GetKey()], string(res.Value))
+	}
+}
+
 func TestDBRangeScanFailsOnCorruptedRecord(t *testing.T) {
 	db := newNotificationsTestDB(t)
 	putRawKey(t, db.RawKV(), "a", []byte{0xff})
@@ -3189,6 +3223,10 @@ type hookedKV struct {
 	scanBounds     func(op, lowerBound, upperBound string) (string, string)
 	failure        atomic.Pointer[kvFailure]
 	failures       atomic.Int64
+	// recycleValues makes the iterators hand out the value of the record they
+	// are on in a buffer of their own, which they overwrite once they move, as
+	// the Pebble iterator does
+	recycleValues atomic.Bool
 }
 
 // failOn makes the calls of op on key, or on any key if empty, fail with
@@ -3398,13 +3436,34 @@ func (it *hookedReverseKeyIterator) Close() error {
 type hookedKeyValueIterator struct {
 	kvstore.KeyValueIterator
 	kv *hookedKV
+	// The buffer the values go through with hookedKV.recycleValues
+	valueBuf []byte
 }
 
 func (it *hookedKeyValueIterator) Value() ([]byte, error) {
 	if err := it.kv.injected(opValue, it.Key()); err != nil {
 		return nil, err
 	}
-	return it.KeyValueIterator.Value()
+	value, err := it.KeyValueIterator.Value()
+	if err != nil || !it.kv.recycleValues.Load() {
+		return value, err
+	}
+	if cap(it.valueBuf) < len(value) {
+		it.valueBuf = make([]byte, len(value))
+	}
+	it.valueBuf = it.valueBuf[:len(value)]
+	copy(it.valueBuf, value)
+	return it.valueBuf, nil
+}
+
+func (it *hookedKeyValueIterator) Next() bool {
+	clear(it.valueBuf)
+	return it.KeyValueIterator.Next()
+}
+
+func (it *hookedKeyValueIterator) Prev() bool {
+	clear(it.valueBuf)
+	return it.KeyValueIterator.Prev()
 }
 
 func (it *hookedKeyValueIterator) Error() error {

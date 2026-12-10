@@ -104,6 +104,9 @@ type ReverseKeyIterator interface {
 type KeyValueIterator interface {
 	KeyIterator
 
+	// Value returns the value of the record the iterator is on. It is only
+	// valid until the iterator moves, which can overwrite its bytes, and until
+	// the iterator is closed: a caller that keeps it copies it out.
 	Value() ([]byte, error)
 }
 
