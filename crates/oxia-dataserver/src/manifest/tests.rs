@@ -15,6 +15,7 @@
 use oxia_runtime::Simulation;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, FileFs};
+use serde_json::Value;
 
 use super::*;
 
@@ -382,7 +383,19 @@ fn test_manifest_decode() {
         (br#"{"instance_id":""}"#, Some(None)),
         (br#" {"instance_id" : "a" } "#, Some(Some("a"))),
         (br#"{"instance_id":"a","other":1}"#, Some(Some("a"))),
+        // Of an id that comes twice, the last string wins, and a null leaves it
         (br#"{"instance_id":"a","instance_id":"b"}"#, Some(Some("b"))),
+        (br#"{"instance_id":"a","instance_id":""}"#, Some(None)),
+        (
+            br#"{"instance_id":"a","instance_id":null}"#,
+            Some(Some("a")),
+        ),
+        // The other fields are skipped, whatever their values
+        (br#"{"instance_id":"a","x":1e400}"#, Some(Some("a"))),
+        (
+            br#"{"instance_id":"a","x":{"y":[1,true,null,"z"]}}"#,
+            Some(Some("a")),
+        ),
         (
             br#"{"instance_id":"\u00e9\ud83d\ude00"}"#,
             Some(Some("é😀")),
@@ -396,6 +409,8 @@ fn test_manifest_decode() {
         (br#"["a"]"#, None),
         (br#""a""#, None),
         (br#"{"instance_id":5}"#, None),
+        (br#"{"instance_id":5,"instance_id":"a"}"#, None),
+        (br#"{"instance_id":"a","instance_id":5}"#, None),
         (br#"{"instance_id":"a"} x"#, None),
         (b"  ", None),
         // Go reads these: "a" for the fields in another case, and "a\u{fffd}b"

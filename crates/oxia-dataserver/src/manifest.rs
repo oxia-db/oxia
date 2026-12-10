@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
-use serde_json::{Map, Value};
+use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
@@ -139,8 +139,7 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
 
 /// The instance id of the bytes of a `MANIFEST`, as Go's `json.Unmarshal` reads
 /// them into its document: `None` for an empty file, `null`, or an id that is
-/// missing, `null` or empty. Fields it doesn't know are ignored, and of a field
-/// that comes twice, the last wins.
+/// missing or empty.
 ///
 /// It refuses two things that Go reads:
 /// - A field that Go takes for `instance_id` in another case, where Go binds
@@ -153,36 +152,61 @@ fn decode(json: &[u8]) -> Result<Option<String>, serde_json::Error> {
     if json.is_empty() {
         return Ok(None);
     }
-    // Read as an object first: serde would also take the field from an array,
-    // which Go refuses
-    let Some(mut document) = serde_json::from_slice::<Option<Map<String, Value>>>(json)? else {
-        return Ok(None);
-    };
-    if let Some(key) = document
-        .keys()
-        .find(|key| is_instance_id_in_another_case(key))
-    {
-        return Err(serde::de::Error::custom(format!(
-            "the field {key:?} is {INSTANCE_ID:?} in another case, which Go reads as it"
-        )));
-    }
-    let instance_id = match document.remove(INSTANCE_ID) {
-        Some(value) => serde_json::from_value::<Option<String>>(value)?,
-        None => None,
-    };
-    Ok(instance_id.filter(|id| !id.is_empty()))
+    let document = serde_json::from_slice::<Option<Document>>(json)?;
+    Ok(document
+        .and_then(|document| document.0)
+        .filter(|id| !id.is_empty()))
 }
 
-/// Whether Go's decoder takes `key`, which isn't `instance_id`, for it: it
-/// matches the names of fields by Unicode's simple case folding, which for this
-/// name is any case of its letters, and 'ſ' (U+017F) for its 's'.
-fn is_instance_id_in_another_case(key: &str) -> bool {
-    key != INSTANCE_ID
-        && key.chars().count() == INSTANCE_ID.len()
-        && key
+/// The document of a `MANIFEST`, as Go's decoder reads its fields, in their
+/// order: of an `instance_id` that comes more than once, the last string wins,
+/// a `null` leaves it as it was, and any other value fails; the fields it
+/// doesn't know are skipped, whatever their values.
+struct Document(Option<String>);
+
+impl<'de> Deserialize<'de> for Document {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(DocumentVisitor)
+    }
+}
+
+struct DocumentVisitor;
+
+impl<'de> Visitor<'de> for DocumentVisitor {
+    type Value = Document;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Document, A::Error> {
+        let mut instance_id = None;
+        while let Some(name) = fields.next_key::<String>()? {
+            if name == INSTANCE_ID {
+                if let Some(id) = fields.next_value::<Option<String>>()? {
+                    instance_id = Some(id);
+                }
+            } else if folds_to_instance_id(&name) {
+                return Err(de::Error::custom(format!(
+                    "the field {name:?} is {INSTANCE_ID:?} in another case, which Go reads as it"
+                )));
+            } else {
+                fields.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(Document(instance_id))
+    }
+}
+
+/// Whether Go's decoder takes the field `name` for `instance_id`: it matches
+/// the names of fields by Unicode's simple case folding, which for this name is
+/// any case of its letters, and 'ſ' (U+017F) for its 's'.
+fn folds_to_instance_id(name: &str) -> bool {
+    name.chars().count() == INSTANCE_ID.len()
+        && name
             .chars()
             .zip(INSTANCE_ID.chars())
-            .all(|(k, c)| k.eq_ignore_ascii_case(&c) || (k == 'ſ' && c == 's'))
+            .all(|(n, c)| n.eq_ignore_ascii_case(&c) || (n == 'ſ' && c == 's'))
 }
 
 /// The bytes of the `MANIFEST` of `instance_id`, as Go's `json.Marshal` writes
