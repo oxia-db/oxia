@@ -1295,7 +1295,7 @@ fn feature_of_flag(key: &[u8]) -> Option<EnumValue<Feature>> {
 }
 
 /// The entry of the record at `key`, which `value` holds.
-fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, Error> {
+pub(crate) fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, Error> {
     StorageEntryView::decode_view(value).map_err(|source| Error::CorruptedRecord {
         key: key.to_vec(),
         source,

@@ -163,7 +163,7 @@ TestSecondaryIndexQueriesFailWhenIteratorCreationFails = { not_applicable = "Go'
 TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
 TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
 TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_skips_entries_without_primary_key" }
-# Owed: TestSessionKey, for its check of KeyToId, which comes with the session manager. test_session_key checks the keys.
+TestSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_key" }
 TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
 TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
 TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry" }
@@ -171,8 +171,23 @@ TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = 
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
 TestShadowKeysRange = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_shadow_keys_range" }
+# Owed: TestSessionManager, for its run through the leader controller, which writes the sessions, expires them and deletes their ephemeral records, which come with it. test_validate_session_timeout checks the timeouts that a new session can have, and test_session_manager_close_session the calls for a session that was closed.
+# Owed: TestSessionManager_SessionCallsOnNodeNotLeading, for its run through the leader controller, whose terms stop the manager and restore the sessions, which comes with it. test_session_manager_stop checks that a stopped manager fails the keep-alive and the close with NodeIsNotLeader.
+# Owed: TestSessionManagerReopening_KeySorting, for its run through the leader controller, which creates the sessions and expires them, which comes with it. test_read_sessions_follows_key_sorting checks that a new leader restores the sessions with their timeouts, with both key sortings.
+# Owed: TestSessionManagerInitializeSkipsMalformedSessions, for its run through the leader controller, which comes with it. test_read_sessions_skips_malformed_sessions checks that a new leader restores the sessions that parse, and warns of the others.
+# Owed: TestSessionManagerInitializeFailsWhenReadsFail, for the election that fails, which comes with the leader controller. test_read_sessions_fails_when_reads_fail checks that the read of the sessions fails when the list of their keys or the read of an orphaned record fails.
+# Owed: TestSessionManager_DeleteOrphanedEphemeralRecords, for the deletion of the orphaned records, which the leader proposes, which comes with the leader controller. test_read_sessions_orphaned_records checks the records that a new leader finds orphaned.
 TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_is_session_key" }
+# Owed: TestSessionManager_ActiveSessionsMetric, for the metric of the live sessions, which comes with Oxia's metrics. test_session_keep_alive_after_remove checks that a second removal of a session is a no-op.
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_shadow_skip_same_session_checksum" }
+TestSession_HeartbeatExtendsDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_heartbeat_extends_deadline" }
+TestSession_KeepAliveAfterRemove = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_keep_alive_after_remove" }
+TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
+TestSessionManager_CollectDueSessions = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_collect_due_sessions" }
+TestSessionManager_RequeueRefreshed = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_requeue_refreshed" }
+# Owed: TestSessionManagerExpireSessionsSkipsRefreshedBatch, for the expiry task, which comes with the leader controller. test_session_manager_requeue_refreshed checks that a due session that got a keep-alive is queued again, rather than expired.
+TestSessionHeap_Ordering = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_queue_ordering" }
+TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. The Rust manager is owned by the leader, on the core of the shard, whose tasks run one at a time: its calls can't race." }
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }
