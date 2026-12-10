@@ -317,12 +317,14 @@ fn test_read_sessions_orphaned_records() {
         };
         // A record left behind can be overwritten, and then it's no longer
         // the ephemeral record of the session. A shadow key doesn't get a
-        // record deleted if the record isn't the session's.
+        // record deleted if the record isn't the session's, or if there is
+        // none: right after the shadow key of a record of the session.
         let overwrites = puts(vec![
             put("a", "regular"),
             ephemeral("A", live),
             put(shadow_of(closed, b"not-ephemeral"), ""),
             put("not-ephemeral", "regular"),
+            put(shadow_of(closed, b"0eph-gone"), ""),
         ]);
         for (offset, request) in [puts(requests), end, overwrites].iter().enumerate() {
             let offset = i64::try_from(offset).unwrap();

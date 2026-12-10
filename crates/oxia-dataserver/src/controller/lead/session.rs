@@ -34,6 +34,13 @@ use oxia_runtime::Instant;
 use super::session_manager::SessionManager;
 
 /// A live session of the leader of a shard.
+///
+/// Shared, in an `Rc`. The [`SessionManager`] owns it: it keeps it in its map
+/// and its expiry queue, and only it changes its deadlines. The due sessions
+/// that [`SessionManager::collect_due_sessions`] returns borrow it while the
+/// expiry task deletes their keys, until the task hands them back to
+/// [`SessionManager::requeue_refreshed`]. No lock: the tasks of the leader run
+/// one at a time, on the core of its shard.
 #[derive(Debug)]
 pub struct Session {
     /// The id of the session: the offset of the entry that created it.
