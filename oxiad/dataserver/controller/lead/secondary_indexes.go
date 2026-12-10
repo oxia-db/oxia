@@ -567,14 +567,12 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 			}
 
 		case proto.KeyComparisonType_HIGHER:
-			switch {
-			case cmp >= 0 && err == nil:
-				// Skip the other entries of this secondary key with one seek,
-				// instead of stepping through the records that share it
-				it.SeekGE(itKey[:strings.LastIndex(itKey, secondaryIdxSeparator)] + secondaryIdxEntriesEnd)
-			case cmp >= 0:
+			// Step through the entries one at a time: the entries of a longer key
+			// that extends this one with the separator sort among its entries,
+			// so there's no range of them that a single seek could skip
+			if cmp >= 0 {
 				it.Next()
-			default:
+			} else {
 				return primaryKey, secondaryKey, err
 			}
 

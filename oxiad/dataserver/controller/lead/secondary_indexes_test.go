@@ -2203,3 +2203,59 @@ func TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey(t *testing.T) {
 		})
 	}
 }
+
+func TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator(t *testing.T) {
+	var shard int64 = 1
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := newTestWalFactory(t)
+
+			lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard,
+				rpc.NewMockRpcClient(), walFactory, kvFactory, &proto.NewTermOptions{KeySorting: keySorting})
+			require.NoError(t, err)
+			_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+			require.NoError(t, err)
+			_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              1,
+				ReplicationFactor: 1,
+			})
+			require.NoError(t, err)
+
+			// The entry of "a\x01x" sorts between the one of "a" and the end of
+			// the entries of "a", so the get can't skip to that end
+			var puts []*proto.PutRequest
+			for primaryKey, secondaryKey := range map[string]string{
+				"/a": "a",
+				"/c": "a" + secondaryIdxSeparator + "x",
+				"/d": "b",
+			} {
+				puts = append(puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shard, Puts: puts})
+			require.NoError(t, err)
+
+			resps, err := readAll(context.Background(), lc, &proto.ReadRequest{
+				Shard: &shard,
+				Gets: []*proto.GetRequest{{
+					Key:                "a",
+					ComparisonType:     proto.KeyComparisonType_HIGHER,
+					SecondaryIndexName: pb.String("idx"),
+				}},
+			})
+			require.NoError(t, err)
+			require.Len(t, resps, 1)
+			assert.Equal(t, proto.Status_OK, resps[0].Status)
+			assert.Equal(t, "/c", resps[0].GetKey())
+			assert.Equal(t, "a"+secondaryIdxSeparator+"x", resps[0].GetSecondaryIndexKey())
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
