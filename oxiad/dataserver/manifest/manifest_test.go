@@ -15,6 +15,7 @@
 package manifest
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,6 +150,51 @@ func TestReadInstanceIDCorruptedFile(t *testing.T) {
 
 	_, err := ReadInstanceID(baseDir)
 	assert.Error(t, err)
+}
+
+var updateGolden = flag.Bool("update", false, "write the manifests of testdata from the manifest")
+
+// TestManifestGolden checks the MANIFEST that the manifest writes, unbound and
+// bound, against the one in testdata/<case>, which the Rust manifest reads and
+// writes byte for byte. To regenerate them:
+//
+//	go test ./oxiad/dataserver/manifest -run TestManifestGolden -update
+func TestManifestGolden(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		instanceID string
+	}{
+		{"unbound", ""},
+		{"bound", "0b9f3c2e-5d4a-4e1b-9c8d-7f6e5a4b3c2d"},
+		// What JSON escapes, what Go escapes for HTML and JavaScript, what it
+		// doesn't, and characters of two, three and four bytes
+		{"escaped", "\"\\\b\f\n\r\t\x00\x01\x1f<>&  /'\x7fé☃😀"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m, err := NewManifest(dir)
+			require.NoError(t, err)
+			if tc.instanceID != "" {
+				_, err = m.SetInstanceID(tc.instanceID)
+				require.NoError(t, err)
+			}
+			written, err := os.ReadFile(filepath.Join(dir, filename))
+			require.NoError(t, err)
+
+			golden := filepath.Join("testdata", tc.name)
+			if *updateGolden {
+				require.NoError(t, os.MkdirAll(golden, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(golden, filename), written, 0o600))
+			}
+			committed, err := os.ReadFile(filepath.Join(golden, filename))
+			require.NoError(t, err)
+			assert.Equal(t, string(committed), string(written), "regenerate with -update")
+
+			instanceID, err := ReadInstanceID(golden)
+			require.NoError(t, err)
+			assert.Equal(t, tc.instanceID, instanceID)
+		})
+	}
 }
 
 func makeReadOnly(t *testing.T, dir string) {
