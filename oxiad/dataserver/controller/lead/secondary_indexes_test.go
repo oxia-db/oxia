@@ -1034,6 +1034,65 @@ func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends(t *testing.T) {
 	}
 }
 
+// A get of a key that extends a stored secondary key with a NUL must answer in
+// the order of the secondary keys, like "9" < "a" < "a\x00" < "b". The
+// comparison with the entry cut down to the form of the search key puts the
+// search key of "a\x00" ("a\x00\x01") before the entry of "a" ("a\x01"),
+// because 0x00 < 0x01, so the raw order of the entries disagrees with the
+// order of the secondary keys.
+func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul(t *testing.T) {
+	nul := "\x00"
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, kvFactory.Close()) }()
+			db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, keySorting, time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, db.Close()) }()
+
+			write := &proto.WriteRequest{}
+			for primaryKey, secondaryKey := range map[string]string{
+				"/y": "9",
+				"/x": "a",
+				"/z": "b",
+				"/w": "c" + nul + "d",
+			} {
+				write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				// "a" is the greatest key at or before "a\x00", and "b" the least after
+				{proto.KeyComparisonType_FLOOR, "a" + nul, "/x"},
+				{proto.KeyComparisonType_CEILING, "a" + nul, "/z"},
+				{proto.KeyComparisonType_LOWER, "a" + nul, "/x"},
+				{proto.KeyComparisonType_HIGHER, "a" + nul, "/z"},
+				// The requested key can end with more NULs, or a key extend it with one
+				{proto.KeyComparisonType_LOWER, "b" + nul + nul, "/z"},
+				{proto.KeyComparisonType_FLOOR, "c" + nul + "d" + nul, "/w"},
+				{proto.KeyComparisonType_CEILING, "c", "/w"},
+				{proto.KeyComparisonType_HIGHER, "c", "/w"},
+				{proto.KeyComparisonType_FLOOR, "c", "/z"},
+				{proto.KeyComparisonType_LOWER, "c", "/z"},
+			} {
+				res, err := secondaryIndexGet(&proto.GetRequest{
+					Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+				}, db)
+				require.NoError(t, err, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, proto.Status_OK, res.Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+		})
+	}
+}
+
 // On a split child, a get checks the entries of the shorter keys that the
 // requested key extends, which can sort after the entries of the requested key,
 // for a record that the child keeps.
@@ -1058,6 +1117,8 @@ func TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild(t 
 	}{
 		{proto.KeyComparisonType_FLOOR, "b" + secondaryIdxSeparator, left[0]},
 		{proto.KeyComparisonType_LOWER, "b" + secondaryIdxSeparator, left[0]},
+		{proto.KeyComparisonType_FLOOR, "b\x00", left[0]},
+		{proto.KeyComparisonType_LOWER, "b\x00", left[0]},
 		{proto.KeyComparisonType_CEILING, "a" + secondaryIdxSeparator, ""},
 	} {
 		res, err := secondaryIndexGet(&proto.GetRequest{
