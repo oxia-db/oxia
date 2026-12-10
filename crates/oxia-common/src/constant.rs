@@ -16,3 +16,6 @@
 
 /// The prefix of the keys that Oxia keeps for itself.
 pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";
+
+/// The namespace of a request that names none.
+pub const DEFAULT_NAMESPACE: &str = "default";

@@ -19,8 +19,8 @@ use oxia_alloc_counter::allocations;
 
 use crate::io::oxia::proto::v1::__buffa::view::NotificationBatchView;
 use crate::io::oxia::proto::v1::{
-    DeleteRangeRequest, DeleteRequest, Notification, NotificationBatch, NotificationEntry,
-    NotificationType, PutRequest, SecondaryIndex, WriteRequest,
+    DeleteRangeRequest, DeleteRequest, KeySorting, Notification, NotificationBatch,
+    NotificationEntry, NotificationType, PutRequest, SecondaryIndex, WriteRequest,
 };
 use crate::proto::__buffa::oneof::{control_request, log_entry_value};
 use crate::proto::__buffa::view::{LogEntryValueView, SessionMetadataView, StorageEntryView};
@@ -29,7 +29,7 @@ use crate::proto::{
     SplitFilterRequest, StorageEntry, WriteRequests,
 };
 use crate::replication::__buffa::view::LogEntryView;
-use crate::replication::{Feature, LogEntry};
+use crate::replication::{Feature, KeySortingType, LogEntry};
 
 /// The messages that a data server keeps in its log and its database, as the Go
 /// code encodes them, written by `TestStoredMessagesGolden` in `proto_test.go`.
@@ -91,6 +91,23 @@ fn test_stored_messages_allocations() {
             .map_or(0, |&(_, _, n)| n);
         assert_eq!(counted, (decode, 0), "{message} {case}");
     }
+}
+
+#[test]
+fn test_key_sorting_type_to_key_sorting() {
+    assert_eq!(
+        KeySortingType::NATURAL.to_key_sorting(),
+        KeySorting::KEY_SORTING_NATURAL
+    );
+    assert_eq!(
+        KeySortingType::HIERARCHICAL.to_key_sorting(),
+        KeySorting::KEY_SORTING_HIERARCHICAL
+    );
+    // The data servers keep the keys in hierarchical order when the key sorting is not set
+    assert_eq!(
+        KeySortingType::UNKNOWN.to_key_sorting(),
+        KeySorting::KEY_SORTING_HIERARCHICAL
+    );
 }
 
 /// How many times decoding `encoding` as a view allocates, and encoding the
