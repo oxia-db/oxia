@@ -14,8 +14,16 @@
 
 //! Constants of `common/constant`.
 
+use std::time::Duration;
+
 /// The prefix of the keys that Oxia keeps for itself.
 pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";
 
 /// The namespace of a request that names none.
 pub const DEFAULT_NAMESPACE: &str = "default";
+
+/// The longest timeout of a session.
+pub const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The shortest timeout of a session.
+pub const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);

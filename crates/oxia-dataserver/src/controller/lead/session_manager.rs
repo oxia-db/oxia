@@ -12,25 +12,41 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the writes do to the sessions, from `session_manager.go`. An ephemeral
-//! record, of a session, has a shadow key under the key of its session, which
-//! holds the session's metadata, and the deletion of that key, when the
-//! session ends, deletes the session's ephemeral records.
+//! The sessions of a leader, from `session_manager.go`: the session manager,
+//! which keeps the sessions of a term alive and restores them when a new
+//! leader starts, and what the writes do to the sessions. An ephemeral record,
+//! of a session, has a shadow key under the key of its session, which holds
+//! the session's metadata, and the deletion of that key, when the session
+//! ends, deletes the session's ephemeral records.
 //!
-//! Not ported yet: the session manager, which creates the sessions, keeps them
-//! alive and ends them.
+//! Not ported yet: the writes of the manager, which come with the leader
+//! controller: the put of the key of a new session, whose id is the offset of
+//! its entry, the deletion of the key of a session that ends, and the
+//! deletion of the ephemeral records that [`SessionManager::initialize`]
+//! returns. Nor are its metrics.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::rc::Rc;
+use std::time::Duration;
+
+use buffa::MessageView;
+use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use oxia_common::feature::Features;
 use oxia_common::url::{path_escape, path_unescape};
-use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
-use oxia_proto::proto::StorageEntryView;
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequestView, GetResponse, ListRequestView, PutRequestView, Status,
+};
+use oxia_proto::proto::{SessionMetadataView, StorageEntryView};
 use oxia_proto::replication::Feature;
+use oxia_runtime::Instant;
 use roble::Fs;
 
-use crate::db::kvstore::WriteBatch;
-use crate::db::{Error, Notifications, decode_record, push_hex16};
+use crate::db::kvstore::{GetBuf, WriteBatch};
+use crate::db::{self, Db, Notifications, decode_entry, decode_record, push_hex16};
 
 use super::secondary_indexes::delete_entries;
+use super::session::Session;
 
 /// The start of the keys of the sessions: with a '/' and the id of a session,
 /// in hexadecimal, it is the key of the session.
@@ -66,6 +82,14 @@ fn as_session_key(key: &[u8]) -> Option<&[u8; SESSION_KEY_LENGTH]> {
     key.starts_with(SESSION_KEY_PREFIX).then_some(key)
 }
 
+/// The id of the session whose key is `key`, as Go's `KeyToId` reads it: the
+/// prefix of the sessions, a '/' and the id in hexadecimal, with an optional
+/// sign. `None` if `key` is not such a key, or if its id doesn't fit.
+fn key_to_id(key: &[u8]) -> Option<i64> {
+    let hex = key.strip_prefix(SESSION_KEY_PREFIX)?.strip_prefix(b"/")?;
+    i64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+}
+
 /// The range of the shadow keys of the session whose key is `session_key`,
 /// from the key and a '/'.
 ///
@@ -89,6 +113,252 @@ fn shadow_keys_range(
     (start, end)
 }
 
+/// Why a call to the session manager fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The timeout of a new session is out of bounds, as Go's
+    /// `ErrInvalidSessionTimeout`: `INVALID_ARGUMENT`.
+    InvalidSessionTimeout {
+        /// The timeout that the client asked for, in milliseconds.
+        timeout_ms: u32,
+    },
+    /// No live session has the id, as Go's `ErrSessionNotFound`: `NOT_FOUND`.
+    SessionNotFound,
+    /// The manager is stopped, by a new term or the close of the shard, as
+    /// Go's `ErrNodeIsNotLeader`: `ABORTED`, which the clients retry on the
+    /// leader of the shard.
+    NodeIsNotLeader,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidSessionTimeout { timeout_ms } => {
+                write!(f, "timeoutMs={timeout_ms}: oxia: invalid session timeout")
+            }
+            Error::SessionNotFound => f.write_str("oxia: session not found"),
+            Error::NodeIsNotLeader => f.write_str("oxia: node is not leader"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Checks the timeout of a new session, `timeout_ms`, against the bounds of
+/// the timeouts, as Go's `createSession` does.
+pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), Error> {
+    let timeout = Duration::from_millis(u64::from(timeout_ms));
+    if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
+        return Err(Error::InvalidSessionTimeout { timeout_ms });
+    }
+    Ok(())
+}
+
+/// The sessions of the leader of a shard, for a term, as Go's
+/// `sessionManager`: it keeps them alive, and queues them by their deadline
+/// for the task that expires them. The leader owns it, on the core of the
+/// shard, and stops it when the term ends. It reads no clock: the times are
+/// those that the caller passes.
+#[derive(Debug, Default)]
+pub struct SessionManager {
+    /// The live sessions, by id.
+    pub(super) sessions: HashMap<i64, Rc<Session>>,
+    /// The expiry queue: the live sessions that the expiry task didn't take
+    /// out, by the deadline with which they were queued, their `queued_at`,
+    /// then by id.
+    pub(super) queue: BTreeSet<(Instant, i64)>,
+    /// Whether the term ended, or the shard closed.
+    pub(super) stopped: bool,
+}
+
+impl SessionManager {
+    /// A manager without sessions.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
+    /// plus its timeout. Allocates nothing.
+    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), Error> {
+        self.get_session(id)?.heartbeat(now);
+        Ok(())
+    }
+
+    /// Ends the session `id`, which its client closes. The leader then
+    /// deletes its key, which deletes its ephemeral records.
+    pub fn close_session(&mut self, id: i64) -> Result<(), Error> {
+        let session = Rc::clone(self.get_session(id)?);
+        self.remove_session(id);
+        tracing::debug!(
+            session_id = id,
+            client_identity = %session.client_identity.escape_ascii(),
+            "Session closing"
+        );
+        Ok(())
+    }
+
+    /// Takes the session `id` out of the live sessions and of the expiry
+    /// queue, if it is live: the expiry task and the client that closes the
+    /// session can both remove it.
+    pub fn remove_session(&mut self, id: i64) {
+        if let Some(session) = self.sessions.remove(&id) {
+            self.unqueue(&session);
+        }
+    }
+
+    /// Stops the manager, when the term ends or the shard closes: it drops
+    /// the sessions, which the leader of the next term restores from the
+    /// database, and fails the calls that come after with
+    /// [`Error::NodeIsNotLeader`].
+    pub fn stop(&mut self) {
+        self.stopped = true;
+        self.sessions.clear();
+        self.queue.clear();
+    }
+
+    /// Starts, at `now`, the sessions that a new leader read with
+    /// [`read_sessions`]. Returns the keys of the ephemeral records whose
+    /// session is gone, which the leader deletes.
+    pub fn initialize(&mut self, stored: StoredSessions, now: Instant) -> Vec<Vec<u8>> {
+        for (id, (timeout_ms, client_identity)) in stored.sessions {
+            self.start_session(id, timeout_ms, &client_identity, now);
+        }
+        stored.orphaned_records
+    }
+
+    /// The live session `id`.
+    fn get_session(&self, id: i64) -> Result<&Rc<Session>, Error> {
+        if self.stopped {
+            return Err(Error::NodeIsNotLeader);
+        }
+        self.sessions.get(&id).ok_or_else(|| {
+            tracing::warn!(session_id = id, "Session not found");
+            Error::SessionNotFound
+        })
+    }
+}
+
+/// What a new leader reads of the sessions, with [`read_sessions`].
+#[derive(Debug, Default)]
+pub struct StoredSessions {
+    /// The sessions, by id: the timeout of each, in milliseconds, and the
+    /// identity of its client.
+    sessions: HashMap<i64, (u32, Box<[u8]>)>,
+    /// The keys of the ephemeral records whose session is gone.
+    orphaned_records: Vec<Vec<u8>>,
+}
+
+/// Reads the sessions that a new leader restores from `db`, as Go's
+/// `readSessions`: the keys of the sessions, and their metadata. It skips,
+/// with a warning, a session whose id or metadata doesn't parse, rather than
+/// fail the election. Fails when a read fails, or on a damaged record.
+///
+/// The metadata of a session is read with its key, where Go reads it again
+/// with a get.
+pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::Error> {
+    let request = ListRequestView {
+        start_inclusive: b"__oxia/session/",
+        // Not "__oxia/session//": with the natural key sorting, '/' sorts
+        // before the hex digits of the session ids
+        end_exclusive: b"__oxia/session/~",
+        include_internal_keys: true,
+        ..Default::default()
+    };
+    // With the natural key sorting, the shadow keys of the ephemeral records,
+    // "__oxia/session/<id>/<key>", are in the range too
+    let mut session_records = Vec::new();
+    let mut shadow_keys = Vec::new();
+    let mut it = db.list(&request).await?;
+    while it.is_valid() {
+        if as_session_key(it.key()).is_some() {
+            session_records.push((it.key().to_vec(), it.value().to_vec()));
+        } else {
+            shadow_keys.push(it.key().to_vec());
+        }
+        it.next().await?;
+    }
+    tracing::info!(count = session_records.len(), "Recovered sessions");
+
+    let mut sessions = HashMap::new();
+    for (key, value) in &session_records {
+        let entry = decode_entry(key, value)?;
+        let Some(id) = key_to_id(key) else {
+            tracing::warn!(key = %key.escape_ascii(), "error parsing session key");
+            continue;
+        };
+        match SessionMetadataView::decode_view(entry.value) {
+            Ok(metadata) => {
+                sessions.insert(id, (metadata.timeout_ms, metadata.identity.into()));
+            }
+            Err(err) => tracing::warn!(
+                error = %err,
+                session_id = id,
+                key = %key.escape_ascii(),
+                "error unmarshalling session metadata"
+            ),
+        }
+    }
+
+    let session_keys = session_records.iter().map(|(key, _)| &key[..]).collect();
+    let orphaned_records = read_orphaned_records(db, &session_keys, &shadow_keys).await?;
+    Ok(StoredSessions {
+        sessions,
+        orphaned_records,
+    })
+}
+
+/// The keys of the ephemeral records of `db` whose session is gone, as Go's
+/// `readOrphanedEphemerals` finds them: before
+/// FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING, the end of a session left most
+/// of its records behind on a shard with the natural key sorting, and nothing
+/// else deletes them. They are found through their `shadow_keys`, which only
+/// the natural sorting places among the keys of the sessions: with the
+/// hierarchical sorting, the end of a session always deleted all of them.
+///
+/// A record is orphaned if the session of its shadow key has none of the
+/// `session_keys`, even one whose id or metadata doesn't parse, and if it
+/// exists and is of that session.
+async fn read_orphaned_records<F: Fs>(
+    db: &Db<F>,
+    session_keys: &HashSet<&[u8]>,
+    shadow_keys: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, db::Error> {
+    let mut orphaned = Vec::new();
+    let mut key = Vec::new();
+    let mut buf = GetBuf::new();
+    let mut response = GetResponse::default();
+    for shadow_key in shadow_keys {
+        // "<session key>/<escaped key>"
+        if shadow_key.get(SESSION_KEY_LENGTH) != Some(&b'/') {
+            continue;
+        }
+        let session_key = &shadow_key[..SESSION_KEY_LENGTH];
+        if session_keys.contains(session_key) {
+            continue;
+        }
+        let Some(id) = key_to_id(session_key) else {
+            continue;
+        };
+        key.clear();
+        if path_unescape(&shadow_key[SESSION_KEY_LENGTH + 1..], &mut key).is_none()
+            || key.is_empty()
+        {
+            continue;
+        }
+        let request = GetRequestView {
+            key: &key,
+            ..Default::default()
+        };
+        db.get(&request, &mut buf, &mut response).await?;
+        // Only the record of the session, if it exists
+        let version = response.version.as_option();
+        if version.and_then(|version| version.session_id) == Some(id) {
+            orphaned.push(key.clone());
+        }
+    }
+    Ok(orphaned)
+}
+
 /// Writes to `batch` what the put of `key` does to the sessions: an ephemeral
 /// put fails with SESSION_DOES_NOT_EXIST unless its session exists, and
 /// writes the shadow key of its record. The shadow key of the record that the
@@ -103,7 +373,7 @@ pub(super) async fn on_put<F: Fs>(
     existing: Option<&StorageEntryView<'_>>,
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<Status, Error> {
+) -> Result<Status, db::Error> {
     let Some(session_id) = put.session_id else {
         delete_shadow_key(batch, key, existing, buf)?;
         return Ok(Status::OK);
@@ -140,7 +410,7 @@ pub(super) async fn on_delete<F: Fs>(
     features: Features,
     buf: &mut Vec<u8>,
     record: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), db::Error> {
     delete_shadow_key(batch, key, Some(entry), buf)?;
     let Some(session_key) = as_session_key(key) else {
         return Ok(());
@@ -152,7 +422,7 @@ pub(super) async fn on_delete<F: Fs>(
         batch.delete(shadow_key)?;
         record.clear();
         path_unescape(&shadow_key[start.len()..], record).ok_or_else(|| {
-            Error::InvalidShadowKey {
+            db::Error::InvalidShadowKey {
                 key: shadow_key.to_vec(),
             }
         })?;
@@ -171,7 +441,7 @@ fn delete_shadow_key<F: Fs>(
     key: &[u8],
     entry: Option<&StorageEntryView<'_>>,
     buf: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), db::Error> {
     if let Some(session_id) = entry.and_then(|entry| entry.session_id) {
         shadow_key(session_id, key, buf);
         batch.delete(buf)?;
@@ -188,7 +458,7 @@ async fn delete_ephemeral_record<F: Fs>(
     key: &[u8],
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), db::Error> {
     if features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
         && let Some(value) = batch.get(key).await?
     {
