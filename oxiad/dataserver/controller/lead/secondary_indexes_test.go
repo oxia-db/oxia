@@ -1093,6 +1093,47 @@ func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul(t *testing.
 	}
 }
 
+// A CEILING get of a stored key finds its own entry, also when a NUL extension
+// of the key is stored: the key sorts before its extensions.
+func TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension(t *testing.T) {
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, kvFactory.Close()) }()
+			db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, keySorting, time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, db.Close()) }()
+
+			write := &proto.WriteRequest{}
+			for primaryKey, secondaryKey := range map[string]string{"/x": "a", "/y": "a\x00b"} {
+				write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				{proto.KeyComparisonType_CEILING, "a", "/x"},
+				{proto.KeyComparisonType_HIGHER, "a", "/y"},
+				{proto.KeyComparisonType_FLOOR, "a\x00b", "/y"},
+				{proto.KeyComparisonType_LOWER, "a\x00b", "/x"},
+			} {
+				res, err := secondaryIndexGet(&proto.GetRequest{
+					Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+				}, db)
+				require.NoError(t, err, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, proto.Status_OK, res.Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+		})
+	}
+}
+
 // On a split child, a get checks the entries of the shorter keys that the
 // requested key extends, which can sort after the entries of the requested key,
 // for a record that the child keeps.
