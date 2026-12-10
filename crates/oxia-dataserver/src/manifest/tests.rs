@@ -411,6 +411,7 @@ fn test_manifest_decode() {
         (br#"{"instance_id":5}"#, None),
         (br#"{"instance_id":5,"instance_id":"a"}"#, None),
         (br#"{"instance_id":"a","instance_id":5}"#, None),
+        (br#"{"instance_id":"a","x":tru}"#, None),
         (br#"{"instance_id":"a"} x"#, None),
         (b"  ", None),
         // Go reads these: "a" for the fields in another case, and "a\u{fffd}b"
