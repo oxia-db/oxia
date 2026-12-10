@@ -168,7 +168,7 @@ func TestManifestGolden(t *testing.T) {
 		{"bound", "0b9f3c2e-5d4a-4e1b-9c8d-7f6e5a4b3c2d"},
 		// What JSON escapes, what Go escapes for HTML and JavaScript, what it
 		// doesn't, and characters of two, three and four bytes
-		{"escaped", "\"\\\b\f\n\r\t\x00\x01\x1f<>&  /'\x7fé☃😀"},
+		{"escaped", "\"\\\b\f\n\r\t\x00\x01\x1f<>&\u2028\u2029/'\x7fé☃😀"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
