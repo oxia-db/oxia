@@ -390,14 +390,16 @@ fn test_read_write_segment_flush_waits_for_running_flush() {
         .await;
         first.unwrap();
         // The first flush wrote entry 0 only
-        fs.crash();
         let durable = fs.durable(Path::new(TXN)).unwrap();
         assert_eq!(&durable[..19], &file_record(0)[..]);
         assert!(durable[19..].iter().all(|&b| b == 0));
 
+        // The second writes entry 1 after it
+        second.unwrap().await.unwrap();
+        fs.crash();
         let rw = open(&fs, 0, 1024, None).await;
-        assert_eq!(rw.last_offset(), 0);
-        drop(second);
+        assert_eq!(rw.last_offset(), 1);
+        assert_eq!(read_text(&rw, 1).await, "entry-1");
     });
 }
 
@@ -429,6 +431,10 @@ fn test_read_write_segment_flush_is_durable() {
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
         assert_eq!(read_text(&rw, 2).await, "entry-2");
+        // A segment whose file was there has no sync of it to do, as in Go
+        let ops = fs.ops();
+        rw.sync_file_if_needed().await.unwrap();
+        assert_eq!(fs.ops(), ops);
     });
 }
 

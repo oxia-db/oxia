@@ -326,6 +326,52 @@ fn test_read_only_segment_open_logs_index_rebuild() {
     );
 }
 
+/// The rebuild reads a header that ends where the file ends, as the Go
+/// recovery does: a corrupted one fails it. Not in the Go tests.
+#[test]
+fn test_read_only_segment_new_reads_header_that_ends_the_file() {
+    simulate(async |fs| {
+        // A record that ends a header before the end of the file, of 1,025
+        // bytes
+        let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 1024, 0, None)
+            .await
+            .unwrap();
+        rw.append(0, &[7; 1025 - 2 * 12]).unwrap();
+        rw.close().await.unwrap();
+        fs.remove(Path::new(IDX)).await.unwrap();
+        poke(&fs, Path::new(TXN), 1025 - 12, &u32::to_be_bytes(1)).await;
+
+        let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Recovery { error, .. } if error.entry_offset == 1),
+            "{err}"
+        );
+    });
+}
+
+/// In V1, a record that runs past the file ends the segment, as in the Go
+/// recovery: V1 has no checksum that tells a corruption from the end of the
+/// records. Not in the Go tests.
+#[test]
+fn test_read_only_segment_new_ends_v1_segment_at_record_past_the_file() {
+    simulate(async |fs| {
+        let txn = format!("{DIR}/0{}", Codec::V1.txn_extension());
+        // A file with the V1 extension selects the V1 codec
+        create_file(&fs, Path::new(&txn), &[0; 1024]).await;
+        write_segment(&fs, 1024, 3).await;
+        let idx = format!("{DIR}/0{}", Codec::V1.idx_extension());
+        fs.remove(Path::new(&idx)).await.unwrap();
+        let position = entry_position(Codec::V1, 0, 1);
+        poke(&fs, Path::new(&txn), position, &u32::to_be_bytes(1 << 20)).await;
+
+        let ro = open(&fs).await;
+        assert_eq!(ro.last_offset(), 0);
+        assert_eq!(read_text(&ro, 0).await, "entry-0");
+    });
+}
+
 /// The index rebuilt from the segment serves the reads even when it can't be
 /// written back: the next open rebuilds it again.
 #[test]
@@ -515,6 +561,17 @@ fn test_read_only_segment_delete() {
         write_segment(&fs, 1024, 3).await;
         open(&fs).await.delete().await.unwrap();
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
+    });
+    // The index goes first, as in Go: a failure to remove the segment's file
+    // leaves a segment whose index is rebuilt, not an index without a segment
+    simulate(async |fs| {
+        write_segment(&fs, 1024, 3).await;
+        let ro = open(&fs).await;
+        fs.fail_at(2);
+        ro.delete().await.unwrap_err();
+        fs.stop_failing();
+        assert!(fs.open(Path::new(IDX), Access::ReadOnly).await.is_err());
+        assert_eq!(open(&fs).await.last_offset(), 2);
     });
 }
 
