@@ -3910,6 +3910,52 @@ func TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset(t *testing.T)
 	assert.NoError(t, fc.Close())
 }
 
+// The syncer of a stream wakes up the state applier once it syncs the entries,
+// and a stream that closes can skip its last sync. The follower that a new term
+// fences then reports the commit offset that the leader advertised last, with an
+// entry or without: it applies the entries up to it.
+func TestFollowerControllerNewTermWakesTheStateApplier(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// The last append of the leader, which advertises the commit offset 1
+		advertisement *proto.Append
+	}{
+		{"entry", createAddRequest(t, 1, 2, map[string]string{"a": "2"}, 1)},
+		{"entry-less", &proto.Append{Term: 1, CommitOffset: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := &heldSyncWalFactory{Factory: newTestWalFactory(t)}
+			fc := newReplicatingFollower(t, walFactory, kvFactory)
+
+			// The stream closes before it syncs any entry: no sync round wakes up
+			// the state applier
+			release := walFactory.holdSyncs()
+			stream, closeStream := openStream(t, fc)
+			for offset := int64(0); offset < 2; offset++ {
+				stream.AddRequest(createAddRequest(t, 1, offset, map[string]string{"a": fmt.Sprint(offset)},
+					wal.InvalidOffset))
+			}
+			stream.AddRequest(test.advertisement)
+			require.Eventually(t, func() bool { return fc.(*followerController).advertisedCommitOffset.Load() == 1 },
+				10*time.Second, 10*time.Millisecond)
+			closeStream()
+			release()
+
+			res, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, res.GetCommitOffset())
+			require.Eventually(t, func() bool { return fc.CommitOffset() == 1 }, 10*time.Second, 10*time.Millisecond)
+			assert.Equal(t, "1", readValue(t, fc, "a"))
+
+			assert.NoError(t, fc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
+
 // The state applier retries the committed entries that it fails to read from
 // the WAL, once the leader sends its next request.
 func TestFollowerControllerStateApplierRetriesWalReadFailures(t *testing.T) {
