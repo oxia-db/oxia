@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
+use std::error::Error as _;
 use std::future::pending;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +36,7 @@ const SEEDS: Range<u64> = 0..4;
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// The status of a call that succeeded, as a client of gRPC's reads it.
-const OK: &str = r#"grpc-status="0" grpc-message="""#;
+pub(super) const OK: &str = r#"grpc-status="0" grpc-message="""#;
 
 /// The calls that the Go oracle scripted, frame by frame, and what grpc-go
 /// 1.85's server sent back, in the oracle's log, with the Rust server's texts
@@ -426,6 +428,47 @@ fn test_serve_connection_shuts_down_during_the_handshake() {
     });
 }
 
+/// A client that hasn't sent HTTP/2's preface within 120 s fails the
+/// connection, as in grpc-go.
+#[test]
+fn test_serve_connection_fails_without_a_preface_in_time() {
+    simulate(0, |runtime| async move {
+        let (_client, server_io) = duplex(1 << 16);
+        let service = Echo::new(&runtime);
+        let served = serve_connection(runtime.clone(), server_io, service, pending()).await;
+        assert_eq!(runtime.now(), Instant::default() + Duration::from_secs(120));
+        let Err(error) = served else {
+            panic!("the connection didn't fail");
+        };
+        assert!(matches!(error, ConnectionError::HandshakeTimeout));
+        assert_eq!(error.to_string(), "no HTTP/2 preface within 120s");
+        assert!(error.source().is_none());
+    });
+}
+
+/// A client whose preface comes before the 120 s are over is served past
+/// them.
+#[test]
+fn test_serve_connection_serves_a_preface_in_time() {
+    simulate(0, |runtime| async move {
+        let (client_io, server_io) = duplex(1 << 16);
+        let service = Echo::new(&runtime);
+        let served = serve_connection(runtime.clone(), server_io, service, pending());
+        let _server = runtime.spawn(served);
+        runtime.sleep(Duration::from_secs(119)).await;
+        let (requests, connection) = h2::client::handshake(client_io).await.unwrap();
+        let _client = runtime.spawn(async move {
+            let _ = connection.await;
+        });
+        runtime.sleep(Duration::from_secs(10)).await;
+        let request = grpc_request("/test.Echo/Unary", &[]);
+        let (response, mut send) = start(&requests, request, false).await;
+        send.send_data(Bytes::from(msg("hi")), true).unwrap();
+        let (messages, status) = answer(response).await;
+        assert_eq!((messages.len(), status.as_str()), (1, OK));
+    });
+}
+
 /// The server fails with h2's error on a connection that doesn't start with
 /// HTTP/2's preface.
 #[test]
@@ -439,7 +482,12 @@ fn test_serve_connection_fails_on_a_bad_preface() {
             .await
             .unwrap();
         let error = server.await.unwrap_err();
-        assert_eq!(error.reason(), Some(Reason::PROTOCOL_ERROR));
+        let ConnectionError::Http2(h2_error) = &error else {
+            panic!("the connection didn't fail with h2's error");
+        };
+        assert_eq!(h2_error.reason(), Some(Reason::PROTOCOL_ERROR));
+        assert_eq!(error.to_string(), h2_error.to_string());
+        assert!(error.source().is_some());
     });
 }
 
@@ -453,7 +501,9 @@ fn test_serve_connection_fails_on_a_protocol_error() {
         // DATA on the stream of the connection
         let bytes = [preface(), raw_frame(0, 0, 0, &[])].concat();
         client.write_all(&bytes).await.unwrap();
-        let error = server.await.unwrap_err();
+        let Err(ConnectionError::Http2(error)) = server.await else {
+            panic!("the connection didn't fail with h2's error");
+        };
         assert_eq!(error.reason(), Some(Reason::PROTOCOL_ERROR));
     });
 }
@@ -550,22 +600,36 @@ fn vectored(chunk: &Chunk, n: usize) -> Vec<Vec<u8>> {
 
 /// The oracle's service, test.Echo, on raw messages, with methods of its own
 /// for the tests that the oracle didn't script.
-struct Echo {
+pub(super) struct Echo {
     runtime: Runtime,
     /// What the handlers saw or did, for the tests to check.
     events: RefCell<Vec<String>>,
+    /// Whether the calls of `/test.Echo/Gated` may answer.
+    open: Cell<bool>,
+    /// The task of the call of `/test.Echo/Gated` that waits.
+    gated: RefCell<Option<Waker>>,
 }
 
 impl Echo {
-    fn new(runtime: &Runtime) -> Rc<Echo> {
+    pub(super) fn new(runtime: &Runtime) -> Rc<Echo> {
         Rc::new(Echo {
             runtime: runtime.clone(),
             events: RefCell::default(),
+            open: Cell::new(false),
+            gated: RefCell::default(),
         })
     }
 
-    fn events(&self) -> Vec<String> {
+    pub(super) fn events(&self) -> Vec<String> {
         self.events.borrow().clone()
+    }
+
+    /// Lets the calls of `/test.Echo/Gated` answer.
+    pub(super) fn open(&self) {
+        self.open.set(true);
+        if let Some(gated) = self.gated.take() {
+            gated.wake();
+        }
     }
 
     async fn serve(&self, mut call: Call<'_>) -> Result<(), Status> {
@@ -665,6 +729,18 @@ impl Echo {
                 let huge = Bytes::from(vec![0; MAX_SEND_MESSAGE_LEN + 1]);
                 let _ = call.responses.send(huge).await;
                 Ok(())
+            }
+            "/test.Echo/Gated" => {
+                self.events.borrow_mut().push("gated".to_owned());
+                poll_fn(|cx| {
+                    if self.open.get() {
+                        return Poll::Ready(());
+                    }
+                    *self.gated.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                })
+                .await;
+                call.responses.send(Bytes::from("opened")).await
             }
             "/test.Echo/Woken" => {
                 while let Some(message) = when_woken(call.requests.next()).await? {
@@ -865,7 +941,7 @@ fn push_reset(log: &RefCell<Vec<String>>, error: &h2::Error) {
 
 /// The messages of the answer to a call, and its status, as a client of
 /// gRPC's reads them.
-async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
+pub(super) async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
     let (head, mut body) = response.await.unwrap().into_parts();
     let mut deframer = MessageDeframer::new(usize::MAX);
     let mut messages = Vec::new();
@@ -902,7 +978,7 @@ async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
 struct Connection {
     requests: SendRequest<Bytes>,
     /// The task of the server.
-    server: JoinHandle<Result<(), h2::Error>>,
+    server: JoinHandle<Result<(), ConnectionError>>,
     /// The task of the client's side: dropping it closes the client's end.
     client: JoinHandle<()>,
 }
@@ -957,7 +1033,7 @@ async fn start(
 }
 
 /// The request of a client of gRPC's that calls `path`, with `fields` set.
-fn grpc_request(path: &str, fields: &[(&'static str, &'static str)]) -> Request<()> {
+pub(super) fn grpc_request(path: &str, fields: &[(&'static str, &'static str)]) -> Request<()> {
     let mut request = Request::builder()
         .method(Method::POST)
         .uri(format!("http://a:1{path}"))
@@ -974,7 +1050,7 @@ fn grpc_request(path: &str, fields: &[(&'static str, &'static str)]) -> Request<
 }
 
 /// A message of gRPC's, with a prefix of `format` and `len`.
-fn frame(format: u8, len: u32, payload: &[u8]) -> Vec<u8> {
+pub(super) fn frame(format: u8, len: u32, payload: &[u8]) -> Vec<u8> {
     let [a, b, c, d] = len.to_be_bytes();
     [&[format, a, b, c, d], payload].concat()
 }

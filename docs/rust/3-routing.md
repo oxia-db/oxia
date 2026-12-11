@@ -43,9 +43,9 @@ shard's core is an optimization on top (§12).
 - **Transport**, on the core that accepted the connection: TLS, HTTP/2 with `h2` used
   directly (D44), gRPC's message framing, authentication, and the authority check that
   `validateAuthority` does today. It never decodes a request beyond finding its shard.
-  It sets `TCP_NODELAY` on every connection, as Go's sockets have by default: without
-  it, a small answer waits for the client's delayed acknowledgement, about 40 ms on
-  Linux.
+  It sets `TCP_NODELAY` and TCP keep-alive on every connection, as Go's sockets have by
+  default: without `TCP_NODELAY`, a small answer waits for the client's delayed
+  acknowledgement, about 40 ms on Linux.
 - **Router**, on the same core: finds the shard of a stream when it opens (§3), finds
   the core that owns it (§6), and passes the stream's frames (§4).
 - **Shard**, on its own core: decodes the request, executes it, encodes the response.

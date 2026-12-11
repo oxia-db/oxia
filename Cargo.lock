@@ -254,6 +254,7 @@ dependencies = [
  "compio-io",
  "compio-log",
  "compio-macros",
+ "compio-net",
  "compio-runtime",
 ]
 
@@ -337,9 +338,12 @@ checksum = "c3a354e085c4046dd8d2d9d514cf8c15c615eb8adf6c5f41dbf7899420457e9b"
 dependencies = [
  "compio-buf",
  "futures-util",
+ "libc",
  "pastey",
  "pin-project-lite",
+ "rustix",
  "synchrony",
+ "windows-sys",
 ]
 
 [[package]]
@@ -362,6 +366,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "compio-net"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31737ec57865d2b46284def673cd21fe478c592ca05c1e040e10d457aac6c2a8"
+dependencies = [
+ "compio-buf",
+ "compio-driver",
+ "compio-io",
+ "compio-runtime",
+ "either",
+ "futures-util",
+ "libc",
+ "once_cell",
+ "pin-project-lite",
+ "socket2",
+ "synchrony",
+ "widestring",
+ "windows-sys",
 ]
 
 [[package]]
@@ -991,13 +1016,21 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-io",
  "crc-fast",
+ "futures-io",
  "h2",
  "http",
+ "libc",
  "oxia-alloc-counter",
  "oxia-proto",
  "oxia-runtime",
+ "rustix",
+ "socket2",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
