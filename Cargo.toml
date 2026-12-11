@@ -29,6 +29,10 @@ resolver = "3"
 # which the data path doesn't do: its strings are bytes (oxia-proto).
 buffa = { version = "0.9", default-features = false, features = ["std"] }
 buffa-build = "0.9"
+# The messages of a gRPC stream, as reference-counted buffers: a message
+# crosses between cores as one, and is decoded in place
+# (docs/rust/3-routing.md §4).
+bytes = "1.12"
 # The command line of oxia-rs (D14), as cobra is Go's. Its default features
 # add the colours and the suggestions, which the Go binary has too.
 clap = { version = "4.6", features = ["derive"] }
@@ -104,4 +108,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "271f7affcebb9cf9357a00181b6d51660adcdd6e"
+baseline = "92e6c0315cde65a67da7a490ec241809e2619854"
