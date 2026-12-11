@@ -43,6 +43,10 @@ clap_complete = "4.6"
 compio = "0.19.2"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# HTTP/2, which the transport serves through h2 used directly (D44).
+h2 = "0.4.21"
+# The requests and responses that h2 takes and returns.
+http = "1"
 # What roble records its metrics with, for its `Producer`, which exports the
 # histograms through a reader of the SDK. At roble's version: the producer
 # exports those of its own version's registry.
@@ -72,6 +76,9 @@ serde_json = "1"
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider.
 roble = { version = "0.3.1", default-features = false, features = ["opentelemetry"] }
+# The traits of the IO that h2 reads and writes, with none of tokio's runtime:
+# its default features are none.
+tokio = "1"
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -108,4 +115,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "92e6c0315cde65a67da7a490ec241809e2619854"
+baseline = "998f7be6a6be9c6a37d3958ed62087069e238376"

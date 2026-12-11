@@ -162,6 +162,68 @@ fn test_decode_timeout_allocations() {
     assert_eq!(decoded, Some(Duration::from_millis(12_345_678)));
 }
 
+/// Content types of requests, and the subtype that grpc-go 1.85's server read
+/// in them, as the content type of its answer showed it, or None where it
+/// answered 415.
+const GO_CONTENT_TYPES: &[(&[u8], Option<&[u8]>)] = &[
+    (b"application/grpc", Some(b"")),
+    (b"application/grpc+proto", Some(b"proto")),
+    (b"application/grpc+json", Some(b"json")),
+    (b"application/grpc;charset=utf-8", Some(b"charset=utf-8")),
+    (b"application/grpc+", Some(b"")),
+    (b"application/grpcx", None),
+    (b"Application/grpc", None),
+    (b"application/json", None),
+    (b"text/plain", None),
+];
+
+/// Values of binary headers, and whether a run of grpc-go 1.85's
+/// `decodeBinHeader` decoded them.
+const GO_BIN_VALUES: &[(&[u8], bool)] = &[
+    (b"", true),
+    (b"A", false),
+    (b"AA", true),
+    (b"AAA", true),
+    (b"AAAA", true),
+    (b"AAAAA", false),
+    (b"Zg", true),
+    (b"Zh", true),
+    (b"Zm8", true),
+    (b"Zm9", true),
+    (b"Zm9v", true),
+    (b"Zg==", true),
+    (b"Zh==", true),
+    (b"Zm8=", true),
+    (b"Zm9=", true),
+    (b"Zg=", false),
+    (b"Zg===", false),
+    (b"Z===", false),
+    (b"====", false),
+    (b"Zm9v====", false),
+    (b"Zm=v", false),
+    (b"=Zm9", false),
+    (b"Zm9v=", false),
+    (b"+/+/", true),
+    (b"-_-_", false),
+    (b"ab c", false),
+    (b"Zm9v\t", false),
+    (b"\xff\xff\xff\xff", false),
+];
+
+#[test]
+fn test_content_subtype() {
+    for &(content_type, subtype) in GO_CONTENT_TYPES {
+        assert_eq!(content_subtype(content_type), subtype, "{content_type:?}");
+    }
+}
+
+#[test]
+fn test_is_valid_bin_value() {
+    for &(value, valid) in GO_BIN_VALUES {
+        assert_eq!(is_valid_bin_value(value), valid, "{value:?}");
+    }
+}
+
 #[test]
 fn test_message_prefix() {
     assert_eq!(message_prefix(0), Ok([0, 0, 0, 0, 0]));
@@ -169,16 +231,17 @@ fn test_message_prefix() {
     assert_eq!(message_prefix(0x0102_0304), Ok([0, 1, 2, 3, 4]));
     assert_eq!(
         message_prefix(MAX_SEND_MESSAGE_LEN),
-        Ok([0, 0x7f, 0xff, 0xff, 0xff])
+        Ok([0, 0x7f, 0xff, 0xff, 0xfa])
     );
 }
 
 /// grpc-go refuses to send such a message with `ResourceExhausted`: its
 /// `encode` past `MaxUint32`, and its server stream's `SendMsg` past
-/// `MaxInt32`.
+/// `MaxInt32`. The Rust server refuses it 5 bytes earlier, so that the
+/// message fits in one send of h2's with its prefix.
 #[test]
 fn test_message_prefix_refuses_a_message_too_large() {
-    assert_eq!(MAX_SEND_MESSAGE_LEN, 2_147_483_647);
+    assert_eq!(MAX_SEND_MESSAGE_LEN, 2_147_483_642);
     for len in [
         MAX_SEND_MESSAGE_LEN + 1,
         u32::MAX as usize,
@@ -190,6 +253,26 @@ fn test_message_prefix_refuses_a_message_too_large() {
             "{len}"
         );
     }
+}
+
+/// The length of the next message is known once its prefix has arrived, even
+/// when it is longer than the limit.
+#[test]
+fn test_message_deframer_buffered_and_next_len() {
+    let mut deframer = MessageDeframer::new(4);
+    assert_eq!((deframer.buffered(), deframer.next_len()), (0, None));
+    deframer.push(Bytes::from_static(&[0, 0, 0]));
+    assert_eq!((deframer.buffered(), deframer.next_len()), (3, None));
+    deframer.push(Bytes::from_static(&[0, 3, b'a']));
+    assert_eq!((deframer.buffered(), deframer.next_len()), (6, Some(8)));
+    deframer.push(Bytes::from_static(&[b'b', b'c', 0, 0, 0, 0, 5]));
+    assert_eq!((deframer.buffered(), deframer.next_len()), (13, Some(8)));
+
+    assert_eq!(
+        deframer.take_message(),
+        Ok(Some(Bytes::from_static(b"abc")))
+    );
+    assert_eq!((deframer.buffered(), deframer.next_len()), (5, Some(10)));
 }
 
 #[test]
