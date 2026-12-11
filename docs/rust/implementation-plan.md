@@ -393,7 +393,7 @@ With one shard, a flush is two operations where Go makes one `msync`, and costs 
 0.92x, with a p99 of 0.38 ms. The Rust runs take 1.6 to 2.7 times the CPU time per
 entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
 mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
-roble's `Disk::sync_data` (D47), and whether it writes with `O_DSYNC` is an open
+roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
 question of the [architecture](2-architecture.md) §7. Left for the next steps are the
 log itself, with its group of read-only segments, its trimming and its readers, and a
 disk that isn't a VM's.

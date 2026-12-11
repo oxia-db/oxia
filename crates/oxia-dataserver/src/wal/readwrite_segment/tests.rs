@@ -446,7 +446,7 @@ fn test_read_write_segment_flush_is_durable() {
     });
 }
 
-/// A flush syncs the file's data, as the Go segment's msync does (D47), and
+/// A flush syncs the file's data, as the Go segment's msync does, and
 /// the sync of a new file is a full one, as the Go segment's fsync. [`SimFs`]
 /// doesn't tell the two apart: failing the data syncs alone fails the flush,
 /// and not the sync of the new file. Not in the Go tests.

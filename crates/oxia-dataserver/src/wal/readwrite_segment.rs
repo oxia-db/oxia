@@ -395,7 +395,7 @@ impl<F: Fs> ReadWriteSegment<F> {
             state.written_end = to;
         }
         // The data, without the timestamps, as the Go segment's msync of its
-        // mapping is an fdatasync (D47)
+        // mapping is an fdatasync
         self.disk
             .sync_data(Default::default())
             .await

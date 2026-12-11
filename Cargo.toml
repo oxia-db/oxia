@@ -75,7 +75,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider. From 0.3.2, for the data
-# syncs of the log (D47).
+# syncs of the log.
 roble = { version = "0.3.2", default-features = false, features = ["opentelemetry"] }
 # The traits of the IO that h2 reads and writes, with none of tokio's runtime:
 # its default features are none.

@@ -179,7 +179,7 @@ What changes is how the log reaches its files.
 
 - **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
   it in memory and writes it to the segment at its position, through the disk seam.
-- **Syncing.** One sync at a time, of the data (D47), for everything written before
+- **Syncing.** One sync at a time, of the data, for everything written before
   it began. With `storage.wal.sync` off, an entry counts as synced as soon as it is
   appended, as today.
 - **Reading.** Cursors and the follower's applier read what was just appended. The Go
@@ -359,7 +359,7 @@ process ([the coordinator and the rest](6-coordinator.md)).
    core keeps open, as Pebble bounds those of a store, and from what: the limit on open
    files, or a number of the configuration.
 3. **Whether the log writes with `O_DSYNC`** (§4). A flush syncs the data with
-   `fdatasync`, as the Go log's `msync` of its mapping does (D47). A file opened with
+   `fdatasync`, as the Go log's `msync` of its mapping does. A file opened with
    `O_DSYNC` makes a flush one operation, and the syncs of the many shards of a core
    cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. To
    settle in phase 4, on the benchmark's disks.
