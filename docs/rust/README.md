@@ -111,8 +111,8 @@ Three kinds of statements appear in these documents, and they shouldn't be read 
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.
 - **Unmeasured.** A proposal that rests on something nobody has run yet, and says so. A
-  gRPC server on compio, the cost of a hop between cores and the cost of waking another
-  core were the three that mattered, until their spikes of phase 0
-  ([implementation plan](implementation-plan.md) §5). The hop's ran on a virtual
-  machine, whose wakes don't tell what the benchmark's hardware will do. What is left
-  unmeasured is the log written without `mmap`, another spike of phase 0.
+  gRPC server on compio, the cost of a hop between cores, the cost of waking another
+  core and the log written without `mmap` were the four that mattered, until their
+  spikes of phase 0 ([implementation plan](implementation-plan.md) §5). The hop's and
+  the log's ran on a virtual machine, whose wakes and disk don't tell what the
+  benchmark's hardware will do.

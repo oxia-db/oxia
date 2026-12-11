@@ -82,8 +82,9 @@ protox = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The store of a shard's database (D1), with its metrics, which a store records
-# only when its factory is given a meter provider.
-roble = { version = "0.3.1", default-features = false, features = ["opentelemetry"] }
+# only when its factory is given a meter provider. From 0.3.2, for the data
+# syncs of the log.
+roble = { version = "0.3.2", default-features = false, features = ["opentelemetry"] }
 # The limit on a process's files, which a test of the transport lowers.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The socket of a server, which it binds as Go's `net.Listen` does, and the

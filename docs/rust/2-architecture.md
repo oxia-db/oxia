@@ -179,8 +179,9 @@ What changes is how the log reaches its files.
 
 - **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
   it in memory and writes it to the segment at its position, through the disk seam.
-- **Syncing.** One sync at a time, for everything written before it began. With
-  `storage.wal.sync` off, an entry counts as synced as soon as it is appended, as today.
+- **Syncing.** One sync at a time, of the data, for everything written before
+  it began. With `storage.wal.sync` off, an entry counts as synced as soon as it is
+  appended, as today.
 - **Reading.** Cursors and the follower's applier read what was just appended. The Go
   log gives it to a leader's cursors from the mapping, and the Go follower keeps its
   last entries in a buffer for its applier (`appendedEntries`: 1,024 entries or 4 MiB
@@ -196,9 +197,10 @@ What changes is how the log reaches its files.
   group them, and would be a new format: no change of that kind belongs to this
   project. It can be revisited later, apart from it.
 
-**Unmeasured**: whether writes and syncs on compio match what the mapping gives, in
-throughput and in the latency of a sync shared by many shards on one core
-([implementation plan](implementation-plan.md) §5).
+**Measured** ([implementation plan](implementation-plan.md) §5): with one shard, a
+flush costs one more operation than the mapping's sync, and gives 0.7x to 0.8x of its
+throughput. With 16 and 64 shards on one core, it gives 1.1x to 2.2x, with a lower
+p99, by 1.3 to 12 times, and takes more CPU time per entry.
 
 ## 5. The database
 
@@ -356,3 +358,8 @@ process ([the coordinator and the rest](6-coordinator.md)).
 2. **A bound on the open tables** (§5). Whether the factory bounds the tables that a
    core keeps open, as Pebble bounds those of a store, and from what: the limit on open
    files, or a number of the configuration.
+3. **Whether the log writes with `O_DSYNC`** (§4). A flush syncs the data with
+   `fdatasync`, as the Go log's `msync` of its mapping does. A file opened with
+   `O_DSYNC` makes a flush one operation, and the syncs of the many shards of a core
+   cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. To
+   settle in phase 4, on the benchmark's disks.
