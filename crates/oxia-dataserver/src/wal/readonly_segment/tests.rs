@@ -22,7 +22,7 @@ use crate::wal::codec::tests::{GO_LOGS, go_log_entry, log_segments};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::tests::{
     DIR, append_entries, copy_go_log, corrupt_payload, create_file, entry_position, file_bytes,
-    simulate,
+    poke, simulate,
 };
 
 const TXN: &str = "wal/0.txnx";
@@ -259,6 +259,54 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
     });
 }
 
+/// A last record that runs past the end of the file, from a corrupted size in
+/// its header or from an index that points past the file: the open reports
+/// the record cut short, as the Go segment does when its mapping ends before
+/// the record (`ErrOffsetOverflow`), rather than reading the size it was
+/// given. Not in the Go tests.
+#[test]
+fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
+    simulate(async |fs| {
+        write_segment(&fs, 1024, 3).await;
+        let position = entry_position(Codec::V2, 0, 2);
+        poke(&fs, Path::new(TXN), position, &u32::to_be_bytes(1 << 20)).await;
+
+        let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Record {
+                    offset: 2,
+                    error: codec::Error::Overflow { end, len },
+                    ..
+                } if end == 12 + (1 << 20) && len == u64::from(1025 - position)
+            ),
+            "{err}"
+        );
+    });
+    simulate(async |fs| {
+        write_segment(&fs, 1024, 3).await;
+        write_index(&fs, &[0, entry_position(Codec::V2, 0, 1), 1 << 20]).await;
+
+        let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Record {
+                    offset: 2,
+                    error: codec::Error::Overflow { end: 12, len: 0 },
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    });
+}
+
 #[test]
 fn test_read_only_segment_read_reports_corrupted_record() {
     simulate(async |fs| {
@@ -295,13 +343,7 @@ fn test_read_only_segment_read_reports_corrupted_record() {
 fn test_read_only_segment_read_reports_empty_record() {
     simulate(async |fs| {
         write_segment(&fs, 1024, 3).await;
-        let mut index = Vec::new();
-        for position in [0, 1000, entry_position(Codec::V2, 0, 2)] {
-            index.extend_from_slice(&u32::to_be_bytes(position));
-        }
-        let mut file = Vec::new();
-        Codec::V2.encode_index(&index, &mut file);
-        create_file(&fs, Path::new(IDX), &file).await;
+        write_index(&fs, &[0, 1000, entry_position(Codec::V2, 0, 2)]).await;
 
         let ro = open(&fs).await;
         let mut buf = Vec::new();
@@ -311,6 +353,36 @@ fn test_read_only_segment_read_reports_empty_record() {
                 err,
                 Error::Record {
                     error: codec::Error::EmptyPayload,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    });
+}
+
+/// An index whose entry points past the end of the file: the read of the entry
+/// before it reads no further than the file, and the read of that entry
+/// reports its record cut short, as the reads of the Go segment, which its
+/// mapping bounds. Not in the Go tests.
+#[test]
+fn test_read_only_segment_read_bounds_records_by_the_file() {
+    simulate(async |fs| {
+        write_segment(&fs, 1024, 3).await;
+        write_index(&fs, &[0, 1 << 20, entry_position(Codec::V2, 0, 2)]).await;
+
+        let ro = open(&fs).await;
+        let mut buf = Vec::new();
+        let record = ro.read(0, &mut buf).await.unwrap();
+        assert_eq!(record.payload, b"entry-0");
+        assert!(buf.capacity() <= 1025, "{}", buf.capacity());
+        let err = ro.read(1, &mut buf).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Record {
+                    offset: 1,
+                    error: codec::Error::Overflow { end: 12, len: 0 },
                     ..
                 }
             ),
@@ -371,6 +443,18 @@ async fn write_segment(fs: &SimFs, segment_size: u32, entries: i64) {
         .unwrap();
     append_entries(&rw, 0..entries);
     rw.close().await.unwrap();
+}
+
+/// Writes the index file of the segment at base offset 0, in V2, holding
+/// `positions`.
+async fn write_index(fs: &SimFs, positions: &[u32]) {
+    let mut index = Vec::new();
+    for position in positions {
+        index.extend_from_slice(&position.to_be_bytes());
+    }
+    let mut file = Vec::new();
+    Codec::V2.encode_index(&index, &mut file);
+    create_file(fs, Path::new(IDX), &file).await;
 }
 
 async fn open(fs: &SimFs) -> ReadOnlySegment<SimFs> {

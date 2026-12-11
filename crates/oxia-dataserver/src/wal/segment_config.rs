@@ -146,6 +146,38 @@ impl SegmentConfig {
         Ok(())
     }
 
+    /// How many bytes of the file, `file_len` bytes long, there are from
+    /// `position`, where the record of entry `offset` starts. A read of the
+    /// record goes no further, as the mapping bounds the reads of the Go
+    /// segment: a corrupted length, in the index or in the record's header,
+    /// doesn't size the buffer, and the check of the record finds it cut
+    /// short.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Record`]: the record's header runs past the file.
+    pub(super) fn available(
+        &self,
+        position: u32,
+        file_len: u64,
+        offset: i64,
+    ) -> Result<u32, Error> {
+        let available = file_len.saturating_sub(u64::from(position));
+        let header_size = u64::from(self.codec.header_size());
+        if available < header_size {
+            return Err(Error::Record {
+                path: self.txn_path.clone(),
+                offset,
+                error: codec::Error::Overflow {
+                    end: header_size,
+                    len: available,
+                },
+            });
+        }
+        // A segment's positions are within a u32
+        Ok(available.min(u64::from(u32::MAX)) as u32)
+    }
+
     /// Rebuilds the index of the segment in `disk`, `len` bytes long, into
     /// `index`, as [`Codec::recover_index`] does, reading the file
     /// [`SCAN_CHUNK`] at a time until the records end.

@@ -34,6 +34,9 @@ pub struct ReadOnlySegment<F: Fs> {
     index: Vec<u8>,
     /// Where the last record ends.
     end: u32,
+    /// The length of the file, which bounds the reads of its records, as the
+    /// mapping bounds the Go segment's.
+    file_len: u64,
     last_offset: i64,
     last_crc: u32,
 }
@@ -63,12 +66,13 @@ impl<F: Fs> ReadOnlySegment<F> {
                 &config.txn_path,
             ))?;
         match Self::load(&fs, &config, &disk).await {
-            Ok((index, end, last_offset, last_crc)) => Ok(ReadOnlySegment {
+            Ok((index, end, file_len, last_offset, last_crc)) => Ok(ReadOnlySegment {
                 fs,
                 config,
                 disk,
                 index,
                 end,
+                file_len,
                 last_offset,
                 last_crc,
             }),
@@ -83,9 +87,9 @@ impl<F: Fs> ReadOnlySegment<F> {
         fs: &F,
         config: &SegmentConfig,
         disk: &F::Disk,
-    ) -> Result<(Vec<u8>, u32, i64, u32), Error> {
+    ) -> Result<(Vec<u8>, u32, u64, i64, u32), Error> {
         let path = &config.txn_path;
-        let len = disk
+        let file_len = disk
             .len()
             .await
             .map_err(io_error("failed to stat segment txn file", path))?;
@@ -93,7 +97,9 @@ impl<F: Fs> ReadOnlySegment<F> {
             Some(index) => index,
             None => {
                 let mut index = Vec::new();
-                config.recover_index(disk, len, None, &mut index).await?;
+                config
+                    .recover_index(disk, file_len, None, &mut index)
+                    .await?;
                 if !index.is_empty() {
                     // Rebuilt again at the next open when it can't be written
                     let _ = config.write_index(fs, &index).await;
@@ -110,17 +116,18 @@ impl<F: Fs> ReadOnlySegment<F> {
         // the next segment's first record chains after
         let header_size = config.codec.header_size();
         let (position, _) = config.span(&index, 0, last_offset);
+        let available = config.available(position, file_len, last_offset)?;
         let header = read_exact(disk, u64::from(position), header_size)
             .await
             .map_err(io_error("failed to read segment txn file", path))?;
         let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        let len = header_size.saturating_add(size);
+        let len = header_size.saturating_add(size).min(available);
         let mut buf = Vec::new();
         let record = config
             .read_at(disk, position, len, last_offset, &mut buf)
             .await?;
         let last_crc = record.payload_crc;
-        Ok((index, position + len, last_offset, last_crc))
+        Ok((index, position + len, file_len, last_offset, last_crc))
     }
 
     /// The entry of the segment's first record.
@@ -150,6 +157,7 @@ impl<F: Fs> ReadOnlySegment<F> {
     pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
         self.config.check_offset(offset, self.last_offset)?;
         let (position, len) = self.config.span(&self.index, self.end, offset);
+        let len = len.min(self.config.available(position, self.file_len, offset)?);
         self.config
             .read_at(&self.disk, position, len, offset, buf)
             .await
