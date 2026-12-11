@@ -21,8 +21,8 @@ use crate::wal::codec::tests::GO_LOGS_DIR;
 use crate::wal::codec::tests::{GO_LOGS, go_log_entry, log_segments};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::tests::{
-    DIR, append_entries, copy_go_log, corrupt_payload, create_file, entry_position, file_bytes,
-    poke, simulate,
+    DIR, append_entries, capture_logs, copy_go_log, corrupt_payload, create_file, entry_position,
+    file_bytes, poke, simulate,
 };
 
 const TXN: &str = "wal/0.txnx";
@@ -207,6 +207,67 @@ fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
         );
         assert!(err.to_string().starts_with("failed to rebuild"), "{err}");
     });
+}
+
+/// The open logs the rebuild of a missing index, as the Go segment does: its
+/// start, then its end or its failure, and a failure to write the index. Not
+/// in the Go tests.
+#[test]
+fn test_read_only_segment_open_logs_index_rebuild() {
+    let line = |level: &str, message: &str| {
+        format!("{level} oxia_dataserver::wal::readonly_segment: {message} path={IDX}")
+    };
+    let rebuilding = line(
+        "WARN",
+        "The segment index file is missing or corrupted and the index is being rebuilt.",
+    );
+    let logs = capture_logs(|| {
+        simulate(async |fs| {
+            write_segment(&fs, 1024, 3).await;
+            fs.remove(Path::new(IDX)).await.unwrap();
+            // As in test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written
+            fs.fail_at(5);
+            let ro = open(&fs).await;
+            fs.stop_failing();
+            ro.close().await.unwrap();
+        });
+    });
+    assert_eq!(
+        logs,
+        [
+            rebuilding.clone(),
+            line("INFO", "The segment index file has been rebuilt."),
+            line(
+                "WARN",
+                "write recovered segment index failed. it can continue work but will retry \
+                 writing after restart.",
+            ),
+        ]
+    );
+
+    let logs = capture_logs(|| {
+        simulate(async |fs| {
+            write_segment(&fs, 1024, 3).await;
+            fs.remove(Path::new(IDX)).await.unwrap();
+            corrupt_payload(
+                &fs,
+                Path::new(TXN),
+                Codec::V2,
+                entry_position(Codec::V2, 0, 1),
+            )
+            .await;
+            ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
+                .await
+                .unwrap_err();
+        });
+    });
+    assert_eq!(
+        logs,
+        [
+            rebuilding,
+            line("ERROR", "The segment index file rebuild failed."),
+        ]
+    );
 }
 
 /// The index rebuilt from the segment serves the reads even when it can't be

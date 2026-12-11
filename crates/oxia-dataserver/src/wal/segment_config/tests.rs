@@ -18,6 +18,7 @@ use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::db::tests::Logs;
 use crate::wal::ReadWriteSegment;
 use crate::wal::codec::tests::{GO_LOGS_DIR, file_names};
 
@@ -290,4 +291,25 @@ pub(in crate::wal) async fn copy_go_log(fs: &SimFs, shard: usize, dir: &Path) {
         let bytes = fs::read(go_dir.join(&name)).unwrap();
         create_file(fs, &dir.join(name), &bytes).await;
     }
+}
+
+/// The lines that `run` logs about the log's segments, without their time.
+pub(in crate::wal) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+    // As in test_db_process_write_logs_operations_at_debug_level: with a
+    // second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    logs.text()
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::wal::"))
+        .map(|line| line.trim_start().to_owned())
+        .collect()
 }

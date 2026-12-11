@@ -210,6 +210,12 @@ impl<F: Fs> ReadWriteSegment<F> {
         if read(start, header as u32).await?.iter().all(|&b| b == 0) {
             return Ok(false);
         }
+        tracing::warn!(
+            path = %path.display(),
+            last_entry_offset = self.state.borrow().last_offset,
+            file_offset = start,
+            "Zeroing the discarded data past the last recovered entry of the wal segment."
+        );
         let mut chunk_start = start;
         while chunk_start < len {
             let chunk_len = (len - chunk_start).min(SCAN_CHUNK as u64);

@@ -96,13 +96,26 @@ impl<F: Fs> ReadOnlySegment<F> {
         let index = match config.read_index(fs).await? {
             Some(index) => index,
             None => {
+                let idx_path = config.idx_path.display();
+                tracing::warn!(
+                    path = %idx_path,
+                    "The segment index file is missing or corrupted and the index is being rebuilt."
+                );
                 let mut index = Vec::new();
-                config
-                    .recover_index(disk, file_len, None, &mut index)
-                    .await?;
+                if let Err(e) = config.recover_index(disk, file_len, None, &mut index).await {
+                    tracing::error!(path = %idx_path, "The segment index file rebuild failed.");
+                    return Err(e);
+                }
                 if !index.is_empty() {
+                    tracing::info!(path = %idx_path, "The segment index file has been rebuilt.");
                     // Rebuilt again at the next open when it can't be written
-                    let _ = config.write_index(fs, &index).await;
+                    if config.write_index(fs, &index).await.is_err() {
+                        tracing::warn!(
+                            path = %idx_path,
+                            "write recovered segment index failed. it can continue work but will \
+                             retry writing after restart."
+                        );
+                    }
                 }
                 index
             }

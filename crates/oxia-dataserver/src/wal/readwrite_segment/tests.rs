@@ -25,8 +25,8 @@ use crate::wal::codec::tests::{GO_LOG_SEGMENT_SIZE, GO_LOGS, go_log_entry};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::SCAN_CHUNK;
 use crate::wal::segment_config::tests::{
-    DIR, append_entries, copy_go_log, corrupt_payload, create_file, entry_position, file_bytes,
-    poke, read_text, simulate,
+    DIR, append_entries, capture_logs, copy_go_log, corrupt_payload, create_file, entry_position,
+    file_bytes, poke, read_text, simulate,
 };
 use crate::wal::{INVALID_OFFSET, ReadOnlySegment};
 
@@ -214,6 +214,31 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
             rw.close().await.unwrap();
         });
     }
+}
+
+/// The reopen logs the zeroing of the data past the last entry it recovers,
+/// as the Go segment does. Not in the Go tests.
+#[test]
+fn test_read_write_segment_open_logs_zeroing_of_discarded_data() {
+    let position = entry_position(Codec::V2, 0, 3);
+    let logs = capture_logs(|| {
+        simulate(async |fs| {
+            let rw = open(&fs, 0, 1024, Some(2)).await;
+            append_entries(&rw, 0..6);
+            rw.close().await.unwrap();
+            corrupt_payload(&fs, Path::new(TXN), Codec::V2, position).await;
+
+            open(&fs, 0, 1024, Some(2)).await.close().await.unwrap();
+        });
+    });
+    assert_eq!(
+        logs,
+        [format!(
+            "WARN oxia_dataserver::wal::readwrite_segment: Zeroing the discarded data past the \
+             last recovered entry of the wal segment. path={TXN} last_entry_offset=2 \
+             file_offset={position}"
+        )]
+    );
 }
 
 /// The reopen fails when the zeroes of a discarded tail can't be written or
