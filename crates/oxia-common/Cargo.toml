@@ -26,10 +26,15 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 crc-fast.workspace = true
+h2.workspace = true
+http.workspace = true
 oxia-proto.workspace = true
+oxia-runtime.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true
