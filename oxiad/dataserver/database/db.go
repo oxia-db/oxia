@@ -138,6 +138,10 @@ type DB interface {
 	// CompareKeys compares two keys in the order the shard sorts them
 	CompareKeys(a, b string) int
 
+	// KeySorting returns the key sorting of the shard: NATURAL or
+	// HIERARCHICAL, never UNKNOWN
+	KeySorting() proto.KeySortingType
+
 	ReadCommitOffset() (int64, error)
 
 	// Flush makes the writes to the database durable: it runs without a WAL of
@@ -154,6 +158,8 @@ type DB interface {
 	TrimmedNotificationsOffset() int64
 	GetSequenceUpdates(prefixKey string) (SequenceWaiter, error)
 
+	// UpdateTerm records newTerm with its options, both stamped with the time
+	// of the clock that the database was created with.
 	UpdateTerm(newTerm int64, options TermOptions) error
 	ReadTerm() (term int64, options TermOptions, err error)
 
@@ -203,6 +209,7 @@ func NewDB(namespace string, shardId int64, factory kvstore.Factory,
 		sequenceWaiterTracker: NewSequencesWaitTracker(),
 		marshalJSON:           json.Marshal,
 		marshalNotifications:  (*proto.NotificationBatch).MarshalVT,
+		clock:                 clock,
 		log: slog.With(
 			slog.String("component", "db"),
 			slog.String("namespace", namespace),
@@ -302,6 +309,9 @@ type db struct {
 	// construction
 	marshalJSON          func(v any) ([]byte, error)
 	marshalNotifications func(nb *proto.NotificationBatch) ([]byte, error)
+
+	// The clock that stamps the records of the term, set at construction
+	clock time2.Clock
 
 	putCounter                metric.Counter
 	deleteCounter             metric.Counter
@@ -954,6 +964,10 @@ func (d *db) CompareKeys(a, b string) int {
 	return d.kv.CompareKeys(a, b)
 }
 
+func (d *db) KeySorting() proto.KeySortingType {
+	return d.kv.KeySorting()
+}
+
 func (d *db) ReadCommitOffset() (int64, error) {
 	return d.readASCIILongOrDefault(commitOffsetKey, constant.I64NegativeOne)
 }
@@ -1068,10 +1082,11 @@ func (d *db) UpdateTerm(newTerm int64, options TermOptions) error {
 	batch := d.kv.NewWriteBatch()
 	defer batch.Close()
 
+	timestamp := uint64(d.clock.Now().UnixMilli())
 	if err := d.applyPut(batch, nil, nil, &proto.PutRequest{
 		Key:   termKey,
 		Value: []byte(fmt.Sprintf("%d", newTerm)),
-	}, now(), NoOpCallback, true, nil, nil, nil); err != nil {
+	}, timestamp, NoOpCallback, true, nil, nil, nil); err != nil {
 		return err
 	}
 
@@ -1082,7 +1097,7 @@ func (d *db) UpdateTerm(newTerm int64, options TermOptions) error {
 	if err := d.applyPut(batch, nil, nil, &proto.PutRequest{
 		Key:   termOptionsKey,
 		Value: serOptions,
-	}, now(), NoOpCallback, true, nil, nil, nil); err != nil {
+	}, timestamp, NoOpCallback, true, nil, nil, nil); err != nil {
 		return err
 	}
 

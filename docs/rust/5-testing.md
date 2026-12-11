@@ -199,6 +199,19 @@ each change (D27).
   never gets met. Converted tests alone won't reach it, since the Rust code has paths
   the Go code doesn't, the queues between cores among them, so those get tests of
   their own.
+  The coverage job lists the coverage of each file and each line that no test runs in
+  its summary, and posts the totals as a status of the commit: `coverage/rust` on main,
+  `coverage/rust/pr` on the head of a pull request. A pull request from a fork can't
+  post a status, so its totals are a notice in its checks.
+  Its line totals count each line once, and as covered when a test runs it in any
+  instantiation of its function, so that they agree with the lines listed. llvm-cov's
+  own totals count a line once for each function with code on it, and count a generic
+  function's lines in its instantiation that runs the most of them: a line that only
+  another instantiation runs is missed there, with no line listed.
+  A pull request into main also fails when its line coverage is below the one that the
+  run on main posted on its base commit (D43). If that run hasn't posted yet, the job
+  waits for it, then fails. The job's compiler is pinned, since the number moves between
+  compiler versions.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, and the ledger check. A job with both builds: the golden
   files, the bytes of a write, the mixed clusters, Maelstrom. Longer

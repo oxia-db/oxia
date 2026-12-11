@@ -15,12 +15,20 @@
 use std::fmt::Debug;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::Weak;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use super::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use super::*;
-use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches};
+use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches, poll_now};
 use buffa::Message;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+use opentelemetry_sdk::metrics::reader::MetricReader;
+use opentelemetry_sdk::metrics::{
+    InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
+};
 use oxia_alloc_counter::allocations;
 use oxia_proto::proto::StorageEntry;
 use oxia_runtime::Simulation;
@@ -114,6 +122,80 @@ fn test_factory_uses_default_options() {
         kv.close().await.unwrap();
         let marker = fs.durable(&dir.join("oxia-key-encoding-format"));
         assert_eq!(marker.as_deref(), Some(b"hierarchical".as_slice()));
+    });
+}
+
+/// A factory given a meter provider exports roble's metrics through it: those
+/// of a store, with the labels that Go gives the metrics of a shard, and those
+/// of the cache. The histograms reach the reader through nanometer's
+/// `Producer`. Once warm, a get and the moves of an iterator still allocate
+/// nothing as they record (D39). Not in the Go tests, whose metrics of a store
+/// are Oxia's own (`TestPebbleReadWriteOpsMetrics`).
+///
+/// The only test with a provider: nanometer exports a metric through the first
+/// provider in the process that it was created with, and the reader of a
+/// second provider would find none.
+#[test]
+fn test_factory_meter_provider_exports_roble_metrics() {
+    let reader = Reader(Arc::new(
+        ManualReader::builder()
+            .with_producer(nanometer::Producer::new())
+            .build(),
+    ));
+    let provider = SdkMeterProvider::builder()
+        .with_reader(reader.clone())
+        .build();
+    simulate(async |factory, _| {
+        assert!(format!("{factory:?}").contains("metered: false"));
+        let factory = factory.meter_provider(Arc::new(provider));
+        assert!(format!("{factory:?}").contains("metered: true"));
+        let kv = new_kv(&factory, Encoder::Hierarchical).await;
+        put_all(&kv, &[b"a", b"b", b"c"]).await;
+        kv.flush().await.unwrap();
+
+        let shard = [
+            KeyValue::new("oxia_namespace", NAMESPACE),
+            KeyValue::new("shard", 1_i64),
+        ];
+        let puts = [&shard[..], &[KeyValue::new("roble.operation.type", "put")]].concat();
+        assert_eq!(collected(&reader, "roble.write.operations", &puts), 3);
+        // The histograms, from nanometer's producer: the time the batch took to
+        // write, and its number of entries
+        assert_eq!(collected(&reader, "roble.write.duration", &shard), 1);
+        assert_eq!(collected(&reader, "roble.write.entries", &shard), 1);
+        let blocks = [KeyValue::new("roble.cache", "block")];
+        assert_eq!(collected(&reader, "roble.cache.limit", &blocks), 1 << 20);
+
+        // Warm: the blocks in the cache, and the buffers of the iterator grown,
+        // which takes it two rounds, as in test_key_iter_allocations
+        let moves = async |it: &mut KeyIter<SimFs>| {
+            it.seek_ge(b"a").await?;
+            it.next().await?;
+            it.prev().await?;
+            it.seek_lt(b"c").await
+        };
+        let comparisons = [Equal, Floor, Ceiling, Lower, Higher];
+        let mut buf = GetBuf::new();
+        let mut it = kv.range_scan(b"", b"", NO_INTERNAL_KEYS).await.unwrap();
+        for _ in 0..2 {
+            for comparison in comparisons {
+                kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)
+                    .await
+                    .unwrap();
+            }
+            moves(&mut it).await.unwrap();
+        }
+        for comparison in comparisons {
+            let (n, poll) =
+                allocations(|| poll_now(kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)));
+            assert!(matches!(poll, Poll::Ready(Ok(true))), "{comparison:?}");
+            assert_eq!(n, 0, "the allocations of a get {comparison:?}");
+        }
+        let (n, poll) = allocations(|| poll_now(moves(&mut it)));
+        assert!(matches!(poll, Poll::Ready(Ok(true))));
+        assert_eq!(n, 0, "the allocations of the moves of an iterator");
+        drop(it);
+        kv.close().await.unwrap();
     });
 }
 
@@ -489,12 +571,14 @@ fn test_kv_get_past_internal_region_hierarchical() {
     });
 }
 
-/// A get reads the store at one point in time, though a batch commits while it
-/// waits on the disk. Floor is one read of roble's, where Go reads with Equal,
-/// then with Lower: the floor of "d" is "c" before the batch, and "d" after it,
-/// never "a". Not in the Go tests.
+/// A floor read answers at one point in time, though a batch that puts "d"
+/// and deletes "c" commits while it waits on the disk: the floor of "d" is "c"
+/// before the batch, and "d" after it, never "a". Floor is one read of
+/// roble's, which sees the store as it was when it started: "c". Go makes an
+/// exact get, which misses "d", and then a search of "d" and the keys below
+/// it, which finds "d" once the batch commits between the two.
 #[test]
-fn test_kv_get_floor_reads_one_view() {
+fn test_kv_get_floor_reads_one_point_in_time() {
     simulate(async |factory, fs| {
         let kv = new_cold_kv(&factory, 1, &[b"a", b"c", b"e"]).await;
         let mut buf = GetBuf::new();
@@ -508,6 +592,67 @@ fn test_kv_get_floor_reads_one_view() {
         let floor = hit.unwrap().then(|| (text(buf.key()), text(buf.value())));
         assert_eq!(floor, found("c", "v-c"));
         assert!(waits > 0);
+        kv.close().await.unwrap();
+    });
+}
+
+/// The floor of an internal key is the key itself when it exists, even without
+/// the internal keys, which are left out only below it.
+#[test]
+fn test_kv_get_floor_of_internal_key() {
+    const FIRST: &[u8] = b"__oxia/notifications/0001";
+    const MISSING: &[u8] = b"__oxia/notifications/0002";
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            put_all(&kv, &[FIRST, b"__oxia/notifications/0003"]).await;
+            // Before a regular key is put below the internal keys, and after
+            let a: &[u8] = b"a";
+            for below in [None, Some(a)] {
+                if let Some(key) = below {
+                    put_all(&kv, &[key]).await;
+                }
+                for (key, opts, expected) in [
+                    (FIRST, NO_INTERNAL_KEYS, Some(FIRST)),
+                    (MISSING, NO_INTERNAL_KEYS, below),
+                    (MISSING, SHOW_INTERNAL_KEYS, Some(FIRST)),
+                ] {
+                    let context = format!(
+                        "{} {} {opts:?}, below: {:?}",
+                        encoder.name(),
+                        text(key),
+                        below.map(text)
+                    );
+                    assert_eq!(
+                        get_key(&kv, key, Floor, opts).await,
+                        expected.map(text),
+                        "{context}"
+                    );
+                }
+            }
+            kv.close().await.unwrap();
+        }
+    });
+}
+
+/// The exact match of a floor read doesn't read the keys below it: "e", in
+/// the memtable, is found without an operation of the filesystem, where the
+/// tables of "b", and of "c" and "d", are. Go makes the table of "c" and "d"
+/// unreadable.
+#[test]
+fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
+    simulate(async |factory, fs| {
+        new_kv_with_two_tables(&factory).await;
+        // Opened by a factory whose caches are empty
+        let cold = Factory::new(factory.env.clone(), factory.options.clone());
+        let kv = cold.new_kv(NAMESPACE, 1, None).await.unwrap();
+        put_all(&kv, &[b"e"]).await;
+        let ops = fs.ops();
+        assert_eq!(get(&kv, b"e", Floor).await, found("e", "v-e"));
+        assert_eq!(fs.ops(), ops);
         kv.close().await.unwrap();
     });
 }
@@ -584,8 +729,8 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
 /// Once its buffers have grown and the blocks it reads are in the cache, a get
 /// allocates nothing, whatever it compares and whichever keys it shows (D39),
 /// but when it lands on an internal key that it leaves out, with regular keys
-/// on their other side: it reads again on a snapshot, which allocates. Not in
-/// the Go tests.
+/// on their other side: it reads again on a snapshot, and allocates what
+/// making the snapshot does. Not in the Go tests.
 #[test]
 fn test_kv_get_allocations() {
     // The gets that read again on a snapshot, without the internal keys. With
@@ -617,6 +762,7 @@ fn test_kv_get_allocations() {
             )
             .await;
             kv.flush().await.unwrap();
+            let (made, _) = allocations(|| kv.db.snapshot().unwrap());
 
             let mut buf = GetBuf::new();
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
@@ -631,7 +777,8 @@ fn test_kv_get_allocations() {
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
                         let snapshot = opts == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
-                        assert_eq!(n > 0, snapshot, "{context}: {n} allocations");
+                        let expected = if snapshot { made } else { 0 };
+                        assert_eq!(n, expected, "{context}: allocations");
                     }
                 }
             }
@@ -1192,6 +1339,57 @@ fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
     });
 }
 
+/// Once its buffers have grown and the blocks it reads are in the cache, a
+/// lookup allocates nothing, whether it finds the key or not, in the tables
+/// and in the memtable, with writes since the iterator was made (D39). Not in
+/// the Go tests.
+#[test]
+fn test_kv_prefix_iterator_lookup_allocations() {
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            put_all(&kv, &[b"/a", b"/a/b", b"__oxia/idx/i/x\x01%2Fa"]).await;
+            kv.flush().await.unwrap();
+            put_all(&kv, &[b"/c", b"/d"]).await;
+
+            let mut it = kv.key_prefix_iterator(b"__oxia/idx/i/", b"").unwrap();
+            let mut batch = kv.write_batch();
+            batch.put(b"/a", b"updated").unwrap();
+            batch.delete(b"/c").unwrap();
+            batch.put(b"/new", b"new").unwrap();
+            batch.commit().await.unwrap();
+
+            // In the tables, in the memtable, and in neither, each with a
+            // write since the iterator was made and without
+            let keys: [(&[u8], bool); 6] = [
+                (b"/a", true),
+                (b"/a/b", true),
+                (b"/c", true),
+                (b"/d", true),
+                (b"/new", false),
+                (b"/b", false),
+            ];
+            // The first round grows the buffers and reads the blocks
+            for round in 0..2 {
+                for (key, found) in keys {
+                    let (n, poll) = allocations(|| poll_now(it.lookup(key)));
+                    let context = format!("{} round {round} {}", encoder.name(), text(key));
+                    let Poll::Ready(Ok(value)) = poll else {
+                        panic!("{context}");
+                    };
+                    let want = found.then(|| format!("v-{}", text(key)));
+                    assert_eq!(value.map(text), want, "{context}");
+                    assert!(round == 0 || n == 0, "{context}: {n} allocations");
+                }
+            }
+            kv.close().await.unwrap();
+        }
+    });
+}
+
 /// A seek visits the regular keys from the one that the comparison finds,
 /// moving away from the key: forward for Ceiling and Higher, and back for
 /// Floor and Lower. Where Go returns `ErrDBKeyNotFound`, for Lower than the
@@ -1459,6 +1657,28 @@ fn test_kv_compare_keys() {
                 }
             }
             kv.close().await.unwrap();
+        }
+    });
+}
+
+/// A store opened without a key encoding keeps the one it has, and is
+/// hierarchical when it is new.
+#[test]
+fn test_kv_key_sorting() {
+    simulate(async |factory, _| {
+        let kv = factory.new_kv(NAMESPACE, 0, None).await.unwrap();
+        assert_eq!(kv.encoder(), Encoder::Hierarchical);
+        kv.close().await.unwrap();
+
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            for open in [Some(encoder), None] {
+                let kv = factory
+                    .new_kv(NAMESPACE, shard as i64 + 1, open)
+                    .await
+                    .unwrap();
+                assert_eq!(kv.encoder(), encoder, "opened with {open:?}");
+                kv.close().await.unwrap();
+            }
         }
     });
 }
@@ -2235,6 +2455,46 @@ fn assert_iterator_at(it: &PrefixIter<SimFs>, keys: &[&Vec<u8>], i: Option<usize
     }
 }
 
+/// What the points of the metric `name` that carry `attributes` add up to, at
+/// a collection of `reader`: the values of a counter or an up-down counter, or
+/// the counts of a histogram.
+fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
+    let mut metrics = ResourceMetrics::default();
+    reader.collect(&mut metrics).unwrap();
+    let mut points: Vec<(Vec<KeyValue>, i64)> = Vec::new();
+    for scope in metrics.scope_metrics() {
+        for metric in scope.metrics().filter(|metric| metric.name() == name) {
+            match metric.data() {
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value() as i64)),
+                ),
+                AggregatedMetrics::I64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value())),
+                ),
+                // A latency, in seconds
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                AggregatedMetrics::U64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                data => panic!("{name} is neither a sum nor a histogram: {data:?}"),
+            }
+        }
+    }
+    points
+        .iter()
+        .filter(|(carried, _)| attributes.iter().all(|a| carried.contains(a)))
+        .map(|(_, value)| value)
+        .sum()
+}
+
 /// How the two keys compare in the order of the store.
 fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
     kv.compare_keys(a, b, &mut Vec::new(), &mut Vec::new())
@@ -2257,12 +2517,6 @@ fn texts<K: AsRef<[u8]>>(keys: &[K]) -> Vec<String> {
     keys.iter().map(|key| text(key.as_ref())).collect()
 }
 
-/// Polls `future` once: a read that the cache serves completes without
-/// waiting.
-fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
-    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
-}
-
 /// The error of a visit of a scan, or of the scan.
 #[derive(Debug)]
 enum VisitError {
@@ -2273,5 +2527,32 @@ enum VisitError {
 impl From<Error> for VisitError {
     fn from(_: Error) -> Self {
         VisitError::Store
+    }
+}
+
+/// A reader of the metrics that the test keeps a handle to, to collect them
+/// when it reads them: the provider owns the one it is given.
+#[derive(Clone, Debug)]
+struct Reader(Arc<ManualReader>);
+
+impl MetricReader for Reader {
+    fn register_pipeline(&self, pipeline: Weak<Pipeline>) {
+        self.0.register_pipeline(pipeline);
+    }
+
+    fn collect(&self, metrics: &mut ResourceMetrics) -> OTelSdkResult {
+        self.0.collect(metrics)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.0.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self, kind: InstrumentKind) -> Temporality {
+        self.0.temporality(kind)
     }
 }

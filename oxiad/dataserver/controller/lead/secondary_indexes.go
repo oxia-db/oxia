@@ -482,7 +482,10 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 	// primary key. With the separator, the search key sorts right before the
 	// entries of the requested key in either key sorting. Without it, the search
 	// key for "/", or for a key ending in "//", would end in "//", which the
-	// hierarchical sorting does not count as a level.
+	// hierarchical sorting does not count as a level. The entries of a shorter
+	// key that the requested key extends with the separator can sort after the
+	// search key though, like the ones of "a" after the search key of "a\x01":
+	// every byte of an escaped primary key sorts after the separator.
 	searchKey := indexPrefix + req.Key + secondaryIdxSeparator
 
 	if req.ComparisonType == proto.KeyComparisonType_LOWER {
@@ -524,7 +527,8 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 
 		// Compare in the order the iterator walks the entries, the shard's key
 		// order, with the entry cut down to the form of the search key
-		cmp := db.CompareKeys(searchKey, indexPrefix+secondaryKey+secondaryIdxSeparator)
+		entrySearchKey := indexPrefix + secondaryKey + secondaryIdxSeparator
+		cmp := db.CompareKeys(searchKey, entrySearchKey)
 
 		switch req.ComparisonType {
 		case proto.KeyComparisonType_EQUAL:
@@ -543,16 +547,24 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 		case proto.KeyComparisonType_LOWER:
 			if cmp <= 0 {
 				it.Prev()
-			} else {
-				return primaryKey, secondaryKey, err
+				continue
 			}
+			// A shorter key that the requested key extends can sort between the
+			// key of the entry and the requested key
+			shorterPrimaryKey, shorterSecondaryKey, shorterErr := lastEntryOfShorterKey(db, it, indexPrefix,
+				req.Key, entrySearchKey)
+			if shorterPrimaryKey != "" || shorterErr != nil {
+				return shorterPrimaryKey, shorterSecondaryKey, shorterErr
+			}
+			return primaryKey, secondaryKey, err
 
 		case proto.KeyComparisonType_CEILING:
 			if cmp > 0 {
-				// The key is already over the max
-				primaryKey = ""
+				// An entry of a shorter key that the requested key extends
+				it.Next()
+			} else {
+				return primaryKey, secondaryKey, err
 			}
-			return primaryKey, secondaryKey, err
 
 		case proto.KeyComparisonType_HIGHER:
 			if cmp >= 0 {
@@ -571,8 +583,59 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 		return "", "", errors.Wrap(err, "failed to read the secondary index")
 	}
 
+	if req.ComparisonType == proto.KeyComparisonType_LOWER {
+		// No key before the requested one has an entry before the search key,
+		// but a shorter key that the requested key extends can have some after
+		return lastEntryOfShorterKey(db, it, indexPrefix, req.Key, "")
+	}
+
 	// The walk ran out of entries of the requested index without finding a match
 	return "", "", nil
+}
+
+// lastEntryOfShorterKey returns the keys of the last entry of the longest
+// secondary key that key extends with the separator, among the ones that have
+// an entry and whose search key sorts after candidate, if not empty, or an
+// empty primary key if there is none. A LOWER get looks for these keys apart:
+// their entries can sort after the search key of key, where the walk back from
+// it misses them.
+func lastEntryOfShorterKey(db database.DB, it kvstore.KeyIterator, indexPrefix string, key string,
+	candidate string) (primaryKey string, secondaryKey string, err error) {
+	end := strings.LastIndex(key, secondaryIdxSeparator)
+	for ; end >= 0; end = strings.LastIndex(key[:end], secondaryIdxSeparator) {
+		shorterKey := key[:end]
+		if candidate != "" && db.CompareKeys(indexPrefix+shorterKey+secondaryIdxSeparator, candidate) <= 0 {
+			break
+		}
+		if seekLastEntryOf(it, indexPrefix, shorterKey) {
+			return database.ParseSecondaryIndexKey(it.Key())
+		}
+		if err = it.Error(); err != nil {
+			return "", "", errors.Wrap(err, "failed to read the secondary index")
+		}
+	}
+	return "", "", nil
+}
+
+// seekLastEntryOf positions it on the last entry of the secondary key key, and
+// reports whether there is one. The entries of the keys that extend key with
+// the separator sort among its own: it seeks back over them.
+func seekLastEntryOf(it kvstore.KeyIterator, indexPrefix string, key string) bool {
+	searchKey := indexPrefix + key + secondaryIdxSeparator
+	for it.SeekLT(indexPrefix + key + secondaryIdxEntriesEnd); it.Valid(); {
+		entry := it.Key()
+		rest, found := strings.CutPrefix(entry, searchKey)
+		if !found {
+			return false
+		}
+		if !strings.Contains(rest, secondaryIdxSeparator) {
+			return true
+		}
+		// Before the search key of the longer key, and so before its entries
+		// and the ones of the keys that extend it
+		it.SeekLT(entry[:strings.LastIndex(entry, secondaryIdxSeparator)+1])
+	}
+	return false
 }
 
 // secondaryGetSkipEnd returns the entry of the index at indexPrefix up to which
@@ -581,10 +644,13 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 // of the request, or one before, so it stops after the entries of the key: they
 // end in the separator, with the escaped primary key, which has no '/', and
 // sort before the key followed by the byte after the separator in either key
-// sorting. The other gets go as far as they need.
+// sorting. The other gets go as far as they need, and so does a FLOOR get of a
+// key with the separator: it can find an entry of a shorter key that the key
+// extends, after these entries.
 func secondaryGetSkipEnd(indexPrefix string, req *proto.GetRequest) string {
-	switch req.ComparisonType {
-	case proto.KeyComparisonType_EQUAL, proto.KeyComparisonType_FLOOR:
+	switch {
+	case req.ComparisonType == proto.KeyComparisonType_EQUAL,
+		req.ComparisonType == proto.KeyComparisonType_FLOOR && !strings.Contains(req.Key, secondaryIdxSeparator):
 		return indexPrefix + req.Key + secondaryIdxEntriesEnd
 	default:
 		return ""

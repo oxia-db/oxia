@@ -101,7 +101,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
 | The sync goroutine and its queue | One task that syncs while entries wait, then advances the synced offset and wakes who waits for it. One sync covers every entry appended before it started. |
 | The tracker's mutex and condition | Plain fields, and a list of who waits. |
-| The goroutine that applies and answers | One task, the only one that writes to the database. |
+| The goroutine that applies and answers | One task, the only one that writes to the database. It keeps the writes in the order of their offsets, and waits for the commit offset to reach them: the callbacks that Go queues in the tracker are its own. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
 | The three goroutines of a follower | Three tasks. |
@@ -278,8 +278,6 @@ bet on small shards.
 
 **What roble owes before a real node switches:**
 
-- The release with the lock that Pebble's conflicts with, which roble already has
-  ([compatibility](4-compatibility.md) §5).
 - The sharing of a cache budget between the caches of several threads, or the support
   for it, as above. This one is owed by phase 4, not by the first switch.
 - Its write-stall metrics, which its own list of metrics still owes, now that the
@@ -288,29 +286,38 @@ bet on small shards.
   one. The conversion of a store to another key encoding, the restore of its backup, the
   installation of a snapshot and the cleanup of the snapshots do them, and their tests
   wait for them. Its `destroy` empties the directory of a store, which Go removes.
-- Reads that don't allocate (D39). A get of a batch and of a snapshot returns the value
-  it found in a buffer of its own, where the store's `get_into` takes the caller's, and
-  making a snapshot allocates too. So a get of the store that lands on an internal key
-  it leaves out, and reads past them on a snapshot so that its two reads see one point
-  in time, allocates about forty times: it needs a `get_into` of the snapshot's, or one
-  of the store's at the point in time of a read before it. Making a scan allocates
-  eight or nine times, though roble can remake one in the allocations it has, inside.
-  A scan that runs off either end drops the buffers of its key, and a seek past the
-  tables of a level drops the iterator of its table: its next move allocates them
-  again, twice and nine times. Once warm, the other gets of the store and a scan's
-  seeks and steps allocate nothing.
+- Reads that don't allocate (D39). A get of a batch returns the value it found in a
+  buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
+  and making a snapshot allocates once. So a get of the store that lands on an internal
+  key it leaves out, and reads past them on a snapshot so that its two reads see one
+  point in time, allocates once, for the snapshot: to allocate nothing, it needs a
+  snapshot made without allocating, or a get of the store's at the point in time of a
+  read before it. Making a scan allocates eight or nine times, though roble can remake
+  one in the allocations it has, inside. Once warm, a scan's seeks and steps still
+  allocate once to three times in some cases, which the tests' stores show: a seek to
+  the key the scan is on, a seek past the end, the moves after a seek that left a level
+  on no table, and the moves that jump over the internal keys. Once warm, the other
+  gets of the store, the lookups of a prefix iterator, with which the reads of an
+  index read the record of each entry, and a scan's other seeks and steps allocate
+  nothing.
 - Writes that don't allocate (D39). A write to a batch allocates the internal key of its
   index, `put_with` copies the value out of the batch for its index, and a commit
-  allocates seven times.
+  allocates seven times. While the store records its metrics, a commit allocates twice
+  more, and once more each time its entries double past four: it lists the kinds of its
+  entries to count them, and its memtables to count their records.
 - The statistics of a scan, its seeks and its steps, which the test of the prefix
   iterator that seeks over the keys between its ranges counts.
 - A range deletion whose start isn't below its end, which roble's batch refuses and
-  Pebble's writes. Whether the Go database writes one, which would make the bytes of
-  the batch differ, is settled when the `db` module builds the batches.
+  Pebble's writes, to delete nothing. The Go database writes one from the start of a
+  range deletion without an end up to the empty key, when the range holds more than 100
+  records, with the natural encoding, without `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`
+  and with the notifications off. Until roble writes it too, such a write fails in
+  Rust with an error of the store, not as a rejected write: its entry doesn't apply,
+  where Go's does.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
-the directories, the statistics and the metrics
-([implementation plan](implementation-plan.md) §5).
+the directories, the statistics, the write-stall metrics and Oxia's own metrics of a
+store ([implementation plan](implementation-plan.md) §5).
 
 ## 6. Embedding
 
@@ -326,8 +333,13 @@ user of it (D3).
 - **Several in one process.** Nothing is a process global: not the metrics, which take
   a meter provider as roble's do; not the failpoints; not the log output, which goes to
   whatever subscriber the host installed. Two servers in one process share nothing but
-  the allocator. The Go tests that start three data servers in one process become Rust
-  tests the same way, and so does the simulation.
+  the allocator, and for now nanometer's registry: nanometer, which roble records its
+  metrics with, exports a metric through the first provider in the process that it was
+  created with, so the stores of a second server export their counters through the
+  first server's provider, and the histograms of both go out through any reader that
+  has nanometer's `Producer`. A registry per provider is nanometer's to add. The Go
+  tests that start three data servers in one process become Rust tests the same way,
+  and so does the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

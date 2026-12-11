@@ -669,9 +669,12 @@ func TestCoordinator_AddRemoveNodes(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	// Wait for all shards to be ready
+	// The data servers join and leave one at a time: there are 4 of them also
+	// once s4 has joined, while s1 hasn't left yet
 	assert.Eventually(t, func() bool {
-		return len(c.ListLiveDataServer()) == 4
+		live := c.ListLiveDataServer()
+		_, hasS1 := live[sa1.Internal]
+		return len(live) == 4 && !hasS1
 	}, 10*time.Second, 10*time.Millisecond)
 
 	_, ok := c.ListLiveDataServer()[sa1.Internal]

@@ -39,6 +39,12 @@ There is no reflection service.
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
 
+**Statuses of the transport.** A status that grpc-go answers with itself, such as
+for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the
+point of the call at which it comes: a message over the limit fails with
+`RESOURCE_EXHAUSTED` as soon as its length arrives. Its text is the Rust server's own,
+since clients act on the codes (D46).
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:
@@ -78,6 +84,18 @@ Everything a Go data server keeps, under its two directories:
 
 `<db>` is `storage.database.dir` and `<wal>` is `storage.wal.dir`, which must differ.
 `MANIFEST` and `snapshots` are not valid namespace names.
+
+**The `MANIFEST`** is the JSON that Go's `encoding/json` writes, byte for byte, which also
+escapes `<`, `>`, `&`, U+2028 and U+2029: the golden files of Go's `TestManifestGolden`
+hold one unbound, one bound, and one whose id needs every escape. Go writes it through a
+temporary file `.MANIFEST.<random>` of mode 0600, and the Rust server through
+`.MANIFEST.tmp`, of mode 0666 less the umask, as its other files: a crash can leave either
+behind, and neither server reads it. Both readers take the fields in their order: of an
+`instance_id` that comes twice, the last string wins and a `null` leaves it. Go's reader
+also matches `instance_id` in any case, and reads a byte that isn't UTF-8, or a lone
+surrogate, as U+FFFD, which no release writes: the Rust one refuses both. Ignoring the
+name in another case, as the term options do (§2.1), would read the server as unbound
+where Go reads it as bound, and let a `Handshake` from another cluster bind it.
 
 **The Rust server keeps these files and no others** (D4). Nothing of the design needs a
 file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
@@ -124,6 +142,19 @@ refuses any comparer but Pebble's default, so the Rust server can't read such a 
 and doesn't have to: the Go server has converted on opening since 0.15.0, and an upgrade
 to the Rust server starts from 0.15 or later (D20, §5). A store it still finds in that
 encoding, one that no server opened since, is refused with an error that says so.
+
+**The term.** `__oxia/term` holds the shard's term, in decimal ASCII, and
+`__oxia/term-options` its options, in the JSON that Go's `encoding/json` writes for
+`TermOptions`, e.g. `{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}`: the
+features sorted by number, `null` when there are none, and the key sorting 0, which
+`ToDbOption` leaves out. Both are internal values (§3), committed in a batch of their
+own, and the store is flushed after it: no entry of the log holds the term. The golden
+databases that Go's `TestDBGolden` writes hold a term with every feature. The releases
+before 0.15 wrote only `NotificationsEnabled`, 0.15 to 0.17 `KeySorting` too, and the
+later ones `Features`: a field that is missing reads as its default, and a term without
+options has the default ones. Go's reader also matches the names in any case, and takes
+`null` for a bool or a number, which no release writes: the Rust one ignores a name in
+another case, as it does an unknown one, and refuses those `null`s.
 
 ### 2.2 The log
 
@@ -274,7 +305,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | Notifications | One batch per write, sorted by key, the last operation of each key kept. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
-| Features | Features 1 to 9 each change the bytes of a write's batch, and 10 does on the child of a split. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
+| Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
 
 **Batches outside the checksum** are not chained: control requests, rejected writes, the
 term and its options, the split filters, and the trimming of old notifications. Those
@@ -363,7 +394,7 @@ any moment, including after a crash:
   conflicts with: on Linux an open file description lock over the same range, which
   still belongs to the open and not to the process, and elsewhere `flock`, which those
   systems already check against `fcntl`. Its tests run each engine against the other's
-  lock, in both directions. The Rust server needs the roble release that has it.
+  lock, in both directions. It shipped in roble 0.3.0.
 - **From 0.15 or later** (D20). The Go server has converted a store's key encoding on
   opening since 0.15.0, and roble can't read the encoding before it (§2.1). So a node
   goes to the Rust server from a Go release of 0.15 or later, on which its shards have
@@ -386,12 +417,15 @@ them in the data server or the code it shares.
 
 - **A baseline.** The Rust workspace records the commit of `main` that the Rust code
   matches.
-- **What is owed.** Every commit after the baseline that touches the code being
-  converted is owed: ported, with its tests, or marked as not applying, with the reason.
-  With everything in Rust at the first release (D18), that is `oxiad`, `common`, `cmd`
-  and `tests`: the coordinator and the commands as well as the data server, and the
-  backups, which are still being written in Go (D34). When nothing is owed up to a
-  commit, the baseline moves to it.
+- **What is owed.** Every change after the baseline to Go code that is converted
+  already is owed: ported, with its tests, or marked as not applying, with the reason.
+  When nothing is owed up to a commit, the baseline moves to it.
+- **A change to code not converted yet** isn't owed: the step that converts that code
+  takes it in, as it reads the Go code at the baseline, and until then the ledger keeps
+  its tests owed. So the baseline follows `main` from step to step, while what is
+  converted grows to `oxiad`, `common`, `cmd` and `tests` by the first release (D18):
+  the coordinator and the commands as well as the data server, and the backups, which
+  are still being written in Go (D34).
 - **The tests' ledger** is the other half: a Go test added after the baseline is a
   line with no Rust counterpart ([testing](5-testing.md) §2).
 - **The protocol comes for free.** The Rust messages are generated from the same

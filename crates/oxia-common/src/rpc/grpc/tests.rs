@@ -1,0 +1,384 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::hint::black_box;
+
+use oxia_alloc_counter::allocations;
+
+use super::*;
+
+/// Every code, with its number and its name, as grpc-go 1.85's
+/// `codes.Code` printed them.
+const GO_CODES: &[(Code, u32, &str)] = &[
+    (Code::Ok, 0, "OK"),
+    (Code::Canceled, 1, "Canceled"),
+    (Code::Unknown, 2, "Unknown"),
+    (Code::InvalidArgument, 3, "InvalidArgument"),
+    (Code::DeadlineExceeded, 4, "DeadlineExceeded"),
+    (Code::NotFound, 5, "NotFound"),
+    (Code::AlreadyExists, 6, "AlreadyExists"),
+    (Code::PermissionDenied, 7, "PermissionDenied"),
+    (Code::ResourceExhausted, 8, "ResourceExhausted"),
+    (Code::FailedPrecondition, 9, "FailedPrecondition"),
+    (Code::Aborted, 10, "Aborted"),
+    (Code::OutOfRange, 11, "OutOfRange"),
+    (Code::Unimplemented, 12, "Unimplemented"),
+    (Code::Internal, 13, "Internal"),
+    (Code::Unavailable, 14, "Unavailable"),
+    (Code::DataLoss, 15, "DataLoss"),
+    (Code::Unauthenticated, 16, "Unauthenticated"),
+];
+
+/// Messages, and their `grpc-message`, as a run of grpc-go 1.85's
+/// `encodeGrpcMessage` wrote them.
+const GO_ENCODED_MESSAGES: &[(&str, &str)] = &[
+    ("", ""),
+    ("key not found", "key not found"),
+    ("%", "%25"),
+    ("a%b", "a%25b"),
+    ("~", "~"),
+    (" ", " "),
+    ("\u{1f}", "%1F"),
+    ("\u{7f}", "%7F"),
+    ("\t", "%09"),
+    ("\n", "%0A"),
+    ("\r\n", "%0D%0A"),
+    ("\0", "%00"),
+    ("\u{e9}", "%C3%A9"),
+    ("\u{2603}", "%E2%98%83"),
+    ("\u{1f600}", "%F0%9F%98%80"),
+    ("\u{fffd}", "%EF%BF%BD"),
+    ("\u{2028}", "%E2%80%A8"),
+    ("\u{80}", "%C2%80"),
+    ("oxia \u{2028} x%", "oxia %E2%80%A8 x%25"),
+];
+
+/// Values of `grpc-timeout`, and the nanoseconds that a run of grpc-go 1.85's
+/// `decodeTimeout` gave for them, or None where it refused them.
+const GO_TIMEOUTS: &[(&[u8], Option<u64>)] = &[
+    (b"", None),
+    (b"1", None),
+    (b"S", None),
+    (b"1S", Some(1_000_000_000)),
+    (b"0S", Some(0)),
+    (b"1H", Some(3_600_000_000_000)),
+    (b"1M", Some(60_000_000_000)),
+    (b"1m", Some(1_000_000)),
+    (b"1u", Some(1_000)),
+    (b"1n", Some(1)),
+    (b"00000001n", Some(1)),
+    (b"12345678S", Some(12_345_678_000_000_000)),
+    (b"123456789S", None),
+    (b"99999999n", Some(99_999_999)),
+    (b"99999999M", Some(5_999_999_940_000_000_000)),
+    (b"2562047H", Some(9_223_369_200_000_000_000)),
+    (b"2562048H", Some(9_223_372_036_854_775_807)),
+    (b"99999999H", Some(9_223_372_036_854_775_807)),
+    (b"1s", None),
+    (b"1h", None),
+    (b"1x", None),
+    (b"1 ", None),
+    (b"aS", None),
+    (b"+1S", None),
+    (b"-1S", None),
+    (b" 1S", None),
+    (b"1 S", None),
+    (b"1_0S", None),
+    (b"0x1S", None),
+    (b"1.5S", None),
+    (b"\"1S", None),
+    (b"\\S", None),
+    (b"\t1S", None),
+    (b"1\t", None),
+    (b"\xc3\xa9S", None),
+    (b"\xffS", None),
+    (b"1\xc3\xa9", None),
+];
+
+#[test]
+fn test_code_numbers_and_names() {
+    for &(code, number, name) in GO_CODES {
+        assert_eq!(code as u32, number, "{name}");
+        assert_eq!(code.to_string(), name);
+    }
+}
+
+#[test]
+fn test_status_display() {
+    let status = Status::new(Code::NotFound, "key not found");
+    assert_eq!(status.code(), Code::NotFound);
+    assert_eq!(status.message(), "key not found");
+    assert_eq!(
+        status.to_string(),
+        "rpc error: code = NotFound desc = key not found"
+    );
+    assert_eq!(
+        Status::new(Code::Internal, "").to_string(),
+        "rpc error: code = Internal desc = "
+    );
+}
+
+#[test]
+fn test_encode_message() {
+    for &(message, encoded) in GO_ENCODED_MESSAGES {
+        assert_eq!(encode_message(message), encoded, "{message:?}");
+    }
+}
+
+#[test]
+fn test_encode_message_borrows_a_printable_message() {
+    let message = "oxia: key not found ~ !";
+    let (n, encoded) = allocations(|| encode_message(black_box(message)));
+    assert_eq!(n, 0);
+    assert!(matches!(encoded, Cow::Borrowed(m) if m == message));
+}
+
+#[test]
+fn test_decode_timeout() {
+    for &(value, nanos) in GO_TIMEOUTS {
+        assert_eq!(
+            decode_timeout(value),
+            nanos.map(Duration::from_nanos),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn test_decode_timeout_allocations() {
+    let (n, decoded) = allocations(|| decode_timeout(black_box(b"12345678m")));
+    assert_eq!(n, 0);
+    assert_eq!(decoded, Some(Duration::from_millis(12_345_678)));
+}
+
+#[test]
+fn test_message_prefix() {
+    assert_eq!(message_prefix(0), Ok([0, 0, 0, 0, 0]));
+    assert_eq!(message_prefix(1), Ok([0, 0, 0, 0, 1]));
+    assert_eq!(message_prefix(0x0102_0304), Ok([0, 1, 2, 3, 4]));
+    assert_eq!(
+        message_prefix(MAX_SEND_MESSAGE_LEN),
+        Ok([0, 0x7f, 0xff, 0xff, 0xff])
+    );
+}
+
+/// grpc-go refuses to send such a message with `ResourceExhausted`: its
+/// `encode` past `MaxUint32`, and its server stream's `SendMsg` past
+/// `MaxInt32`.
+#[test]
+fn test_message_prefix_refuses_a_message_too_large() {
+    assert_eq!(MAX_SEND_MESSAGE_LEN, 2_147_483_647);
+    for len in [
+        MAX_SEND_MESSAGE_LEN + 1,
+        u32::MAX as usize,
+        u32::MAX as usize + 1,
+    ] {
+        assert_eq!(
+            message_prefix(len).unwrap_err().code(),
+            Code::ResourceExhausted,
+            "{len}"
+        );
+    }
+}
+
+#[test]
+fn test_message_deframer_takes_the_messages_of_a_chunk() {
+    let data = framed(&[b"", b"a", b"hello"]);
+    let chunk = chunks(&data, &[]).remove(0);
+    let mut deframer = MessageDeframer::new(1024);
+
+    deframer.push(chunk.clone());
+
+    assert_eq!(deframer.take_message(), Ok(Some(Bytes::new())));
+    let a = deframer.take_message().unwrap().unwrap();
+    let hello = deframer.take_message().unwrap().unwrap();
+    assert_eq!((&a[..], &hello[..]), (&b"a"[..], &b"hello"[..]));
+    assert_eq!(deframer.take_message(), Ok(None));
+    // Both are parts of the chunk, not copies
+    let within = chunk.as_ptr_range();
+    assert!(within.contains(&a.as_ptr()));
+    assert!(within.contains(&hello.as_ptr()));
+}
+
+/// Four messages, one of them empty, cut into three chunks at every pair of
+/// points, each chunk taken as it arrives, as h2 hands over the frames of a
+/// stream.
+#[test]
+fn test_message_deframer_takes_messages_cut_anywhere() {
+    let long = [7u8; 40];
+    let messages: [&[u8]; 4] = [b"", b"x", &long, b"yz"];
+    let data = framed(&messages);
+    for first in 0..=data.len() {
+        for second in first..=data.len() {
+            let mut deframer = MessageDeframer::new(1024);
+            let mut taken = Vec::new();
+            for chunk in chunks(&data, &[first, second]) {
+                deframer.push(chunk);
+                while let Some(message) = deframer.take_message().unwrap() {
+                    taken.push(message);
+                    // A deframer that never consumes would loop here
+                    assert!(taken.len() <= messages.len(), "cut at {first} and {second}");
+                }
+            }
+            assert_eq!(taken, messages, "cut at {first} and {second}");
+        }
+    }
+}
+
+#[test]
+fn test_message_deframer_waits_for_the_whole_message() {
+    let data = framed(&[b"hello"]);
+    let mut deframer = MessageDeframer::new(1024);
+
+    for chunk in chunks(&data, &[4, 5, 9]).into_iter().take(3) {
+        deframer.push(chunk);
+        assert_eq!(deframer.take_message(), Ok(None));
+    }
+    deframer.push(Bytes::copy_from_slice(&data[9..]));
+
+    assert_eq!(
+        deframer.take_message(),
+        Ok(Some(Bytes::from_static(b"hello")))
+    );
+    assert_eq!(deframer.take_message(), Ok(None));
+}
+
+/// grpc-go checks the length of a message as soon as it has read its prefix,
+/// before its bytes arrive.
+#[test]
+fn test_message_deframer_refuses_a_long_message_from_its_prefix() {
+    let mut deframer = MessageDeframer::new(10);
+    deframer.push(Bytes::from_static(&[0, 0, 0, 0, 11]));
+
+    let refused = deframer.take_message().unwrap_err();
+    assert_eq!(refused.code(), Code::ResourceExhausted);
+    // It is left as it was
+    assert_eq!(deframer.take_message(), Err(refused));
+
+    let mut deframer = MessageDeframer::new(10);
+    deframer.push(Bytes::from_static(&[0, 0, 0, 0, 10]));
+    assert_eq!(deframer.take_message(), Ok(None));
+    deframer.push(Bytes::from_static(&[1; 10]));
+    assert_eq!(
+        deframer.take_message(),
+        Ok(Some(Bytes::from_static(&[1; 10])))
+    );
+}
+
+/// grpc-go checks the format of a message once it has read it whole.
+#[test]
+fn test_message_deframer_refuses_a_compressed_message_once_whole() {
+    let mut deframer = MessageDeframer::new(1024);
+    deframer.push(Bytes::from_static(&[1, 0, 0, 0, 3, b'a', b'b']));
+    assert_eq!(deframer.take_message(), Ok(None));
+
+    deframer.push(Bytes::from_static(b"c"));
+
+    assert_eq!(deframer.take_message().unwrap_err().code(), Code::Internal);
+}
+
+#[test]
+fn test_message_deframer_refuses_an_unknown_payload_format() {
+    for format in [2u8, 255] {
+        let mut deframer = MessageDeframer::new(1024);
+        deframer.push(Bytes::copy_from_slice(&[format, 0, 0, 0, 0]));
+        assert_eq!(
+            deframer.take_message().unwrap_err().code(),
+            Code::Internal,
+            "{format}"
+        );
+    }
+}
+
+#[test]
+fn test_message_deframer_skips_empty_chunks() {
+    let mut deframer = MessageDeframer::new(1024);
+    deframer.push(Bytes::new());
+    deframer.push(Bytes::from_static(&[0, 0, 0]));
+    deframer.push(Bytes::new());
+    deframer.push(Bytes::from_static(&[0, 1, b'a']));
+    deframer.push(Bytes::new());
+
+    assert_eq!(deframer.take_message(), Ok(Some(Bytes::from_static(b"a"))));
+    assert_eq!(deframer.take_message(), Ok(None));
+    assert!(deframer.chunks.is_empty());
+}
+
+/// A message within a chunk that h2 hands over is taken with no allocation,
+/// once the deframer has room for the chunks, and so is one whose prefix came
+/// in a chunk of its own. One that spans two chunks takes one allocation, its
+/// own buffer.
+#[test]
+fn test_message_deframer_allocations() {
+    let data = framed(&[b"hello", b"world"]);
+    let mut deframer = MessageDeframer::new(1024);
+    // Room for four chunks
+    for chunk in chunks(&data, &[5, 10, 15]) {
+        deframer.push(chunk);
+    }
+    while deframer.take_message().unwrap().is_some() {}
+
+    // Both messages in one chunk, each prefix in a chunk of its own, and the
+    // first message across two chunks
+    let cases: [(&[usize], usize); 3] = [(&[], 0), (&[5, 10, 15], 0), (&[7], 1)];
+    for _ in 0..2 {
+        for (cuts, expected) in cases {
+            let chunks = chunks(&data, cuts);
+            let (n, taken) = allocations(|| {
+                for chunk in chunks {
+                    deframer.push(chunk);
+                }
+                (
+                    deframer.take_message(),
+                    deframer.take_message(),
+                    deframer.take_message(),
+                )
+            });
+            assert_eq!(n, expected, "cut at {cuts:?}");
+            assert_eq!(
+                taken,
+                (
+                    Ok(Some(Bytes::from_static(b"hello"))),
+                    Ok(Some(Bytes::from_static(b"world"))),
+                    Ok(None)
+                ),
+                "cut at {cuts:?}"
+            );
+        }
+    }
+}
+
+/// The messages, each after its prefix.
+fn framed(messages: &[&[u8]]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for message in messages {
+        data.extend_from_slice(&message_prefix(message.len()).unwrap());
+        data.extend_from_slice(message);
+    }
+    data
+}
+
+/// `data` cut at `cuts`, as h2 hands the frames of a stream over: parts split
+/// off one buffer, which share it, so that splitting them further copies
+/// nothing.
+fn chunks(data: &[u8], cuts: &[usize]) -> Vec<Bytes> {
+    let mut buffer = BytesMut::from(data);
+    let mut chunks = Vec::new();
+    let mut at = 0;
+    for &cut in cuts.iter().chain([&data.len()]) {
+        chunks.push(buffer.split_to(cut - at).freeze());
+        at = cut;
+    }
+    chunks
+}

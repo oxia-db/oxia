@@ -32,8 +32,8 @@ Each document ends with its open questions.
 
 ## 2. Decisions
 
-Made by Matteo Merli from 2026-12-01 to 2026-12-03. The other documents refer to them
-as D1 to D42.
+Made by Matteo Merli from 2026-12-01 to 2026-12-10. The other documents refer to them
+as D1 to D46.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -41,7 +41,7 @@ and D16 from the review of the [architecture](2-architecture.md), D19 and D29 to
 from the review of [the coordinator and the rest](6-coordinator.md), D20 to D23 from
 the review of the [compatibility](4-compatibility.md), D24 to D28 from the review of
 the [testing](5-testing.md), D35 to D38 from the review of the
-[implementation plan](implementation-plan.md), and D39 to D42 from the start of the
+[implementation plan](implementation-plan.md), and D39 to D46 from the start of the
 implementation.
 
 | | Decision | As said |
@@ -88,6 +88,10 @@ implementation.
 | D40 | The coordinator's code favours simplicity and readability over performance. | "For coordinator, we want to favour simplicity, readability instead". |
 | D41 | The messages are generated with buffa, for now. Its views allocate when they decode a repeated field, a message field, a oneof's message or unknown fields, short of D39: the choice is to be revisited. | Asked which protobuf library `oxia-proto` should use, after the spike: "buffa", then "we can revisit later on". |
 | D42 | The shared runtime crate lives in this repository, for now. | Asked where the shared runtime crate should live: "This repo for now". |
+| D43 | A pull request fails when its line coverage is below its base's. | "I also want to fail the PR if the coverage goes lower". |
+| D44 | The transport serves HTTP/2 with `h2` used directly, not through hyper, so that the router can read a stream's frames and still keep their window ([routing](3-routing.md) §8). | Asked which binding the router should use, after the spike: "h2 directly". |
+| D45 | Connections aware of the shard's core ([routing](3-routing.md) §12) stay in phase 4, where the plan has them. The rule that the hop's spike set before its runs said to bring them forward: a hop added more than 30% to the server's CPU for a read held in memory, at two of the three rates it ran ([implementation plan](implementation-plan.md) §5). | Asked whether §12 should move earlier, as the spike's rule said, or stay in phase 4: "Keep it in phase 4". |
+| D46 | A status that grpc-go answers with itself keeps its code, and the point of the call at which it comes. Its text is the Rust server's own ([compatibility](4-compatibility.md) §1). | Asked whether the transport should keep grpc-go's texts too: "retain error codes compatibility, though not care about error texts". |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -102,12 +106,13 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D42.
+- **Decided.** A statement followed by one of D1 to D46.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.
 - **Unmeasured.** A proposal that rests on something nobody has run yet, and says so. A
-  gRPC server on compio, the cost of a hop between cores, and the cost of waking another
-  core are the three that matter. Each is a spike of phase 0
-  ([implementation plan](implementation-plan.md) §5), and no number is given for any of
-  them.
+  gRPC server on compio, the cost of a hop between cores and the cost of waking another
+  core were the three that mattered, until their spikes of phase 0
+  ([implementation plan](implementation-plan.md) §5). The hop's ran on a virtual
+  machine, whose wakes don't tell what the benchmark's hardware will do. What is left
+  unmeasured is the log written without `mmap`, another spike of phase 0.
