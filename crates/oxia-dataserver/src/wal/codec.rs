@@ -359,4 +359,4 @@ fn read_u32(buf: &[u8], offset: usize) -> u32 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
