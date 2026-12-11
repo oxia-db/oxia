@@ -216,10 +216,11 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
     }
 }
 
-/// The reopen logs the zeroing of the data past the last entry it recovers,
-/// as the Go segment does. Not in the Go tests.
+/// The reopen logs the corrupted record that it discards, uncommitted, and
+/// the zeroing of the data past the last entry it recovers, as the Go segment
+/// does. Not in the Go tests.
 #[test]
-fn test_read_write_segment_open_logs_zeroing_of_discarded_data() {
+fn test_read_write_segment_open_logs_discarded_data() {
     let position = entry_position(Codec::V2, 0, 3);
     let logs = capture_logs(|| {
         simulate(async |fs| {
@@ -231,13 +232,20 @@ fn test_read_write_segment_open_logs_zeroing_of_discarded_data() {
             open(&fs, 0, 1024, Some(2)).await.close().await.unwrap();
         });
     });
+    let prefix = "WARN oxia_dataserver::wal::readwrite_segment:";
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert!(
+        logs[0].starts_with(&format!(
+            "{prefix} discard the corrupted uncommitted data. entry_id=3 error=data corrupted: "
+        )),
+        "{logs:?}"
+    );
     assert_eq!(
-        logs,
-        [format!(
-            "WARN oxia_dataserver::wal::readwrite_segment: Zeroing the discarded data past the \
-             last recovered entry of the wal segment. path={TXN} last_entry_offset=2 \
-             file_offset={position}"
-        )]
+        logs[1],
+        format!(
+            "{prefix} Zeroing the discarded data past the last recovered entry of the wal \
+             segment. path={TXN} last_entry_offset=2 file_offset={position}"
+        )
     );
 }
 

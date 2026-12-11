@@ -182,6 +182,13 @@ impl<F: Fs> ReadWriteSegment<F> {
             .config
             .recover_index(&self.disk, len, commit_offset, &mut index)
             .await?;
+        if let Some(error) = &recovery.discarded {
+            tracing::warn!(
+                entry_id = recovery.last_entry_offset + 1,
+                error = %error,
+                "discard the corrupted uncommitted data."
+            );
+        }
         let state = self.state.get_mut();
         if !index.is_empty() {
             state.last_crc = recovery.last_crc;
