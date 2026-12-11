@@ -254,7 +254,9 @@ only by not reading it: that is why the transport is `h2` (D44).
 window. So the connection's window is at least the streams a connection may have open
 times a stream's window, or a few streams that wait would hold back every other shard
 on the connection. That needs a limit on the streams of a connection, which the Go
-server doesn't set (§13).
+server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
+for a stream and as much for the connection, so one stream that waits holds back the
+others of its connection.
 
 **Ending.**
 

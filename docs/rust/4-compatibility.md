@@ -43,7 +43,19 @@ There is no reflection service.
 for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the
 point of the call at which it comes: a message over the limit fails with
 `RESOURCE_EXHAUSTED` as soon as its length arrives. Its text is the Rust server's own,
-since clients act on the codes (D46).
+since clients act on the codes (D46). The head of a request is checked in grpc-go's
+order, with its HTTP statuses: more than one `host`, the content type, a malformed
+header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
+whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
+ended is followed by a reset with `NO_ERROR`, as grpc-go does. Where it differs, because
+of `h2`:
+
+- `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
+  any check. grpc-go does so only for `connection`, and lets `te` other than
+  `trailers`, `upgrade`, `keep-alive`, `transfer-encoding` and `proxy-connection`
+  through. Clients of gRPC send none of them.
+- The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
+  so that a message and its prefix fit in one send of `h2`'s.
 
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is

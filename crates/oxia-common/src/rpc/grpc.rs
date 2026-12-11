@@ -194,13 +194,50 @@ pub fn decode_timeout(value: &[u8]) -> Option<Duration> {
     Some(Duration::from_nanos(nanos))
 }
 
+/// The subtype of a `content-type` of gRPC's, as grpc-go's `ContentSubtype`
+/// reads it: what follows `application/grpc+` or `application/grpc;`, and
+/// nothing for `application/grpc` alone. None for a content type that isn't
+/// gRPC's.
+pub fn content_subtype(content_type: &[u8]) -> Option<&[u8]> {
+    match content_type.strip_prefix(b"application/grpc")? {
+        [] => Some(b""),
+        [b'+' | b';', subtype @ ..] => Some(subtype),
+        _ => None,
+    }
+}
+
+/// Whether `value` is the value of a binary header, one whose name ends with
+/// `-bin`, as grpc-go's `decodeBinHeader` decodes it: base64, with `+` and
+/// `/`, padded when its length is a multiple of four and unpadded otherwise.
+/// As Go's decoder does, it ignores the bits of the last character past the
+/// last byte.
+pub fn is_valid_bin_value(value: &[u8]) -> bool {
+    fn is_digit(byte: &u8) -> bool {
+        byte.is_ascii_alphanumeric() || *byte == b'+' || *byte == b'/'
+    }
+    let digits = match value.len() % 4 {
+        // The padding, if any, is the end of the last group of four
+        0 => match value {
+            [rest @ .., a, b, b'=', b'='] if is_digit(a) && is_digit(b) => rest,
+            [rest @ .., a, b, c, b'='] if is_digit(a) && is_digit(b) && is_digit(c) => rest,
+            _ => value,
+        },
+        // A last character alone carries no byte
+        1 => return false,
+        _ => value,
+    };
+    digits.iter().all(is_digit)
+}
+
 /// The length of the prefix of a message: a byte that says how it is
 /// compressed, then its length, in four bytes, big-endian.
 pub const PREFIX_LEN: usize = 5;
 
 /// The largest message that a server sends: grpc-go's default, `MaxInt32`,
-/// which Oxia keeps.
-pub const MAX_SEND_MESSAGE_LEN: usize = i32::MAX as usize;
+/// which Oxia keeps, less the prefix, so that a message with its prefix fits
+/// in the most that h2 takes at once, `MaxInt32` bytes. No message of Oxia's
+/// comes near either.
+pub const MAX_SEND_MESSAGE_LEN: usize = i32::MAX as usize - PREFIX_LEN;
 
 /// The prefix of a message of `len` bytes, not compressed, or, for a message
 /// longer than [`MAX_SEND_MESSAGE_LEN`], a status with the code that grpc-go
@@ -249,6 +286,18 @@ impl MessageDeframer {
             self.buffered += chunk.len();
             self.chunks.push_back(chunk);
         }
+    }
+
+    /// The bytes that arrived and aren't taken yet.
+    pub fn buffered(&self) -> usize {
+        self.buffered
+    }
+
+    /// The length of the next message with its prefix, once its prefix has
+    /// arrived, whether or not the message is longer than the limit.
+    pub fn next_len(&self) -> Option<usize> {
+        let [_, a, b, c, d] = self.prefix()?;
+        Some(PREFIX_LEN + u32::from_be_bytes([a, b, c, d]) as usize)
     }
 
     /// The next message, once it has arrived whole, and None until then.
