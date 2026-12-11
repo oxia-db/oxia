@@ -64,102 +64,46 @@ const GO_ENCODED_MESSAGES: &[(&str, &str)] = &[
     ("oxia \u{2028} x%", "oxia %E2%80%A8 x%25"),
 ];
 
-/// Values of `grpc-timeout`, and the nanoseconds or the error that a run of
-/// grpc-go 1.85's `decodeTimeout` gave for them.
-const GO_TIMEOUTS: &[(&[u8], Result<u64, &str>)] = &[
-    (b"", Err(r#"transport: timeout string is too short: """#)),
-    (b"1", Err(r#"transport: timeout string is too short: "1""#)),
-    (b"S", Err(r#"transport: timeout string is too short: "S""#)),
-    (b"1S", Ok(1_000_000_000)),
-    (b"0S", Ok(0)),
-    (b"1H", Ok(3_600_000_000_000)),
-    (b"1M", Ok(60_000_000_000)),
-    (b"1m", Ok(1_000_000)),
-    (b"1u", Ok(1_000)),
-    (b"1n", Ok(1)),
-    (b"00000001n", Ok(1)),
-    (b"12345678S", Ok(12_345_678_000_000_000)),
-    (
-        b"123456789S",
-        Err(r#"transport: timeout string is too long: "123456789S""#),
-    ),
-    (b"99999999n", Ok(99_999_999)),
-    (b"99999999M", Ok(5_999_999_940_000_000_000)),
-    (b"2562047H", Ok(9_223_369_200_000_000_000)),
-    (b"2562048H", Ok(9_223_372_036_854_775_807)),
-    (b"99999999H", Ok(9_223_372_036_854_775_807)),
-    (
-        b"1s",
-        Err(r#"transport: timeout unit is not recognized: "1s""#),
-    ),
-    (
-        b"1h",
-        Err(r#"transport: timeout unit is not recognized: "1h""#),
-    ),
-    (
-        b"1x",
-        Err(r#"transport: timeout unit is not recognized: "1x""#),
-    ),
-    (
-        b"1 ",
-        Err(r#"transport: timeout unit is not recognized: "1 ""#),
-    ),
-    (
-        b"aS",
-        Err(r#"strconv.ParseUint: parsing "a": invalid syntax"#),
-    ),
-    (
-        b"+1S",
-        Err(r#"strconv.ParseUint: parsing "+1": invalid syntax"#),
-    ),
-    (
-        b"-1S",
-        Err(r#"strconv.ParseUint: parsing "-1": invalid syntax"#),
-    ),
-    (
-        b" 1S",
-        Err(r#"strconv.ParseUint: parsing " 1": invalid syntax"#),
-    ),
-    (
-        b"1 S",
-        Err(r#"strconv.ParseUint: parsing "1 ": invalid syntax"#),
-    ),
-    (
-        b"1_0S",
-        Err(r#"strconv.ParseUint: parsing "1_0": invalid syntax"#),
-    ),
-    (
-        b"0x1S",
-        Err(r#"strconv.ParseUint: parsing "0x1": invalid syntax"#),
-    ),
-    (
-        b"1.5S",
-        Err(r#"strconv.ParseUint: parsing "1.5": invalid syntax"#),
-    ),
-    (
-        b"\"1S",
-        Err(r#"strconv.ParseUint: parsing "\"1": invalid syntax"#),
-    ),
-    (
-        b"\\S",
-        Err(r#"strconv.ParseUint: parsing "\\": invalid syntax"#),
-    ),
-    (
-        b"\t1S",
-        Err(r#"strconv.ParseUint: parsing "\t1": invalid syntax"#),
-    ),
-    (
-        b"1\t",
-        Err(r#"transport: timeout unit is not recognized: "1\t""#),
-    ),
-    (
-        b"\xc3\xa9S",
-        Err("strconv.ParseUint: parsing \"\u{e9}\": invalid syntax"),
-    ),
-    (
-        b"1\xc3\xa9",
-        Err("transport: timeout unit is not recognized: \"1\u{e9}\""),
-    ),
+/// Values of `grpc-timeout`, and the nanoseconds that a run of grpc-go 1.85's
+/// `decodeTimeout` gave for them, or None where it refused them.
+const GO_TIMEOUTS: &[(&[u8], Option<u64>)] = &[
+    (b"", None),
+    (b"1", None),
+    (b"S", None),
+    (b"1S", Some(1_000_000_000)),
+    (b"0S", Some(0)),
+    (b"1H", Some(3_600_000_000_000)),
+    (b"1M", Some(60_000_000_000)),
+    (b"1m", Some(1_000_000)),
+    (b"1u", Some(1_000)),
+    (b"1n", Some(1)),
+    (b"00000001n", Some(1)),
+    (b"12345678S", Some(12_345_678_000_000_000)),
+    (b"123456789S", None),
+    (b"99999999n", Some(99_999_999)),
+    (b"99999999M", Some(5_999_999_940_000_000_000)),
+    (b"2562047H", Some(9_223_369_200_000_000_000)),
+    (b"2562048H", Some(9_223_372_036_854_775_807)),
+    (b"99999999H", Some(9_223_372_036_854_775_807)),
+    (b"1s", None),
+    (b"1h", None),
+    (b"1x", None),
+    (b"1 ", None),
+    (b"aS", None),
+    (b"+1S", None),
+    (b"-1S", None),
+    (b" 1S", None),
+    (b"1 S", None),
+    (b"1_0S", None),
+    (b"0x1S", None),
+    (b"1.5S", None),
+    (b"\"1S", None),
+    (b"\\S", None),
+    (b"\t1S", None),
+    (b"1\t", None),
+    (b"\xc3\xa9S", None),
+    (b"\xffS", None),
+    (b"1\xc3\xa9", None),
 ];
 
 #[test]
@@ -202,33 +146,20 @@ fn test_encode_message_borrows_a_printable_message() {
 
 #[test]
 fn test_decode_timeout() {
-    for &(value, expected) in GO_TIMEOUTS {
-        let decoded = decode_timeout(value);
-        match expected {
-            Ok(nanos) => assert_eq!(decoded, Ok(Duration::from_nanos(nanos)), "{value:?}"),
-            Err(message) => assert_eq!(decoded.unwrap_err().to_string(), message, "{value:?}"),
-        }
+    for &(value, nanos) in GO_TIMEOUTS {
+        assert_eq!(
+            decode_timeout(value),
+            nanos.map(Duration::from_nanos),
+            "{value:?}"
+        );
     }
-}
-
-/// A byte that isn't UTF-8, which Go quotes as `"\xff"`.
-#[test]
-fn test_decode_timeout_quotes_a_byte_that_is_not_utf8() {
-    assert_eq!(
-        decode_timeout(b"\xffS"),
-        Err(TimeoutError::NotANumber("\u{fffd}".to_owned()))
-    );
-    assert_eq!(
-        decode_timeout(b"\xffS").unwrap_err().to_string(),
-        "strconv.ParseUint: parsing \"\u{fffd}\": invalid syntax"
-    );
 }
 
 #[test]
 fn test_decode_timeout_allocations() {
     let (n, decoded) = allocations(|| decode_timeout(black_box(b"12345678m")));
     assert_eq!(n, 0);
-    assert_eq!(decoded, Ok(Duration::from_millis(12_345_678)));
+    assert_eq!(decoded, Some(Duration::from_millis(12_345_678)));
 }
 
 #[test]
@@ -242,27 +173,20 @@ fn test_message_prefix() {
     );
 }
 
-/// grpc-go's messages, from its `encode` and its server stream's `SendMsg`.
+/// grpc-go refuses to send such a message with `ResourceExhausted`: its
+/// `encode` past `MaxUint32`, and its server stream's `SendMsg` past
+/// `MaxInt32`.
 #[test]
 fn test_message_prefix_refuses_a_message_too_large() {
     assert_eq!(MAX_SEND_MESSAGE_LEN, 2_147_483_647);
-    for (len, message) in [
-        (
-            MAX_SEND_MESSAGE_LEN + 1,
-            "trying to send message larger than max (2147483648 vs. 2147483647)",
-        ),
-        (
-            u32::MAX as usize,
-            "trying to send message larger than max (4294967295 vs. 2147483647)",
-        ),
-        (
-            u32::MAX as usize + 1,
-            "grpc: message too large (4294967296 bytes)",
-        ),
+    for len in [
+        MAX_SEND_MESSAGE_LEN + 1,
+        u32::MAX as usize,
+        u32::MAX as usize + 1,
     ] {
         assert_eq!(
-            message_prefix(len),
-            Err(Status::new(Code::ResourceExhausted, message)),
+            message_prefix(len).unwrap_err().code(),
+            Code::ResourceExhausted,
             "{len}"
         );
     }
@@ -337,11 +261,8 @@ fn test_message_deframer_refuses_a_long_message_from_its_prefix() {
     let mut deframer = MessageDeframer::new(10);
     deframer.push(Bytes::from_static(&[0, 0, 0, 0, 11]));
 
-    let refused = Status::new(
-        Code::ResourceExhausted,
-        "grpc: received message larger than max (11 vs. 10)",
-    );
-    assert_eq!(deframer.take_message(), Err(refused.clone()));
+    let refused = deframer.take_message().unwrap_err();
+    assert_eq!(refused.code(), Code::ResourceExhausted);
     // It is left as it was
     assert_eq!(deframer.take_message(), Err(refused));
 
@@ -364,13 +285,7 @@ fn test_message_deframer_refuses_a_compressed_message_once_whole() {
 
     deframer.push(Bytes::from_static(b"c"));
 
-    assert_eq!(
-        deframer.take_message(),
-        Err(Status::new(
-            Code::Internal,
-            "grpc: compressed flag set with identity or empty encoding"
-        ))
-    );
+    assert_eq!(deframer.take_message().unwrap_err().code(), Code::Internal);
 }
 
 #[test]
@@ -379,11 +294,9 @@ fn test_message_deframer_refuses_an_unknown_payload_format() {
         let mut deframer = MessageDeframer::new(1024);
         deframer.push(Bytes::copy_from_slice(&[format, 0, 0, 0, 0]));
         assert_eq!(
-            deframer.take_message(),
-            Err(Status::new(
-                Code::Internal,
-                format!("grpc: received unexpected payload format {format}")
-            ))
+            deframer.take_message().unwrap_err().code(),
+            Code::Internal,
+            "{format}"
         );
     }
 }

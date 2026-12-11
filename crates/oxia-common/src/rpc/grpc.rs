@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! gRPC on the wire, as grpc-go 1.85 speaks it: the code and the status that a
-//! call ends with, the message of a status as `grpc-message` carries it, the
-//! deadline in `grpc-timeout`, and the messages of a stream, each after a
-//! prefix of five bytes.
+//! gRPC on the wire, as the spec of gRPC over HTTP/2 defines it: the code and
+//! the status that a call ends with, the message of a status as `grpc-message`
+//! carries it, the deadline in `grpc-timeout`, and the messages of a stream,
+//! each after a prefix of five bytes.
 //!
-//! The Go server does all this in grpc-go, with no code of Oxia's, so no Go
-//! test of Oxia's covers it: the tests check it against what a run of grpc-go's
-//! own functions gives.
+//! The Go server leaves all this to grpc-go 1.85. Where the spec leaves room,
+//! this module does what grpc-go does: it reads the same values, and fails a
+//! call with the same code, at the same point. The texts of the statuses are
+//! its own, since clients act on the codes (D46). No Go test of Oxia's covers
+//! this, so the tests check it against a run of grpc-go's own functions.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -159,21 +161,16 @@ pub fn encode_message(message: &str) -> Cow<'_, str> {
     Cow::Owned(encoded)
 }
 
-/// The time that a call is given, from its `grpc-timeout`, as grpc-go's
-/// `decodeTimeout` reads it: at most eight digits, then the unit, `H`, `M`,
-/// `S`, `m`, `u` or `n`.
+/// The time that a call is given, from its `grpc-timeout`, or None when the
+/// value isn't one: one to eight digits, then the unit, `H`, `M`, `S`, `m`,
+/// `u` or `n`.
 ///
-/// A time past what 63 bits of nanoseconds hold, which only hours reach, is
-/// cut down to them, as Go's `time.Duration` is.
-pub fn decode_timeout(value: &[u8]) -> Result<Duration, TimeoutError> {
-    let quoted = || String::from_utf8_lossy(value).into_owned();
-    if value.len() < 2 {
-        return Err(TimeoutError::TooShort(quoted()));
-    }
-    if value.len() > 9 {
-        return Err(TimeoutError::TooLong(quoted()));
-    }
-    let (unit, digits) = value.split_last().expect("checked: two bytes at least");
+/// It reads what grpc-go's `decodeTimeout` reads. Zero is read too, though the
+/// spec asks for a positive number, and a time past what 63 bits of
+/// nanoseconds hold, which only hours reach, is cut down to them, as Go's
+/// `time.Duration` is.
+pub fn decode_timeout(value: &[u8]) -> Option<Duration> {
+    let (unit, digits) = value.split_last()?;
     let unit_nanos: u64 = match unit {
         b'H' => 3_600_000_000_000,
         b'M' => 60_000_000_000,
@@ -181,14 +178,11 @@ pub fn decode_timeout(value: &[u8]) -> Result<Duration, TimeoutError> {
         b'm' => 1_000_000,
         b'u' => 1_000,
         b'n' => 1,
-        _ => return Err(TimeoutError::UnknownUnit(quoted())),
+        _ => return None,
     };
-    // What Go's ParseUint takes in base 10, with no sign or underscore: eight
-    // digits at most, which no u64 overflows with
-    if !digits.iter().all(u8::is_ascii_digit) {
-        return Err(TimeoutError::NotANumber(
-            String::from_utf8_lossy(digits).into_owned(),
-        ));
+    // Eight digits at most, which no u64 overflows with
+    if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
     }
     let count = digits
         .iter()
@@ -197,46 +191,8 @@ pub fn decode_timeout(value: &[u8]) -> Result<Duration, TimeoutError> {
         .checked_mul(unit_nanos)
         .filter(|&nanos| nanos <= i64::MAX as u64)
         .unwrap_or(i64::MAX as u64);
-    Ok(Duration::from_nanos(nanos))
+    Some(Duration::from_nanos(nanos))
 }
-
-/// Why a `grpc-timeout` is refused, with the value it quotes.
-///
-/// The messages are grpc-go's, but for the quoting of the value: Go's `%q` and
-/// Rust's `{:?}` quote a printable value alike, and escape the others each
-/// their own way. A byte that isn't UTF-8 is `\xff` in Go, and U+FFFD here.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimeoutError {
-    /// The value is shorter than a digit and the unit.
-    TooShort(String),
-    /// The value is longer than eight digits and the unit.
-    TooLong(String),
-    /// The value ends with no unit.
-    UnknownUnit(String),
-    /// What comes before the unit, which this quotes, isn't a number.
-    NotANumber(String),
-}
-
-impl fmt::Display for TimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TimeoutError::TooShort(value) => {
-                write!(f, "transport: timeout string is too short: {value:?}")
-            }
-            TimeoutError::TooLong(value) => {
-                write!(f, "transport: timeout string is too long: {value:?}")
-            }
-            TimeoutError::UnknownUnit(value) => {
-                write!(f, "transport: timeout unit is not recognized: {value:?}")
-            }
-            TimeoutError::NotANumber(digits) => {
-                write!(f, "strconv.ParseUint: parsing {digits:?}: invalid syntax")
-            }
-        }
-    }
-}
-
-impl std::error::Error for TimeoutError {}
 
 /// The length of the prefix of a message: a byte that says how it is
 /// compressed, then its length, in four bytes, big-endian.
@@ -246,23 +202,18 @@ pub const PREFIX_LEN: usize = 5;
 /// which Oxia keeps.
 pub const MAX_SEND_MESSAGE_LEN: usize = i32::MAX as usize;
 
-/// The prefix of a message of `len` bytes, not compressed, as grpc-go writes
-/// it, or the status that grpc-go fails the sending with when the message is
-/// too large: no message of Oxia's comes near it.
+/// The prefix of a message of `len` bytes, not compressed, or, for a message
+/// longer than [`MAX_SEND_MESSAGE_LEN`], a status with the code that grpc-go
+/// fails the sending with: no message of Oxia's comes near it.
 pub fn message_prefix(len: usize) -> Result<[u8; PREFIX_LEN], Status> {
-    let Ok(len_u32) = u32::try_from(len) else {
-        return Err(Status::new(
-            Code::ResourceExhausted,
-            format!("grpc: message too large ({len} bytes)"),
-        ));
-    };
     if len > MAX_SEND_MESSAGE_LEN {
         return Err(Status::new(
             Code::ResourceExhausted,
-            format!("trying to send message larger than max ({len} vs. {MAX_SEND_MESSAGE_LEN})"),
+            format!("message of {len} bytes is over the limit of {MAX_SEND_MESSAGE_LEN} bytes"),
         ));
     }
-    let [a, b, c, d] = len_u32.to_be_bytes();
+    let len = u32::try_from(len).expect("checked: at most MAX_SEND_MESSAGE_LEN");
+    let [a, b, c, d] = len.to_be_bytes();
     Ok([0, a, b, c, d])
 }
 
@@ -302,12 +253,13 @@ impl MessageDeframer {
 
     /// The next message, once it has arrived whole, and None until then.
     ///
-    /// A message longer than the limit fails as soon as its prefix arrives,
-    /// as grpc-go fails it. A compressed one fails once it has arrived whole:
-    /// grpc-go's server has no compressor, so it refuses a call that names an
-    /// encoding when the call starts, and a compressed message names none.
-    /// After an error, the stream is to be ended: the deframer is left as it
-    /// was.
+    /// The failures come with grpc-go's codes, at the points where grpc-go
+    /// fails. A message longer than the limit fails with `ResourceExhausted`
+    /// as soon as its prefix arrives. A compressed one fails with `Internal`
+    /// once it has arrived whole: grpc-go's server has no compressor, so it
+    /// refuses a call that names an encoding when the call starts, and a
+    /// compressed message on a call that names none is an error. After an
+    /// error, the stream is to be ended: the deframer is left as it was.
     pub fn take_message(&mut self) -> Result<Option<Bytes>, Status> {
         let Some([format, a, b, c, d]) = self.prefix() else {
             return Ok(None);
@@ -317,7 +269,7 @@ impl MessageDeframer {
             return Err(Status::new(
                 Code::ResourceExhausted,
                 format!(
-                    "grpc: received message larger than max ({len} vs. {})",
+                    "message of {len} bytes is over the limit of {} bytes",
                     self.max_len
                 ),
             ));
@@ -330,13 +282,13 @@ impl MessageDeframer {
             1 => {
                 return Err(Status::new(
                     Code::Internal,
-                    "grpc: compressed flag set with identity or empty encoding",
+                    "compressed message on a call with no encoding",
                 ));
             }
             format => {
                 return Err(Status::new(
                     Code::Internal,
-                    format!("grpc: received unexpected payload format {format}"),
+                    format!("unknown message format {format}"),
                 ));
             }
         }

@@ -39,6 +39,12 @@ There is no reflection service.
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
 
+**Statuses of the transport.** A status that grpc-go answers with itself, such as
+for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the
+point of the call at which it comes: a message over the limit fails with
+`RESOURCE_EXHAUSTED` as soon as its length arrives. Its text is the Rust server's own,
+since clients act on the codes (D46).
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:
