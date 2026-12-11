@@ -446,6 +446,35 @@ fn test_read_write_segment_flush_is_durable() {
     });
 }
 
+/// A flush syncs the file's data, as the Go segment's msync does (D47), and
+/// the sync of a new file is a full one, as the Go segment's fsync. [`SimFs`]
+/// doesn't tell the two apart: failing the data syncs alone fails the flush,
+/// and not the sync of the new file. Not in the Go tests.
+#[test]
+fn test_read_write_segment_flush_syncs_data() {
+    simulate(async |fs| {
+        let fs = FaultFs::new(fs, TXN, Fault::SyncData);
+        let rw = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
+            .await
+            .unwrap();
+        rw.sync_file_if_needed().await.unwrap();
+        rw.append(0, b"entry-0").unwrap();
+
+        let err = rw.flush().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Io {
+                    context: "failed to sync segment file",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains(INJECTED), "{err}");
+    });
+}
+
 /// A flush with nothing new to write or sync does nothing. Not in the Go
 /// tests, whose flush always syncs the mapping.
 #[test]

@@ -394,18 +394,21 @@ impl<F: Fs> ReadWriteSegment<F> {
             state.tail.drain(..(to - from) as usize);
             state.written_end = to;
         }
+        // The data, without the timestamps, as the Go segment's msync of its
+        // mapping is an fdatasync (D47)
         self.disk
-            .sync(Default::default())
+            .sync_data(Default::default())
             .await
             .map_err(io_error("failed to sync segment file", path))?;
         self.state.borrow_mut().dirty = false;
         Ok(())
     }
 
-    /// Syncs the file once after it was created, and its directory, so that
-    /// its size and its name are durable (D22). The log calls it before it
-    /// acknowledges the first entries of the segment: creating the segment
-    /// happens on the path of an append, and doesn't wait for the syncs.
+    /// Syncs the file once after it was created, in full as the Go segment's
+    /// fsync does, and its directory, so that its size and its name are durable
+    /// (D22). The log calls it before it acknowledges the first entries of the
+    /// segment: creating the segment happens on the path of an append, and
+    /// doesn't wait for the syncs.
     pub async fn sync_file_if_needed(&self) -> Result<(), Error> {
         if !self.state.borrow().pending_file_sync {
             return Ok(());

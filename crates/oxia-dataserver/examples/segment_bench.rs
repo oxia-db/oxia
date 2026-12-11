@@ -57,9 +57,9 @@ fn main() {
     };
     compio::runtime::Runtime::new().unwrap().block_on(async {
         match sync.as_str() {
-            "fsync" => run(FileFs, &config).await,
-            "fdatasync" => run(DataSyncFs { dsync: false }, &config).await,
-            "dsync" => run(DataSyncFs { dsync: true }, &config).await,
+            "fsync" => run(FlushSyncFs { dsync: false }, &config).await,
+            "fdatasync" => run(FileFs, &config).await,
+            "dsync" => run(FlushSyncFs { dsync: true }, &config).await,
             other => panic!("unknown sync {other}"),
         }
     });
@@ -137,17 +137,17 @@ async fn run<F: Fs>(fs: F, config: &Config) {
     );
 }
 
-/// roble's [`FileFs`], whose disks sync with `fdatasync`, as the Go segment's
-/// `msync` of its mapping does, where `FileFs` syncs with `fsync`. With
-/// `dsync`, the files are opened with `O_DSYNC`: each write is durable when it
-/// returns, in one operation, and a sync has nothing left to do.
+/// roble's [`FileFs`], whose disks sync a flush with `fsync`, where `FileFs`
+/// syncs it with `fdatasync`, as the Go segment's `msync` of its mapping does.
+/// With `dsync`, the files are opened with `O_DSYNC`: each write is durable
+/// when it returns, in one operation, and a flush has nothing left to sync.
 #[derive(Clone, Debug)]
-struct DataSyncFs {
+struct FlushSyncFs {
     dsync: bool,
 }
 
 #[derive(Debug)]
-struct DataSyncDisk {
+struct FlushSyncDisk {
     file: File,
     dsync: bool,
 }
@@ -155,24 +155,24 @@ struct DataSyncDisk {
 /// `O_DSYNC` on Linux.
 const O_DSYNC: i32 = 0o10000;
 
-impl Fs for DataSyncFs {
-    type Disk = DataSyncDisk;
+impl Fs for FlushSyncFs {
+    type Disk = FlushSyncDisk;
     type Lock = roble::FileLock;
 
-    async fn create(&self, path: &Path) -> roble::Result<DataSyncDisk> {
+    async fn create(&self, path: &Path) -> roble::Result<FlushSyncDisk> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(true);
         if self.dsync {
             options.custom_flags(O_DSYNC);
         }
         let file = options.open(path).await?;
-        Ok(DataSyncDisk {
+        Ok(FlushSyncDisk {
             file,
             dsync: self.dsync,
         })
     }
 
-    async fn open(&self, path: &Path, access: Access) -> roble::Result<DataSyncDisk> {
+    async fn open(&self, path: &Path, access: Access) -> roble::Result<FlushSyncDisk> {
         let writable = access == Access::ReadWrite;
         let mut options = OpenOptions::new();
         options.read(true).write(writable).create(writable);
@@ -180,7 +180,7 @@ impl Fs for DataSyncFs {
             options.custom_flags(O_DSYNC);
         }
         let file = options.open(path).await?;
-        Ok(DataSyncDisk {
+        Ok(FlushSyncDisk {
             file,
             dsync: self.dsync,
         })
@@ -219,7 +219,7 @@ impl Fs for DataSyncFs {
     }
 }
 
-impl Disk for DataSyncDisk {
+impl Disk for FlushSyncDisk {
     type Class = ();
 
     async fn len(&self) -> roble::Result<u64> {
@@ -239,10 +239,14 @@ impl Disk for DataSyncDisk {
     }
 
     async fn sync(&self, _class: ()) -> roble::Result<()> {
+        Ok(self.file.sync_all().await?)
+    }
+
+    async fn sync_data(&self, class: ()) -> roble::Result<()> {
         if self.dsync {
             return Ok(());
         }
-        Ok(self.file.sync_data().await?)
+        self.sync(class).await
     }
 
     async fn set_len(&self, len: u64) -> roble::Result<()> {

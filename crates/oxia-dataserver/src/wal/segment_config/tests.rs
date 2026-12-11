@@ -318,14 +318,15 @@ pub(in crate::wal) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 /// The text of the error that [`FaultFs`] injects.
 pub(in crate::wal) const INJECTED: &str = "injected failure";
 
-/// An operation that [`FaultFs`] fails, of those that [`SimFs`] neither counts
-/// nor fails.
+/// An operation that [`FaultFs`] fails, which [`SimFs`] can't fail alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::wal) enum Fault {
-    /// The length of a file.
+    /// The length of a file, which SimFs neither counts nor fails.
     Len,
-    /// The close of a file.
+    /// The close of a file, which SimFs neither counts nor fails.
     Close,
+    /// The data sync of a file, which SimFs doesn't tell apart from a sync.
+    SyncData,
 }
 
 /// A [`SimFs`] whose disks of one file fail one operation, as the Go tests'
@@ -438,6 +439,13 @@ impl Disk for FaultDisk {
 
     async fn sync(&self, class: Self::Class) -> roble::Result<()> {
         self.disk.sync(class).await
+    }
+
+    async fn sync_data(&self, class: Self::Class) -> roble::Result<()> {
+        if self.fault == Some(Fault::SyncData) {
+            return Err(roble::Error::Io(io::Error::other(INJECTED)));
+        }
+        self.disk.sync_data(class).await
     }
 
     async fn set_len(&self, len: u64) -> roble::Result<()> {

@@ -391,12 +391,12 @@ cores with ext4 on a virtio disk, the median of three runs of 5 seconds
 With one shard, a flush is two operations where Go makes one `msync`, and costs some
 35 µs more. A file opened with `O_DSYNC`, whose write is durable when it returns, gives
 0.92x, with a p99 of 0.38 ms. The Rust runs take 1.6 to 2.7 times the CPU time per
-entry, nearly all of it in the kernel, where io_uring's workers run the syncs. roble's
-`FileFs` syncs with `fsync`, where the mapping's `msync` is an `fdatasync` of the
-range: the disk that the log syncs through, and whether it writes with `O_DSYNC`, is
-an open question of the [architecture](2-architecture.md) §7. Left for the next steps
-are the log itself, with its group of read-only segments, its trimming and its
-readers, and a disk that isn't a VM's.
+entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
+mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
+roble's `Disk::sync_data` (D47), and whether it writes with `O_DSYNC` is an open
+question of the [architecture](2-architecture.md) §7. Left for the next steps are the
+log itself, with its group of read-only segments, its trimming and its readers, and a
+disk that isn't a VM's.
 
 ## 6. What can go in parallel
 
