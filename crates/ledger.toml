@@ -97,6 +97,11 @@ TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_common::quorum::tests::t
 
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_common::rpc::authority::tests::test_get_authority" }
+TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_before_serve_starts" }
+TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_releases_port" }
+TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error" }
+# Owed: TestGrpcServerStartRejectsUnsupportedAuthProvider, for the check of the provider of authentication, which comes with authentication.
+TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }

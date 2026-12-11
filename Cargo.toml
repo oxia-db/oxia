@@ -41,12 +41,20 @@ clap_complete = "4.6"
 # roble's version (docs/rust/implementation-plan.md §2). Its default features
 # are its runtime and, on Linux, io_uring.
 compio = "0.19.2"
+# compio's IO, at compio's version, for its buffered stream with the traits of
+# futures' IO (`compat`), which the transport adapts to tokio's for h2. Not
+# through compio's `io-compat`, which puts QUIC's crates in Cargo.lock.
+compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# The traits of the IO of compio's buffered stream.
+futures-io = "0.3"
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
 # The requests and responses that h2 takes and returns.
 http = "1"
+# The numbers of the errors of an accept that grpc-go retries.
+libc = "0.2"
 # What roble records its metrics with, for its `Producer`, which exports the
 # histograms through a reader of the SDK. At roble's version: the producer
 # exports those of its own version's registry.
@@ -77,6 +85,13 @@ serde_json = "1"
 # only when its factory is given a meter provider. From 0.3.2, for the data
 # syncs of the log.
 roble = { version = "0.3.2", default-features = false, features = ["opentelemetry"] }
+# The limit on a process's files, which a test of the transport lowers.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# The socket of a server, which it binds as Go's `net.Listen` does, and the
+# options of the connections it accepts, where compio sets neither. compio's
+# version, with the features that compio turns on: `all` adds the count of the
+# keep-alive probes.
+socket2 = { version = "0.6", features = ["all"] }
 # The traits of the IO that h2 reads and writes, with none of tokio's runtime:
 # its default features are none.
 tokio = "1"
@@ -116,4 +131,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "998f7be6a6be9c6a37d3958ed62087069e238376"
+baseline = "edbc212f1543d37037ddfd7191b966b12c821a2d"

@@ -37,12 +37,14 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt;
 use std::future::poll_fn;
 use std::io::IoSlice;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::str;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use h2::server::SendResponse;
@@ -57,8 +59,11 @@ use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::grpc::{Code, MessageDeframer, PREFIX_LEN, Status, encode_message, message_prefix};
 
 mod head;
+mod listener;
 #[cfg(test)]
 mod tests;
+
+pub use listener::{GrpcServer, StartError};
 
 const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
 const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");
@@ -178,29 +183,48 @@ impl Responses<'_> {
     }
 }
 
+/// How long a client has to start HTTP/2 on a new connection, before the
+/// server closes it: grpc-go's `connectionTimeout`.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Serves the calls that come on the connection `io`, each by a task of its
 /// own on `runtime`, until the client closes the connection, or `shutdown`
 /// completes and the calls open then end.
 ///
 /// When `shutdown` completes, the client is told to open no more calls, with
-/// a GOAWAY, as grpc-go's `GracefulStop` does.
+/// a GOAWAY, as grpc-go's `GracefulStop` does. A client that hasn't sent
+/// HTTP/2's preface within 120 s fails the connection, as in grpc-go, whose
+/// limit covers the client's first frame too.
 pub async fn serve_connection<S, I>(
     runtime: Runtime,
     io: I,
     service: Rc<S>,
     shutdown: impl Future<Output = ()>,
-) -> Result<(), h2::Error>
+) -> Result<(), ConnectionError>
 where
     S: Service,
     I: AsyncRead + AsyncWrite + Unpin,
 {
     let mut shutdown = pin!(shutdown);
     let mut handshake = pin!(h2::server::Builder::new().handshake::<_, Chunk>(io));
-    let handshaken = poll_fn(|cx| match shutdown.as_mut().poll(cx) {
-        Poll::Ready(()) => Poll::Ready(None),
-        Poll::Pending => handshake.as_mut().poll(cx).map(Some),
-    });
-    let Some(handshaken) = handshaken.await else {
+    // The expiry ends with the handshake, so that its timer doesn't outlive it
+    let handshaken = {
+        let mut expiry = pin!(runtime.sleep(HANDSHAKE_TIMEOUT));
+        poll_fn(|cx| {
+            if shutdown.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            if let Poll::Ready(handshaken) = handshake.as_mut().poll(cx) {
+                return Poll::Ready(Some(handshaken.map_err(ConnectionError::Http2)));
+            }
+            expiry
+                .as_mut()
+                .poll(cx)
+                .map(|()| Some(Err(ConnectionError::HandshakeTimeout)))
+        })
+        .await
+    };
+    let Some(handshaken) = handshaken else {
         return Ok(());
     };
     let mut connection = handshaken?;
@@ -215,8 +239,38 @@ where
         });
         match accepted.await {
             Some(Ok((request, respond))) => serve_request(&runtime, &service, request, respond),
-            Some(Err(error)) => return Err(error),
+            Some(Err(error)) => return Err(ConnectionError::Http2(error)),
             None => return Ok(()),
+        }
+    }
+}
+
+/// Why a connection failed: other than by its client closing it, or by a
+/// shutdown.
+#[derive(Debug)]
+pub enum ConnectionError {
+    /// The client didn't send HTTP/2's preface within 120 s.
+    HandshakeTimeout,
+    /// An error of HTTP/2's, or of the connection's IO, as h2 reports it.
+    Http2(h2::Error),
+}
+
+impl fmt::Display for ConnectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConnectionError::HandshakeTimeout => {
+                write!(f, "no HTTP/2 preface within {HANDSHAKE_TIMEOUT:?}")
+            }
+            ConnectionError::Http2(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConnectionError::HandshakeTimeout => None,
+            ConnectionError::Http2(error) => Some(error),
         }
     }
 }

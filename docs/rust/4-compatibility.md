@@ -57,6 +57,24 @@ of `h2`:
 - The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
   so that a message and its prefix fit in one send of `h2`'s.
 
+**Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
+such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
+the system maps IPv4 into IPv6, and a name binds its first IPv4 address. Its backlog is
+the system's largest. A connection that it accepts has `TCP_NODELAY`, and TCP
+keep-alive: a probe after 15 s without traffic, then every 15 s, and the connection
+fails after 9 go unanswered. A client that hasn't sent HTTP/2's preface within 120 s is
+disconnected. An accept that fails for want of a descriptor, or for another temporary
+error, is retried after 5 ms, then twice as long each time up to a second, as grpc-go
+does; any other error stops the server, which logs it. Where it differs:
+
+- Go listens with Multipath TCP where the system has it, on Linux, and the Rust server
+  with TCP, which an MPTCP client falls back to.
+- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
+  An IPv6 address with a zone isn't taken.
+- grpc-go's 120 s cover the client's first frame too, its SETTINGS.
+- An accept that fails because its client aborted the connection is retried after 5 ms
+  too, where Go retries it at once.
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:
