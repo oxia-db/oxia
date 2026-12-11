@@ -25,8 +25,8 @@ use crate::wal::codec::tests::{GO_LOG_SEGMENT_SIZE, GO_LOGS, go_log_entry};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::SCAN_CHUNK;
 use crate::wal::segment_config::tests::{
-    DIR, append_entries, capture_logs, copy_go_log, corrupt_payload, create_file, entry_position,
-    file_bytes, poke, read_text, simulate,
+    DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, copy_go_log, corrupt_payload,
+    create_file, entry_position, file_bytes, poke, read_text, simulate,
 };
 use crate::wal::{INVALID_OFFSET, ReadOnlySegment};
 
@@ -685,6 +685,29 @@ fn test_read_write_segment_open_fails_on_filesystem_errors() {
         assert!(failures >= 4, "{failures}");
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
+    });
+}
+
+/// A failure to read the length of the segment's file, which [`SimFs`]
+/// doesn't fail.
+#[test]
+fn test_read_write_segment_open_fails_when_segment_file_cannot_be_statted() {
+    simulate(async |fs| {
+        let fs = FaultFs::new(fs, TXN, Fault::Len);
+        let err = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Io {
+                    context: "failed to stat segment file",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains(INJECTED), "{err}");
     });
 }
 

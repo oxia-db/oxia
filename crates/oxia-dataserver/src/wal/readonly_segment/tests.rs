@@ -21,8 +21,8 @@ use crate::wal::codec::tests::GO_LOGS_DIR;
 use crate::wal::codec::tests::{GO_LOGS, go_log_entry, log_segments};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::tests::{
-    DIR, append_entries, capture_logs, copy_go_log, corrupt_payload, create_file, entry_position,
-    file_bytes, poke, simulate,
+    DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, copy_go_log, corrupt_payload,
+    create_file, entry_position, file_bytes, poke, simulate,
 };
 
 const TXN: &str = "wal/0.txnx";
@@ -124,6 +124,30 @@ fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
     });
 }
 
+/// A failure to read the length of the segment's file, which [`SimFs`]
+/// doesn't fail.
+#[test]
+fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
+    simulate(async |fs| {
+        write_segment(&fs, 1024, 3).await;
+        let fs = FaultFs::new(fs, TXN, Fault::Len);
+        let err = ReadOnlySegment::open(fs, Path::new(DIR), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Io {
+                    context: "failed to stat segment txn file",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains(INJECTED), "{err}");
+    });
+}
+
 /// A segment's file with no byte holds no record. The Go segment fails to map
 /// it instead.
 #[test]
@@ -180,6 +204,38 @@ fn test_read_only_segment_new_fails_on_filesystem_errors() {
                 "failed to read segment file"
             };
             assert!(contexts.contains(&index_context), "{contexts:?}");
+        });
+    }
+}
+
+/// A failure to close the index file, which [`SimFs`] doesn't fail, in each
+/// format.
+#[test]
+fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
+    for codec in Codec::SUPPORTED {
+        simulate(async |fs| {
+            // A file with the extension of a format selects it
+            let txn = format!("{DIR}/0{}", codec.txn_extension());
+            create_file(&fs, Path::new(&txn), &[0; 1024]).await;
+            write_segment(&fs, 1024, 3).await;
+            let idx = format!("{DIR}/0{}", codec.idx_extension());
+            let fs = FaultFs::new(fs, &idx, Fault::Close);
+
+            let err = ReadOnlySegment::open(fs, Path::new(DIR), 0)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    Error::Io {
+                        context: "failed to close segment index file",
+                        path,
+                        ..
+                    } if path == Path::new(&idx)
+                ),
+                "{codec:?}: {err}"
+            );
+            assert!(err.to_string().contains(INJECTED), "{err}");
         });
     }
 }

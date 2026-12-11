@@ -15,7 +15,8 @@
 use std::fs;
 
 use oxia_runtime::Simulation;
-use roble::sim::SimFs;
+use roble::sim::{SimDisk, SimFs};
+use roble::{DirEntry, DiskUsage};
 
 use super::*;
 use crate::db::tests::Logs;
@@ -312,4 +313,142 @@ pub(in crate::wal) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .filter(|line| line.contains(" oxia_dataserver::wal::"))
         .map(|line| line.trim_start().to_owned())
         .collect()
+}
+
+/// The text of the error that [`FaultFs`] injects.
+pub(in crate::wal) const INJECTED: &str = "injected failure";
+
+/// An operation that [`FaultFs`] fails, of those that [`SimFs`] neither counts
+/// nor fails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::wal) enum Fault {
+    /// The length of a file.
+    Len,
+    /// The close of a file.
+    Close,
+}
+
+/// A [`SimFs`] whose disks of one file fail one operation, as the Go tests'
+/// `faultFS` fails them.
+#[derive(Clone, Debug)]
+pub(in crate::wal) struct FaultFs {
+    fs: SimFs,
+    path: PathBuf,
+    fault: Fault,
+}
+
+impl FaultFs {
+    /// Fails `fault` on the disks of the file at `path`.
+    pub(in crate::wal) fn new(fs: SimFs, path: &str, fault: Fault) -> Self {
+        FaultFs {
+            fs,
+            path: PathBuf::from(path),
+            fault,
+        }
+    }
+
+    fn disk(&self, path: &Path, disk: SimDisk) -> FaultDisk {
+        let fault = (path == self.path).then_some(self.fault);
+        FaultDisk { disk, fault }
+    }
+}
+
+impl Fs for FaultFs {
+    type Disk = FaultDisk;
+    type Lock = <SimFs as Fs>::Lock;
+
+    async fn create(&self, path: &Path) -> roble::Result<FaultDisk> {
+        let disk = self.fs.create(path).await?;
+        Ok(self.disk(path, disk))
+    }
+
+    async fn open(&self, path: &Path, access: Access) -> roble::Result<FaultDisk> {
+        let disk = self.fs.open(path, access).await?;
+        Ok(self.disk(path, disk))
+    }
+
+    async fn remove(&self, path: &Path) -> roble::Result<()> {
+        self.fs.remove(path).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        self.fs.rename(from, to).await
+    }
+
+    async fn link(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        self.fs.link(from, to).await
+    }
+
+    async fn list(&self, dir: &Path) -> roble::Result<Vec<DirEntry>> {
+        self.fs.list(dir).await
+    }
+
+    async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
+        self.fs.mkdir_all(dir).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
+        self.fs.sync_dir(dir).await
+    }
+
+    async fn disk_usage(&self, dir: &Path) -> roble::Result<DiskUsage> {
+        self.fs.disk_usage(dir).await
+    }
+
+    async fn lock(&self, path: &Path) -> roble::Result<Self::Lock> {
+        self.fs.lock(path).await
+    }
+}
+
+/// A disk of [`FaultFs`].
+#[derive(Debug)]
+pub(in crate::wal) struct FaultDisk {
+    disk: SimDisk,
+    /// The operation it fails, when its file is the one of the fault.
+    fault: Option<Fault>,
+}
+
+impl Disk for FaultDisk {
+    type Class = <SimDisk as Disk>::Class;
+
+    async fn len(&self) -> roble::Result<u64> {
+        if self.fault == Some(Fault::Len) {
+            return Err(roble::Error::Io(io::Error::other(INJECTED)));
+        }
+        self.disk.len().await
+    }
+
+    async fn read(
+        &self,
+        buf: ReadBuf,
+        offset: u64,
+        class: Self::Class,
+    ) -> (roble::Result<()>, ReadBuf) {
+        self.disk.read(buf, offset, class).await
+    }
+
+    async fn write(
+        &self,
+        buf: WriteBuf,
+        offset: u64,
+        class: Self::Class,
+    ) -> (roble::Result<()>, WriteBuf) {
+        self.disk.write(buf, offset, class).await
+    }
+
+    async fn sync(&self, class: Self::Class) -> roble::Result<()> {
+        self.disk.sync(class).await
+    }
+
+    async fn set_len(&self, len: u64) -> roble::Result<()> {
+        self.disk.set_len(len).await
+    }
+
+    async fn close(self) -> roble::Result<()> {
+        let closed = self.disk.close().await;
+        if self.fault == Some(Fault::Close) {
+            return Err(roble::Error::Io(io::Error::other(INJECTED)));
+        }
+        closed
+    }
 }

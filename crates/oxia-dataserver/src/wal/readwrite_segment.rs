@@ -143,10 +143,21 @@ impl<F: Fs> ReadWriteSegment<F> {
     async fn recover(&mut self, commit_offset: Option<i64>) -> Result<(), Error> {
         let path = &self.config.txn_path;
         let full = u64::from(self.segment_size) + 1;
-        let (len, extended) = extend(&self.disk, full)
+        let len = self
+            .disk
+            .len()
             .await
-            .map_err(io_error("failed to extend segment file", path))?;
+            .map_err(io_error("failed to stat segment file", path))?;
+        // Grown sparse, as Go grows it by writing one byte past the segment
+        let extended = len < full;
+        if extended {
+            self.disk
+                .set_len(full)
+                .await
+                .map_err(io_error("failed to extend segment file", path))?;
+        }
         self.state.get_mut().pending_file_sync = extended;
+        let len = len.max(full);
 
         // An index next to a segment reopened for writes is of what the
         // segment held, and goes stale with the first append: it is removed,
@@ -520,17 +531,6 @@ impl Drop for FlushTurn<'_> {
         };
         waiters.into_iter().for_each(Waker::wake);
     }
-}
-
-/// Grows the file of `disk` to `full` bytes, sparse, as Go makes it by writing
-/// one byte past the segment. Returns its length, and whether it grew it.
-async fn extend<D: Disk>(disk: &D, full: u64) -> roble::Result<(u64, bool)> {
-    let len = disk.len().await?;
-    if len >= full {
-        return Ok((len, false));
-    }
-    disk.set_len(full).await?;
-    Ok((full, true))
 }
 
 /// Writes `tail` at `position`, if it holds anything, and closes `disk`.
