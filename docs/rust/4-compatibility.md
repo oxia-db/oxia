@@ -79,6 +79,18 @@ Everything a Go data server keeps, under its two directories:
 `<db>` is `storage.database.dir` and `<wal>` is `storage.wal.dir`, which must differ.
 `MANIFEST` and `snapshots` are not valid namespace names.
 
+**The `MANIFEST`** is the JSON that Go's `encoding/json` writes, byte for byte, which also
+escapes `<`, `>`, `&`, U+2028 and U+2029: the golden files of Go's `TestManifestGolden`
+hold one unbound, one bound, and one whose id needs every escape. Go writes it through a
+temporary file `.MANIFEST.<random>` of mode 0600, and the Rust server through
+`.MANIFEST.tmp`, of mode 0666 less the umask, as its other files: a crash can leave either
+behind, and neither server reads it. Both readers take the fields in their order: of an
+`instance_id` that comes twice, the last string wins and a `null` leaves it. Go's reader
+also matches `instance_id` in any case, and reads a byte that isn't UTF-8, or a lone
+surrogate, as U+FFFD, which no release writes: the Rust one refuses both. Ignoring the
+name in another case, as the term options do (§2.1), would read the server as unbound
+where Go reads it as bound, and let a `Handshake` from another cluster bind it.
+
 **The Rust server keeps these files and no others** (D4). Nothing of the design needs a
 file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
 where it does better than the Go server, it does it with the names above (§2.3).

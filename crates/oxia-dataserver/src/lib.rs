@@ -18,4 +18,5 @@
 pub mod assignment;
 pub mod controller;
 pub mod db;
+pub mod manifest;
 pub mod wal;

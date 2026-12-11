@@ -48,6 +48,17 @@ TestOverrideChannel = { ported = "oxia_dataserver::db::sequences::waiters::tests
 TestOverrideChannelReceiveContextCanceled = { not_applicable = "Go's Receive waits until a value comes or its context is canceled. The receive of a SequenceWaiter, which keeps the last key in place of Go's OverrideChannel, has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_sequences_wait_tracker drops each receive that waits, and the next one gets the key." }
 TestOverrideChannelClose = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_its_key_once_ended" }
 
+["common/commonio"]
+TestReadJSONFromFile = { ported = "oxia_dataserver::manifest::tests::test_read_json_from_file" }
+TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestWriteJSONToFileParentIsFile = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_create_the_directory" }
+TestWriteJSONToFileUnsupportedValue = { not_applicable = "Go's WriteJSONToFile takes any value, and json.Marshal refuses some. The JSON files of the Rust server are the MANIFESTs, whose only field is a string, which always encodes." }
+TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_create_the_temporary_file" }
+TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_sync_the_directory" }
+TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_rename" }
+TestWriteJSONToFileTempFileFailures = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_write_sync_or_close" }
+TestNopCloserClose = { not_applicable = "Go's NopCloser, an io.Closer that does nothing, which no Go code uses outside its test." }
+
 ["common/compare"]
 TestCompareWithSlash = { not_applicable = "The comparer of the oldest key encoding, oxia-slash-spans, which roble refuses: the Rust server only opens stores that a Go server of 0.15 or later converted (D20)." }
 TestEncodeDecode = { ported = "oxia_common::compare::tests::test_encode_decode" }
@@ -410,6 +421,20 @@ TestFactoryOptionsEnsureDefaultsKeepsSetFields = { ported = "oxia_dataserver::db
 TestPebbleLoggerInfof = { not_applicable = "The adapter that gives Pebble the server's logger. roble logs through tracing, to the subscriber of the host (docs/rust/2-architecture.md §6)." }
 TestPebbleLoggerErrorf = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleLoggerFatalfPanicsAfterLogging = { not_applicable = "As TestPebbleLoggerInfof." }
+
+["oxiad/dataserver/manifest"]
+TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestNewManifestCorruptedFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_corrupted_file" }
+TestNewManifestUnreadableFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_unreadable_file" }
+TestNewManifestFailsToCreateFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_fails_to_create_file" }
+TestManifestSetInstanceID = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id" }
+TestManifestSetInstanceIDEmpty = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_empty" }
+TestManifestSetInstanceIDMismatch = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_mismatch" }
+TestManifestSetInstanceIDWriteError = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_write_error" }
+TestReadInstanceID = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id" }
+TestReadInstanceIDMissingManifest = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_missing_manifest" }
+TestReadInstanceIDCorruptedFile = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_corrupted_file" }
+TestManifestGolden = { ported = "oxia_dataserver::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/wal/codec"]
 TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }
