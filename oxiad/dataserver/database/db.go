@@ -853,7 +853,7 @@ func (it *rangeScanIterator) Value() (*proto.GetResponse, error) {
 	// fail to deserialize. We just provide the content without the
 	// version object
 	if strings.HasPrefix(key, notificationsPrefix) {
-		se.Value = value
+		se.Value = bytes.Clone(value)
 	} else if err = Deserialize(value, se); err != nil {
 		return nil, err
 	}
