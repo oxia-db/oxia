@@ -395,8 +395,35 @@ entry, nearly all of it in the kernel, where io_uring's workers run the syncs. T
 mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
 roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
 question of the [architecture](2-architecture.md) §7. Left for the next steps are the
-log itself, with its group of read-only segments, its trimming and its readers, and a
-disk that isn't a VM's.
+log itself, with its group of read-only segments, its trimming and its readers.
+
+**On a real disk**, the VM's syncs turn out to have been cheap: its disk sat on the
+host's write-back cache. The same benchmark, built from `main` after the spike merged,
+ran in a pod of a staging EKS cluster: x86 (AMD EPYC 7R13, a `c6a.8xlarge` shared with
+other pods, Linux 6.12), the benchmark on one CPU, ext4 on an EBS gp3 volume whose cache
+is write-through, so that a sync reaches durable storage, about 1 ms each. The median of
+three runs of 10 seconds, the engines' order rotated each run:
+
+| Shards, entry per flush | Go (`msync`) | Rust (`fdatasync`) | Rust (`fsync`) | Rust (`O_DSYNC`) |
+|---|---|---|---|---|
+| 1, 100 B | 1.0k entries/s, p99 3.0 ms | 0.98x, p99 3.0 ms | 0.79x, p99 3.0 ms | 0.99x, p99 3.0 ms |
+| 16, 100 B | 11.6k, p99 5.3 ms | 0.99x, p99 4.5 ms | 0.79x, p99 4.9 ms | 1.07x, p99 4.7 ms |
+| 64, 100 B | 10.8k, p99 29 ms | 1.13x, p99 18 ms | 1.14x, p99 12 ms | 1.15x, p99 19 ms |
+| 1, 10 of 1 KiB | 3.3k, p99 3.2 ms | 1.00x, p99 3.3 ms | 0.99x, p99 3.4 ms | 1.00x, p99 3.3 ms |
+| 16, 10 of 1 KiB | 26.6k, p99 9.5 ms | 0.86x, p99 12 ms | 0.86x, p99 11 ms | 0.87x, p99 12 ms |
+| 64, 10 of 1 KiB | 31.3k, p99 34 ms | 2.07x, p99 17 ms | 2.09x, p99 17 ms | 1.66x, p99 28 ms |
+
+This is the volume provisioned with 12,000 IOPS. On one with gp3's default of 3,000,
+both logs stop at about 3,000 syncs a second from 16 shards on, and the cells with many
+shards measure the volume: with 100 B, Rust then matches Go, with half its p99. Where
+the disk is the cost, the second operation of a flush costs nothing that shows: with one
+shard Rust matches Go. From 64 shards it gives more, with a lower p99, and with 16
+shards of 10 × 1 KiB less, 0.86x, which wasn't explained. The CPU time per entry, of the
+whole process, is Rust's from a tenth more than Go's down to two thirds of it (6 µs
+against 9 µs with 64 shards of 10 × 1 KiB): the VM's 1.6 to 2.7 times don't recur.
+`fsync` costs a fifth of the entries with 1 and 16 shards of 100 B, which settles it
+for `fdatasync`. Not measured: a local NVMe disk, which no node of that cluster has,
+and N runtimes against Go on N cores.
 
 ## 6. What can go in parallel
 
