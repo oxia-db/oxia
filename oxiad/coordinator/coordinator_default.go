@@ -231,6 +231,7 @@ func (s *coordinator) bgLeadershipWatcher(leadershipLost <-chan struct{}) {
 	}
 	s.logger.Error("Coordination leadership lost: stopping the coordination and terminating to avoid a split brain")
 	if err := s.reset(); err != nil {
+		// coverage-ignore: a component fails to close
 		s.logger.Error("Failed to stop the coordination", slog.Any("error", err))
 	}
 	if exit, ok := failpoint.Eval[func(int)]("coordinator.exit"); ok {
