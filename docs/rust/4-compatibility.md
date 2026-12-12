@@ -238,6 +238,12 @@ The Go log never syncs its directory, so a segment it has just created or delete
 not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
 changes no file, only when one is certain to be there.
 
+**A failed sync** is retried by writing the entries again. After a write-back error,
+Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
+the entries not on the disk. The Go log only syncs its mapping again. The Rust log keeps
+the entries in memory until a sync succeeds, and the next flush writes them, and the
+zeroes of a truncation, again before it syncs. The files are the same either way.
+
 ### 2.3 Snapshots
 
 A follower too far behind receives the whole database (`SendSnapshot`).
