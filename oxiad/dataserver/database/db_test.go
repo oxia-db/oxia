@@ -2819,9 +2819,6 @@ func TestDBRangeScanReturnsNotificationsAsStored(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
-// The scan batches the responses it sends, so they outlive the entry they
-// were read from: the value of a notification must not alias the buffer of
-// the iterator, which it overwrites once it moves.
 func TestDBRangeScanCopiesNotificationsOutOfTheIterator(t *testing.T) {
 	d, kv := newHookedTestDB(t)
 	for i := range 2 {
@@ -3223,10 +3220,7 @@ type hookedKV struct {
 	scanBounds     func(op, lowerBound, upperBound string) (string, string)
 	failure        atomic.Pointer[kvFailure]
 	failures       atomic.Int64
-	// recycleValues makes the iterators hand out the value of the record they
-	// are on in a buffer of their own, which they overwrite once they move, as
-	// the Pebble iterator does
-	recycleValues atomic.Bool
+	recycleValues  atomic.Bool
 }
 
 // failOn makes the calls of op on key, or on any key if empty, fail with
@@ -3435,8 +3429,7 @@ func (it *hookedReverseKeyIterator) Close() error {
 // hookedKeyValueIterator is an iterator of hookedKV.
 type hookedKeyValueIterator struct {
 	kvstore.KeyValueIterator
-	kv *hookedKV
-	// The buffer the values go through with hookedKV.recycleValues
+	kv       *hookedKV
 	valueBuf []byte
 }
 
