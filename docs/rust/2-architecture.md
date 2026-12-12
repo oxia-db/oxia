@@ -197,10 +197,12 @@ What changes is how the log reaches its files.
   group them, and would be a new format: no change of that kind belongs to this
   project. It can be revisited later, apart from it.
 
-**Measured** ([implementation plan](implementation-plan.md) §5): with one shard, a
-flush costs one more operation than the mapping's sync, and gives 0.7x to 0.8x of its
-throughput. With 16 and 64 shards on one core, it gives 1.1x to 2.2x, with a lower
-p99, by 1.3 to 12 times, and takes more CPU time per entry.
+**Measured** ([implementation plan](implementation-plan.md) §5): on an EBS volume,
+where a sync takes about 1 ms, a flush matches the mapping's sync with one shard,
+although it is one more operation. With 64 shards on one core it gives 1.1x to 2.1x of
+the throughput, with about half the p99, at about its CPU time per entry. With 16
+shards of 10 entries of 1 KiB it gives 0.86x, unexplained. On a VM, whose syncs are
+cheap, one shard gave 0.7x to 0.8x.
 
 ## 5. The database
 
@@ -361,5 +363,7 @@ process ([the coordinator and the rest](6-coordinator.md)).
 3. **Whether the log writes with `O_DSYNC`** (§4). A flush syncs the data with
    `fdatasync`, as the Go log's `msync` of its mapping does. A file opened with
    `O_DSYNC` makes a flush one operation, and the syncs of the many shards of a core
-   cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. To
+   cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. On
+   an EBS volume it gave nothing that `fdatasync` didn't, and less with 64 shards of
+   10 entries of 1 KiB (implementation plan §5); on a VM it gave more. To
    settle in phase 4, on the benchmark's disks.
