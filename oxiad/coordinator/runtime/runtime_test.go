@@ -890,6 +890,19 @@ func TestRuntimeBecameUnavailableKeepsDrainingNode(t *testing.T) {
 	assert.Equal(t, []*proto.DataServerIdentity{server}, sc.unavailable)
 }
 
+func TestRuntimeMaybeRestartedNotifiesTheShards(t *testing.T) {
+	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))
+	server := &proto.DataServerIdentity{Name: new("s1"), Public: "s1:9091", Internal: "s1:8191"}
+	sc0, sc1 := &fakeShardController{}, &fakeShardController{}
+	c.shardControllers[0] = sc0
+	c.shardControllers[1] = sc1
+
+	c.MaybeRestarted(server)
+
+	assert.Equal(t, []*proto.DataServerIdentity{server}, sc0.restarted)
+	assert.Equal(t, []*proto.DataServerIdentity{server}, sc1.restarted)
+}
+
 // A drained data server's controller is closed, even if closing it fails.
 func TestRuntimeBecameDrainedClosesDrainingNode(t *testing.T) {
 	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))

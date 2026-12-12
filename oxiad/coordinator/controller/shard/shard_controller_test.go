@@ -541,46 +541,63 @@ func TestControllerBecameUnavailableElectsNewLeader(t *testing.T) {
 }
 
 func TestControllerMaybeRestartedElectsNewLeaderWhenLeaderDoesNotLead(t *testing.T) {
-	var shard int64 = 5
-	rpc := rpctest.NewRpcProvider()
+	for _, tc := range []struct {
+		name   string
+		answer func(node *rpctest.PerNodeChannels)
+	}{
+		{"not a member", func(node *rpctest.PerNodeChannels) {
+			node.EnqueueGetStatusError(constant.ErrNodeIsNotMember)
+		}},
+		{"leads another term", func(node *rpctest.PerNodeChannels) {
+			node.GetStatusResponse(0, proto.ServingStatus_LEADER, 0, 0)
+		}},
+		{"follows", func(node *rpctest.PerNodeChannels) {
+			node.GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var shard int64 = 5
+			rpc := rpctest.NewRpcProvider()
 
-	s1 := &proto.DataServerIdentity{Public: "s1:9091", Internal: "s1:8191"}
-	s2 := &proto.DataServerIdentity{Public: "s2:9091", Internal: "s2:8191"}
-	s3 := &proto.DataServerIdentity{Public: "s3:9091", Internal: "s3:8191"}
-	metadata := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""), &proto.ClusterConfiguration{})
-	sc := newTestController(t, metadata, constant.DefaultNamespace, shard, namespaceConfig, &proto.ShardMetadata{
-		Status:           proto.ShardStatusSteadyState,
-		EnsembleCaughtUp: true,
-		Term:             1,
-		Leader:           s1,
-		Ensemble:         []*proto.DataServerIdentity{s1, s2, s3},
-	}, feature.NoOpSupplier, rpc, DefaultPeriodicTasksInterval)
+			s1 := &proto.DataServerIdentity{Public: "s1:9091", Internal: "s1:8191"}
+			s2 := &proto.DataServerIdentity{Public: "s2:9091", Internal: "s2:8191"}
+			s3 := &proto.DataServerIdentity{Public: "s3:9091", Internal: "s3:8191"}
+			metadata := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""), &proto.ClusterConfiguration{})
+			sc := newTestController(t, metadata, constant.DefaultNamespace, shard, namespaceConfig, &proto.ShardMetadata{
+				Status:           proto.ShardStatusSteadyState,
+				EnsembleCaughtUp: true,
+				Term:             1,
+				Leader:           s1,
+				Ensemble:         []*proto.DataServerIdentity{s1, s2, s3},
+			}, feature.NoOpSupplier, rpc, DefaultPeriodicTasksInterval)
 
-	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
-	rpc.GetNode(s1).GetStatusResponse(1, proto.ServingStatus_LEADER, 0, 0)
-	rpc.GetNode(s2).ExpectGetStatusRequest(t, shard)
-	rpc.GetNode(s2).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
-	rpc.GetNode(s3).ExpectGetStatusRequest(t, shard)
-	rpc.GetNode(s3).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
+			rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
+			rpc.GetNode(s1).GetStatusResponse(1, proto.ServingStatus_LEADER, 0, 0)
+			rpc.GetNode(s2).ExpectGetStatusRequest(t, shard)
+			rpc.GetNode(s2).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
+			rpc.GetNode(s3).ExpectGetStatusRequest(t, shard)
+			rpc.GetNode(s3).GetStatusResponse(1, proto.ServingStatus_FOLLOWER, 0, 0)
 
-	rpc.GetNode(s1).NewTermResponse(1, 0, nil)
-	rpc.GetNode(s2).NewTermResponse(1, -1, nil)
-	rpc.GetNode(s3).NewTermResponse(1, -1, nil)
-	rpc.GetNode(s1).BecomeLeaderResponse(nil)
-	sc.MaybeRestarted(s1)
-	rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
-	rpc.GetNode(s1).EnqueueGetStatusError(constant.ErrNodeIsNotMember)
+			rpc.GetNode(s1).NewTermResponse(1, 0, nil)
+			rpc.GetNode(s2).NewTermResponse(1, -1, nil)
+			rpc.GetNode(s3).NewTermResponse(1, -1, nil)
+			rpc.GetNode(s1).BecomeLeaderResponse(nil)
+			sc.MaybeRestarted(s1)
+			rpc.GetNode(s1).ExpectGetStatusRequest(t, shard)
+			tc.answer(rpc.GetNode(s1))
 
-	rpc.GetNode(s1).ExpectNewTermRequest(t, shard, 2, true)
-	rpc.GetNode(s2).ExpectNewTermRequest(t, shard, 2, true)
-	rpc.GetNode(s3).ExpectNewTermRequest(t, shard, 2, true)
-	rpc.GetNode(s1).ExpectBecomeLeaderRequest(t, shard, 2, 3)
+			rpc.GetNode(s1).ExpectNewTermRequest(t, shard, 2, true)
+			rpc.GetNode(s2).ExpectNewTermRequest(t, shard, 2, true)
+			rpc.GetNode(s3).ExpectNewTermRequest(t, shard, 2, true)
+			rpc.GetNode(s1).ExpectBecomeLeaderRequest(t, shard, 2, 3)
 
-	assert.Eventually(t, func() bool {
-		return shardTerm(metadata, constant.DefaultNamespace, shard) == 2
-	}, 10*time.Second, 100*time.Millisecond)
-	assertShardLeader(t, metadata, constant.DefaultNamespace, shard, s1)
-	assert.NoError(t, sc.Close())
+			assert.Eventually(t, func() bool {
+				return shardTerm(metadata, constant.DefaultNamespace, shard) == 2
+			}, 10*time.Second, 100*time.Millisecond)
+			assertShardLeader(t, metadata, constant.DefaultNamespace, shard, s1)
+			assert.NoError(t, sc.Close())
+		})
+	}
 }
 
 func TestControllerMaybeRestartedKeepsLeaderThatStillLeads(t *testing.T) {
