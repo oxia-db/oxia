@@ -327,6 +327,8 @@ pub(in crate::wal) enum Fault {
     Close,
     /// The data sync of a file, which SimFs doesn't tell apart from a sync.
     SyncData,
+    /// The removal of a file.
+    Remove,
 }
 
 /// A [`SimFs`] whose disks of one file fail one operation, as the Go tests'
@@ -369,6 +371,9 @@ impl Fs for FaultFs {
     }
 
     async fn remove(&self, path: &Path) -> roble::Result<()> {
+        if path == self.path && self.fault == Fault::Remove {
+            return Err(roble::Error::Io(io::Error::other(INJECTED)));
+        }
         self.fs.remove(path).await
     }
 
