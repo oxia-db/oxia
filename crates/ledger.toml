@@ -442,7 +442,7 @@ TestReadInstanceIDCorruptedFile = { ported = "oxia_dataserver::manifest::tests::
 TestManifestGolden = { ported = "oxia_dataserver::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/wal"]
-# Owed: TestReadWriteSegmentOpenTimestampIsCurrentTime, for the time a segment was opened, which comes with the group of the read-only segments.
+TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The time a segment was opened, which the Go group reads off the segment to close it after five minutes. The Rust group keeps that time itself, from the runtime's clock: oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments covers it." }
 TestReadWriteSegment = { ported = "oxia_dataserver::wal::readwrite_segment::tests::test_read_write_segment" }
 TestReadWriteSegment_NonZero = { ported = "oxia_dataserver::wal::readwrite_segment::tests::test_read_write_segment_non_zero" }
 TestReadWriteSegment_HasSpace = { ported = "oxia_dataserver::wal::readwrite_segment::tests::test_read_write_segment_has_space" }
@@ -484,6 +484,17 @@ TestReadOnlySegmentNewServesRebuiltIndexWhenItCannotBeWritten = { ported = "oxia
 TestReadOnlySegmentNewFailsWhenLastRecordIsCorrupted = { ported = "oxia_dataserver::wal::readonly_segment::tests::test_read_only_segment_new_fails_when_last_record_is_corrupted" }
 TestReadOnlySegmentReadReportsCorruptedRecord = { ported = "oxia_dataserver::wal::readonly_segment::tests::test_read_only_segment_read_reports_corrupted_record" }
 TestReadOnlySegmentReadReportsEmptyRecord = { ported = "oxia_dataserver::wal::readonly_segment::tests::test_read_only_segment_read_reports_empty_record" }
+TestReadOnlySegmentsGroupTrimSegments = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_skips_missing_files" }
+TestReadOnlySegmentsGroupTrimSegmentsKeepsHeldSegmentReadable = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_keeps_held_segment_readable" }
+TestReadOnlySegmentsGroupTrimSegmentsAtCurrentSegmentDeletesAllSegments = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_at_current_segment_deletes_all_segments" }
+TestReadOnlySegmentsGroupNewFailsWhenPathIsFile = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_open_fails_when_directory_cannot_be_listed" }
+TestReadOnlySegmentsGroupGetLastCrcFailsWhenEvictedSegmentCannotBeClosed = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_last_crc_reports_close_failure" }
+TestReadOnlySegmentsGroupGetFailsBeforeFirstSegment = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_fails_before_first_segment" }
+TestReadOnlySegmentsGroupGetReleasesSegmentWhenEvictionFails = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure" }
+TestReadOnlySegmentsGroupGetEvictsExpiredSegments = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments" }
+TestReadOnlySegmentsGroupTrimSegmentsReportsUnremovableFiles = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unremovable_file" }
+TestReadOnlySegmentsGroupTrimSegmentsReportsUnstattableSegment = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unlistable_segment" }
+TestReadOnlySegmentsGroupPollHighestSegmentFailsWhenTxnFileIsMissing = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_pop_highest_fails_when_file_is_missing" }
 
 ["oxiad/dataserver/wal/codec"]
 TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }

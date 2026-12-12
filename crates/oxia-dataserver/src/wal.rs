@@ -25,6 +25,11 @@
 
 pub mod codec;
 mod readonly_segment;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the log uses it from the next change on")
+)]
+mod readonly_segments;
 mod readwrite_segment;
 mod segment_config;
 
@@ -99,6 +104,17 @@ pub enum Error {
         /// The segment's file.
         path: PathBuf,
     },
+    /// No segment of the log holds the entry, as `ErrOffsetOverflow` in Go.
+    SegmentNotFound {
+        /// The entry asked for.
+        offset: i64,
+    },
+    /// A file of the log's directory is named as a segment, but not after an
+    /// offset.
+    InvalidSegmentName {
+        /// The file.
+        path: PathBuf,
+    },
 }
 
 impl Error {
@@ -151,6 +167,12 @@ impl fmt::Display for Error {
             ),
             Error::EmptySegment { path } => {
                 write!(f, "wal segment {} holds no entry", path.display())
+            }
+            Error::SegmentNotFound { offset } => {
+                write!(f, "offset overflow: no wal segment holds entry {offset}")
+            }
+            Error::InvalidSegmentName { path } => {
+                write!(f, "invalid wal segment file name {}", path.display())
             }
         }
     }
