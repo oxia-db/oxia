@@ -108,7 +108,8 @@ func (secondaryIndexesUpdateCallbackS) OnDeleteWithEntry(batch kvstore.WriteBatc
 const secondaryIdxSeparator = "\x01"
 const secondaryIdxEntriesEnd = "\x02"
 
-const secondaryIdxSeparatorOrBelow = "\x00\x01"
+const secondaryIdxNul = "\x00"
+const secondaryIdxSeparatorOrBelow = secondaryIdxNul + secondaryIdxSeparator
 const secondaryIdxRangePrefixFormat = secondaryIdxKeyPrefix + "/%s/%s"
 
 // secondaryIdxNameSeparator separates the index name and the secondary key in
@@ -278,7 +279,7 @@ func secondaryIndexRangeBound(indexPrefix, key string) string {
 		// hierarchical sorting. The zero byte keeps it in the level of "/": it
 		// makes the smallest string after the bound, so no entry sorts between
 		// the two with the natural sorting.
-		return indexPrefix + key + "\x00"
+		return indexPrefix + key + secondaryIdxNul
 	}
 	return indexPrefix + key
 }
@@ -495,7 +496,7 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 	} else {
 		// For all the other cases, we set the iterator on >=
 		if req.ComparisonType == proto.KeyComparisonType_HIGHER {
-			it.SeekGE(indexPrefix + req.Key + "\x00")
+			it.SeekGE(indexPrefix + req.Key + secondaryIdxNul)
 		} else {
 			it.SeekGE(searchKey)
 			skipped := false
@@ -512,7 +513,7 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 				it.SeekGE(searchKey)
 			}
 			if req.ComparisonType == proto.KeyComparisonType_CEILING && it.Error() == nil && !isEntryOfKey(it, searchKey) {
-				it.SeekGE(indexPrefix + req.Key + "\x00")
+				it.SeekGE(indexPrefix + req.Key + secondaryIdxNul)
 			}
 		}
 
