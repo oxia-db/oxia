@@ -383,6 +383,7 @@ func (n *controller) healthPingWithRetries() {
 }
 
 func (n *controller) healthWatchWithRetries() {
+	broken := false
 	_ = backoff.RetryNotify(func() error {
 		n.logger.Debug("Start new health watch cycle")
 		healthClient, err := n.rpc.GetHealthClient(n.dataServer.GetIdentity())
@@ -404,12 +405,17 @@ func (n *controller) healthWatchWithRetries() {
 				err := n.handleHealthCheck(epoch, response, recvErr)
 				switch {
 				case err == nil:
+					if broken {
+						broken = false
+						n.listener.MaybeRestarted(n.dataServer.GetIdentity())
+					}
 				case errors.Is(err, errNotServing):
 					// The data server deliberately reported NOT_SERVING: fail
 					// it right away, and keep watching for it to come back.
 					n.logger.Warn("Data server reported it is not serving")
 					n.becomeUnavailable(epoch)
 				default:
+					broken = true
 					// A broken watch stream is an ambiguous signal: it breaks
 					// right away when the process dies (the fast-detection
 					// path when a pod is deleted or restarted), but it can
@@ -450,6 +456,7 @@ func (n *controller) verifyAfterWatchFailure() {
 	switch err := n.doHealthPing(epoch, healthClient); {
 	case err == nil:
 		// The node is alive: the watch stream reset was transient
+		n.listener.MaybeRestarted(n.dataServer.GetIdentity())
 	case errors.Is(err, errNotServing):
 		n.logger.Warn("Data server reported it is not serving")
 		n.becomeUnavailable(epoch)
