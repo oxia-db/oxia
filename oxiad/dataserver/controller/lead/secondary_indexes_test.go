@@ -1093,8 +1093,6 @@ func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul(t *testing.
 	}
 }
 
-// A CEILING get of a stored key finds its own entry, also when a NUL extension
-// of the key is stored: the key sorts before its extensions.
 func TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension(t *testing.T) {
 	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
 		t.Run(keySorting.String(), func(t *testing.T) {

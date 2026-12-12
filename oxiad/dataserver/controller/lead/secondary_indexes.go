@@ -108,9 +108,6 @@ func (secondaryIndexesUpdateCallbackS) OnDeleteWithEntry(batch kvstore.WriteBatc
 const secondaryIdxSeparator = "\x01"
 const secondaryIdxEntriesEnd = "\x02"
 
-// secondaryIdxSeparatorOrBelow holds the bytes with which a key extends a
-// shorter key and sorts before the entries of the shorter key: they are not
-// above the separator that ends a key in its entries.
 const secondaryIdxSeparatorOrBelow = "\x00\x01"
 const secondaryIdxRangePrefixFormat = secondaryIdxKeyPrefix + "/%s/%s"
 
@@ -498,9 +495,6 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 	} else {
 		// For all the other cases, we set the iterator on >=
 		if req.ComparisonType == proto.KeyComparisonType_HIGHER {
-			// The entries of the keys that the requested key extends with NUL
-			// sort before the search key, and the requested key sorts before
-			// these keys: a get that goes up starts with them.
 			it.SeekGE(indexPrefix + req.Key + "\x00")
 		} else {
 			it.SeekGE(searchKey)
@@ -518,8 +512,6 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 				it.SeekGE(searchKey)
 			}
 			if req.ComparisonType == proto.KeyComparisonType_CEILING && it.Error() == nil && !isEntryOfKey(it, searchKey) {
-				// No exact match, which sorts before the extensions of the key
-				// with NUL: start with them.
 				it.SeekGE(indexPrefix + req.Key + "\x00")
 			}
 		}
@@ -605,8 +597,6 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 	return "", "", nil
 }
 
-// isEntryOfKey reports whether the iterator is on an entry of the secondary key
-// whose search key is searchKey, not on one of a key that extends it.
 func isEntryOfKey(it kvstore.KeyIterator, searchKey string) bool {
 	if !it.Valid() {
 		return false
@@ -615,10 +605,6 @@ func isEntryOfKey(it kvstore.KeyIterator, searchKey string) bool {
 	return found && !strings.Contains(rest, secondaryIdxSeparator)
 }
 
-// compareSecondaryKeys compares two secondary keys in the shard's key order,
-// cut down to the form of the search key: the separator keeps a key ending in
-// "//" a level of its own in the hierarchical sorting. A key sorts before the
-// keys that extend it, which the separator does not give for NUL: 0x00 < 0x01.
 func compareSecondaryKeys(db database.DB, indexPrefix string, a string, b string) int {
 	switch {
 	case a == b:
