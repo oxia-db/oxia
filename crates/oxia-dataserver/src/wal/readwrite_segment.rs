@@ -357,6 +357,14 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// A record that a crash cuts short was never acknowledged: the recovery
     /// discards it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`]: the write or the sync failed. The records stay in memory
+    /// until a sync succeeds, and the next flush writes them again before it
+    /// syncs: after a failed sync, Linux may have marked the pages it couldn't
+    /// write as clean, so a sync alone would succeed with the records not on
+    /// the disk. Go's segment, which only syncs its mapping again, can.
     pub async fn flush(&self) -> Result<(), Error> {
         let _turn = self.flush_turn().await;
         self.flush_locked().await
@@ -364,43 +372,48 @@ impl<F: Fs> ReadWriteSegment<F> {
 
     async fn flush_locked(&self) -> Result<(), Error> {
         let path = &self.config.txn_path;
-        let write = {
+        let (buf, from, to, zero_to) = {
             let mut state = self.state.borrow_mut();
-            if state.tail.is_empty() {
-                if !state.dirty {
-                    return Ok(());
-                }
-                None
-            } else {
-                let mut buf = mem::take(&mut state.write_buf);
-                buf.clear();
-                buf.extend_from_slice(&state.tail);
-                Some((buf, state.written_end, state.end))
+            if state.tail.is_empty() && state.write_high <= state.end && !state.dirty {
+                return Ok(());
             }
+            let mut buf = mem::take(&mut state.write_buf);
+            buf.clear();
+            buf.extend_from_slice(&state.tail);
+            let (from, to) = (state.written_end, state.end);
+            let zero_to = state.write_high.max(to);
+            state.write_high = zero_to;
+            (buf, from, to, zero_to)
         };
-        if let Some((buf, from, to)) = write {
-            {
-                let mut state = self.state.borrow_mut();
-                state.write_high = state.write_high.max(to);
-            }
+        if !buf.is_empty() {
+            self.state.borrow_mut().dirty = true;
             let (written, buf) = self
                 .disk
                 .write(WriteBuf::new(buf), u64::from(from), Default::default())
                 .await;
-            let mut state = self.state.borrow_mut();
-            state.write_buf = buf.into_vec();
-            state.dirty = true;
+            self.state.borrow_mut().write_buf = buf.into_vec();
             written.map_err(io_error("failed to write segment file", path))?;
-            state.tail.drain(..(to - from) as usize);
-            state.written_end = to;
+        } else {
+            self.state.borrow_mut().write_buf = buf;
         }
-        // The data, without the timestamps, as the Go segment's msync of its
-        // mapping is an fdatasync
+        if zero_to > to {
+            self.state.borrow_mut().dirty = true;
+            let zeros = vec![0; (zero_to - to) as usize];
+            let (written, _) = self
+                .disk
+                .write(WriteBuf::new(zeros), u64::from(to), Default::default())
+                .await;
+            written.map_err(io_error("failed to zero segment file", path))?;
+        }
         self.disk
             .sync_data(Default::default())
             .await
             .map_err(io_error("failed to sync segment file", path))?;
-        self.state.borrow_mut().dirty = false;
+        let mut state = self.state.borrow_mut();
+        state.tail.drain(..(to - from) as usize);
+        state.written_end = to;
+        state.write_high = to;
+        state.dirty = false;
         Ok(())
     }
 
@@ -429,13 +442,18 @@ impl<F: Fs> ReadWriteSegment<F> {
 
     /// Drops the entries after `last_safe_offset`: their records are zeroed
     /// in the file, and the next append chains after the CRC of the record of
-    /// `last_safe_offset`. Then flushes. It waits for a flush that runs, and
-    /// doesn't run beside reads, as in Go.
+    /// `last_safe_offset`. Then flushes. It waits for a flush that runs.
+    ///
+    /// The caller doesn't append or read while it runs, as Go's log holds its
+    /// lock across a truncation: an append that it overlaps would be dropped,
+    /// though it returned, and a read could find the zeroed records.
     ///
     /// # Errors
     ///
     /// - [`Error::OffsetOutOfRange`]: `last_safe_offset` isn't in the segment.
     /// - [`Error::Record`]: its record is corrupted.
+    /// - [`Error::Io`]: the zeroing or its sync failed. The entries are dropped
+    ///   all the same, and the next flush zeroes their records again.
     pub async fn truncate(&self, last_safe_offset: i64) -> Result<(), Error> {
         let _turn = self.flush_turn().await;
         self.config
@@ -449,31 +467,15 @@ impl<F: Fs> ReadWriteSegment<F> {
         };
         let new_end = position + self.config.codec.header_size() + len;
 
-        let (written_end, write_high) = {
-            let state = self.state.borrow();
-            (state.written_end, state.write_high)
-        };
-        if new_end < write_high {
-            let zeros = vec![0; (write_high - new_end) as usize];
-            let (written, _) = self
-                .disk
-                .write(WriteBuf::new(zeros), u64::from(new_end), Default::default())
-                .await;
-            self.state.borrow_mut().dirty = true;
-            written.map_err(io_error(
-                "failed to zero segment file",
-                &self.config.txn_path,
-            ))?;
-        }
         {
             let mut state = self.state.borrow_mut();
+            let written_end = state.written_end;
             if new_end >= written_end {
                 state.tail.truncate((new_end - written_end) as usize);
             } else {
                 state.tail.clear();
                 state.written_end = new_end;
             }
-            state.write_high = state.write_high.min(new_end);
             let entries = (last_safe_offset - self.config.base_offset + 1) as usize;
             state.index.truncate(entries * 4);
             state.end = new_end;

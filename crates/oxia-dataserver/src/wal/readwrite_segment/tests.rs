@@ -493,8 +493,8 @@ fn test_read_write_segment_flush_without_new_records() {
     });
 }
 
-/// A flush whose write or sync fails leaves its records to the next one.
-/// Not in the Go tests.
+/// A flush whose write or sync fails leaves its records to the next one, which
+/// writes them again before it syncs. Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_failure_is_retried() {
     for n in [1, 2] {
@@ -515,7 +515,9 @@ fn test_read_write_segment_flush_failure_is_retried() {
             );
             assert_eq!(read_text(&rw, 2).await, "entry-2");
 
+            let ops = fs.ops();
             rw.flush().await.unwrap();
+            assert_eq!(fs.ops(), ops + 2);
             fs.crash();
             let rw = open(&fs, 0, 1024, None).await;
             assert_eq!(rw.last_offset(), 2);
@@ -633,23 +635,34 @@ fn test_read_write_segment_truncate_zeroes_unsynced_records() {
     });
 }
 
-/// A truncation fails when zeroing the truncated records does.
+/// A truncation whose zeroing, or its sync, fails drops the entries all the
+/// same, and the next flush zeroes their records again.
 #[test]
-fn test_read_write_segment_truncate_fails_when_records_cannot_be_zeroed() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        append_entries(&rw, 0..3);
-        rw.flush().await.unwrap();
-        // The read of the record of the truncation point, then the zeroes
-        fs.fail_at(2);
-        let err = rw.truncate(0).await.unwrap_err();
-        fs.stop_failing();
-        assert!(
-            err.to_string().starts_with("failed to zero segment file"),
-            "{err}"
-        );
-        assert_eq!(rw.last_offset(), 2);
-    });
+fn test_read_write_segment_truncate_zeroes_again_after_failure() {
+    for (n, expected) in [
+        (2, "failed to zero segment file"),
+        (3, "failed to sync segment file"),
+    ] {
+        simulate(async |fs| {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            rw.flush().await.unwrap();
+            fs.fail_at(n);
+            let err = rw.truncate(0).await.unwrap_err();
+            fs.stop_failing();
+            assert!(err.to_string().starts_with(expected), "{err}");
+            assert_eq!(rw.last_offset(), 0);
+
+            let ops = fs.ops();
+            rw.flush().await.unwrap();
+            assert_eq!(fs.ops(), ops + 2);
+            fs.crash();
+            let bytes = fs.durable(Path::new(TXN)).unwrap();
+            let end = entry_position(Codec::V2, 0, 1) as usize;
+            assert!(bytes[end..].iter().all(|&b| b == 0));
+        });
+    }
 }
 
 /// A read from the file goes on while appends do. From
