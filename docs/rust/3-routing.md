@@ -43,9 +43,9 @@ shard's core is an optimization on top (§12).
 - **Transport**, on the core that accepted the connection: TLS, HTTP/2 with `h2` used
   directly (D44), gRPC's message framing, authentication, and the authority check that
   `validateAuthority` does today. It never decodes a request beyond finding its shard.
-  It sets `TCP_NODELAY` on every connection, as Go's sockets have by default: without
-  it, a small answer waits for the client's delayed acknowledgement, about 40 ms on
-  Linux.
+  It sets `TCP_NODELAY` and TCP keep-alive on every connection, as Go's sockets have by
+  default: without `TCP_NODELAY`, a small answer waits for the client's delayed
+  acknowledgement, about 40 ms on Linux.
 - **Router**, on the same core: finds the shard of a stream when it opens (§3), finds
   the core that owns it (§6), and passes the stream's frames (§4).
 - **Shard**, on its own core: decodes the request, executes it, encodes the response.
@@ -254,7 +254,9 @@ only by not reading it: that is why the transport is `h2` (D44).
 window. So the connection's window is at least the streams a connection may have open
 times a stream's window, or a few streams that wait would hold back every other shard
 on the connection. That needs a limit on the streams of a connection, which the Go
-server doesn't set (§13).
+server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
+for a stream and as much for the connection, so one stream that waits holds back the
+others of its connection.
 
 **Ending.**
 

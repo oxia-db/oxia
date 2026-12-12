@@ -657,6 +657,7 @@ func TestFollower_PersistentTerm(t *testing.T) {
 	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
 	assert.EqualValues(t, 4, fc.Term())
 
+	assert.NoError(t, fc.Close())
 	assert.NoError(t, kvFactory.Close())
 	assert.NoError(t, walFactory.Close())
 }
@@ -824,6 +825,10 @@ func TestFollower_RejectTruncateInvalidTerm(t *testing.T) {
 	assert.Equal(t, constant.ErrInvalidTerm, err)
 	assert.Equal(t, proto.ServingStatus_FENCED, fc.Status())
 	assert.EqualValues(t, 5, fc.Term())
+
+	assert.NoError(t, fc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
 }
 
 func prepareTestDb(t *testing.T, term int64) kvstore.Snapshot {
@@ -848,6 +853,8 @@ func prepareTestDb(t *testing.T, term int64) kvstore.Snapshot {
 	snapshot, err := db.Snapshot()
 	assert.NoError(t, err)
 
+	// The snapshot is a checkpoint in its own directory: it outlives the database
+	assert.NoError(t, db.Close())
 	assert.NoError(t, kvFactory.Close())
 
 	return snapshot
@@ -1425,6 +1432,10 @@ func TestFollowerController_DeleteShard_WrongTerm(t *testing.T) {
 	})
 
 	assert.ErrorIs(t, err, constant.ErrInvalidTerm)
+
+	assert.NoError(t, fc.Close())
+	assert.NoError(t, kvFactory.Close())
+	assert.NoError(t, walFactory.Close())
 }
 
 func TestFollowerController_Closed(t *testing.T) {
@@ -1737,6 +1748,7 @@ func TestFollower_SplitHashRangeFiltering(t *testing.T) {
 
 	snapshot, err := snapshotDb.Snapshot()
 	assert.NoError(t, err)
+	assert.NoError(t, snapshotDb.Close())
 	assert.NoError(t, snapshotKvFactory.Close())
 
 	// Install snapshot

@@ -24,11 +24,27 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
+bytes.workspace = true
+compio = { workspace = true, features = ["net"] }
+compio-io = { workspace = true, features = ["compat"] }
 crc-fast.workspace = true
+futures-io.workspace = true
+h2.workspace = true
+http.workspace = true
+libc.workspace = true
 oxia-proto.workspace = true
+oxia-runtime.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

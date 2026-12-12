@@ -53,20 +53,20 @@ const GOLDEN_PREVIOUS_CRC: u32 = 0x0a1b_2c3d;
 
 /// The logs that the Go log writes, from `TestWalGolden` in `wal_test.go`, in
 /// a directory per shard.
-const GO_LOGS_DIR: &str = concat!(
+pub(in crate::wal) const GO_LOGS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../oxiad/dataserver/wal/testdata/default"
 );
 
 /// As the logs of `TestWalGolden`, by shard: the format of each segment, and
 /// the number of entries.
-const GO_LOGS: [(&[Codec], i64); 2] = [
+pub(in crate::wal) const GO_LOGS: [(&[Codec], i64); 2] = [
     (&[Codec::V2, Codec::V2, Codec::V2], 20),
     (&[Codec::V1, Codec::V2], 12),
 ];
 
 /// As `goldenSegmentSize` in the Go test.
-const GO_LOG_SEGMENT_SIZE: usize = 512;
+pub(in crate::wal) const GO_LOG_SEGMENT_SIZE: usize = 512;
 
 /// As `goldenTimestamp` in the Go test.
 const GO_LOG_TIMESTAMP: u64 = 1_767_225_600_000;
@@ -602,7 +602,7 @@ fn test_v2_recovery_with_not_enough_buf() {
 }
 
 /// The names of the files in `dir`.
-fn file_names(dir: &Path) -> BTreeSet<String> {
+pub(in crate::wal) fn file_names(dir: &Path) -> BTreeSet<String> {
     fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -612,7 +612,7 @@ fn file_names(dir: &Path) -> BTreeSet<String> {
 /// The segments of the log in `dir`, by their first entry, from the names of
 /// its files, after checking that each has its index, in the same format, and
 /// that the directory holds nothing else.
-fn log_segments(dir: &Path) -> Vec<(i64, Codec)> {
+pub(in crate::wal) fn log_segments(dir: &Path) -> Vec<(i64, Codec)> {
     let names = file_names(dir);
     let mut segments: Vec<(i64, Codec)> = names
         .iter()
@@ -637,7 +637,7 @@ fn log_segments(dir: &Path) -> Vec<(i64, Codec)> {
 
 /// As `goldenEntry` in the Go test: the entry at `offset` of a Go log, a
 /// write with one put. The term changes at offset 10.
-fn go_log_entry(offset: i64) -> LogEntry {
+pub(in crate::wal) fn go_log_entry(offset: i64) -> LogEntry {
     let put = PutRequest {
         key: format!("/key-{offset:03}").into_bytes(),
         value: format!("value-{offset:03}").into_bytes(),

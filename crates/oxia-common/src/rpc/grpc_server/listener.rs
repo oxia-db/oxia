@@ -1,0 +1,568 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The server of a TCP address, which Go's `grpc_server.go` starts and closes:
+//! it accepts connections as grpc-go's `Serve` does, and serves each with
+//! [`serve_connection`].
+//!
+//! It binds its address as Go's `net.Listen("tcp", address)` does, so that a
+//! configuration binds the same socket in both servers: a wildcard address,
+//! such as the default `0.0.0.0`, binds IPv6's, which takes the clients of
+//! IPv4 too where the system maps them into IPv6. The connections it accepts
+//! have the options of Go's: `TCP_NODELAY`, and TCP keep-alive.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::poll_fn;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker, ready};
+use std::time::Duration;
+
+use compio::net::{TcpListener, TcpStream, ToSocketAddrsAsync};
+use compio_io::compat::AsyncStream;
+use futures_io::AsyncBufRead;
+use oxia_runtime::{JoinHandle, Runtime};
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use super::{Service, serve_connection};
+
+#[cfg(test)]
+mod tests;
+
+/// The delay after the first of the accepts that fail in a row: grpc-go's.
+const FIRST_DELAY: Duration = Duration::from_millis(5);
+
+/// The longest delay after an accept that failed: grpc-go's.
+const MAX_DELAY: Duration = Duration::from_secs(1);
+
+/// TCP keep-alive as Go's sockets have it: a probe after 15 s without traffic,
+/// then every 15 s, until 9 go unanswered and the connection fails.
+const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
+    .with_time(Duration::from_secs(15))
+    .with_interval(Duration::from_secs(15))
+    .with_retries(9);
+
+/// A server of gRPC on a TCP address, as Go's `defaultGrpcServer`.
+///
+/// [`start`](Self::start) binds it and starts accepting, and
+/// [`close`](Self::close) stops it as grpc-go's `GracefulStop` does. Dropped
+/// instead, it stops accepting at once, and its connections stay open until
+/// their clients close them.
+#[derive(Debug)]
+pub struct GrpcServer {
+    /// The name that its logs give it.
+    name: String,
+    /// The address that it listens on.
+    address: SocketAddr,
+    closing: Rc<Closing>,
+    /// The task that accepts the connections, which closes the listener
+    /// before it ends.
+    accepting: JoinHandle<()>,
+}
+
+impl GrpcServer {
+    /// Starts a server of `service` on `bind_address`, as Go's
+    /// `StartGrpcServer`: it binds the address, and accepts its connections on
+    /// a task of `runtime`, which compio runs.
+    ///
+    /// The address is `host:port`, as Go's `net.Listen` takes it. The host is
+    /// an IP address, without a zone, or a name, which binds its first IPv4
+    /// address, else its first one, or nothing, for every address. The port is
+    /// a number, or nothing, for one that the system picks; Go takes the name
+    /// of a service too.
+    pub async fn start<S: Service>(
+        runtime: &Runtime,
+        name: &str,
+        bind_address: &str,
+        service: Rc<S>,
+    ) -> Result<GrpcServer, StartError> {
+        let (listener, address) = listen(bind_address).await.map_err(|source| StartError {
+            name: name.to_owned(),
+            bind_address: bind_address.to_owned(),
+            source,
+        })?;
+        let closing = Rc::<Closing>::default();
+        let accepting = serve(
+            runtime.clone(),
+            name.to_owned(),
+            address,
+            listener,
+            service,
+            Rc::clone(&closing),
+        );
+        let accepting = runtime.spawn(accepting);
+        tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
+        Ok(GrpcServer {
+            name: name.to_owned(),
+            address,
+            closing,
+            accepting,
+        })
+    }
+
+    /// The port that the server listens on.
+    pub fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    /// Stops the server as grpc-go's `GracefulStop` does: it stops accepting
+    /// and closes its listener, tells the client of each connection to open
+    /// no more calls, with a GOAWAY, and waits for the calls open then to end.
+    /// Once it returns, the port is free.
+    pub async fn close(self) {
+        self.closing.close();
+        // On its own: the accept loop's waiter exists only once its task has
+        // run, and the task holds the listener until it ends
+        self.accepting.await;
+        self.closing.ended().await;
+        tracing::info!(
+            grpc_server = %self.name,
+            bind_address = %self.address,
+            "Stopped Grpc server"
+        );
+    }
+}
+
+/// Why a server couldn't start: its address couldn't be bound.
+#[derive(Debug)]
+pub struct StartError {
+    /// The name of the server.
+    pub name: String,
+    /// The address that it was to bind.
+    pub bind_address: String,
+    /// Why: the address isn't one, or the system refused it.
+    pub source: io::Error,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "failed to start the {} gRPC server on {}: {}",
+            self.name, self.bind_address, self.source
+        )
+    }
+}
+
+impl std::error::Error for StartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Accepts the connections of `listener`, and serves each on a task of its
+/// own, until the server closes or an accept fails for good, as grpc-go's
+/// `Serve` does. It then closes `listener`.
+async fn serve<S: Service>(
+    runtime: Runtime,
+    name: String,
+    address: SocketAddr,
+    listener: TcpListener,
+    service: Rc<S>,
+    closing: Rc<Closing>,
+) {
+    let waiter = Closing::waiter(&closing);
+    let mut backoff = Backoff::default();
+    loop {
+        let error = match waiter.unless_closed(accept(&listener)).await {
+            None => break,
+            Some(Ok((stream, peer))) => {
+                backoff.reset();
+                let waiter = Closing::waiter(&closing);
+                let connection =
+                    serve_tcp(runtime.clone(), stream, peer, Rc::clone(&service), waiter);
+                runtime.spawn(connection).detach();
+                continue;
+            }
+            Some(Err(error)) => error,
+        };
+        let Some(delay) = backoff.after(&error) else {
+            tracing::error!(
+                grpc_server = %name,
+                bind_address = %address,
+                %error,
+                "Failed to serve"
+            );
+            break;
+        };
+        tracing::debug!(
+            grpc_server = %name,
+            bind_address = %address,
+            %error,
+            ?delay,
+            "Accept failed, retrying"
+        );
+        if waiter.unless_closed(runtime.sleep(delay)).await.is_none() {
+            break;
+        }
+    }
+    // An accept that was cancelled holds the listener until the cancellation
+    // completes, and closing waits for it: the port is free once the task
+    // ends. Go ignores the failure of a close, which leaves nothing to undo.
+    let _ = listener.close().await;
+}
+
+/// Serves the calls of the connection `stream` from `peer`, until the
+/// connection ends or the server closes.
+async fn serve_tcp<S: Service>(
+    runtime: Runtime,
+    stream: TcpStream,
+    peer: SocketAddr,
+    service: Rc<S>,
+    waiter: Waiter,
+) {
+    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    if let Err(error) = serve_connection(runtime, io, service, waiter.closed()).await {
+        // grpc-go logs these at its level of information, which it doesn't
+        // print unless asked to
+        tracing::debug!(%peer, %error, "Connection failed");
+    }
+}
+
+/// Accepts a connection of `listener`, with the options that Go sets on the
+/// connections it accepts: `TCP_NODELAY`, without which a small answer waits
+/// for the client's delayed acknowledgement, and TCP keep-alive. As Go does,
+/// it ignores their failure: the connection works without them.
+async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
+    let (stream, peer) = listener.accept().await?;
+    let socket = SockRef::from(&stream);
+    let _ = socket.set_tcp_nodelay(true);
+    let _ = socket.set_tcp_keepalive(&KEEPALIVE);
+    Ok((stream, peer))
+}
+
+/// How long the accept loop waits after an accept that failed, as grpc-go's
+/// `Serve`: 5 ms after the first failure, twice as long after each one that
+/// follows, up to a second, and 5 ms again once an accept succeeds.
+#[derive(Debug, Default)]
+struct Backoff {
+    /// The last delay, or zero since the last accept that succeeded.
+    delay: Duration,
+}
+
+impl Backoff {
+    /// The delay after `error`, or None when the error isn't temporary, and
+    /// the server stops accepting.
+    fn after(&mut self, error: &io::Error) -> Option<Duration> {
+        if !is_temporary(error) {
+            return None;
+        }
+        self.delay = if self.delay.is_zero() {
+            FIRST_DELAY
+        } else {
+            (self.delay * 2).min(MAX_DELAY)
+        };
+        Some(self.delay)
+    }
+
+    /// Starts again from the first delay, after an accept that succeeded.
+    fn reset(&mut self) {
+        self.delay = Duration::ZERO;
+    }
+}
+
+/// Whether an accept that failed is worth retrying: on the errors that Go's
+/// runtime retries itself, `EINTR`, `EAGAIN` and `ECONNABORTED`, though Go
+/// retries them at once, and on those that grpc-go retries, which Go 1.27
+/// calls temporary: `ECONNRESET`, `EMFILE`, `ENFILE` and `ETIMEDOUT`.
+/// `EWOULDBLOCK` is `EAGAIN` on Linux and macOS.
+fn is_temporary(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(
+            libc::EINTR
+                | libc::EAGAIN
+                | libc::ECONNABORTED
+                | libc::ECONNRESET
+                | libc::EMFILE
+                | libc::ENFILE
+                | libc::ETIMEDOUT
+        )
+    )
+}
+
+/// Binds `address` and listens on it, as Go's `net.Listen("tcp", address)`
+/// does, and returns the listener with the address that it is bound to.
+async fn listen(address: &str) -> io::Result<(TcpListener, SocketAddr)> {
+    let (host, port) = split_host_port(address)?;
+    let ip = match host {
+        "" => None,
+        host => Some(lookup(host, port).await?),
+    };
+    let (address, dual_stack) = socket_address(ip, port, maps_ipv4());
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    if dual_stack {
+        socket.set_only_v6(false)?;
+    }
+    socket.set_reuse_address(true)?;
+    socket.bind(&address.into())?;
+    // The system caps the backlog at its largest, which is the backlog that
+    // Go asks for
+    socket.listen(i32::MAX)?;
+    let listener = TcpListener::from_std(socket.into())?;
+    let address = listener.local_addr()?;
+    Ok((listener, address))
+}
+
+/// The host and the port of `address`, as Go's `SplitHostPort` splits them,
+/// with the port as a number, 0 when it has none. Go takes the name of a
+/// service as a port too, and a sign before a number.
+fn split_host_port(address: &str) -> io::Result<(&str, u16)> {
+    // As in Go, the wildcard address, on a port that the system picks
+    if address.is_empty() {
+        return Ok(("", 0));
+    }
+    let Some(colon) = address.rfind(':') else {
+        return Err(address_error(address, "missing port in address"));
+    };
+    let (host, open_from, close_from) = if address.starts_with('[') {
+        let Some(end) = address.find(']') else {
+            return Err(address_error(address, "missing ']' in address"));
+        };
+        if end + 1 != colon {
+            let why = match address.as_bytes().get(end + 1) {
+                Some(b':') => "too many colons in address",
+                _ => "missing port in address",
+            };
+            return Err(address_error(address, why));
+        }
+        (&address[1..end], 1, end + 1)
+    } else {
+        let host = &address[..colon];
+        if host.contains(':') {
+            return Err(address_error(address, "too many colons in address"));
+        }
+        (host, 0, 0)
+    };
+    if address[open_from..].contains('[') {
+        return Err(address_error(address, "unexpected '[' in address"));
+    }
+    if address[close_from..].contains(']') {
+        return Err(address_error(address, "unexpected ']' in address"));
+    }
+    let port = &address[colon + 1..];
+    let digits = port.bytes().all(|byte| byte.is_ascii_digit());
+    let port = match port.parse() {
+        _ if port.is_empty() => 0,
+        Ok(port) if digits => port,
+        _ => return Err(address_error(port, "invalid port")),
+    };
+    Ok((host, port))
+}
+
+/// An address that isn't one, as Go's `AddrError` describes it.
+fn address_error(address: &str, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("address {address}: {why}"),
+    )
+}
+
+/// The IP address that a listener of `host` binds: the address itself, or
+/// one that the name resolves to, as Go picks it.
+async fn lookup(host: &str, port: u16) -> io::Result<IpAddr> {
+    let addresses = (host, port).to_socket_addrs_async().await?;
+    let ips: Vec<IpAddr> = addresses.map(|address| address.ip()).collect();
+    preferred(&ips).ok_or(io::ErrorKind::NotFound.into())
+}
+
+/// The first IPv4 address of `ips`, else the first one.
+fn preferred(ips: &[IpAddr]) -> Option<IpAddr> {
+    let ipv4 = ips.iter().find(|ip| ip.to_canonical().is_ipv4());
+    ipv4.or(ips.first()).copied()
+}
+
+/// The address that a listener of `ip` and `port` binds, and whether its
+/// socket takes IPv4's clients too, as Go decides. A wildcard, or no IP,
+/// binds IPv6's wildcard, with IPv4's clients, where the system maps IPv4
+/// into IPv6 (`maps_ipv4`), else IPv4's. An IPv4 address mapped into IPv6
+/// binds as IPv4's.
+fn socket_address(ip: Option<IpAddr>, port: u16, maps_ipv4: bool) -> (SocketAddr, bool) {
+    match ip.map(|ip| ip.to_canonical()) {
+        Some(ip) if !ip.is_unspecified() => (SocketAddr::new(ip, port), false),
+        _ if maps_ipv4 => (SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port), true),
+        _ => (SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port), false),
+    }
+}
+
+/// Whether the system maps IPv4 into IPv6, so that a socket of IPv6's takes
+/// IPv4's clients too: as Go probes it, by binding a socket of IPv6's, with
+/// IPv4's clients, to IPv4's loopback.
+fn maps_ipv4() -> bool {
+    let probe = || -> io::Result<()> {
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_only_v6(false)?;
+        socket.bind(&SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), 0).into())
+    };
+    probe().is_ok()
+}
+
+/// A TCP connection with tokio's traits of IO, which h2 takes: compio's
+/// buffered stream, as the spike of the transport measured it (D44), behind
+/// a shim. It reads out of the stream's buffer, so that h2's buffer needs no
+/// zeroing.
+#[derive(Debug)]
+struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
+
+impl AsyncRead for TcpIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let stream = &mut self.0;
+        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
+        let len = available.len().min(buf.remaining());
+        buf.put_slice(&available[..len]);
+        stream.as_mut().consume(len);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for TcpIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
+    }
+}
+
+/// The close of a server, which its accept loop and its connections wait for.
+///
+/// The server owns it, and closes it. The accept loop and each connection
+/// borrow it through a [`Waiter`] of their own, which waits for the close, and
+/// which the server, once closed, waits for until it is dropped. They all run
+/// on the server's core, one at a time, and none holds the borrow across an
+/// await: a `RefCell` is all the guard it needs.
+#[derive(Debug, Default)]
+struct Closing(RefCell<Waiters>);
+
+/// The waiters of a close.
+#[derive(Debug, Default)]
+struct Waiters {
+    /// Whether the server closed.
+    closed: bool,
+    /// The task of each waiter, by the waiter's id, once it has waited.
+    tasks: BTreeMap<u64, Option<Waker>>,
+    /// The id of the next waiter.
+    next: u64,
+    /// The task that closes the server, while waiters remain.
+    closer: Option<Waker>,
+}
+
+impl Closing {
+    /// A new waiter of the close of `closing`, which the close waits for until
+    /// it is dropped.
+    fn waiter(closing: &Rc<Closing>) -> Waiter {
+        let mut waiters = closing.0.borrow_mut();
+        let id = waiters.next;
+        waiters.next += 1;
+        waiters.tasks.insert(id, None);
+        Waiter {
+            closing: Rc::clone(closing),
+            id,
+        }
+    }
+
+    /// Closes the server: wakes the waiters.
+    fn close(&self) {
+        let mut waiters = self.0.borrow_mut();
+        waiters.closed = true;
+        for waker in waiters.tasks.values_mut().filter_map(Option::take) {
+            waker.wake();
+        }
+    }
+
+    /// Completes once no waiter remains.
+    async fn ended(&self) {
+        poll_fn(|cx| {
+            let mut waiters = self.0.borrow_mut();
+            if waiters.tasks.is_empty() {
+                return Poll::Ready(());
+            }
+            waiters.closer = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// A task that waits for the close of its server: the accept loop, or a
+/// connection. Dropped, it tells the server that it ended.
+#[derive(Debug)]
+struct Waiter {
+    closing: Rc<Closing>,
+    id: u64,
+}
+
+impl Waiter {
+    /// Completes once the server closes.
+    async fn closed(&self) {
+        poll_fn(|cx| self.poll_closed(cx)).await;
+    }
+
+    /// Runs `future` until it completes, or until the server closes, and then
+    /// returns None.
+    async fn unless_closed<F: Future>(&self, future: F) -> Option<F::Output> {
+        let mut future = pin!(future);
+        poll_fn(|cx| match self.poll_closed(cx) {
+            Poll::Ready(()) => Poll::Ready(None),
+            Poll::Pending => future.as_mut().poll(cx).map(Some),
+        })
+        .await
+    }
+
+    fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut waiters = self.closing.0.borrow_mut();
+        if waiters.closed {
+            return Poll::Ready(());
+        }
+        match waiters.tasks.entry(self.id).or_default() {
+            Some(waker) => waker.clone_from(cx.waker()),
+            task => *task = Some(cx.waker().clone()),
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        let mut waiters = self.closing.0.borrow_mut();
+        waiters.tasks.remove(&self.id);
+        if waiters.tasks.is_empty()
+            && let Some(closer) = waiters.closer.take()
+        {
+            closer.wake();
+        }
+    }
+}

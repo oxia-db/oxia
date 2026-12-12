@@ -27,3 +27,6 @@ pub const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The shortest timeout of a session.
 pub const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The longest message that a client or a server takes.
+pub const MAX_GRPC_FRAME_SIZE: usize = 256 * 1024 * 1024;

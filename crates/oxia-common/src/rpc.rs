@@ -15,6 +15,9 @@
 //! gRPC, for the clients and the servers, as `common/rpc` and
 //! `oxiad/common/rpc` are in Go.
 //!
-//! Only the authority of a request is ported yet.
+//! Only the authority of a request, gRPC's wire format, and the server's side
+//! of a connection, which grpc-go gives the Go code, are ported yet.
 
 pub mod authority;
+pub mod grpc;
+pub mod grpc_server;

@@ -368,6 +368,36 @@ core was 75% busy while the shards' core was 16–17%. Every core accepts, as
 spike didn't run more than two cores through gRPC, requests that reach the log and the
 database, a shard hotter than the other, or the benchmark's hardware.
 
+**The log without `mmap`: the same files, the same durability, and more throughput
+once shards share a core.** `wal` has the two segments of the Go log, on roble's `Fs`:
+the one that the log appends to keeps the records it hasn't written yet in memory, and
+a flush writes them at their position and syncs the file, while appends and reads go
+on. It writes the segments of the Go log's golden test byte for byte, index files
+included, and reads them, in both formats; its ported tests pass on the simulated
+filesystem, crashes included. Measured on one core, one flush in flight per shard,
+each shard with its segment, against the Go segment with `GOMAXPROCS=1`, on a VM of 16
+cores with ext4 on a virtio disk, the median of three runs of 5 seconds
+(`examples/segment_bench.rs`):
+
+| Shards, entry per flush | Go (`msync`) | Rust (`fsync`) | Rust (`fdatasync`) |
+|---|---|---|---|
+| 1, 100 B | 9.0k entries/s, p99 0.47 ms | 0.69x, p99 0.62 ms | 0.77x, p99 0.51 ms |
+| 16, 100 B | 13.1k, p99 27 ms | 1.34x, p99 2.3 ms | 1.50x, p99 2.3 ms |
+| 64, 100 B | 11.8k, p99 103 ms | 1.65x, p99 17 ms | 2.05x, p99 9 ms |
+| 1, 10 of 1 KiB | 30.3k, p99 0.77 ms | 0.81x, p99 0.85 ms | 0.83x, p99 0.86 ms |
+| 16, 10 of 1 KiB | 66.0k, p99 12 ms | 1.11x, p99 9 ms | 1.25x, p99 6 ms |
+| 64, 10 of 1 KiB | 56.9k, p99 65 ms | 2.12x, p99 18 ms | 2.18x, p99 15 ms |
+
+With one shard, a flush is two operations where Go makes one `msync`, and costs some
+35 µs more. A file opened with `O_DSYNC`, whose write is durable when it returns, gives
+0.92x, with a p99 of 0.38 ms. The Rust runs take 1.6 to 2.7 times the CPU time per
+entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
+mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
+roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
+question of the [architecture](2-architecture.md) §7. Left for the next steps are the
+log itself, with its group of read-only segments, its trimming and its readers, and a
+disk that isn't a VM's.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it

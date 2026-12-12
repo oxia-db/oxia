@@ -39,6 +39,42 @@ There is no reflection service.
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
 
+**Statuses of the transport.** A status that grpc-go answers with itself, such as
+for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the
+point of the call at which it comes: a message over the limit fails with
+`RESOURCE_EXHAUSTED` as soon as its length arrives. Its text is the Rust server's own,
+since clients act on the codes (D46). The head of a request is checked in grpc-go's
+order, with its HTTP statuses: more than one `host`, the content type, a malformed
+header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
+whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
+ended is followed by a reset with `NO_ERROR`, as grpc-go does. Where it differs, because
+of `h2`:
+
+- `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
+  any check. grpc-go does so only for `connection`, and lets `te` other than
+  `trailers`, `upgrade`, `keep-alive`, `transfer-encoding` and `proxy-connection`
+  through. Clients of gRPC send none of them.
+- The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
+  so that a message and its prefix fit in one send of `h2`'s.
+
+**Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
+such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
+the system maps IPv4 into IPv6, and a name binds its first IPv4 address. Its backlog is
+the system's largest. A connection that it accepts has `TCP_NODELAY`, and TCP
+keep-alive: a probe after 15 s without traffic, then every 15 s, and the connection
+fails after 9 go unanswered. A client that hasn't sent HTTP/2's preface within 120 s is
+disconnected. An accept that fails for want of a descriptor, or for another temporary
+error, is retried after 5 ms, then twice as long each time up to a second, as grpc-go
+does; any other error stops the server, which logs it. Where it differs:
+
+- Go listens with Multipath TCP where the system has it, on Linux, and the Rust server
+  with TCP, which an MPTCP client falls back to.
+- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
+  An IPv6 address with a zone isn't taken.
+- grpc-go's 120 s cover the client's first frame too, its SETTINGS.
+- An accept that fails because its client aborted the connection is retried after 5 ms
+  too, where Go retries it at once.
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:
@@ -78,6 +114,18 @@ Everything a Go data server keeps, under its two directories:
 
 `<db>` is `storage.database.dir` and `<wal>` is `storage.wal.dir`, which must differ.
 `MANIFEST` and `snapshots` are not valid namespace names.
+
+**The `MANIFEST`** is the JSON that Go's `encoding/json` writes, byte for byte, which also
+escapes `<`, `>`, `&`, U+2028 and U+2029: the golden files of Go's `TestManifestGolden`
+hold one unbound, one bound, and one whose id needs every escape. Go writes it through a
+temporary file `.MANIFEST.<random>` of mode 0600, and the Rust server through
+`.MANIFEST.tmp`, of mode 0666 less the umask, as its other files: a crash can leave either
+behind, and neither server reads it. Both readers take the fields in their order: of an
+`instance_id` that comes twice, the last string wins and a `null` leaves it. Go's reader
+also matches `instance_id` in any case, and reads a byte that isn't UTF-8, or a lone
+surrogate, as U+FFFD, which no release writes: the Rust one refuses both. Ignoring the
+name in another case, as the term options do (§2.1), would read the server as unbound
+where Go reads it as bound, and let a `Handshake` from another cluster bind it.
 
 **The Rust server keeps these files and no others** (D4). Nothing of the design needs a
 file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
@@ -182,7 +230,8 @@ operations:
 is synced, and readers of the log see only what is synced. The Go log maps its segments
 in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
 would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
-the entries its readers need in memory. **Unmeasured**: this is a spike of phase 0
+the entries its readers need in memory. It gives the Go log's files, and from 16
+shards on a core more throughput than the mapping
 ([implementation plan](implementation-plan.md) §5).
 
 The Go log never syncs its directory, so a segment it has just created or deleted may
