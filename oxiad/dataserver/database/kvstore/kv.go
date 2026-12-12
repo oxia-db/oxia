@@ -101,9 +101,30 @@ type ReverseKeyIterator interface {
 	Prev() bool
 }
 
+// KeyValueIterator is a KeyIterator that also reads the value of the record it
+// is on. KV.RangeScan returns one over the records of a range.
+//
+// The iterator is positioned on one record at a time: Valid reports whether it
+// is on one, and Key and Value read that record. Next, Prev, SeekGE and SeekLT
+// move it to another record, and Close releases it.
 type KeyValueIterator interface {
 	KeyIterator
 
+	// Value returns the value of the record the iterator is on. Call it only
+	// while Valid reports true.
+	//
+	// The returned bytes belong to the iterator, not to the caller:
+	//   - They are only valid until the iterator moves, with Next, Prev, SeekGE
+	//     or SeekLT, or is closed. The store reuses their memory afterwards, so
+	//     a slice kept past that point can hold the bytes of another record.
+	//   - The caller must not modify them.
+	//
+	// A caller that keeps the value beyond the current record, for example in
+	// a response that is sent after the scan moves on, must copy it first,
+	// with bytes.Clone or by decoding it into a value of its own.
+	//
+	// When the read fails, Value returns the error, and the bytes are not to be
+	// used.
 	Value() ([]byte, error)
 }
 
@@ -189,6 +210,10 @@ type KV interface {
 	// CompareKeys compares two keys in the order the store sorts them, which
 	// depends on the key sorting
 	CompareKeys(a, b string) int
+
+	// KeySorting returns the key sorting of the store: NATURAL or
+	// HIERARCHICAL, never UNKNOWN
+	KeySorting() proto.KeySortingType
 
 	Snapshot() (Snapshot, error)
 

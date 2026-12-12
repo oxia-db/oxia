@@ -30,5 +30,20 @@ mod generated {
 
 pub use generated::*;
 
+impl replication::KeySortingType {
+    /// The order of the keys in the shards of a namespace with this key
+    /// sorting, as the clients are told, as Go's `ToKeySorting`: the data
+    /// servers keep the keys in hierarchical order when the key sorting is not
+    /// set.
+    pub fn to_key_sorting(self) -> io::oxia::proto::v1::KeySorting {
+        match self {
+            replication::KeySortingType::NATURAL => {
+                io::oxia::proto::v1::KeySorting::KEY_SORTING_NATURAL
+            }
+            _ => io::oxia::proto::v1::KeySorting::KEY_SORTING_HIERARCHICAL,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

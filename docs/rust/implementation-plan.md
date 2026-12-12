@@ -77,9 +77,12 @@ Rust client takes it as a pinned commit of this repository.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
-pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. The
-license header is the repository's, "The Oxia Authors". roble is a dependency like any
-other, from crates.io, and patched to a local path when both change together.
+pins), and its lints: `unsafe` denied, and allowed only at call sites that say why. Both
+OpenTelemetry crates are patched, as nanometer patches them, to that version with
+`MetricProducer` added back: nanometer exports the histograms through it, and no
+release of OpenTelemetry has it yet. The license header is the repository's, "The Oxia
+Authors". roble is a dependency like any other, from crates.io, and patched to a local
+path when both change together.
 
 CI gains a Rust job beside the Go ones: tests on Linux, where io_uring runs, and on
 macOS for development, and coverage on every pull request. The Go jobs don't change. A
@@ -189,12 +192,13 @@ with no error that a version upgrade wouldn't give.
 
 ### Phase 4: performance
 
-- The hop: batching, wakes, and what the measurements of phase 0 asked for.
+- The hop: batching, wakes, how often a core drains its inbox, and the measurements of
+  phase 0 again, on the benchmark's hardware and with more than two cores (§5).
 - The cache's budget moving between cores, in place of the even split of the first
   version ([architecture](2-architecture.md) §5).
 - Memory per shard, and what the write and read paths still allocate (D39).
 - If the hop's cost calls for it: connections aware of the shard's core, first between
-  Rust data servers ([routing](3-routing.md) §12).
+  Rust data servers (D45, [routing](3-routing.md) §12).
 
 **Checkpoint.** The benchmark is run again, on the same hardware as the Go server:
 throughput higher, and latency lower (D13). The benchmark is oxia-db/benchmark, and
@@ -258,6 +262,142 @@ for unknown fields. Of the two other libraries tried, prost drops unknown fields
 femtopb, which decodes without allocating, loses whether an optional field is set when
 its value is zero, and its generator didn't compile the map fields.
 
+**roble under Oxia's tests: they pass.** `db::kvstore` is the Go `kvstore` package on
+roble: the key encodings, the internal keys that reads leave out, the batches that read
+through their writes, and the marker of a store's key encoding. Its tests, ported, pass
+on roble's simulated filesystem, and the writes of the batches that the Go database
+commits, made through it, give the same bytes. A factory given a meter provider exports
+the metrics of its stores through it, roble's own (D21), with the labels that Go gives
+the metrics of a shard. The counters go out through the provider, and the histograms,
+the latencies among them, through nanometer's `Producer`, which a reader of the
+OpenTelemetry SDK takes (§2): the tests give it to theirs, and the server will give it
+to its own. Left for later are Oxia's own metrics of a store, and the
+conversion of a store to another key encoding and the snapshots, which rename and
+remove directories, something roble's filesystem doesn't do: until then, a store that
+a conversion of the Go server left with a backup is refused. Once warm, a get and a
+scan's seeks and steps allocate nothing, whether the store records its metrics or not,
+but a get that reads past the internal keys on a snapshot. What roble allocates
+elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
+
+**The bytes of a write: the same.** The `db` module applies the writes and the control
+requests as the Go database does, with the callback that keeps the shadow keys of the
+sessions and the entries of the secondary indexes in step with the records, and
+`controller::statemachine` applies the entries of the log to it. On the entries of Go's
+golden lists, with either key encoding and the features of each release, each batch
+that roble commits is the one that the Go database commits, byte for byte, but for the
+sequence number that the commit gives it: its records, its notifications, and the
+records of the commit offset, the last version id and the checksum, which chains the
+bytes of the batches and so must be the same on every replica. Once its buffers have
+grown, a write allocates nothing of its own: it encodes the records into the batch,
+from the views of the request, and the notifications into a buffer that it reuses,
+which the tracker of the notifications caches for the readers. What allocates is the
+decoding of the views (above), and the reads of a batch, which return their values in
+buffers of their own. A pass of the trimmer of the notifications deletes the batches
+past their retention, in a batch of its own, outside the checksum, while it holds the
+database as a write does. One range deletion that Go writes, roble refuses
+([architecture](2-architecture.md) §5). Left for later are the proposals of the leader,
+the task that runs the passes of the trimmer, and the splits.
+
+**A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
+service, under both its names, and the health service, on compio 0.19.2, once through
+the HTTP/2 server of hyper 1.13.0 and once through `h2` 0.4.21 alone, with state that
+isn't `Send`, over TCP and over TLS. Its code, a fake server that keeps the data in
+memory, is not in the repository. The Go, Java and Rust clients made every kind of call
+to both, on Linux and macOS, and the Go and Java ones stayed connected through idle
+spells of up to 25 seconds. The two were alike in what a call allocates, in how soon a
+cancel or a disconnection reaches the call, and in throughput, where the client was the
+limit. Nothing was compared with the Go server, and the internal port, its streams,
+client certificates and authentication were not tried. What decided is a stream that
+has to wait ([routing](3-routing.md) §8). hyper gives a frame's window back as soon as
+it hands the frame over, so it can hold a stream back only by leaving its frames unread
+in `h2`, which closes the connection when too many small frames wait: one stream of
+30-byte messages that waited closed it at a connection window of 8 MiB. With the
+largest connection window, on macOS, 100 such streams waited without closing it, each
+waiting frame taking about 290 bytes beyond its payload, and 200 closed it. Used
+directly, `h2` lets the router read the frames and keep their window: that held every
+load the spike tried, with only the payloads in memory, and the client went on when the
+window came back. In both, the transport has to set `TCP_NODELAY`, without which a
+small answer waits about 40 ms on Linux, and to keep the deadline of a call, which
+neither library reads. Left for phase 1 is the router's credit: the spike kept a window
+only in its own test methods, gave it all back at once after a pause, and never kept
+one while a message larger than the window arrived.
+
+**The hop: one inbox per core, and connections aware of the core in phase 4 (D45).**
+The spike ran on compio 0.19.2, on a Linux virtual machine of 6 vCPUs on a Mac (aarch64,
+io_uring), each core pinned to a vCPU. A core that parks there is a thread of the host
+that sleeps, so its wakes don't tell what the benchmark's hardware will do. Its code is
+not in the repository. Its inbox was the unbounded channel of `futures`, which allocates
+a node for each frame where D39 asks the data path not to, and that is in every number.
+
+Without the network, one core sent requests to the other's inbox, and the answers came
+back to its own. One at a time and 100 µs apart, a hop took 37 µs at the median, 2–5 µs
+more than two threads of that machine take to wake each other through an eventfd and
+back, and 22–24 µs more CPU than the same request served on its own core: a park and a
+wake on each side. With 64 requests in flight, it took 0.5–0.6 µs more CPU, and a core
+parked once in a hundred requests: a burst costs one wake ([routing](3-routing.md) §5).
+A spin of 10 or 50 µs before parking, run without a CPU quota, took a hop between
+requests sent back to back from 37 µs to 1–2 µs, but shortened it by 11% at most at gaps
+of 100 µs and 1 ms, where the rule set before the runs asked for a fifth, for up to 4.3
+times the CPU: a core parks without spinning. With five cores sending to one, the
+receiver's CPU per request went from 0.25 µs to 0.34–0.35 µs, and to 0.33–0.34 µs with a
+queue per sender instead. Where the rise comes from was not traced, but a queue per pair
+of cores doesn't remove it: one inbox per core stands.
+
+Through gRPC, the spike's `h2` server ran on two cores, each with a shard, and the Go
+client read 64-byte values held in memory, over TLS, at 5,000, 25,000 and 75,000 reads a
+second, in three rounds. A read that hopped cost 35–45%, 39–42% and 23–25% more server
+CPU than one served on its own core. Parks don't explain it, as there were about as
+many, and where it goes was not traced. At the median, a read that hopped took
+130–224 µs longer. In one round instrumented for it, where the hop added 155–183 µs to
+the client's median, 99–132 µs of it passed in the server, most of that in the two
+inboxes. At low load, a frame waited there about twice as long as without gRPC, and the
+hop without gRPC doubled the same way when loads that wake and sleep, as the client
+does, ran on the other vCPUs. Under load, a frame waited 26–31 µs in each inbox, which
+fits the receiving core's loop coming back to its inbox once per round, though no run
+varied the loop. The rule set before the runs brought connections aware of the shard's
+core forward above 30%, which two of the three rates passed. They stay in phase 4 (D45).
+
+A core that only accepted connections, with both shards on the other core, was compared
+with two cores that each did both, where half the reads hop, as with today's clients. It
+used 1–7%, 19–22% and 29–30% less CPU per request at the three rates, but one core that
+did everything, with no hop, used less again, in the one round it ran: the saving comes
+from gathering the work on fewer cores, not from keeping TLS away from the shards. Its
+median was 60–414 µs higher, its p99 tied or higher, and at 75,000 reads a second its
+core was 75% busy while the shards' core was 16–17%. Every core accepts, as
+[routing](3-routing.md) §2 proposes. Nothing was compared with the Go server, and the
+spike didn't run more than two cores through gRPC, requests that reach the log and the
+database, a shard hotter than the other, or the benchmark's hardware.
+
+**The log without `mmap`: the same files, the same durability, and more throughput
+once shards share a core.** `wal` has the two segments of the Go log, on roble's `Fs`:
+the one that the log appends to keeps the records it hasn't written yet in memory, and
+a flush writes them at their position and syncs the file, while appends and reads go
+on. It writes the segments of the Go log's golden test byte for byte, index files
+included, and reads them, in both formats; its ported tests pass on the simulated
+filesystem, crashes included. Measured on one core, one flush in flight per shard,
+each shard with its segment, against the Go segment with `GOMAXPROCS=1`, on a VM of 16
+cores with ext4 on a virtio disk, the median of three runs of 5 seconds
+(`examples/segment_bench.rs`):
+
+| Shards, entry per flush | Go (`msync`) | Rust (`fsync`) | Rust (`fdatasync`) |
+|---|---|---|---|
+| 1, 100 B | 9.0k entries/s, p99 0.47 ms | 0.69x, p99 0.62 ms | 0.77x, p99 0.51 ms |
+| 16, 100 B | 13.1k, p99 27 ms | 1.34x, p99 2.3 ms | 1.50x, p99 2.3 ms |
+| 64, 100 B | 11.8k, p99 103 ms | 1.65x, p99 17 ms | 2.05x, p99 9 ms |
+| 1, 10 of 1 KiB | 30.3k, p99 0.77 ms | 0.81x, p99 0.85 ms | 0.83x, p99 0.86 ms |
+| 16, 10 of 1 KiB | 66.0k, p99 12 ms | 1.11x, p99 9 ms | 1.25x, p99 6 ms |
+| 64, 10 of 1 KiB | 56.9k, p99 65 ms | 2.12x, p99 18 ms | 2.18x, p99 15 ms |
+
+With one shard, a flush is two operations where Go makes one `msync`, and costs some
+35 µs more. A file opened with `O_DSYNC`, whose write is durable when it returns, gives
+0.92x, with a p99 of 0.38 ms. The Rust runs take 1.6 to 2.7 times the CPU time per
+entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
+mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
+roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
+question of the [architecture](2-architecture.md) §7. Left for the next steps are the
+log itself, with its group of read-only segments, its trimming and its readers, and a
+disk that isn't a VM's.
+
 ## 6. What can go in parallel
 
 What doesn't have to wait for something else, inside a phase. It is not a plan to do it
@@ -275,7 +415,7 @@ all at once: not too many things are done in parallel (D38).
 | Risk | What limits it |
 |---|---|
 | HTTP/2 on compio is slower or less complete than expected. | The first spike. The transport is one crate behind the frames, so it can be replaced. |
-| The hop costs more than the Go server's own handoffs. | The second spike; the one-in-N local path; connections aware of the core, later. |
+| The hop costs more than the Go server's own handoffs. | The second spike, and the hop measured again in phase 4, on the benchmark's hardware; the one-in-N local path; connections aware of the core, in phase 4 (D45). |
 | A hot shard has one core, and can't move (D11). | Splits. Placement at restart. Measured in phase 4. |
 | A difference in batch bytes shows up only in a mixed cluster. | The third spike, and a comparison test for every feature set, in CI from phase 0. |
 | roble has not run in production. | Go Pebble opens what roble writes, so a node can go back to Go (D4). roble's own tests against Pebble. |

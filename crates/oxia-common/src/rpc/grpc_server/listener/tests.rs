@@ -1,0 +1,722 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::Cell;
+use std::error::Error as _;
+use std::io::Write;
+use std::net::TcpListener as StdListener;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bytes::Bytes;
+use compio::io::AsyncWriteExt;
+use h2::client::SendRequest;
+use http::Request;
+
+use super::*;
+use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
+
+/// A call over TCP, whose messages are longer than compio's buffer and than
+/// h2's windows, both ways.
+#[test]
+fn test_grpc_server_start_serves_calls_over_tcp() {
+    run(async {
+        let runtime = Runtime::compio();
+        let server = start(&runtime, "127.0.0.1:0").await;
+        let requests = connect(&runtime, server.port()).await;
+        let message: Bytes = (0..1 << 20).map(|i: u32| i as u8).collect();
+        let answered = call(&requests, unary(), &message).await;
+        assert_eq!(answered, (vec![message], OK.to_owned()));
+        server.close().await;
+    });
+}
+
+/// A server binds its address as Go's `net.Listen` does: every wildcard binds
+/// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
+#[test]
+fn test_grpc_server_start_binds_as_go() {
+    run(async {
+        assert!(maps_ipv4(), "the system doesn't map IPv4 into IPv6");
+        let runtime = Runtime::compio();
+        let wildcard = IpAddr::from(Ipv6Addr::UNSPECIFIED);
+        let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+        for (bind_address, ip) in [
+            ("", wildcard),
+            (":0", wildcard),
+            ("0.0.0.0:0", wildcard),
+            ("[::]:0", wildcard),
+            ("localhost:0", loopback),
+            ("[::ffff:127.0.0.1]:0", loopback),
+        ] {
+            let server = start(&runtime, bind_address).await;
+            assert_eq!(server.address.ip(), ip, "{bind_address}");
+            let requests = connect(&runtime, server.port()).await;
+            let answered = call(&requests, unary(), b"hi").await;
+            assert_eq!(answered.1, OK, "{bind_address}");
+            server.close().await;
+        }
+    });
+}
+
+/// A port that is taken fails the start with the system's error, as in Go.
+#[test]
+fn test_grpc_server_start_returns_listen_error() {
+    run(async {
+        let taken = StdListener::bind("127.0.0.1:0").unwrap();
+        let address = taken.local_addr().unwrap().to_string();
+        let runtime = Runtime::compio();
+        let started = GrpcServer::start(&runtime, "public", &address, Echo::new(&runtime)).await;
+        let Err(error) = started else {
+            panic!("the server started on a port that is taken");
+        };
+        assert_eq!(error.source.raw_os_error(), Some(libc::EADDRINUSE));
+        let expected = format!("failed to start the public gRPC server on {address}: ");
+        assert!(error.to_string().starts_with(&expected), "{error}");
+        assert!(error.source().is_some());
+    });
+}
+
+/// An address that isn't one fails the start, with Go's reason.
+#[test]
+fn test_grpc_server_start_returns_address_error() {
+    run(async {
+        let runtime = Runtime::compio();
+        let started = GrpcServer::start(&runtime, "public", "localhost", Echo::new(&runtime)).await;
+        let Err(error) = started else {
+            panic!("the server started on an address without a port");
+        };
+        assert_eq!(error.source.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "failed to start the public gRPC server on localhost: \
+             address localhost: missing port in address"
+        );
+    });
+}
+
+/// The deadline of 292 years, which grpc-go caps the largest `grpc-timeout`
+/// at, ends no call early on compio's timers.
+#[test]
+fn test_grpc_server_start_serves_a_call_of_292_years() {
+    run(async {
+        let runtime = Runtime::compio();
+        let service = Echo::new(&runtime);
+        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
+            .await
+            .unwrap();
+        let requests = connect(&runtime, server.port()).await;
+        let gated = runtime.spawn({
+            let requests = requests.clone();
+            let request = grpc_request("/test.Echo/Gated", &[("grpc-timeout", "99999999H")]);
+            async move { call(&requests, request, b"").await }
+        });
+        runtime.sleep(Duration::from_millis(20)).await;
+        service.open();
+        let answered = gated.await;
+        assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
+        server.close().await;
+    });
+}
+
+/// A server closed before its task first runs closes, as in Go.
+#[test]
+fn test_grpc_server_close_before_serve_starts() {
+    run(async {
+        let runtime = Runtime::compio();
+        for _ in 0..100 {
+            start(&runtime, "localhost:0").await.close().await;
+        }
+    });
+}
+
+/// The port is free once a server is closed, as in Go: whether the server
+/// closes before its task runs, or while an accept waits.
+#[test]
+fn test_grpc_server_close_releases_port() {
+    run(async {
+        let runtime = Runtime::compio();
+        for accepting in [false, true] {
+            for _ in 0..100 {
+                let server = start(&runtime, "127.0.0.1:0").await;
+                if accepting {
+                    runtime.sleep(Duration::from_millis(1)).await;
+                }
+                let port = server.port();
+                server.close().await;
+                if let Err(error) = StdListener::bind(("127.0.0.1", port)) {
+                    panic!("port {port} is bound after close, accepting {accepting}: {error}");
+                }
+            }
+        }
+    });
+}
+
+/// Close stops accepting at once, and waits for the calls open then, whose
+/// clients are told to open no more.
+#[test]
+fn test_grpc_server_close_waits_for_the_calls() {
+    run(async {
+        let runtime = Runtime::compio();
+        let service = Echo::new(&runtime);
+        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
+            .await
+            .unwrap();
+        let port = server.port();
+        let requests = connect(&runtime, port).await;
+        let gated = runtime.spawn({
+            let requests = requests.clone();
+            async move { call(&requests, grpc_request("/test.Echo/Gated", &[]), b"").await }
+        });
+        until(&runtime, || !service.events().is_empty()).await;
+        let closed = Rc::new(Cell::new(false));
+        let closing = runtime.spawn({
+            let closed = Rc::clone(&closed);
+            async move {
+                server.close().await;
+                closed.set(true);
+            }
+        });
+        runtime.sleep(Duration::from_millis(50)).await;
+        let refused = async {
+            let mut requests = requests.clone().ready().await?;
+            requests.send_request(unary(), true)
+        };
+        assert!(refused.await.is_err());
+        // Free for a new server, as with Go's SO_REUSEADDR, while the call runs
+        assert!(StdListener::bind(("127.0.0.1", port)).is_ok());
+        assert!(!closed.get(), "close ended before the call");
+        service.open();
+        let answered = gated.await;
+        assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
+        closing.await;
+        assert!(closed.get());
+    });
+}
+
+/// A server dropped without close stops accepting, and its connections serve
+/// their calls until their clients close them.
+#[test]
+fn test_grpc_server_drop_leaves_the_connections_open() {
+    run(async {
+        let runtime = Runtime::compio();
+        let server = start(&runtime, "127.0.0.1:0").await;
+        let port = server.port();
+        let requests = connect(&runtime, port).await;
+        assert_eq!(call(&requests, unary(), b"before").await.1, OK);
+        drop(server);
+        until(&runtime, || StdListener::bind(("127.0.0.1", port)).is_ok()).await;
+        let answered = call(&requests, unary(), b"after").await;
+        assert_eq!(answered, (vec![Bytes::from("after")], OK.to_owned()));
+    });
+}
+
+/// An accept that fails for good stops the server, which logs it, and the
+/// server still closes, as in Go: here on a socket that doesn't listen.
+#[test]
+fn test_grpc_server_serve_logs_failure() {
+    let lines = logging(|logs| {
+        run(async {
+            let runtime = Runtime::compio();
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(&address.into()).unwrap();
+            let listener = TcpListener::from_std(socket.into()).unwrap();
+            let address = listener.local_addr().unwrap();
+            let closing = Rc::<Closing>::default();
+            let serving = serve(
+                runtime.clone(),
+                "test".to_owned(),
+                address,
+                listener,
+                Echo::new(&runtime),
+                Rc::clone(&closing),
+            );
+            let server = GrpcServer {
+                name: "test".to_owned(),
+                address,
+                closing,
+                accepting: runtime.spawn(serving),
+            };
+            runtime.sleep(Duration::from_millis(10)).await;
+            server.close().await;
+        });
+        logs.lines()
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("ERROR "), "{lines:?}");
+    assert!(
+        lines[0].contains(": Failed to serve grpc_server=test"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains(": Stopped Grpc server grpc_server=test"),
+        "{lines:?}"
+    );
+}
+
+/// A server logs its start and its stop at the info level, as Go's does, and
+/// a connection that fails, which ends alone, at the debug level: grpc-go logs
+/// it only when asked.
+#[test]
+fn test_grpc_server_logs_as_go() {
+    logging(|logs| {
+        let port = run(async {
+            let runtime = Runtime::compio();
+            let server = start(&runtime, "127.0.0.1:0").await;
+            let port = server.port();
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.0.unwrap();
+            let failed = || {
+                logs.lines()
+                    .iter()
+                    .any(|line| line.contains("Connection failed"))
+            };
+            until(&runtime, failed).await;
+            let requests = connect(&runtime, port).await;
+            assert_eq!(call(&requests, unary(), b"hi").await.1, OK);
+            server.close().await;
+            port
+        });
+        let module = "oxia_common::rpc::grpc_server::listener";
+        let server = format!("grpc_server=test bind_address=127.0.0.1:{port}");
+        let lines = logs.lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!("INFO {module}: Started Grpc server {server}")
+        );
+        let failed = format!("DEBUG {module}: Connection failed peer=127.0.0.1:");
+        assert!(lines[1].starts_with(&failed), "{lines:?}");
+        assert_eq!(
+            lines[2],
+            format!("INFO {module}: Stopped Grpc server {server}")
+        );
+    });
+}
+
+/// An accept that fails for want of a descriptor is retried as grpc-go does,
+/// and close stops the retries. It runs in a process of its own, whose limit
+/// of files it lowers, and on Linux only: Linux keeps the connection queued
+/// for the next accept, where macOS drops it.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_grpc_server_serve_retries_temporary_errors() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return retries_temporary_errors();
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_grpc_server_serve_retries_temporary_errors");
+    let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+/// The body of `test_grpc_server_serve_retries_temporary_errors`, in its
+/// process of its own.
+#[cfg(target_os = "linux")]
+fn retries_temporary_errors() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    let limit = getrlimit(Resource::Nofile);
+    let lowered = Rlimit {
+        current: Some(256),
+        maximum: limit.maximum,
+    };
+    setrlimit(Resource::Nofile, lowered).unwrap();
+    logging(|logs| {
+        run(async {
+            let runtime = Runtime::compio();
+            let server = start(&runtime, "127.0.0.1:0").await;
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+
+            // Every descriptor taken but a client's, whose connection waits
+            let mut files = exhaust();
+            files.pop();
+            let connected = std::time::Instant::now();
+            let stream = TcpStream::connect(address).await.unwrap();
+            let delays = retries(&runtime, logs, 3).await;
+            assert_eq!(delays, ["5ms", "10ms", "20ms"]);
+            assert!(connected.elapsed() >= Duration::from_millis(15));
+
+            // Descriptors again: the connection is accepted, and served
+            files.truncate(files.len() - 4);
+            let requests = handshake(&runtime, stream).await;
+            let answered = call(&requests, unary(), b"accepted").await;
+            assert_eq!(answered, (vec![Bytes::from("accepted")], OK.to_owned()));
+
+            // The next accept that fails waits 5 ms again
+            let before = logs.retries().len();
+            files.extend(exhaust());
+            files.pop();
+            let _stream = TcpStream::connect(address).await.unwrap();
+            let delays = retries(&runtime, logs, before + 8).await;
+            let expected = [
+                "5ms", "10ms", "20ms", "40ms", "80ms", "160ms", "320ms", "640ms",
+            ];
+            assert_eq!(delays[before..], expected);
+
+            // Close while the server waits 640 ms to retry: it doesn't wait
+            let closing = std::time::Instant::now();
+            server.close().await;
+            assert!(closing.elapsed() < Duration::from_millis(320));
+            drop(files);
+            assert!(StdListener::bind(address).is_ok());
+        });
+    });
+}
+
+/// Opens files until the process may open no more.
+#[cfg(target_os = "linux")]
+fn exhaust() -> Vec<std::fs::File> {
+    let mut files = Vec::new();
+    loop {
+        match std::fs::File::open("/dev/null") {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                return files;
+            }
+        }
+    }
+}
+
+/// The delays of the retries of accepts that the server logged, once there
+/// are `count`.
+#[cfg(target_os = "linux")]
+async fn retries(runtime: &Runtime, logs: &Logs, count: usize) -> Vec<String> {
+    for _ in 0..10_000 {
+        let delays = logs.retries();
+        if delays.len() >= count {
+            return delays;
+        }
+        runtime.sleep(Duration::from_millis(1)).await;
+    }
+    panic!("fewer than {count} retries after 10 s: {:?}", logs.lines());
+}
+
+/// The backlog is the system's largest, as in Go: the connections wait in it
+/// while the server doesn't accept, up to `somaxconn`. On Linux only, whose
+/// `somaxconn` is 4096 by default, where macOS's is 128.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_grpc_server_start_listens_with_the_largest_backlog() {
+    let somaxconn = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    let count = somaxconn.trim().parse::<usize>().unwrap().min(200);
+    run(async {
+        let runtime = Runtime::compio();
+        let server = start(&runtime, "127.0.0.1:0").await;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        // The clients connect while this thread, which accepts, waits for
+        // them: a connection that the backlog doesn't hold isn't answered
+        let clients = std::thread::spawn(move || {
+            let timeout = Duration::from_secs(1);
+            let connect = |_| std::net::TcpStream::connect_timeout(&address, timeout);
+            (0..count).map(connect).collect::<io::Result<Vec<_>>>()
+        });
+        let clients = clients.join().unwrap();
+        server.close().await;
+        assert_eq!(clients.unwrap().len(), count);
+    });
+}
+
+/// A connection is accepted with the options of Go's: `TCP_NODELAY`, and its
+/// keep-alive, which the system's connections don't have.
+#[test]
+fn test_accept_sets_the_options_of_go() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let client = SockRef::from(&client);
+        assert!(!client.tcp_nodelay().unwrap());
+        assert!(!client.keepalive().unwrap());
+        let (stream, peer) = accept(&listener).await.unwrap();
+        assert_eq!(peer, client.local_addr().unwrap().as_socket().unwrap());
+        let socket = SockRef::from(&stream);
+        assert!(socket.tcp_nodelay().unwrap());
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(15)
+        );
+        let interval = socket.tcp_keepalive_interval().unwrap();
+        assert_eq!(interval, Duration::from_secs(15));
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), 9);
+    });
+}
+
+/// The delays of grpc-go after the accepts that fail: from 5 ms, twice as
+/// long each time, up to a second, and none after an error that isn't
+/// temporary.
+#[test]
+fn test_backoff_after() {
+    let mut backoff = Backoff::default();
+    let emfile = io::Error::from_raw_os_error(libc::EMFILE);
+    let delays: Vec<u128> = (0..10)
+        .map(|_| backoff.after(&emfile).unwrap().as_millis())
+        .collect();
+    assert_eq!(delays, [5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000]);
+    backoff.reset();
+    assert_eq!(backoff.after(&emfile), Some(FIRST_DELAY));
+    let einval = io::Error::from_raw_os_error(libc::EINVAL);
+    assert_eq!(backoff.after(&einval), None);
+}
+
+/// The errors of an accept that Go and grpc-go retry.
+#[test]
+fn test_is_temporary() {
+    for errno in [
+        libc::EINTR,
+        libc::EAGAIN,
+        libc::EWOULDBLOCK,
+        libc::ECONNABORTED,
+        libc::ECONNRESET,
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ETIMEDOUT,
+    ] {
+        assert!(
+            is_temporary(&io::Error::from_raw_os_error(errno)),
+            "{errno}"
+        );
+    }
+    for errno in [
+        libc::EINVAL,
+        libc::EBADF,
+        libc::ENOBUFS,
+        libc::ENOMEM,
+        libc::EPROTO,
+    ] {
+        assert!(
+            !is_temporary(&io::Error::from_raw_os_error(errno)),
+            "{errno}"
+        );
+    }
+    assert!(!is_temporary(&io::Error::other("not the system's")));
+}
+
+/// Addresses split as Go's `SplitHostPort` splits them, with Go's reasons.
+#[test]
+fn test_split_host_port() {
+    for (address, split) in [
+        ("", ("", 0)),
+        (":6648", ("", 6648)),
+        ("127.0.0.1:6648", ("127.0.0.1", 6648)),
+        ("localhost:0", ("localhost", 0)),
+        ("host:", ("host", 0)),
+        ("host:06648", ("host", 6648)),
+        ("[::1]:6648", ("::1", 6648)),
+        ("[::]:", ("::", 0)),
+        ("[fe80::1%eth0]:1", ("fe80::1%eth0", 1)),
+    ] {
+        assert_eq!(split_host_port(address).unwrap(), split, "{address}");
+    }
+    for (address, why) in [
+        ("host", "address host: missing port in address"),
+        ("[::1]", "address [::1]: missing port in address"),
+        ("[::1]x:80", "address [::1]x:80: missing port in address"),
+        (
+            "[::1]:80:90",
+            "address [::1]:80:90: too many colons in address",
+        ),
+        ("::1:80", "address ::1:80: too many colons in address"),
+        ("[::1:80", "address [::1:80: missing ']' in address"),
+        ("a[b:80", "address a[b:80: unexpected '[' in address"),
+        ("[a[]:80", "address [a[]:80: unexpected '[' in address"),
+        ("a]b:80", "address a]b:80: unexpected ']' in address"),
+        ("[a]:8]0", "address [a]:8]0: unexpected ']' in address"),
+        ("host:65536", "address 65536: invalid port"),
+        ("host:-1", "address -1: invalid port"),
+        // Go takes these two, as port 80
+        ("host:+80", "address +80: invalid port"),
+        ("host:http", "address http: invalid port"),
+    ] {
+        let error = split_host_port(address).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{address}");
+        assert_eq!(error.to_string(), why, "{address}");
+    }
+}
+
+/// A name binds its first IPv4 address, else its first one, as in Go.
+#[test]
+fn test_preferred() {
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    assert_eq!(preferred(&[]), None);
+    assert_eq!(
+        preferred(&[ip("::1"), ip("127.0.0.1")]),
+        Some(ip("127.0.0.1"))
+    );
+    assert_eq!(preferred(&[ip("::1"), ip("::2")]), Some(ip("::1")));
+    let mapped = [ip("::1"), ip("::ffff:10.0.0.1"), ip("127.0.0.1")];
+    assert_eq!(preferred(&mapped), Some(ip("::ffff:10.0.0.1")));
+}
+
+/// The address and the family that a listener binds, as Go decides them.
+#[test]
+fn test_socket_address() {
+    let ip = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+    let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+    for (bound, maps_ipv4, expected) in [
+        (None, true, (address("[::]:80"), true)),
+        (None, false, (address("0.0.0.0:80"), false)),
+        (ip("0.0.0.0"), true, (address("[::]:80"), true)),
+        (ip("0.0.0.0"), false, (address("0.0.0.0:80"), false)),
+        (ip("::"), true, (address("[::]:80"), true)),
+        // Go binds IPv4's wildcard for IPv6's
+        (ip("::"), false, (address("0.0.0.0:80"), false)),
+        (ip("::ffff:0.0.0.0"), true, (address("[::]:80"), true)),
+        (ip("::ffff:0.0.0.0"), false, (address("0.0.0.0:80"), false)),
+        (ip("127.0.0.1"), true, (address("127.0.0.1:80"), false)),
+        (ip("::1"), true, (address("[::1]:80"), false)),
+        (
+            ip("::ffff:127.0.0.1"),
+            true,
+            (address("127.0.0.1:80"), false),
+        ),
+    ] {
+        let decided = socket_address(bound, 80, maps_ipv4);
+        assert_eq!(decided, expected, "{bound:?} {maps_ipv4}");
+    }
+}
+
+/// Waits until `done`, for 10 s at most.
+async fn until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        runtime.sleep(Duration::from_millis(1)).await;
+    }
+    panic!("not done after 10 s");
+}
+
+/// Runs `future` on a runtime of compio's, alone among the tests that bind
+/// ports: in Go's order, which runs a package's tests one at a time, so that a
+/// port that a test frees stays free until it checks it.
+fn run<F: Future>(future: F) -> F::Output {
+    let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    compio::runtime::Runtime::new().unwrap().block_on(future)
+}
+
+/// Held by each test that binds ports, while it runs.
+static PORTS: Mutex<()> = Mutex::new(());
+
+/// A server of `Echo` on `bind_address`.
+async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
+    let service = Echo::new(runtime);
+    let started = GrpcServer::start(runtime, "test", bind_address, service).await;
+    started.unwrap()
+}
+
+/// A client of h2's on a TCP connection to the server on `port` of
+/// 127.0.0.1.
+async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    handshake(runtime, TcpStream::connect(address).await.unwrap()).await
+}
+
+/// A client of h2's on `stream`.
+async fn handshake(runtime: &Runtime, stream: TcpStream) -> SendRequest<Bytes> {
+    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    let (requests, connection) = h2::client::handshake(io).await.unwrap();
+    runtime
+        .spawn(async move {
+            let _ = connection.await;
+        })
+        .detach();
+    requests
+}
+
+/// A request of `/test.Echo/Unary`.
+fn unary() -> Request<()> {
+    grpc_request("/test.Echo/Unary", &[])
+}
+
+/// Sends `request` with `message`, and returns the messages of the answer,
+/// and its status.
+async fn call(
+    requests: &SendRequest<Bytes>,
+    request: Request<()>,
+    message: &[u8],
+) -> (Vec<Bytes>, String) {
+    let mut requests = requests.clone().ready().await.unwrap();
+    let (response, mut send) = requests.send_request(request, false).unwrap();
+    let len = u32::try_from(message.len()).unwrap();
+    let data = Bytes::from(frame(0, len, message));
+    send.send_data(data, true).unwrap();
+    answer(response).await
+}
+
+/// Runs `run` with the logs, from the debug level, going to the `Logs` that it
+/// takes, without their time.
+fn logging<T>(run: impl FnOnce(&Logs) -> T) -> T {
+    // As in test_db_process_write_logs_operations_at_debug_level: with a
+    // second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || run(&logs))
+}
+
+/// The logs that a subscriber writes.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// The lines that this module logged, so far.
+    fn lines(&self) -> Vec<String> {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        text.lines()
+            .filter(|line| line.contains(" oxia_common::rpc::grpc_server::listener"))
+            .map(|line| line.trim_start().to_owned())
+            .collect()
+    }
+
+    /// The delays of the retries of accepts, so far.
+    #[cfg(target_os = "linux")]
+    fn retries(&self) -> Vec<String> {
+        let lines = self.lines();
+        let retries = lines.iter().filter(|line| line.contains("Accept failed"));
+        let delays = retries.filter_map(|line| line.rsplit_once(" delay="));
+        delays.map(|(_, delay)| delay.to_owned()).collect()
+    }
+}
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
