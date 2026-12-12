@@ -598,26 +598,6 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 	return "", "", nil
 }
 
-func isEntryOfKey(it kvstore.KeyIterator, searchKey string) bool {
-	if !it.Valid() {
-		return false
-	}
-	rest, found := strings.CutPrefix(it.Key(), searchKey)
-	return found && !strings.Contains(rest, secondaryIdxSeparator)
-}
-
-func compareSecondaryKeys(db database.DB, indexPrefix string, a string, b string) int {
-	switch {
-	case a == b:
-		return 0
-	case strings.HasPrefix(b, a):
-		return -1
-	case strings.HasPrefix(a, b):
-		return 1
-	}
-	return db.CompareKeys(indexPrefix+a+secondaryIdxSeparator, indexPrefix+b+secondaryIdxSeparator)
-}
-
 // lastEntryOfShorterKey returns the keys of the last entry of the longest
 // secondary key that key extends with the separator or NUL, among the ones that
 // have an entry and sort after candidate, if not nil, or an empty primary key
