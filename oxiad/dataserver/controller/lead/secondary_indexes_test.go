@@ -974,6 +974,205 @@ func TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys(t *testing.T)
 	}
 }
 
+// A get finds the shorter keys that the requested key extends with the
+// separator, whose entries can sort after its search key: the ones of "b\x01"
+// ("b\x01\x01%2Fd") after the search key of "b\x01\x01" ("b\x01\x01\x01"), and
+// the ones of "a" ("a\x01%2Fa") after the one of "a\x01" ("a\x01\x01").
+func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends(t *testing.T) {
+	sep := secondaryIdxSeparator
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, kvFactory.Close()) }()
+			db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, keySorting, time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, db.Close()) }()
+
+			write := &proto.WriteRequest{}
+			for primaryKey, secondaryKey := range map[string]string{
+				"/a": "a",
+				"/b": "a" + sep,
+				"/c": "a" + sep + "x",
+				"/d": "b" + sep,
+				"/e": "c",
+			} {
+				write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				// "b\x01" is the greatest key before "b\x01\x01", and "c" the least after
+				{proto.KeyComparisonType_FLOOR, "b" + sep + sep, "/d"},
+				{proto.KeyComparisonType_LOWER, "b" + sep + sep, "/d"},
+				{proto.KeyComparisonType_CEILING, "b" + sep + sep, "/e"},
+				{proto.KeyComparisonType_HIGHER, "b" + sep + sep, "/e"},
+				// "b\x01\x01" has no entries: LOWER goes on with "b\x01"
+				{proto.KeyComparisonType_LOWER, "b" + sep + sep + sep, "/d"},
+				// No entry sorts before the search key of "a\x01": LOWER seeks the
+				// last entry of "a", back over the ones of "a\x01x"
+				{proto.KeyComparisonType_LOWER, "a" + sep, "/a"},
+				// "a\x01x" sorts between "a" and "a\x01z"
+				{proto.KeyComparisonType_LOWER, "a" + sep + "z", "/c"},
+				// CEILING steps over the entries of "a\x01" and of "a"
+				{proto.KeyComparisonType_CEILING, "a" + sep + sep, "/c"},
+			} {
+				res, err := secondaryIndexGet(&proto.GetRequest{
+					Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+				}, db)
+				require.NoError(t, err, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, proto.Status_OK, res.Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+		})
+	}
+}
+
+// A get of a key that extends a stored secondary key with a NUL must answer in
+// the order of the secondary keys, like "9" < "a" < "a\x00" < "b". The
+// comparison with the entry cut down to the form of the search key puts the
+// search key of "a\x00" ("a\x00\x01") before the entry of "a" ("a\x01"),
+// because 0x00 < 0x01, so the raw order of the entries disagrees with the
+// order of the secondary keys.
+func TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul(t *testing.T) {
+	nul := "\x00"
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, kvFactory.Close()) }()
+			db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, keySorting, time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, db.Close()) }()
+
+			write := &proto.WriteRequest{}
+			for primaryKey, secondaryKey := range map[string]string{
+				"/y": "9",
+				"/x": "a",
+				"/z": "b",
+				"/w": "c" + nul + "d",
+			} {
+				write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				// "a" is the greatest key at or before "a\x00", and "b" the least after
+				{proto.KeyComparisonType_FLOOR, "a" + nul, "/x"},
+				{proto.KeyComparisonType_CEILING, "a" + nul, "/z"},
+				{proto.KeyComparisonType_LOWER, "a" + nul, "/x"},
+				{proto.KeyComparisonType_HIGHER, "a" + nul, "/z"},
+				// The requested key can end with more NULs, or a key extend it with one
+				{proto.KeyComparisonType_LOWER, "b" + nul + nul, "/z"},
+				{proto.KeyComparisonType_FLOOR, "c" + nul + "d" + nul, "/w"},
+				{proto.KeyComparisonType_CEILING, "c", "/w"},
+				{proto.KeyComparisonType_HIGHER, "c", "/w"},
+				{proto.KeyComparisonType_FLOOR, "c", "/z"},
+				{proto.KeyComparisonType_LOWER, "c", "/z"},
+			} {
+				res, err := secondaryIndexGet(&proto.GetRequest{
+					Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+				}, db)
+				require.NoError(t, err, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, proto.Status_OK, res.Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+		})
+	}
+}
+
+func TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension(t *testing.T) {
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, kvFactory.Close()) }()
+			db, err := database.NewDB(constant.DefaultNamespace, 1, kvFactory, keySorting, time.Hour, time2.SystemClock)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, db.Close()) }()
+
+			write := &proto.WriteRequest{}
+			for primaryKey, secondaryKey := range map[string]string{"/x": "a", "/y": "a\x00b"} {
+				write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = db.ProcessWrite(write, 0, 0, WrapperUpdateOperationCallback)
+			require.NoError(t, err)
+
+			for _, tc := range []struct {
+				comparison  proto.KeyComparisonType
+				key         string
+				expectedKey string
+			}{
+				{proto.KeyComparisonType_CEILING, "a", "/x"},
+				{proto.KeyComparisonType_HIGHER, "a", "/y"},
+				{proto.KeyComparisonType_FLOOR, "a\x00b", "/y"},
+				{proto.KeyComparisonType_LOWER, "a\x00b", "/x"},
+			} {
+				res, err := secondaryIndexGet(&proto.GetRequest{
+					Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+				}, db)
+				require.NoError(t, err, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, proto.Status_OK, res.Status, "%v %q", tc.comparison, tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "%v %q", tc.comparison, tc.key)
+			}
+		})
+	}
+}
+
+// On a split child, a get checks the entries of the shorter keys that the
+// requested key extends, which can sort after the entries of the requested key,
+// for a record that the child keeps.
+func TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild(t *testing.T) {
+	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kvFactory.Close()) }()
+	// The child keeps the record at "a", and not the one at "b"
+	left, right := splitKeysWith("key-%d", splitTestChildRange, 1)
+	write := &proto.WriteRequest{}
+	for primaryKey, secondaryKey := range map[string]string{left[0]: "a", right[0]: "b"} {
+		write.Puts = append(write.Puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+			SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+	}
+	child := newSplitChildDB(t, kvFactory, 2, write)
+	defer func() { assert.NoError(t, child.Close()) }()
+
+	for _, tc := range []struct {
+		comparison  proto.KeyComparisonType
+		key         string
+		expectedKey string
+	}{
+		{proto.KeyComparisonType_FLOOR, "b" + secondaryIdxSeparator, left[0]},
+		{proto.KeyComparisonType_LOWER, "b" + secondaryIdxSeparator, left[0]},
+		{proto.KeyComparisonType_FLOOR, "b\x00", left[0]},
+		{proto.KeyComparisonType_LOWER, "b\x00", left[0]},
+		{proto.KeyComparisonType_CEILING, "a" + secondaryIdxSeparator, ""},
+	} {
+		res, err := secondaryIndexGet(&proto.GetRequest{
+			Key: tc.key, ComparisonType: tc.comparison, SecondaryIndexName: pb.String("idx"),
+		}, child)
+		require.NoError(t, err, tc.comparison)
+		if tc.expectedKey == "" {
+			assert.Equal(t, proto.Status_KEY_NOT_FOUND, res.Status, tc.comparison)
+			continue
+		}
+		assert.Equal(t, proto.Status_OK, res.Status, tc.comparison)
+		assert.Equal(t, tc.expectedKey, res.GetKey(), tc.comparison)
+	}
+}
+
 func TestSecondaryIndices_ListFollowsKeySorting(t *testing.T) {
 	var shard int64 = 1
 
@@ -1834,6 +2033,7 @@ func TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey(t *testing.T) {
 	}{
 		{comparison: proto.KeyComparisonType_LOWER, key: "", entry: indexPrefix},
 		{comparison: proto.KeyComparisonType_CEILING, key: "a", entry: indexPrefix + "b"},
+		{comparison: proto.KeyComparisonType_HIGHER, key: "", entry: indexPrefix + "a"},
 	} {
 		t.Run(tc.comparison.String(), func(t *testing.T) {
 			db, _ := newReadErrorsTestDB(t)
@@ -2029,4 +2229,133 @@ func pebbleBatchRepr(encoder compare.Encoder, writes []batchWrite) ([]byte, erro
 		}
 	}
 	return batch.Repr(), nil
+}
+
+func TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey(t *testing.T) {
+	var shard int64 = 1
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, _ := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			walFactory := newTestWalFactory(t)
+
+			lc, _ := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpc.NewMockRpcClient(), walFactory, kvFactory,
+				&proto.NewTermOptions{KeySorting: keySorting})
+			_, _ = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+			_, _ = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              1,
+				ReplicationFactor: 1,
+				FollowerMaps:      nil,
+			})
+
+			// Many records share the secondary key "m", with one record on each
+			// side of it
+			puts := []*proto.PutRequest{
+				{Key: "l", Value: []byte("l"), SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "l"}}},
+				{Key: "n", Value: []byte("n"), SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "n"}}},
+			}
+			for i := range 50 {
+				key := fmt.Sprintf("m-%02d", i)
+				puts = append(puts, &proto.PutRequest{
+					Key:              key,
+					Value:            []byte(key),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: "m"}},
+				})
+			}
+			_, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shard, Puts: puts})
+			assert.NoError(t, err)
+
+			tests := []struct {
+				key            string
+				expectedKey    string
+				expectedSecKey string
+			}{
+				{"l", "m-00", "m"},
+				{"m", "n", "n"},
+				{"n", "", ""},
+			}
+			for _, tc := range tests {
+				resps, err := readAll(context.Background(), lc, &proto.ReadRequest{
+					Shard: &shard,
+					Gets: []*proto.GetRequest{{
+						Key:                tc.key,
+						ComparisonType:     proto.KeyComparisonType_HIGHER,
+						SecondaryIndexName: pb.String("idx"),
+					}},
+				})
+				assert.NoError(t, err)
+				assert.Equal(t, 1, len(resps))
+
+				res := resps[0]
+				if tc.expectedKey == "" {
+					assert.Equal(t, proto.Status_KEY_NOT_FOUND, res.Status, "higher than %q", tc.key)
+					continue
+				}
+				assert.Equal(t, proto.Status_OK, res.Status, "higher than %q", tc.key)
+				assert.Equal(t, tc.expectedKey, res.GetKey(), "higher than %q", tc.key)
+				assert.Equal(t, tc.expectedSecKey, res.GetSecondaryIndexKey(), "higher than %q", tc.key)
+			}
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
+}
+
+func TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator(t *testing.T) {
+	var shard int64 = 1
+
+	for _, keySorting := range []proto.KeySortingType{proto.KeySortingType_NATURAL, proto.KeySortingType_HIERARCHICAL} {
+		t.Run(keySorting.String(), func(t *testing.T) {
+			kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+			require.NoError(t, err)
+			walFactory := newTestWalFactory(t)
+
+			lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard,
+				rpc.NewMockRpcClient(), walFactory, kvFactory, &proto.NewTermOptions{KeySorting: keySorting})
+			require.NoError(t, err)
+			_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
+			require.NoError(t, err)
+			_, err = lc.BecomeLeader(context.Background(), &proto.BecomeLeaderRequest{
+				Shard:             shard,
+				Term:              1,
+				ReplicationFactor: 1,
+			})
+			require.NoError(t, err)
+
+			// The entry of "a\x01x" sorts between the one of "a" and the end of
+			// the entries of "a", so the get can't skip to that end
+			var puts []*proto.PutRequest
+			for primaryKey, secondaryKey := range map[string]string{
+				"/a": "a",
+				"/c": "a" + secondaryIdxSeparator + "x",
+				"/d": "b",
+			} {
+				puts = append(puts, &proto.PutRequest{Key: primaryKey, Value: []byte(primaryKey),
+					SecondaryIndexes: []*proto.SecondaryIndex{{IndexName: "idx", SecondaryKey: secondaryKey}}})
+			}
+			_, err = lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shard, Puts: puts})
+			require.NoError(t, err)
+
+			resps, err := readAll(context.Background(), lc, &proto.ReadRequest{
+				Shard: &shard,
+				Gets: []*proto.GetRequest{{
+					Key:                "a",
+					ComparisonType:     proto.KeyComparisonType_HIGHER,
+					SecondaryIndexName: pb.String("idx"),
+				}},
+			})
+			require.NoError(t, err)
+			require.Len(t, resps, 1)
+			assert.Equal(t, proto.Status_OK, resps[0].Status)
+			assert.Equal(t, "/c", resps[0].GetKey())
+			assert.Equal(t, "a"+secondaryIdxSeparator+"x", resps[0].GetSecondaryIndexKey())
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvFactory.Close())
+			assert.NoError(t, walFactory.Close())
+		})
+	}
 }

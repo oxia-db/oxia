@@ -208,11 +208,13 @@ var goldenShards = []struct {
 // that their records can't drift from what the Go code writes. Every shard
 // applies the same entries, with every feature enabled, and is flushed after
 // the second and the third: Pebble compacts those two tables into one in the
-// last level, below the table of the closing flush, which shadows some of their
-// records. Pebble's files differ from one run to the next, e.g. by the creation
-// time of each table in the MANIFEST, so the test compares the records that
-// Pebble reads back, which testdata lists beside the databases. Regenerate
-// them with:
+// last level, below the table of the last flush, which shadows some of their
+// records. That flush is the one of a new term, which the shard records after
+// the entries, with the options that ToDbOption takes from a NewTerm with
+// every feature, at the time of the clock. Pebble's files differ from one run
+// to the next, e.g. by the creation time of each table in the MANIFEST, so the
+// test compares the records that Pebble reads back, which testdata lists
+// beside the databases. Regenerate them with:
 //
 //	go test ./oxiad/dataserver/database -run TestDBGolden -update
 func TestDBGolden(t *testing.T) {
@@ -238,6 +240,11 @@ func TestDBGolden(t *testing.T) {
 				require.NoError(t, db.Flush())
 			}
 		}
+		require.NoError(t, db.UpdateTerm(1, ToDbOption(&proto.NewTermOptions{
+			EnableNotifications: true,
+			KeySorting:          golden.keySorting,
+			Features:            feature.SupportedFeatures(),
+		})))
 		require.NoError(t, db.Close())
 	}
 	require.NoError(t, factory.Close())
@@ -2812,6 +2819,37 @@ func TestDBRangeScanReturnsNotificationsAsStored(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestDBRangeScanCopiesNotificationsOutOfTheIterator(t *testing.T) {
+	d, kv := newHookedTestDB(t)
+	for i := range 2 {
+		_, err := d.ProcessWrite(&proto.WriteRequest{
+			Puts: []*proto.PutRequest{{Key: fmt.Sprintf("k%d", i), Value: []byte("v")}},
+		}, int64(i), 0, NoOpCallback)
+		require.NoError(t, err)
+	}
+	stored := dumpKV(t, d)
+	kv.recycleValues.Store(true)
+
+	it, err := d.RangeScan(&proto.RangeScanRequest{
+		StartInclusive:      notificationsPrefix + "/",
+		EndExclusive:        notificationsPrefix + "0",
+		IncludeInternalKeys: true,
+	})
+	require.NoError(t, err)
+	var responses []*proto.GetResponse
+	for ; it.Valid(); it.Next() {
+		res, err := it.Value()
+		require.NoError(t, err)
+		responses = append(responses, res)
+	}
+	require.NoError(t, it.Close())
+
+	require.Len(t, responses, 2)
+	for _, res := range responses {
+		assert.Equal(t, stored[res.GetKey()], string(res.Value))
+	}
+}
+
 func TestDBRangeScanFailsOnCorruptedRecord(t *testing.T) {
 	db := newNotificationsTestDB(t)
 	putRawKey(t, db.RawKV(), "a", []byte{0xff})
@@ -3182,6 +3220,7 @@ type hookedKV struct {
 	scanBounds     func(op, lowerBound, upperBound string) (string, string)
 	failure        atomic.Pointer[kvFailure]
 	failures       atomic.Int64
+	recycleValues  atomic.Bool
 }
 
 // failOn makes the calls of op on key, or on any key if empty, fail with
@@ -3390,14 +3429,34 @@ func (it *hookedReverseKeyIterator) Close() error {
 // hookedKeyValueIterator is an iterator of hookedKV.
 type hookedKeyValueIterator struct {
 	kvstore.KeyValueIterator
-	kv *hookedKV
+	kv       *hookedKV
+	valueBuf []byte
 }
 
 func (it *hookedKeyValueIterator) Value() ([]byte, error) {
 	if err := it.kv.injected(opValue, it.Key()); err != nil {
 		return nil, err
 	}
-	return it.KeyValueIterator.Value()
+	value, err := it.KeyValueIterator.Value()
+	if err != nil || !it.kv.recycleValues.Load() {
+		return value, err
+	}
+	if cap(it.valueBuf) < len(value) {
+		it.valueBuf = make([]byte, len(value))
+	}
+	it.valueBuf = it.valueBuf[:len(value)]
+	copy(it.valueBuf, value)
+	return it.valueBuf, nil
+}
+
+func (it *hookedKeyValueIterator) Next() bool {
+	clear(it.valueBuf)
+	return it.KeyValueIterator.Next()
+}
+
+func (it *hookedKeyValueIterator) Prev() bool {
+	clear(it.valueBuf)
+	return it.KeyValueIterator.Prev()
 }
 
 func (it *hookedKeyValueIterator) Error() error {
@@ -3471,7 +3530,7 @@ type goldenEntry struct {
 }
 
 // goldenEntries returns the entries of the golden databases, in the order of
-// their offsets. The last two are left to the closing flush, whose table
+// their offsets. The last two are left to the last flush, whose table
 // shadows records of the earlier ones: an overwrite of "/a", the deletion of
 // "/a/b", and the deletion of a range of more keys than are deleted one by one.
 func goldenEntries() []goldenEntry {

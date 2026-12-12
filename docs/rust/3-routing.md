@@ -4,8 +4,9 @@
 > Previous: [2. Architecture](2-architecture.md). Next: [4. Compatibility](4-compatibility.md).
 
 How a gRPC request reaches the event loop that owns its shard, and how the answer gets
-back. Everything here is a proposal except what D2, D6, D9, D10 and D11 fix, and its
-costs are **unmeasured** (§13).
+back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D45 fix.
+What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
+(§13).
 
 ## 1. The problem
 
@@ -39,9 +40,12 @@ shard's core is an optimization on top (§12).
 └───────────────────────────────────┘         └───────────────────────────────┘
 ```
 
-- **Transport**, on the core that accepted the connection: TLS, HTTP/2, gRPC's message
-  framing, authentication, and the authority check that `validateAuthority` does today.
-  It never decodes a request beyond finding its shard.
+- **Transport**, on the core that accepted the connection: TLS, HTTP/2 with `h2` used
+  directly (D44), gRPC's message framing, authentication, and the authority check that
+  `validateAuthority` does today. It never decodes a request beyond finding its shard.
+  It sets `TCP_NODELAY` and TCP keep-alive on every connection, as Go's sockets have by
+  default: without `TCP_NODELAY`, a small answer waits for the client's delayed
+  acknowledgement, about 40 ms on Linux.
 - **Router**, on the same core: finds the shard of a stream when it opens (§3), finds
   the core that owns it (§6), and passes the stream's frames (§4).
 - **Shard**, on its own core: decodes the request, executes it, encodes the response.
@@ -120,26 +124,33 @@ core's inbox, which keeps each sender's order (§5).
 
 ## 5. The queues between cores
 
-**Unmeasured.** Each core has one inbox, a queue with many senders and one receiver.
-Every other core and the control thread send to it, and one task on the core drains it
-and hands each frame to the stream it belongs to, which is local state of that core.
+Each core has one inbox, a queue with many senders and one receiver. Every other core
+and the control thread send to it, and one task on the core drains it and hands each
+frame to the stream it belongs to, which is local state of that core. The spike of
+phase 0 measured it, with two cores and with up to five senders
+([implementation plan](implementation-plan.md) §5).
 
 - **One wake for a burst.** A sender wakes the receiving core only when its drain task
   is parked. Under load the task rarely parks, so a batch of frames costs one wake or
-  none. compio has no `MSG_RING`: one runtime wakes another through its eventfd. Here
-  that is paid per burst, and what it costs, idle and loaded, is the first thing the
-  spike measures.
+  none. compio has no `MSG_RING`: one runtime wakes another through its eventfd. In the
+  spike, a hop between idle cores cost a park and a wake on each side, 22–24 µs more
+  CPU than a request served on its own core, where with 64 requests in flight it cost
+  0.5–0.6 µs more, and a core parked once in a hundred requests.
+- **No spin before parking.** A core that spins a while before it parks is quicker
+  only for a frame that arrives during the spin. In the spike, a spin of 10 or 50 µs
+  shortened a hop between requests 100 µs or 1 ms apart by 11% at most, and the longer
+  one took about four times the CPU.
 - **Not one queue per stream.** With one waker per stream, every response to a
   different stream could be a wake of its own.
-- **Not one queue per pair of cores, to begin with.** A queue for each ordered pair has
-  one sender, so two senders never touch the same memory, which is how Seastar does it.
-  An inbox has its senders meet at the queue's tail: one atomic exchange per frame, on
-  a cache line that the sending cores pass around. That costs only when many cores send
-  to one core at a high rate. With the two cores of the benchmark's data servers
-  ([goals](1-goals.md) §2), the two designs are the same queue. And the inbox is
-  simpler: one queue and one waker per core, where the pairs grow with the square of
-  the cores, and nothing to keep fair between senders. A queue per pair is the answer
-  if the spike shows the senders contending (§13).
+- **Not one queue per pair of cores.** A queue for each ordered pair has one sender, so
+  two senders never touch the same memory, which is how Seastar does it. An inbox has
+  its senders meet at the queue's tail: one atomic exchange per frame, on a cache line
+  that the sending cores pass around. With the two cores of the benchmark's data
+  servers ([goals](1-goals.md) §2), the two designs are the same queue. With five cores
+  sending to one, in the spike, the receiver's CPU per request rose about as much with a
+  queue per sender as with the inbox. And the inbox is simpler: one queue and one waker
+  per core, where the pairs grow with the square of the cores, and nothing to keep fair
+  between senders.
 - **Not the HTTP/2 library's own handles.** A shard's core could be handed a stream's
   body and read it directly, if the library's handles can cross threads. But `h2` keeps
   the state of all the streams of a connection behind one mutex (`Arc<Mutex<Inner>>` in
@@ -148,6 +159,12 @@ and hands each frame to the stream it belongs to, which is local state of that c
   exists to remove.
 - **Bounded by credit, not by the queue.** A queue never refuses a frame. What bounds
   the frames in flight is each stream's credit (§8).
+
+**A frame waits for the loop.** The drain task runs when the receiving core's loop comes
+to it: compio takes the wakes from other threads once per round of its loop, and queues
+them behind the tasks that are already waiting. Under load, in the spike, a frame waited
+26–31 µs in each inbox at the median, which fits that wait, though no run varied the
+loop. Whether a core should drain its inbox more often is for phase 4.
 
 ## 6. The table of shards
 
@@ -208,8 +225,12 @@ They must be the ones the Go server gives, with the same codes and details
 **Credit, in both directions, tied to HTTP/2's own windows.**
 
 - **Requests.** The shard's core grants each stream a number of requests in flight. The
-  router stops reading a stream's body when the credit is used, HTTP/2's window fills,
-  and the client waits. The Go server already bounds a write stream this way, with
+  router reads a stream's frames as they arrive. The window of the bytes of a message
+  that the stream has credit for goes back to the client as they arrive, so a message
+  larger than the window still arrives whole. The bytes past the credit wait in the
+  router, and keep their window: HTTP/2's window fills, and the client waits, until the
+  shard frees credit and the router passes the waiting messages on and gives their
+  window back. The Go server already bounds a write stream this way, with
   `maxWriteStreamPendingWrites`, 1024: the credit of a `WriteStream` is that number, so
   the bound a client sees is the same.
 - **Responses.** A scan or a notification stream must not outrun a slow client. The
@@ -217,11 +238,35 @@ They must be the ones the Go server gives, with the same codes and details
   on the shard's core waits for it, holding its snapshot or its position meanwhile, as
   a blocked `Send` does in Go.
 
+**Why the router reads the frames.** Leaving them unread in `h2` would hold the client
+back too, but since 0.4.16, `h2` counts the DATA frames of less than 256 bytes that wait
+unread in it, each at 256 bytes less its size, and closes the whole connection, with
+`ENHANCE_YOUR_CALM`, when they pass half the connection's window. A write is often a
+few tens of bytes, so a stream's window holds thousands of them. In the spike, the
+frames of one `WriteStream` of the Rust client, left unread, closed its connection at
+windows of 1 MiB, with every other stream on it, and a frame that waited in `h2` took
+about 290 bytes beyond its payload ([implementation plan](implementation-plan.md) §5).
+Read into the router, a frame no longer counts, and costs its payload. hyper gives a
+frame's window back as soon as it hands the frame over, so it can hold a stream back
+only by not reading it: that is why the transport is `h2` (D44).
+
+**The windows.** A stream that waits keeps its window's worth of the connection's
+window. So the connection's window is at least the streams a connection may have open
+times a stream's window, or a few streams that wait would hold back every other shard
+on the connection. That needs a limit on the streams of a connection, which the Go
+server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
+for a stream and as much for the connection, so one stream that waits holds back the
+others of its connection.
+
 **Ending.**
 
 - **The client goes away.** A reset, a disconnection or an expired deadline becomes
   `Cancel`, and the shard's core stops the work of that stream. The deadline travels in
-  `Open`, so the shard's core can also refuse work that is already too late.
+  `Open`, so the shard's core can also refuse work that is already too late. The
+  transport keeps the deadline's timer: `h2` doesn't read `grpc-timeout`.
+- **A connection goes quiet.** The transport pings a connection that has been idle for
+  two hours, and closes it when the answer doesn't come within 20 seconds, as gRPC-go's
+  server does by default. `h2` answers the client's pings, but sends none of its own.
 - **The shard goes away.** When a shard stops leading or closes, its core answers every
   open stream and every frame still queued for it. A write stream gets
   `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the
@@ -265,8 +310,8 @@ in one process don't see each other ([architecture](2-architecture.md) §6).
 
 ## 12. Later: clients that know the shard's core
 
-Not in the first version (D6). Recorded here so that the first version doesn't close the
-door:
+Not in the first version (D6), and not before phase 4, which takes it up if the hop's
+cost calls for it (D45). Recorded here so that the first version doesn't close the door:
 
 - **Where it is told.** In the shard assignments, as optional protobuf fields (D10).
   A client gets a shard's leader and how to reach its core in one update. Old clients
@@ -357,20 +402,24 @@ the connection, which changes nothing on the wire at all.
 
 ## 13. Open questions
 
-1. **A gRPC server on compio. Unmeasured.** The Rust client runs hyper's HTTP/2 client
-   on compio, through cyper-core. Nothing in roble or the Rust client serves
-   HTTP/2 on compio: the client's mock server runs on tokio. Phase 0 builds one, with
-   unary calls and streams in both directions, TLS and keep-alive, and runs the Java,
-   Go and Rust clients against it ([implementation plan](implementation-plan.md) §5).
-   Whether it is hyper or `h2` used directly depends on how much control the credit of
-   §8 needs.
-2. **What a hop costs. Unmeasured**, idle and under load, and with it whether a core
-   should spin briefly before it parks. And whether many cores sending to one core's
-   inbox contend enough to want a queue per pair of cores (§5).
-3. **Should every core accept connections?** The alternative is a few cores for
-   connections and the rest for shards. It keeps TLS and HTTP/2 away from a hot shard's
-   core, and it makes every request hop, where one in as many as there are cores doesn't
-   today. The spike can run both.
+1. **A gRPC server on compio: answered** ([implementation plan](implementation-plan.md)
+   §5). The transport is `h2` used directly (D44). The routing stands as written, but
+   for how §8 holds a stream back: the router reads its frames and keeps their window,
+   where it was to stop reading them.
+2. **What a hop costs: measured on two cores**
+   ([implementation plan](implementation-plan.md) §5). One inbox per core, and no spin
+   before a core parks (§5). Connections aware of the shard's core stay in phase 4
+   (D45). Still open, for phase 4: the hop through gRPC with more than two cores and on
+   the benchmark's hardware, and whether a core should drain its inbox more often.
+3. **Should every core accept connections? Measured with an even load**
+   ([implementation plan](implementation-plan.md) §5). The alternative is a few cores
+   for connections and the rest for shards, which makes every request hop. Against two
+   cores that each accept, with today's clients, a core that only accepted used less
+   CPU per request, but by gathering the work of both on itself: one core that did
+   everything used less again. Its median was 60–414 µs higher, its p99 tied or higher,
+   and at the highest rate its core was 75% busy while the shards' core was 16–17%. So
+   every core accepts, as §2 has it. Still open: a hot shard, whose core the alternative
+   would spare TLS and HTTP/2.
 4. **Placing by count.** The core with the fewest shards is not the core with the least
    load. With no moves (D11), a bad placement lasts until a restart. Is the size of a
    shard on disk, known at startup, worth using?
@@ -380,3 +429,13 @@ the connection, which changes nothing on the wire at all.
    start an election for every shard of that server, including those on healthy cores.
 6. **`SO_REUSEPORT` on macOS** doesn't spread connections as Linux does. Development
    there can use one acceptor that deals connections out to the cores.
+7. **A limit on the streams of a connection.** The windows of §8 need one. The Go
+   server has none: gRPC-go sets no limit by default, and Oxia doesn't set one. A
+   client that reaches the limit waits for a stream to end before it opens another.
+   What limit is high enough for every client, and what stream window does it leave,
+   with a connection's window of 2 GiB at most?
+8. **Pings more often than every 5 s.** The Go server sends away a client that pings
+   more often ([compatibility](4-compatibility.md) §1). `h2` answers pings on its own
+   and, as read in 0.4.21 and not tried, doesn't tell the transport of them, so the
+   transport doesn't do the same. Does it have to, when no client of Oxia pings that
+   often?

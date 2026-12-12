@@ -114,13 +114,22 @@ func TestSecondaryIndexGetReadFailure(t *testing.T) {
 	putKeys(t, db.RawKV(), secondaryIndexKey("/b", &proto.SecondaryIndex{IndexName: "idx", SecondaryKey: "5"}))
 	flushIntoUnreadableSST(t, db.RawKV(), dataDir)
 
-	for _, comparisonType := range []proto.KeyComparisonType{proto.KeyComparisonType_EQUAL, proto.KeyComparisonType_FLOOR} {
+	for _, tc := range []struct {
+		comparisonType proto.KeyComparisonType
+		key            string
+	}{
+		{proto.KeyComparisonType_EQUAL, "5"},
+		{proto.KeyComparisonType_FLOOR, "5"},
+		// The walk back from the search key finds "0", and then LOWER reads the
+		// entries of "5", which the requested key extends
+		{proto.KeyComparisonType_LOWER, "5" + secondaryIdxSeparator},
+	} {
 		res, err := secondaryIndexGet(&proto.GetRequest{
-			Key:                "5",
+			Key:                tc.key,
 			SecondaryIndexName: pb.String("idx"),
-			ComparisonType:     comparisonType,
+			ComparisonType:     tc.comparisonType,
 		}, db)
-		assert.ErrorIs(t, err, os.ErrPermission, comparisonType)
-		assert.Nil(t, res, comparisonType)
+		assert.ErrorIs(t, err, os.ErrPermission, tc.comparisonType)
+		assert.Nil(t, res, tc.comparisonType)
 	}
 }

@@ -14,5 +14,158 @@
 
 //! A shard's write-ahead log, as `oxiad/dataserver/wal` is in Go
 //! (`docs/rust/2-architecture.md` §4).
+//!
+//! It has the format of the files so far, [`codec`], and the segments, which
+//! hold the entries of the log in those files: [`ReadWriteSegment`], the one
+//! that the log appends to, and [`ReadOnlySegment`], one that it no longer
+//! appends to. They read and write their files through roble's [`Fs`], where
+//! the Go segments map them in memory.
+//!
+//! [`Fs`]: roble::Fs
 
 pub mod codec;
+mod readonly_segment;
+mod readwrite_segment;
+mod segment_config;
+
+use std::fmt;
+use std::path::PathBuf;
+
+pub use readonly_segment::ReadOnlySegment;
+pub use readwrite_segment::ReadWriteSegment;
+
+/// The offset before the first entry of a log, which the last offset of a log
+/// with no entry is, as `InvalidOffset` in Go.
+pub const INVALID_OFFSET: i64 = -1;
+
+/// What failed in the log.
+#[derive(Debug)]
+pub enum Error {
+    /// An operation of the filesystem failed.
+    Io {
+        /// What the log was doing.
+        context: &'static str,
+        /// The file or the directory.
+        path: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// The entry isn't in the segment, as `ErrOffsetOverflow` in Go.
+    OffsetOutOfRange {
+        /// The entry asked for.
+        offset: i64,
+        /// The first entry of the segment.
+        first: i64,
+        /// The last entry of the segment.
+        last: i64,
+    },
+    /// An append isn't of the entry after the last one, as
+    /// `ErrInvalidArgument` in Go.
+    InvalidNextOffset {
+        /// The entry appended.
+        offset: i64,
+        /// The entry after the last one.
+        expected: i64,
+    },
+    /// The entry doesn't fit in what is left of the segment, as
+    /// `ErrWALSegmentFull` in Go.
+    SegmentFull {
+        /// The size of the entry.
+        size: usize,
+    },
+    /// An append of an entry with no bytes, which can't be told from where the
+    /// records end, as `ErrWALEmptyPayload` in Go.
+    EmptyPayload,
+    /// The record of an entry is corrupted, cut short, or not there.
+    Record {
+        /// The segment's file.
+        path: PathBuf,
+        /// The entry.
+        offset: i64,
+        /// What is wrong with it.
+        error: codec::Error,
+    },
+    /// Rebuilding the index of a segment found a corrupted record that may
+    /// have been acknowledged.
+    Recovery {
+        /// The segment's file.
+        path: PathBuf,
+        /// The record.
+        error: codec::RecoveryError,
+    },
+    /// The segment holds no entry, so it can't be read, as
+    /// `ErrWALEmptySegment` in Go.
+    EmptySegment {
+        /// The segment's file.
+        path: PathBuf,
+    },
+}
+
+impl Error {
+    fn io(context: &'static str, path: impl Into<PathBuf>, source: roble::Error) -> Self {
+        Error::Io {
+            context,
+            path: path.into(),
+            source,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io {
+                context,
+                path,
+                source,
+            } => write!(f, "{context} {}: {source}", path.display()),
+            Error::OffsetOutOfRange {
+                offset,
+                first,
+                last,
+            } => write!(
+                f,
+                "offset overflow: entry {offset} isn't in the segment, from {first} to {last}"
+            ),
+            Error::InvalidNextOffset { offset, expected } => write!(
+                f,
+                "invalid next offset in wal: {offset}, where {expected} is next"
+            ),
+            Error::SegmentFull { size } => {
+                write!(f, "wal segment full: no room for an entry of {size} bytes")
+            }
+            Error::EmptyPayload => f.write_str("empty payload"),
+            Error::Record {
+                path,
+                offset,
+                error,
+            } => write!(
+                f,
+                "read record failed in {}. entryOffset: {offset}: {error}",
+                path.display()
+            ),
+            Error::Recovery { path, error } => write!(
+                f,
+                "failed to rebuild the index of segment file {}: {error}",
+                path.display()
+            ),
+            Error::EmptySegment { path } => {
+                write!(f, "wal segment {} holds no entry", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io { source, .. } => Some(source),
+            Error::Record { error, .. } => Some(error),
+            Error::Recovery { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

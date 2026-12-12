@@ -1,0 +1,1134 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The store of a shard's records, as `oxiad/dataserver/database/kvstore` is
+//! in Go, on roble where Go has Pebble (`docs/rust/2-architecture.md` §5).
+//!
+//! It encodes the keys, so that the store sorts them in the order of the
+//! shard's key sorting (`oxia_common::compare`), and keeps the internal keys
+//! out of the reads that don't ask for them. A [`Factory`] opens the stores of
+//! the shards of a core, which share one block cache.
+//!
+//! roble's defaults are the options that Go gives Pebble: 4 MiB memtables,
+//! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
+//! Snappy below, and the format of `FormatVirtualSSTables`.
+//!
+//! Not ported yet: the conversion of a store to another key encoding, the
+//! snapshots of a store and their installation, and Oxia's own metrics of a
+//! store, such as `oxia_server_kv_write_ops`. The conversion and the snapshots
+//! move and remove directories, which roble's filesystem doesn't do. The
+//! store's metrics are roble's (D21), which a factory exports when it is given
+//! a meter provider.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::future::Future;
+use std::ops::Bound;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::MeterProvider;
+use oxia_common::compare::{Encoder, PrefixRanges};
+use oxia_common::constant::INTERNAL_KEY_PREFIX;
+use oxia_common::crc::Checksum;
+use oxia_common::validation::{InvalidNamespace, validate_namespace};
+use oxia_runtime::Runtime;
+use roble::{
+    Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Snapshot, Wal,
+};
+
+pub use roble::Comparison;
+
+mod formats;
+
+/// The directory of the stores when the options give none.
+const DEFAULT_DATA_DIR: &str = "data";
+
+/// The size of the block cache when the options give none, in MiB.
+const DEFAULT_CACHE_SIZE_MB: usize = 100;
+
+/// What the stores of a core run on: a filesystem, and the core's runtime,
+/// which runs their flushes and compactions.
+#[derive(Clone, Debug)]
+pub struct StoreEnv<F: Fs = FileFs> {
+    fs: F,
+    runtime: Runtime,
+}
+
+impl<F: Fs> StoreEnv<F> {
+    /// The stores of the core of `runtime`, in `fs`.
+    pub fn new(fs: F, runtime: Runtime) -> Self {
+        StoreEnv { fs, runtime }
+    }
+}
+
+impl<F: Fs> roble::Env for StoreEnv<F> {
+    type Fs = F;
+
+    fn fs(&self) -> &F {
+        &self.fs
+    }
+
+    fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+        self.runtime.spawn(task).detach();
+    }
+}
+
+/// How a [`Factory`] opens the stores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FactoryOptions {
+    /// The directory of the stores: the store of a shard is in
+    /// `<data_dir>/<namespace>/shard-<id>`.
+    pub data_dir: PathBuf,
+    /// The size of the block cache that the stores share, in MiB.
+    pub cache_size_mb: usize,
+    /// Whether the stores keep a log of their writes. The data server's own
+    /// log holds the writes, so it opens them without.
+    pub use_wal: bool,
+    /// Whether a commit syncs the store's log before it returns.
+    pub sync_data: bool,
+}
+
+/// The defaults of Go's `DefaultFactoryOptions`.
+impl Default for FactoryOptions {
+    fn default() -> Self {
+        FactoryOptions {
+            data_dir: PathBuf::from(DEFAULT_DATA_DIR),
+            cache_size_mb: DEFAULT_CACHE_SIZE_MB,
+            use_wal: true,
+            sync_data: true,
+        }
+    }
+}
+
+impl FactoryOptions {
+    /// Sets the directory and the cache size, when they are empty or zero, to
+    /// their defaults.
+    pub fn ensure_defaults(&mut self) {
+        if self.data_dir.as_os_str().is_empty() {
+            self.data_dir = PathBuf::from(DEFAULT_DATA_DIR);
+        }
+        if self.cache_size_mb == 0 {
+            self.cache_size_mb = DEFAULT_CACHE_SIZE_MB;
+        }
+    }
+
+    /// How the writes reach the store's log. Without a log, there is nothing
+    /// to sync.
+    fn wal(&self) -> Wal {
+        match (self.use_wal, self.sync_data) {
+            (false, _) => Wal::Off,
+            (true, false) => Wal::Buffered,
+            (true, true) => Wal::Synced,
+        }
+    }
+}
+
+/// Opens the stores of the shards of a core, which share one block cache.
+pub struct Factory<F: Fs = FileFs> {
+    env: StoreEnv<F>,
+    options: FactoryOptions,
+    caches: Caches<F>,
+    /// What the stores export their metrics through. Without one, they record
+    /// none, and read no clock for them.
+    meter_provider: Option<Arc<dyn MeterProvider + Send + Sync>>,
+}
+
+impl<F: Fs> Factory<F> {
+    /// A factory of stores on `env`, with `options`, whose empty fields take
+    /// their defaults.
+    pub fn new(env: StoreEnv<F>, mut options: FactoryOptions) -> Self {
+        options.ensure_defaults();
+        // The blocks only: unlike Pebble's, roble's memtables are not in the
+        // block cache, which Go makes room for on top of the configured size
+        let caches = Caches::new(DEFAULT_OPEN_TABLES, options.cache_size_mb << 20);
+        Factory {
+            env,
+            options,
+            caches,
+            meter_provider: None,
+        }
+    }
+
+    /// Exports roble's metrics through `provider` (D21): those of each store,
+    /// with the labels that Go gives the metrics of a shard, and those of the
+    /// cache that the stores share, without labels, so that the caches of the
+    /// cores add up.
+    ///
+    /// roble records them with nanometer, which exports a metric through the
+    /// first provider in the process that it was created with: the factories
+    /// of a process have to share one. Only the counters and the up-down
+    /// counters go through the provider: the histograms, the latencies among
+    /// them, go out through `nanometer::Producer`, which the caller registers
+    /// on its reader. Without it, they are recorded and not exported.
+    pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
+        self.caches = self.caches.meter_provider(&*provider, &[]);
+        self.meter_provider = Some(provider);
+        self
+    }
+
+    /// The directory of the store of a shard. The namespace must have passed
+    /// [`validate_namespace`], which keeps the directory inside the data
+    /// directory.
+    pub fn database_dir(&self, namespace: &str, shard: i64) -> PathBuf {
+        self.options
+            .data_dir
+            .join(namespace)
+            .join(format!("shard-{shard}"))
+    }
+
+    /// Opens the store of a shard, which it creates if there is none, with the
+    /// key encoding `key_sorting`, or with its own when that is `None`
+    /// (`formats`).
+    pub async fn new_kv(
+        &self,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Kv<F>, Error> {
+        validate_namespace(namespace)?;
+        let dir = self.database_dir(namespace, shard);
+        let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
+        let mut options = Options::new()
+            .caches(self.caches.clone())
+            .wal(self.options.wal())
+            .create_if_missing(true);
+        if let Some(provider) = &self.meter_provider {
+            // The labels of Go's `metric.LabelsForShard`
+            options = options.meter_provider(&**provider).metric_attributes(&[
+                KeyValue::new("oxia_namespace", namespace.to_owned()),
+                KeyValue::new("shard", shard),
+            ]);
+        }
+        match roble::open_with(&self.env, &dir, options).await {
+            Ok(db) => Ok(Kv { db, encoder }),
+            Err(source) => Err(Error::Open { dir, source }),
+        }
+    }
+}
+
+// Written out rather than derived: a meter provider has nothing worth printing
+// but whether there is one.
+impl<F: Fs + fmt::Debug> fmt::Debug for Factory<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Factory")
+            .field("env", &self.env)
+            .field("options", &self.options)
+            .field("caches", &self.caches)
+            .field("metered", &self.meter_provider.is_some())
+            .finish()
+    }
+}
+
+/// Which keys a read returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IteratorOpts {
+    /// Whether the internal keys are returned, the keys that Oxia keeps for
+    /// itself.
+    pub include_internal_keys: bool,
+    /// Whether a range scan returns the key of its upper bound. An empty upper
+    /// bound is then the empty key, rather than no bound.
+    pub include_upper_bound: bool,
+}
+
+impl IteratorOpts {
+    /// The regular keys only.
+    pub const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+        include_internal_keys: false,
+        include_upper_bound: false,
+    };
+
+    /// The internal keys too.
+    pub const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+        include_internal_keys: true,
+        include_upper_bound: false,
+    };
+}
+
+/// The store of a shard, open.
+#[derive(Debug)]
+pub struct Kv<F: Fs = FileFs> {
+    db: Db<F>,
+    encoder: Encoder,
+}
+
+impl<F: Fs> Kv<F> {
+    /// The encoding of the keys in the store.
+    pub fn encoder(&self) -> Encoder {
+        self.encoder
+    }
+
+    /// A batch of writes to the store.
+    pub fn write_batch(&self) -> WriteBatch<'_, F> {
+        WriteBatch {
+            batch: self.db.indexed_batch(),
+            encoder: self.encoder,
+            key: Vec::new(),
+            end: Vec::new(),
+            prefix: Vec::new(),
+        }
+    }
+
+    /// Reads the key that `comparison` finds from `key` into `buf`, and
+    /// returns whether there is one. On `true`, [`GetBuf::key`] and
+    /// [`GetBuf::value`] hold the key found and its value.
+    ///
+    /// `Equal` and the exact match of `Floor` find an internal key too.
+    /// Otherwise, the internal keys are left out unless `opts` shows them.
+    /// The comparison is roble's: one read, at one point in time, which
+    /// allocates nothing once `buf` has grown (D39). A read that lands on an
+    /// internal key it leaves out, with regular keys on their other side, is
+    /// made again on a snapshot, which jumps over them at one point in time
+    /// too: it reads into `buf` as well, and allocates only to make the
+    /// snapshot.
+    pub async fn get(
+        &self,
+        key: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+        buf: &mut GetBuf,
+    ) -> Result<bool, Error> {
+        let GetBuf {
+            read,
+            encoded,
+            key: found,
+        } = buf;
+        found.clear();
+        let mut k = self.encoder.encode(key, encoded);
+        if let (start, None) = self.encoder.internal_key_range()
+            && comparison == Comparison::Lower
+            && !opts.include_internal_keys
+        {
+            // They run to the end of the keyspace: below their start
+            k = k.min(start);
+        }
+        if !self.db.get_into(k, comparison, read).await? {
+            return Ok(false);
+        }
+        if comparison == Comparison::Equal {
+            found.extend_from_slice(key);
+            return Ok(true);
+        }
+        if !self.leaves_out(read.key(), k, comparison, opts) {
+            found.extend_from_slice(self.encoder.decode(read.key(), encoded));
+            return Ok(true);
+        }
+        if !self
+            .get_past_internal_keys(k, comparison, opts, read)
+            .await?
+        {
+            return Ok(false);
+        }
+        found.extend_from_slice(self.encoder.decode(read.key(), encoded));
+        Ok(true)
+    }
+
+    /// Whether a read with `comparison` from the encoded key `k` leaves out
+    /// the key `found`: an internal key, unless `opts` shows them or it is the
+    /// exact match of `Floor`.
+    fn leaves_out(
+        &self,
+        found: &[u8],
+        k: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+    ) -> bool {
+        !opts.include_internal_keys
+            && self.encoder.is_internal_key(found)
+            && !(comparison == Comparison::Floor && found == k)
+    }
+
+    /// Makes a read with `comparison` from the encoded key `k` again on a
+    /// snapshot, into `buf`, once a read of the store landed on an internal
+    /// key that it leaves out, and jumps over the internal keys if it lands on
+    /// one again. Returns whether it found a key. The jump and the read before
+    /// it see the store at one point in time: with a read of the store each, a
+    /// batch that commits between the two could move the key that each point
+    /// in time has out of their sight.
+    async fn get_past_internal_keys(
+        &self,
+        k: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+        buf: &mut roble::GetBuf,
+    ) -> roble::Result<bool> {
+        let (start, end) = self.encoder.internal_key_range();
+        let (past, how) = match comparison {
+            Comparison::Ceiling | Comparison::Higher => match end {
+                Some(end) => (end, Comparison::Ceiling),
+                // They run to the end of the keyspace: the read found no key
+                // after `k` but them
+                None => return Ok(false),
+            },
+            _ => (start, Comparison::Lower),
+        };
+        let snapshot = self.db.snapshot()?;
+        let found = snapshot.get_into(k, comparison, buf).await?;
+        if found && self.leaves_out(buf.key(), k, comparison, opts) {
+            return snapshot.get_into(past, how, buf).await;
+        }
+        Ok(found)
+    }
+
+    /// The keys from `lower` up to `upper`, with their values, positioned on
+    /// the first. An empty bound is no bound, except for an upper bound that
+    /// `opts` includes, which can be the empty key.
+    pub async fn range_scan(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        opts: IteratorOpts,
+    ) -> Result<KeyIter<F>, Error> {
+        let mut lower_buf = Vec::new();
+        let lower = if lower.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(lower, &mut lower_buf))
+        };
+        let mut upper_buf = Vec::new();
+        let successor;
+        let upper = if opts.include_upper_bound {
+            // The smallest key after the bound's. Appending to the key rather
+            // than to its encoding wouldn't do: with the hierarchical encoding,
+            // a key ending in "//" would move to the next level
+            successor = encoded_successor(self.encoder.encode(upper, &mut upper_buf));
+            Some(successor.as_slice())
+        } else if upper.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(upper, &mut upper_buf))
+        };
+        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        it.first().await?;
+        Ok(it)
+    }
+
+    /// The keys from `lower` up to `upper`, with their values, positioned on
+    /// the last. An empty bound is no bound.
+    pub async fn key_range_scan_reverse(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        opts: IteratorOpts,
+    ) -> Result<KeyIter<F>, Error> {
+        let mut lower_buf = Vec::new();
+        let lower = if lower.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(lower, &mut lower_buf))
+        };
+        let mut upper_buf = Vec::new();
+        let upper = if upper.is_empty() {
+            None
+        } else {
+            Some(self.encoder.encode(upper, &mut upper_buf))
+        };
+        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        it.last().await?;
+        Ok(it)
+    }
+
+    /// The keys that start with `prefix` and sort before `end`, or all of
+    /// them if `end` is empty, internal keys included, as the store holds them
+    /// now: the iterator is positioned with `seek_ge` or `seek_lt`, and its
+    /// lookups read the other keys at the same point in time.
+    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, Error> {
+        let ranges = self.encoder.prefix_ranges(prefix);
+        let mut buf = Vec::new();
+        let (lower, mut upper) = ranges.bounds();
+        if !end.is_empty() {
+            // An end before the keys with the prefix leaves none
+            let end = self.encoder.encode(end, &mut buf);
+            if end < lower {
+                upper = Some(lower);
+            } else if upper.is_none_or(|upper| end < upper) {
+                upper = Some(end);
+            }
+        }
+        let snapshot = self.db.snapshot()?;
+        let scan = snapshot.range((Bound::Included(lower), bound(upper)))?;
+        Ok(PrefixIter {
+            snapshot,
+            scan,
+            encoder: self.encoder,
+            ranges,
+            key: Vec::new(),
+            buf,
+            found: roble::GetBuf::new(),
+        })
+    }
+
+    /// The regular keys from the one that [`get`](Self::get) finds with
+    /// `comparison`, which can't be `Equal`, moving away from `key`: with
+    /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
+    /// `Lower`.
+    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, Error> {
+        let mut buf = Vec::new();
+        let k = self.encoder.encode(key, &mut buf);
+        let successor;
+        let (lower, upper) = match comparison {
+            Comparison::Ceiling | Comparison::Higher => (Some(k), None),
+            Comparison::Floor => {
+                successor = encoded_successor(k);
+                (None, Some(successor.as_slice()))
+            }
+            // Below the empty key, which leaves no key
+            Comparison::Lower => (None, Some(k)),
+            Comparison::Equal => return Err(Error::UnsupportedComparison(comparison)),
+        };
+        let opts = IteratorOpts::NO_INTERNAL_KEYS;
+        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        match comparison {
+            Comparison::Ceiling | Comparison::Higher => {
+                // The lower bound is the key itself, which Higher steps over
+                if it.first().await? && comparison == Comparison::Higher && it.scan.key() == k {
+                    it.next().await?;
+                }
+            }
+            _ => {
+                it.last().await?;
+            }
+        }
+        Ok(it)
+    }
+
+    /// Visits the regular keys, with their values, in order from the stored
+    /// key `start` on, until `visit` returns false. It returns the stored key
+    /// to start the next scan from, right after the last key visited, or
+    /// `None` if that was the last key. A stored key keeps its position, which
+    /// the key decoded from it can lose (see [`Encoder::decode`]).
+    pub async fn scan<E: From<Error>>(
+        &self,
+        start: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
+    ) -> Result<Option<Vec<u8>>, E> {
+        let opts = IteratorOpts::NO_INTERNAL_KEYS;
+        let scan = self
+            .bounded_scan(Some(start), None, opts)
+            .map_err(Error::from)?;
+        let mut it = KeyIter::new(scan, self.encoder, opts);
+        let mut valid = it.first().await?;
+        while valid {
+            if !visit(it.key(), it.value())? {
+                let next = encoded_successor(it.scan.key());
+                return Ok(it.next().await?.then_some(next));
+            }
+            valid = it.next().await?;
+        }
+        Ok(None)
+    }
+
+    /// Compares two keys in the order of the store, which their encodings
+    /// give, encoding them into the two buffers.
+    pub fn compare_keys(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        a_buf: &mut Vec<u8>,
+        b_buf: &mut Vec<u8>,
+    ) -> Ordering {
+        self.encoder
+            .encode(a, a_buf)
+            .cmp(self.encoder.encode(b, b_buf))
+    }
+
+    /// Writes what the memtable holds to a table.
+    pub async fn flush(&self) -> Result<(), Error> {
+        self.db.flush().await?;
+        Ok(())
+    }
+
+    /// Flushes the store, then closes it, even when the flush fails.
+    pub async fn close(self) -> Result<(), Error> {
+        let flushed = self.db.flush().await;
+        self.db.close().await?;
+        flushed?;
+        Ok(())
+    }
+
+    /// Closes the store and removes its files. Its directory is left behind,
+    /// empty: roble's filesystem doesn't remove one.
+    pub async fn delete(self) -> Result<(), Error> {
+        self.db.destroy().await?;
+        Ok(())
+    }
+
+    /// The bytes that the files of the store take.
+    pub async fn disk_usage(&self) -> Result<u64, Error> {
+        Ok(self.db.disk_usage().await?)
+    }
+
+    /// A scan of the encoded keys from `lower` up to `upper`. Unless `opts`
+    /// shows them, it leaves out the internal keys with the hierarchical
+    /// encoding, where they run to the end of the keyspace: the regular keys
+    /// all sort before them.
+    fn bounded_scan(
+        &self,
+        lower: Option<&[u8]>,
+        mut upper: Option<&[u8]>,
+        opts: IteratorOpts,
+    ) -> roble::Result<Scan<F>> {
+        if let (start, None) = self.encoder.internal_key_range()
+            && !opts.include_internal_keys
+            && upper.is_none_or(|upper| start < upper)
+        {
+            upper = Some(start);
+        }
+        let lower = lower.map_or(Bound::Unbounded, Bound::Included);
+        self.db.range((lower, bound(upper)))
+    }
+}
+
+/// The smallest encoded key after `encoded`.
+fn encoded_successor(encoded: &[u8]) -> Vec<u8> {
+    let mut successor = Vec::with_capacity(encoded.len() + 1);
+    successor.extend_from_slice(encoded);
+    successor.push(0);
+    successor
+}
+
+/// An upper bound, which `None` leaves open.
+fn bound(upper: Option<&[u8]>) -> Bound<&[u8]> {
+    upper.map_or(Bound::Unbounded, Bound::Excluded)
+}
+
+/// The working space of [`Kv::get`], which the caller keeps from one read to
+/// the next: once its buffers have grown to the size of the keys and values, a
+/// read allocates nothing (D39), unless it reads past the internal keys on a
+/// snapshot, which allocates to make the snapshot.
+#[derive(Debug, Default)]
+pub struct GetBuf {
+    /// The read of the store, or of the snapshot that reads past the internal
+    /// keys.
+    read: roble::GetBuf,
+    /// The key read, encoded, then the key found, decoded, when the decoding
+    /// is not the key itself.
+    encoded: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl GetBuf {
+    /// Working space that hasn't been used yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The key that the last read found.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Its value.
+    pub fn value(&self) -> &[u8] {
+        self.read.value()
+    }
+}
+
+/// Jumps over the internal keys when a scan that leaves them out lands on
+/// one: one seek, rather than a step through every one of them. Only with the
+/// natural encoding, where a regular key can sort after them: with the
+/// hierarchical one, the scan's upper bound leaves them out.
+#[derive(Clone, Copy, Debug)]
+struct InternalKeySkipper(Option<(&'static [u8], &'static [u8])>);
+
+impl InternalKeySkipper {
+    fn new(encoder: Encoder, opts: IteratorOpts) -> Self {
+        match encoder.internal_key_range() {
+            (start, Some(end)) if !opts.include_internal_keys => Self(Some((start, end))),
+            _ => Self(None),
+        }
+    }
+
+    /// Moves the scan forward past the internal keys, if it is on one.
+    async fn forward<F: Fs>(self, scan: &mut Scan<F>) -> roble::Result<()> {
+        if let Some((start, end)) = self.0
+            && scan.is_valid()
+            && start <= scan.key()
+            && scan.key() < end
+        {
+            scan.seek_ge(end).await?;
+        }
+        Ok(())
+    }
+
+    /// Moves the scan back before the internal keys, if it is on one.
+    async fn backward<F: Fs>(self, scan: &mut Scan<F>) -> roble::Result<()> {
+        if let Some((start, end)) = self.0
+            && scan.is_valid()
+            && start <= scan.key()
+            && scan.key() < end
+        {
+            scan.seek_lt(start).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The keys of a range of a store or of a batch, with their values. A method
+/// that moves it returns whether it is on a key: it is on none past either end
+/// of the range, and after an error.
+#[derive(Debug)]
+pub struct KeyIter<F: Fs = FileFs> {
+    scan: Scan<F>,
+    encoder: Encoder,
+    skipper: InternalKeySkipper,
+    /// The key it is on, decoded.
+    key: Vec<u8>,
+    /// The key of a seek, encoded, or else the key it is on, decoded.
+    buf: Vec<u8>,
+}
+
+impl<F: Fs> KeyIter<F> {
+    fn new(scan: Scan<F>, encoder: Encoder, opts: IteratorOpts) -> Self {
+        KeyIter {
+            scan,
+            encoder,
+            skipper: InternalKeySkipper::new(encoder, opts),
+            key: Vec::new(),
+            buf: Vec::new(),
+        }
+    }
+
+    /// Whether it is on a key.
+    pub fn is_valid(&self) -> bool {
+        self.scan.is_valid()
+    }
+
+    /// The key it is on.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Its value.
+    ///
+    /// # Panics
+    ///
+    /// If the iterator is on no key.
+    pub fn value(&self) -> &[u8] {
+        self.scan.value()
+    }
+
+    /// Moves to the next key.
+    pub async fn next(&mut self) -> Result<bool, Error> {
+        self.scan.next().await?;
+        self.skipper.forward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    /// Moves to the previous key.
+    pub async fn prev(&mut self) -> Result<bool, Error> {
+        self.scan.prev().await?;
+        self.skipper.backward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    /// Moves to the first key at or after `key`.
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+        let encoded = self.encoder.encode(key, &mut self.buf);
+        self.scan.seek_ge(encoded).await?;
+        self.skipper.forward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    /// Moves to the last key before `key`.
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+        let encoded = self.encoder.encode(key, &mut self.buf);
+        self.scan.seek_lt(encoded).await?;
+        self.skipper.backward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    async fn first(&mut self) -> Result<bool, Error> {
+        self.scan.first().await?;
+        self.skipper.forward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    async fn last(&mut self) -> Result<bool, Error> {
+        self.scan.last().await?;
+        self.skipper.backward(&mut self.scan).await?;
+        Ok(self.settle())
+    }
+
+    /// Decodes the key it landed on, and returns whether there is one.
+    fn settle(&mut self) -> bool {
+        self.key.clear();
+        if !self.scan.is_valid() {
+            return false;
+        }
+        let key = self.encoder.decode(self.scan.key(), &mut self.buf);
+        self.key.extend_from_slice(key);
+        true
+    }
+}
+
+/// The keys of a store that start with a prefix, from [`Kv::key_prefix_iterator`].
+/// The hierarchical encoding sorts them in one range for each level, with
+/// other keys in between: the iterator seeks from one range to the next.
+#[derive(Debug)]
+pub struct PrefixIter<F: Fs = FileFs> {
+    /// The store as it was when the iterator was made, which the scan and the
+    /// lookups read.
+    snapshot: Snapshot<F>,
+    scan: Scan<F>,
+    encoder: Encoder,
+    ranges: PrefixRanges,
+    /// The key it is on, decoded.
+    key: Vec<u8>,
+    /// The key of a seek or of a lookup, encoded, or the start of a range, or
+    /// else the key it is on, decoded.
+    buf: Vec<u8>,
+    /// What the last lookup found, in buffers that it keeps from one lookup to
+    /// the next.
+    found: roble::GetBuf,
+}
+
+impl<F: Fs> PrefixIter<F> {
+    /// Whether it is on a key.
+    pub fn is_valid(&self) -> bool {
+        self.scan.is_valid()
+    }
+
+    /// The key it is on.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Moves to the next key with the prefix.
+    pub async fn next(&mut self) -> Result<bool, Error> {
+        self.scan.next().await?;
+        self.forward().await
+    }
+
+    /// Moves to the previous key with the prefix.
+    pub async fn prev(&mut self) -> Result<bool, Error> {
+        self.scan.prev().await?;
+        self.backward().await
+    }
+
+    /// Moves to the first key with the prefix at or after `key`.
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+        let encoded = self.encoder.encode(key, &mut self.buf);
+        self.scan.seek_ge(encoded).await?;
+        self.forward().await
+    }
+
+    /// Moves to the last key with the prefix before `key`.
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+        let encoded = self.encoder.encode(key, &mut self.buf);
+        self.scan.seek_lt(encoded).await?;
+        self.backward().await
+    }
+
+    /// The value of `key`, wherever it sorts, as the store held it when the
+    /// iterator was made, or `None` if it held none. The iterator stays where
+    /// it is. Once the buffers of the lookups have grown and the blocks they
+    /// read are in the cache, a lookup allocates nothing (D39).
+    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, Error> {
+        let encoded = self.encoder.encode(key, &mut self.buf);
+        let found = self
+            .snapshot
+            .get_into(encoded, Comparison::Equal, &mut self.found)
+            .await?;
+        Ok(found.then(|| self.found.value()))
+    }
+
+    /// Moves the scan from a key between two ranges to the start of the next
+    /// one, which there is: the scan ends where the last range does.
+    async fn forward(&mut self) -> Result<bool, Error> {
+        while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
+            let start = self
+                .ranges
+                .next_start(self.scan.key(), &mut self.buf)
+                .expect("a key of the scan in no range has one after it");
+            self.scan.seek_ge(start).await?;
+        }
+        Ok(self.settle())
+    }
+
+    /// Moves the scan from a key between two ranges to the end of the
+    /// previous one, which there is: the scan starts where the first range
+    /// does.
+    async fn backward(&mut self) -> Result<bool, Error> {
+        while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
+            let end = self
+                .ranges
+                .prev_end(self.scan.key(), &mut self.buf)
+                .expect("a key of the scan in no range has one before it");
+            self.scan.seek_lt(end).await?;
+        }
+        Ok(self.settle())
+    }
+
+    /// Decodes the key it landed on, and returns whether there is one.
+    fn settle(&mut self) -> bool {
+        self.key.clear();
+        if !self.scan.is_valid() {
+            return false;
+        }
+        let key = self.encoder.decode(self.scan.key(), &mut self.buf);
+        self.key.extend_from_slice(key);
+        true
+    }
+}
+
+/// A batch of writes to a store, which reads the store through them, and
+/// applies them all at once when it commits. Dropping it discards it.
+#[derive(Debug)]
+pub struct WriteBatch<'a, F: Fs = FileFs> {
+    batch: IndexedBatch<'a, F>,
+    encoder: Encoder,
+    /// The key of a write or of a read, or the lower bound of a range, encoded.
+    key: Vec<u8>,
+    /// The upper bound of a range, encoded, or a key found, decoded.
+    end: Vec<u8>,
+    /// The internal key prefix, encoded.
+    prefix: Vec<u8>,
+}
+
+impl<F: Fs> WriteBatch<'_, F> {
+    /// Puts `value` in `key`.
+    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error> {
+        let key = self.encoder.encode(key, &mut self.key);
+        Ok(self.batch.put(key, value)?)
+    }
+
+    /// Puts in `key` a value of `len` bytes, which `fill` writes into the
+    /// batch: a message is encoded once, into the batch, rather than into a
+    /// buffer that is then copied.
+    pub fn put_with(
+        &mut self,
+        key: &[u8],
+        len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(), Error> {
+        let key = self.encoder.encode(key, &mut self.key);
+        Ok(self.batch.put_with(key, len, fill)?)
+    }
+
+    /// Deletes `key`.
+    pub fn delete(&mut self, key: &[u8]) -> Result<(), Error> {
+        let key = self.encoder.encode(key, &mut self.key);
+        Ok(self.batch.delete(key)?)
+    }
+
+    /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
+    /// encodes below `upper`: roble refuses the other ranges, which Pebble
+    /// takes as nothing to delete (`docs/rust/2-architecture.md` §5).
+    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), Error> {
+        let lower = self.encoder.encode(lower, &mut self.key);
+        let upper = self.encoder.encode(upper, &mut self.end);
+        Ok(self.batch.delete_range(lower, upper)?)
+    }
+
+    /// The value of `key`, with the writes of the batch applied, or `None` if
+    /// it has none.
+    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let key = self.encoder.encode(key, &mut self.key);
+        let found = self.batch.get(key, Comparison::Equal).await?;
+        Ok(found.map(|found| found.value))
+    }
+
+    /// The greatest key below `key`, internal keys included, with the writes
+    /// of the batch applied, or `None` if there is none.
+    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let key = self.encoder.encode(key, &mut self.key);
+        let Some(found) = self.batch.get(key, Comparison::Lower).await? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.encoder.decode(&found.key, &mut self.end).to_vec(),
+        ))
+    }
+
+    /// The keys from `lower` up to `upper`, internal keys included, with their
+    /// values, and with the writes of the batch as they are now, positioned on
+    /// the first. An upper bound that encodes to the empty key is no bound.
+    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, Error> {
+        let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
+        let scan = self.batch.range((Bound::Included(lower), bound(upper)))?;
+        let mut it = KeyIter::new(scan, self.encoder, IteratorOpts::SHOW_INTERNAL_KEYS);
+        it.first().await?;
+        Ok(it)
+    }
+
+    /// Whether the range from `lower` up to `upper`, with the bounds read as
+    /// [`range_scan`](Self::range_scan) reads them, can hold internal keys,
+    /// and regular keys. It answers from the bounds alone, not from the keys
+    /// stored.
+    pub fn range_overlaps(&mut self, lower: &[u8], upper: &[u8]) -> (bool, bool) {
+        let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
+        if upper.is_some_and(|upper| lower >= upper) {
+            return (false, false);
+        }
+        // Every internal key sorts at or after their prefix, with either
+        // encoding, while the region of the hierarchical one starts lower: a
+        // range that ends at the prefix holds no internal key. The regular
+        // keys sort before the internal ones and, with the natural encoding,
+        // after them too.
+        let start = self.encoder.encode(INTERNAL_KEY_PREFIX, &mut self.prefix);
+        let (_, end) = self.encoder.internal_key_range();
+        let internal_keys =
+            upper.is_none_or(|upper| start < upper) && end.is_none_or(|end| lower < end);
+        let regular_keys =
+            lower < start || end.is_some_and(|end| upper.is_none_or(|upper| end < upper));
+        (internal_keys, regular_keys)
+    }
+
+    /// How many writes it holds.
+    pub fn count(&self) -> u32 {
+        self.batch.count()
+    }
+
+    /// The size of the writes it holds, in bytes.
+    pub fn size(&self) -> usize {
+        self.batch.len()
+    }
+
+    /// `init` updated with the bytes of the batch, which are the ones that Go
+    /// builds for the same writes.
+    pub fn checksum(&self, init: Checksum) -> Checksum {
+        init.update(self.batch.as_bytes())
+    }
+
+    /// Applies the writes to the store.
+    pub async fn commit(self) -> Result<(), Error> {
+        Ok(self.batch.commit().await?)
+    }
+}
+
+/// The bounds of a batch's range scan, encoded into the buffers. An upper
+/// bound that encodes to the empty key is no bound: only the natural encoding
+/// encodes a key to it, the empty key.
+fn scan_bounds<'a>(
+    encoder: Encoder,
+    lower: &'a [u8],
+    upper: &'a [u8],
+    lower_buf: &'a mut Vec<u8>,
+    upper_buf: &'a mut Vec<u8>,
+) -> (&'a [u8], Option<&'a [u8]>) {
+    let lower = encoder.encode(lower, lower_buf);
+    let upper = encoder.encode(upper, upper_buf);
+    (lower, (!upper.is_empty()).then_some(upper))
+}
+
+/// An error of a store.
+#[derive(Debug)]
+pub enum Error {
+    /// The namespace can't name a directory of the data directory.
+    InvalidNamespace(InvalidNamespace),
+    /// The marker of the store names no key encoding.
+    UnknownKeyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The name in the marker.
+        name: String,
+    },
+    /// The store has another key encoding than the one asked for. Go converts
+    /// it, which is not ported yet.
+    OtherKeyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The encoding of the store.
+        found: Encoder,
+        /// The encoding asked for.
+        wanted: Encoder,
+    },
+    /// The store has no marker of its key encoding: it is in the encoding
+    /// before them, which roble can't read. A Go server of 0.15 or later
+    /// converts it when it opens it (D20).
+    LegacyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+    /// A conversion of the store by the Go server didn't finish: it left a
+    /// backup of the store's directory, which the Go server puts back, or
+    /// removes, when it opens the store again (`formats`).
+    UnfinishedConversion {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The directory of the backup.
+        backup: PathBuf,
+    },
+    /// The store couldn't be opened.
+    Open {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// The store failed.
+    Store(roble::Error),
+    /// [`Kv::seek`] with a comparison it doesn't take.
+    UnsupportedComparison(Comparison),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidNamespace(e) => e.fmt(f),
+            Error::UnknownKeyEncoding { dir, name } => write!(
+                f,
+                "unknown key encoding {name:?} in the marker of the store in {}",
+                dir.display()
+            ),
+            Error::OtherKeyEncoding { dir, found, wanted } => write!(
+                f,
+                "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
+                dir.display(),
+                found.name(),
+                wanted.name()
+            ),
+            Error::LegacyEncoding { dir } => write!(
+                f,
+                "the store in {} has no key encoding marker: it is in the encoding before 0.15, \
+                 which a Go server of 0.15 or later converts when it opens it",
+                dir.display()
+            ),
+            Error::UnfinishedConversion { dir, backup } => write!(
+                f,
+                "the store in {} has a backup in {}, from a conversion of the Go server that \
+                 didn't finish: open the shard with the Go server, which puts the backup back \
+                 or removes it",
+                dir.display(),
+                backup.display()
+            ),
+            Error::Open { dir, source } => {
+                write!(f, "failed to open the store in {}: {source}", dir.display())
+            }
+            Error::Store(e) => e.fmt(f),
+            Error::UnsupportedComparison(comparison) => {
+                write!(f, "unsupported comparison type: {comparison:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<InvalidNamespace> for Error {
+    fn from(e: InvalidNamespace) -> Self {
+        Error::InvalidNamespace(e)
+    }
+}
+
+impl From<roble::Error> for Error {
+    fn from(e: roble::Error) -> Self {
+        Error::Store(e)
+    }
+}
+
+#[cfg(test)]
+mod tests;

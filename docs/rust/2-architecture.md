@@ -101,7 +101,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
 | The sync goroutine and its queue | One task that syncs while entries wait, then advances the synced offset and wakes who waits for it. One sync covers every entry appended before it started. |
 | The tracker's mutex and condition | Plain fields, and a list of who waits. |
-| The goroutine that applies and answers | One task, the only one that writes to the database. |
+| The goroutine that applies and answers | One task, the only one that writes to the database. It keeps the writes in the order of their offsets, and waits for the commit offset to reach them: the callbacks that Go queues in the tracker are its own. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
 | The three goroutines of a follower | Three tasks. |
@@ -179,8 +179,9 @@ What changes is how the log reaches its files.
 
 - **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
   it in memory and writes it to the segment at its position, through the disk seam.
-- **Syncing.** One sync at a time, for everything written before it began. With
-  `storage.wal.sync` off, an entry counts as synced as soon as it is appended, as today.
+- **Syncing.** One sync at a time, of the data, for everything written before
+  it began. With `storage.wal.sync` off, an entry counts as synced as soon as it is
+  appended, as today.
 - **Reading.** Cursors and the follower's applier read what was just appended. The Go
   log gives it to a leader's cursors from the mapping, and the Go follower keeps its
   last entries in a buffer for its applier (`appendedEntries`: 1,024 entries or 4 MiB
@@ -196,14 +197,16 @@ What changes is how the log reaches its files.
   group them, and would be a new format: no change of that kind belongs to this
   project. It can be revisited later, apart from it.
 
-**Unmeasured**: whether writes and syncs on compio match what the mapping gives, in
-throughput and in the latency of a sync shared by many shards on one core
-([implementation plan](implementation-plan.md) §5).
+**Measured** ([implementation plan](implementation-plan.md) §5): with one shard, a
+flush costs one more operation than the mapping's sync, and gives 0.7x to 0.8x of its
+throughput. With 16 and 64 shards on one core, it gives 1.1x to 2.2x, with a lower
+p99, by 1.3 to 12 times, and takes more CPU time per entry.
 
 ## 5. The database
 
 A shard's database is a roble store (D1), with Pebble's own log off. The `db` module is
-what the Go `database` package is, with roble under it where `kvstore` had Pebble.
+what the Go `database` package is, and `db::kvstore` what its `kvstore` package is, on
+roble where Go has Pebble.
 
 **The Go `kvstore` interface, on roble:**
 
@@ -219,8 +222,8 @@ what the Go `database` package is, with roble under it where `kvstore` had Pebbl
 | `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `destroy`, `disk_usage` |
 | The filesystem given to the factory | roble's `Fs` |
 
-Key encoding, the hiding of internal keys from scans, `RangeOverlaps` and
-`CompareKeys` are above roble, in the `db` module.
+Key encoding, the hiding of internal keys from scans, `RangeOverlaps`, `CompareKeys`
+and the marker of a store's key encoding are above roble, in `db::kvstore`.
 
 **Applying a write** builds the batch that the Go code builds
 ([compatibility](4-compatibility.md) §3). The order inside a put, a delete and a range
@@ -266,20 +269,56 @@ cores is built in phase 4, once the even split has been measured against the Go 
 one cache ([implementation plan](implementation-plan.md) §4). roble's caches are sized
 when they are created today, so this is something roble has to add by then.
 
+**Open tables.** Pebble keeps at most 1000 tables of a store open, the default that Go
+leaves it. roble's default is no bound, for the tables of all the stores of a core,
+which the factory keeps for now. Whether it sets one, and which, is open (§7).
+
 **Compaction and flushes** run on the shard's own core, in slices. A large compaction
 takes time from every shard of its core, a slice at a time. roble's design calls this a
 bet on small shards.
 
 **What roble owes before a real node switches:**
 
-- The release with the lock that Pebble's conflicts with, which roble already has
-  ([compatibility](4-compatibility.md) §5).
 - The sharing of a cache budget between the caches of several threads, or the support
   for it, as above. This one is owed by phase 4, not by the first switch.
-- The tests of the Go `kvstore` package, ported and passing
-  ([implementation plan](implementation-plan.md) §5).
 - Its write-stall metrics, which its own list of metrics still owes, now that the
   store's metrics are roble's ([compatibility](4-compatibility.md) §4).
+- The operations on directories that its filesystem doesn't have: renaming and removing
+  one. The conversion of a store to another key encoding, the restore of its backup, the
+  installation of a snapshot and the cleanup of the snapshots do them, and their tests
+  wait for them. Its `destroy` empties the directory of a store, which Go removes.
+- Reads that don't allocate (D39). A get of a batch returns the value it found in a
+  buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
+  and making a snapshot allocates once. So a get of the store that lands on an internal
+  key it leaves out, and reads past them on a snapshot so that its two reads see one
+  point in time, allocates once, for the snapshot: to allocate nothing, it needs a
+  snapshot made without allocating, or a get of the store's at the point in time of a
+  read before it. Making a scan allocates eight or nine times, though roble can remake
+  one in the allocations it has, inside. Once warm, a scan's seeks and steps still
+  allocate once to three times in some cases, which the tests' stores show: a seek to
+  the key the scan is on, a seek past the end, the moves after a seek that left a level
+  on no table, and the moves that jump over the internal keys. Once warm, the other
+  gets of the store, the lookups of a prefix iterator, with which the reads of an
+  index read the record of each entry, and a scan's other seeks and steps allocate
+  nothing.
+- Writes that don't allocate (D39). A write to a batch allocates the internal key of its
+  index, `put_with` copies the value out of the batch for its index, and a commit
+  allocates seven times. While the store records its metrics, a commit allocates twice
+  more, and once more each time its entries double past four: it lists the kinds of its
+  entries to count them, and its memtables to count their records.
+- The statistics of a scan, its seeks and its steps, which the test of the prefix
+  iterator that seeks over the keys between its ranges counts.
+- A range deletion whose start isn't below its end, which roble's batch refuses and
+  Pebble's writes, to delete nothing. The Go database writes one from the start of a
+  range deletion without an end up to the empty key, when the range holds more than 100
+  records, with the natural encoding, without `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`
+  and with the notifications off. Until roble writes it too, such a write fails in
+  Rust with an error of the store, not as a rejected write: its entry doesn't apply,
+  where Go's does.
+
+The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
+the directories, the statistics, the write-stall metrics and Oxia's own metrics of a
+store ([implementation plan](implementation-plan.md) §5).
 
 ## 6. Embedding
 
@@ -295,8 +334,13 @@ user of it (D3).
 - **Several in one process.** Nothing is a process global: not the metrics, which take
   a meter provider as roble's do; not the failpoints; not the log output, which goes to
   whatever subscriber the host installed. Two servers in one process share nothing but
-  the allocator. The Go tests that start three data servers in one process become Rust
-  tests the same way, and so does the simulation.
+  the allocator, and for now nanometer's registry: nanometer, which roble records its
+  metrics with, exports a metric through the first provider in the process that it was
+  created with, so the stores of a second server export their counters through the
+  first server's provider, and the histograms of both go out through any reader that
+  has nanometer's `Producer`. A registry per provider is nanometer's to add. The Go
+  tests that start three data servers in one process become Rust tests the same way,
+  and so does the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start
@@ -311,3 +355,11 @@ process ([the coordinator and the rest](6-coordinator.md)).
    the support and Oxia decides. And what tells that a cache needs more: its evictions
    alone, or the hits it would have had with more. To settle in phase 4, with
    measurements.
+2. **A bound on the open tables** (§5). Whether the factory bounds the tables that a
+   core keeps open, as Pebble bounds those of a store, and from what: the limit on open
+   files, or a number of the configuration.
+3. **Whether the log writes with `O_DSYNC`** (§4). A flush syncs the data with
+   `fdatasync`, as the Go log's `msync` of its mapping does. A file opened with
+   `O_DSYNC` makes a flush one operation, and the syncs of the many shards of a core
+   cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. To
+   settle in phase 4, on the benchmark's disks.

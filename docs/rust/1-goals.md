@@ -46,7 +46,7 @@ one way in rather than the only one ([architecture](2-architecture.md) §6).
 | Pebble, one store per shard. | roble, one store per shard, the same files (D1). |
 | A shard's state behind mutexes, with goroutines for the log's sync, the replication to each follower, the apply loop, each write stream and each timer. | A shard's state owned by one thread, as tasks on its event loop (D2). |
 | Any goroutine serves any shard: the Go scheduler spreads the work over the cores. | A shard is placed on a core when it opens and stays there until the process stops (D11). A hot shard has one core. |
-| gRPC-go, which reads a connection and runs its handlers on goroutines. | HTTP/2 on the core that accepted the connection, and a hop to the shard's core. **Unmeasured**: no gRPC server has run on compio in any of the projects this builds on. |
+| gRPC-go, which reads a connection and runs its handlers on goroutines. | HTTP/2 on the core that accepted the connection, with `h2` (D44), and a hop to the shard's core, both tried by the spikes of phase 0 ([implementation plan](implementation-plan.md) §5). |
 | The write-ahead log maps its segment files in memory. | The same segment files ([compatibility](4-compatibility.md) §2), read and written through the disk seam. |
 | OpenTelemetry's Go SDK. | [nanometer](https://docs.rs/nanometer) over OpenTelemetry, as in roble. Oxia's own metrics keep their names, and the store's are roble's (D21). |
 | One block cache shared by every shard of the process. | roble's caches belong to a thread, so there is one per core. The configured size is split evenly among them at first, and from phase 4 is a budget that moves between the cores ([architecture](2-architecture.md) §5). |

@@ -15,5 +15,8 @@
 //! The Oxia data server, as `oxiad/dataserver` is in Go. The modules follow
 //! the Go packages.
 
+pub mod assignment;
+pub mod controller;
 pub mod db;
+pub mod manifest;
 pub mod wal;
