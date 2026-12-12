@@ -572,9 +572,7 @@ func doSecondaryGet(db database.DB, it kvstore.KeyIterator, indexPrefix string, 
 			}
 
 		case proto.KeyComparisonType_HIGHER:
-			// Step through the entries one at a time: the entries of a longer key
-			// that extends this one with the separator sort among its entries,
-			// so there's no range of them that a single seek could skip
+			// No seek past the key: the entries of its separator extensions sort among its own
 			if cmp >= 0 {
 				it.Next()
 			} else {
