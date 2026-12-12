@@ -103,8 +103,9 @@
 // waiting.
 //
 // Only the raft and configmap providers can lose the leadership. A coordinator
-// that loses it terminates the process, so that it can't coordinate alongside
-// the new leader: a restart rejoins the election.
+// that loses it stops coordinating, so that it can't act alongside the new
+// leader, reports NOT_SERVING on its health checks, and then exits the process:
+// a restart rejoins the election.
 //
 // # Limitations
 //
@@ -115,6 +116,6 @@
 //     it is loaded, and every metrics endpoint serves the default Prometheus
 //     registry: the servers of one process share one metrics pipeline.
 //   - The log level is package-global, shared by all the servers.
-//   - A failure to serve gRPC or metrics, a fatal Pebble error, and the loss of
-//     the coordinator's metadata leadership exit the process.
+//   - A fatal Pebble error panics, and the loss of the coordinator's metadata
+//     leadership exits the process.
 package coordinator
