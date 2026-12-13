@@ -62,14 +62,14 @@ struct State {
     end: u32,
     /// Where the records in the file end: the tail holds those after.
     written_end: u32,
-    /// The furthest that a write has reached in the file, which a truncation
-    /// zeroes up to.
+    /// Where the records in the file may end: the next flush, or the close,
+    /// zeroes from `end` up to it.
     write_high: u32,
     /// The records from `written_end` to `end`.
     tail: Vec<u8>,
     /// The buffer of a flush's write, kept for the next one.
     write_buf: Vec<u8>,
-    /// Whether the file has writes that no sync covers.
+    /// Whether the file may have writes that no sync covers.
     dirty: bool,
     /// Whether the file was created, or grown, and not synced since.
     pending_file_sync: bool,
@@ -364,7 +364,8 @@ impl<F: Fs> ReadWriteSegment<F> {
     /// until a sync succeeds, and the next flush writes them again before it
     /// syncs: after a failed sync, Linux may have marked the pages it couldn't
     /// write as clean, so a sync alone would succeed with the records not on
-    /// the disk. Go's segment, which only syncs its mapping again, can.
+    /// the disk. Go's segment only syncs its mapping again, so its sync can
+    /// succeed with the records lost.
     pub async fn flush(&self) -> Result<(), Error> {
         let _turn = self.flush_turn().await;
         self.flush_locked().await
@@ -487,10 +488,15 @@ impl<F: Fs> ReadWriteSegment<F> {
 
     /// Writes what the file doesn't have yet, without syncing it, as the Go
     /// segment leaves its mapping's pages to the kernel, then the index file,
-    /// and closes the file.
+    /// and closes the file. That includes the zeroes of a truncation whose
+    /// flush failed, so its entries don't come back on the next open.
     pub async fn close(self) -> Result<(), Error> {
         let path = &self.config.txn_path;
-        let state = self.state.into_inner();
+        let mut state = self.state.into_inner();
+        if state.write_high > state.end {
+            let len = state.tail.len() + (state.write_high - state.end) as usize;
+            state.tail.resize(len, 0);
+        }
         let mut result = write_and_close(self.disk, state.tail, state.written_end)
             .await
             .map_err(io_error("failed to write segment file", path));

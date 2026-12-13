@@ -665,6 +665,27 @@ fn test_read_write_segment_truncate_zeroes_again_after_failure() {
     }
 }
 
+/// A close after a failed truncation zeroes the dropped records, as Go's
+/// zeroes reach its mapping, so they don't come back on the next open.
+#[test]
+fn test_read_write_segment_close_zeroes_after_failed_truncate() {
+    for n in [2, 3] {
+        simulate(async |fs| {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            rw.flush().await.unwrap();
+            fs.fail_at(n);
+            rw.truncate(0).await.unwrap_err();
+            fs.stop_failing();
+            rw.close().await.unwrap();
+
+            let rw = open(&fs, 0, 1024, None).await;
+            assert_eq!(rw.last_offset(), 0);
+        });
+    }
+}
+
 /// A read from the file goes on while appends do. From
 /// `TestReadWriteSegmentReadConcurrentWithAppendAndClose`, without the close,
 /// which takes the segment, and can't run beside a read.
