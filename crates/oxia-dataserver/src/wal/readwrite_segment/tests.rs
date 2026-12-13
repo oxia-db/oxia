@@ -525,6 +525,65 @@ fn test_read_write_segment_flush_failure_is_retried() {
     }
 }
 
+#[test]
+fn test_read_write_segment_write_leaves_sync_to_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        let ops = fs.ops();
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        assert_eq!(read_text(&rw, 2).await, "entry-2");
+
+        let ops = fs.ops();
+        rw.flush().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 2);
+    });
+}
+
+#[test]
+fn test_read_write_segment_write_is_lost_without_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        rw.write().await.unwrap();
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), -1);
+    });
+}
+
+#[test]
+fn test_read_write_segment_write_failure_is_retried() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        fs.fail_at(1);
+        let err = rw.write().await.unwrap_err();
+        fs.stop_failing();
+        assert!(
+            err.to_string().starts_with("failed to write segment file"),
+            "{err}"
+        );
+
+        let ops = fs.ops();
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        rw.flush().await.unwrap();
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 2);
+    });
+}
+
 /// Reopening a segment for writes removes the index file left by its previous
 /// incarnation: the index goes stale with the first new append, and a crash
 /// before the close that rewrites it would leave it next to newer records.

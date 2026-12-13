@@ -371,13 +371,50 @@ impl<F: Fs> ReadWriteSegment<F> {
         self.flush_locked().await
     }
 
+    /// Writes the records that the file doesn't have yet, without syncing it,
+    /// as the Go segment leaves its mapping's pages to the kernel: the log
+    /// does this when it doesn't sync. A later [`flush`] syncs them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`]: the write failed. The records stay in memory, and the
+    /// next write or flush writes them again.
+    ///
+    /// [`flush`]: Self::flush
+    pub async fn write(&self) -> Result<(), Error> {
+        let _turn = self.flush_turn().await;
+        if !self.state.borrow().has_writes() {
+            return Ok(());
+        }
+        let (from, to) = self.write_locked().await?;
+        self.forget_written(from, to);
+        Ok(())
+    }
+
     async fn flush_locked(&self) -> Result<(), Error> {
+        {
+            let state = self.state.borrow();
+            if !state.has_writes() && !state.dirty {
+                return Ok(());
+            }
+        }
+        let (from, to) = self.write_locked().await?;
+        self.disk
+            .sync_data(Default::default())
+            .await
+            .map_err(io_error(
+                "failed to sync segment file",
+                &self.config.txn_path,
+            ))?;
+        self.forget_written(from, to);
+        self.state.borrow_mut().dirty = false;
+        Ok(())
+    }
+
+    async fn write_locked(&self) -> Result<(u32, u32), Error> {
         let path = &self.config.txn_path;
         let (buf, from, to, zero_to) = {
             let mut state = self.state.borrow_mut();
-            if state.tail.is_empty() && state.write_high <= state.end && !state.dirty {
-                return Ok(());
-            }
             let mut buf = mem::take(&mut state.write_buf);
             buf.clear();
             buf.extend_from_slice(&state.tail);
@@ -406,16 +443,14 @@ impl<F: Fs> ReadWriteSegment<F> {
                 .await;
             written.map_err(io_error("failed to zero segment file", path))?;
         }
-        self.disk
-            .sync_data(Default::default())
-            .await
-            .map_err(io_error("failed to sync segment file", path))?;
+        Ok((from, to))
+    }
+
+    fn forget_written(&self, from: u32, to: u32) {
         let mut state = self.state.borrow_mut();
         state.tail.drain(..(to - from) as usize);
         state.written_end = to;
         state.write_high = to;
-        state.dirty = false;
-        Ok(())
     }
 
     /// Syncs the file once after it was created, in full as the Go segment's
@@ -532,6 +567,10 @@ impl<F: Fs> ReadWriteSegment<F> {
 }
 
 impl State {
+    fn has_writes(&self) -> bool {
+        !self.tail.is_empty() || self.write_high > self.end
+    }
+
     fn has_space(&self, header_size: u32, segment_size: u32, len: usize) -> bool {
         u64::from(self.end) + u64::from(header_size) + len as u64 <= u64::from(segment_size)
     }
