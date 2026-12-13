@@ -1,0 +1,651 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::RefCell;
+use std::mem;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use buffa::Message;
+use oxia_proto::replication::LogEntry;
+use oxia_runtime::Runtime;
+use roble::Fs;
+
+use super::codec::{Codec, Record};
+use super::gate::Gate;
+use super::readonly_segments::{self, ReadOnlySegments, list_segments};
+use super::readwrite_segment::ReadWriteSegment;
+use super::segment_config::{SegmentConfig, io_error};
+use super::{Error, INVALID_OFFSET};
+
+/// How a [`Wal`] writes its segments, as the `FactoryOptions` of the Go log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// The size of a segment file, in bytes.
+    pub segment_size: u32,
+    /// Whether [`Wal::sync`] syncs the entries to the disk. Without it, they
+    /// count as synced once they are written to the segment, as
+    /// `storage.wal.sync` off does in Go.
+    pub sync_data: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            segment_size: 64 * 1024 * 1024,
+            sync_data: true,
+        }
+    }
+}
+
+/// The offset up to which the entries of the log are committed, as the Go
+/// log's `CommitOffsetProvider`: opening a segment asks it, so that the
+/// recovery tells a corrupted committed entry from an uncommitted one.
+pub type CommitOffset = Rc<dyn Fn() -> i64>;
+
+/// A shard's log, as `oxiad/dataserver/wal` is in Go: the entries, in the
+/// order of their offsets, in segment files of the same format.
+///
+/// It lives on the thread of its shard, and its methods take `&self`, so that
+/// the shard's tasks share it. Where Go holds the log's mutex and its
+/// truncation lock, a method waits for its turn: the appends, a truncation, a
+/// clear and the close take turns, one at a time; the reads and the syncs run
+/// beside the appends and beside each other, but not beside a truncation, a
+/// clear or the close, which wait for them to end.
+pub struct Wal<F: Fs> {
+    fs: F,
+    runtime: Runtime,
+    path: PathBuf,
+    options: Options,
+    commit_offset: Option<CommitOffset>,
+    writes: Gate,
+    files: Gate,
+    syncs: Gate,
+    state: RefCell<State<F>>,
+}
+
+struct State<F: Fs> {
+    current: Option<Rc<ReadWriteSegment<F>>>,
+    pending_close: Vec<Rc<ReadWriteSegment<F>>>,
+    read_only: Rc<ReadOnlySegments<F>>,
+    first_offset: i64,
+    last_appended: i64,
+    last_synced: i64,
+    closed: bool,
+    payload: Vec<u8>,
+}
+
+impl<F: Fs> std::fmt::Debug for Wal<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state.borrow();
+        f.debug_struct("Wal")
+            .field("path", &self.path)
+            .field("first_offset", &state.first_offset)
+            .field("last_appended", &state.last_appended)
+            .field("last_synced", &state.last_synced)
+            .field("closed", &state.closed)
+            .finish()
+    }
+}
+
+impl<F: Fs> Wal<F> {
+    /// Opens the log in `path`, creating the directory when it isn't there,
+    /// and recovers its entries, as the Go log does: the last segment becomes
+    /// the one that appends go to, and the others are read-only.
+    ///
+    /// A segment that the recovery finds with no entry, before the last one,
+    /// lost its entries in a crash before they were synced: the entries of the
+    /// last segment were never acknowledged either, and the recovery removes
+    /// that segment, and goes on from the one before it.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Io`]: the filesystem failed.
+    /// - [`Error::InvalidSegmentName`]: a segment file isn't named after an
+    ///   offset.
+    /// - [`Error::Recovery`], [`Error::Record`]: a segment is corrupted.
+    pub async fn open(
+        fs: F,
+        runtime: Runtime,
+        path: &Path,
+        options: Options,
+        commit_offset: Option<CommitOffset>,
+    ) -> Result<Self, Error> {
+        let read_only = ReadOnlySegments::open(fs.clone(), runtime.clone(), path).await?;
+        let wal = Wal {
+            fs,
+            runtime,
+            path: path.to_path_buf(),
+            options,
+            commit_offset,
+            writes: Gate::default(),
+            files: Gate::default(),
+            syncs: Gate::default(),
+            state: RefCell::new(State {
+                current: None,
+                pending_close: Vec::new(),
+                read_only: Rc::new(read_only),
+                first_offset: INVALID_OFFSET,
+                last_appended: INVALID_OFFSET,
+                last_synced: INVALID_OFFSET,
+                closed: false,
+                payload: Vec::new(),
+            }),
+        };
+        match wal.recover().await {
+            Ok(()) => Ok(wal),
+            Err(e) => {
+                let _ = wal.read_only().close().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The offset of the first entry, or [`INVALID_OFFSET`] when there is
+    /// none.
+    pub fn first_offset(&self) -> i64 {
+        self.state.borrow().first_offset
+    }
+
+    /// The offset of the last synced entry, or [`INVALID_OFFSET`] when there
+    /// is none. The entries after it are appended, but not synced yet.
+    pub fn last_offset(&self) -> i64 {
+        self.state.borrow().last_synced
+    }
+
+    /// The size of the largest entry, as encoded, that the log can append: an
+    /// entry must fit in a segment.
+    pub fn max_entry_size(&self) -> usize {
+        (self.options.segment_size - Codec::SUPPORTED[0].header_size()) as usize
+    }
+
+    /// Appends `entry`, syncs it, and returns the CRC of its record, which
+    /// chains after the CRCs of the entries before it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`append_async`] and of [`sync`].
+    ///
+    /// [`append_async`]: Self::append_async
+    /// [`sync`]: Self::sync
+    pub async fn append(&self, entry: &LogEntry) -> Result<u32, Error> {
+        let crc = self.append_async(entry, None).await?;
+        self.sync().await?;
+        Ok(crc)
+    }
+
+    /// Appends `entry` without syncing it, and returns the CRC of its record:
+    /// [`sync`] makes it durable, and [`last_offset`] reach it. The entry is
+    /// encoded before it returns, and isn't kept.
+    ///
+    /// The first entry of an empty log can be at any offset, after a snapshot
+    /// is installed: its record then chains after `previous_crc`, or after 0.
+    /// A segment that fills up is rolled over: the next one starts at the
+    /// entry.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Closed`]: the log is closed.
+    /// - [`Error::InvalidOffset`]: the offset is negative.
+    /// - [`Error::InvalidNextOffset`]: the offset isn't the one after the last
+    ///   entry.
+    /// - [`Error::EmptyPayload`]: the entry encodes to nothing.
+    /// - [`Error::SegmentFull`]: the entry is larger than
+    ///   [`max_entry_size`].
+    /// - [`Error::Io`]: rolling the segment over failed.
+    ///
+    /// [`sync`]: Self::sync
+    /// [`last_offset`]: Self::last_offset
+    /// [`max_entry_size`]: Self::max_entry_size
+    pub async fn append_async(
+        &self,
+        entry: &LogEntry,
+        previous_crc: Option<u32>,
+    ) -> Result<u32, Error> {
+        let _writes = self.writes.exclusive().await;
+        self.check_next_offset(entry.offset)?;
+        let mut payload = mem::take(&mut self.state.borrow_mut().payload);
+        payload.clear();
+        entry.encode(&mut payload);
+        let appended = self
+            .append_payload(entry.offset, &payload, previous_crc)
+            .await;
+        self.state.borrow_mut().payload = payload;
+        appended
+    }
+
+    /// Makes the entries appended before it durable, and moves
+    /// [`last_offset`] to the last of them. One sync runs at a time: one that
+    /// starts while another runs waits for it, and then syncs what is left.
+    ///
+    /// The segments rolled over since the last sync are synced and closed
+    /// first. Without [`Options::sync_data`], the entries are written to the
+    /// segment, and not synced.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Closed`]: the log is closed.
+    /// - [`Error::Io`]: a write or a sync failed. The next sync tries again.
+    ///
+    /// [`last_offset`]: Self::last_offset
+    pub async fn sync(&self) -> Result<(), Error> {
+        let _files = self.files.shared().await;
+        let _turn = self.syncs.exclusive().await;
+        let (current, pending, last_appended) = {
+            let state = self.state.borrow();
+            if state.closed {
+                return Err(Error::Closed);
+            }
+            if state.pending_close.is_empty() && state.last_synced == state.last_appended {
+                return Ok(());
+            }
+            let current = state.current.clone().ok_or(Error::Closed)?;
+            (current, state.pending_close.clone(), state.last_appended)
+        };
+        for segment in pending {
+            segment.sync_file_if_needed().await?;
+            segment.flush().await?;
+            {
+                let mut state = self.state.borrow_mut();
+                state.pending_close.remove(0);
+                state.read_only.add(segment.base_offset());
+            }
+            release(segment).await?;
+        }
+        if self.options.sync_data {
+            current.sync_file_if_needed().await?;
+            current.flush().await?;
+        } else {
+            current.write().await?;
+        }
+        self.state.borrow_mut().last_synced = last_appended;
+        Ok(())
+    }
+
+    /// Reads the record of the entry at `offset` into `buf`: its payload is
+    /// the entry, encoded. It reads the entries appended and not synced yet
+    /// too.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Closed`]: the log is closed.
+    /// - [`Error::SegmentNotFound`], [`Error::OffsetOutOfRange`]: the log
+    ///   doesn't hold the entry.
+    /// - [`Error::Record`]: its record is corrupted.
+    /// - [`Error::Io`]: the filesystem failed.
+    pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+        let _files = self.files.shared().await;
+        let (segment, read_only) = {
+            let state = self.state.borrow();
+            if state.closed {
+                return Err(Error::Closed);
+            }
+            let segment = match &state.current {
+                Some(current) if offset >= current.base_offset() => Some(current.clone()),
+                _ => state
+                    .pending_close
+                    .iter()
+                    .rev()
+                    .find(|segment| offset >= segment.base_offset())
+                    .cloned(),
+            };
+            (segment, state.read_only.clone())
+        };
+        if let Some(segment) = segment {
+            let record = segment.read(offset, buf).await;
+            let released = release(segment).await;
+            let record = record?;
+            released?;
+            return Ok(record);
+        }
+        let segment = read_only.get(offset).await?;
+        let record = segment.read(offset, buf).await;
+        let released = readonly_segments::release(segment).await;
+        let record = record?;
+        released?;
+        Ok(record)
+    }
+
+    /// Drops the entries after `last_safe_offset`, and returns the last offset
+    /// of the log: their records are zeroed, and the segments after the one
+    /// that holds `last_safe_offset` are removed. [`INVALID_OFFSET`] clears
+    /// the log. The entries left count as synced.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Closed`]: the log is closed.
+    /// - [`Error::OffsetOutOfRange`]: `last_safe_offset` is after the last
+    ///   entry.
+    /// - [`Error::Io`], [`Error::Record`]: the filesystem failed, or a segment
+    ///   is corrupted. The log may be left without a segment to append to:
+    ///   then it can only be closed.
+    pub async fn truncate(&self, last_safe_offset: i64) -> Result<i64, Error> {
+        if last_safe_offset == INVALID_OFFSET {
+            self.clear().await?;
+            return Ok(self.last_offset());
+        }
+        let _writes = self.writes.exclusive().await;
+        let _files = self.files.exclusive().await;
+        let current = self.current()?;
+        self.drain_pending().await?;
+        if self.state.borrow().last_appended == INVALID_OFFSET {
+            return Ok(INVALID_OFFSET);
+        }
+        if last_safe_offset >= current.base_offset() {
+            current.truncate(last_safe_offset).await?;
+        } else {
+            self.state.borrow_mut().current = None;
+            unique(current).delete().await?;
+            let read_only = self.read_only();
+            loop {
+                match read_only.pop_highest().await? {
+                    None => {
+                        self.clear_locked().await?;
+                        return Ok(self.last_offset());
+                    }
+                    Some(segment) if last_safe_offset >= segment.base_offset() => {
+                        let (base_offset, last_crc) = (segment.base_offset(), segment.last_crc());
+                        readonly_segments::release(segment).await?;
+                        let current = Rc::new(self.open_segment(base_offset, last_crc).await?);
+                        self.state.borrow_mut().current = Some(current.clone());
+                        current.truncate(last_safe_offset).await?;
+                        break;
+                    }
+                    Some(segment) => unique(segment).delete().await?,
+                }
+            }
+        }
+        let mut state = self.state.borrow_mut();
+        state.last_appended = last_safe_offset;
+        state.last_synced = last_safe_offset;
+        Ok(last_safe_offset)
+    }
+
+    /// Removes all the entries, and their files: the next append starts the
+    /// log again, at any offset.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Closed`]: the log is closed.
+    /// - [`Error::Io`]: the filesystem failed. The log may be left without a
+    ///   segment to append to: then it can only be closed.
+    pub async fn clear(&self) -> Result<(), Error> {
+        let _writes = self.writes.exclusive().await;
+        let _files = self.files.exclusive().await;
+        if self.state.borrow().closed {
+            return Err(Error::Closed);
+        }
+        self.clear_locked().await
+    }
+
+    /// Syncs and closes the segments rolled over, and closes the others,
+    /// without syncing the one that appends go to, as the Go log leaves its
+    /// mapping's pages to the kernel. Closing it again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`]: the filesystem failed. The log is closed all the same.
+    pub async fn close(&self) -> Result<(), Error> {
+        let _writes = self.writes.exclusive().await;
+        let _files = self.files.exclusive().await;
+        if mem::replace(&mut self.state.borrow_mut().closed, true) {
+            return Ok(());
+        }
+        let drained = self.drain_pending().await;
+        let current = self.state.borrow_mut().current.take();
+        let closed = match current {
+            Some(current) => unique(current).close().await,
+            None => Ok(()),
+        };
+        let read_only = self.read_only().close().await;
+        drained.and(closed).and(read_only)
+    }
+
+    /// Closes the log and removes its files. Its directory is left behind,
+    /// empty: roble's filesystem doesn't remove one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`]: the filesystem failed.
+    pub async fn delete(&self) -> Result<(), Error> {
+        self.close().await?;
+        let _writes = self.writes.exclusive().await;
+        let _files = self.files.exclusive().await;
+        self.remove_files().await
+    }
+
+    async fn recover(&self) -> Result<(), Error> {
+        let mut segments = list_segments(&self.fs, &self.path).await?;
+        let mut last_crc = 0;
+        while let [.., previous, last] = segments[..] {
+            match self.read_only().last_crc(previous).await {
+                Ok(crc) => {
+                    last_crc = crc;
+                    break;
+                }
+                Err(Error::EmptySegment { .. }) => {}
+                Err(e) => return Err(e),
+            }
+            self.discard_trailing_segment(last).await?;
+            segments.pop();
+        }
+        let first = segments.first().copied().unwrap_or(0);
+        let last = segments.last().copied().unwrap_or(0);
+        let current = self.open_segment(last, last_crc).await?;
+        let mut state = self.state.borrow_mut();
+        let last_offset = current.last_offset();
+        state.last_appended = last_offset;
+        state.last_synced = last_offset;
+        state.first_offset = if first != last {
+            first
+        } else if last_offset >= 0 {
+            current.base_offset()
+        } else {
+            INVALID_OFFSET
+        };
+        state.current = Some(Rc::new(current));
+        Ok(())
+    }
+
+    async fn discard_trailing_segment(&self, base_offset: i64) -> Result<(), Error> {
+        tracing::warn!(
+            wal_path = %self.path.display(),
+            base_offset,
+            "Discarding trailing wal segment that follows a segment with no entries."
+        );
+        SegmentConfig::new(&self.fs, &self.path, base_offset)
+            .await?
+            .remove_files(&self.fs)
+            .await?;
+        self.read_only().close().await?;
+        self.reopen_read_only().await
+    }
+
+    async fn reopen_read_only(&self) -> Result<(), Error> {
+        let read_only =
+            ReadOnlySegments::open(self.fs.clone(), self.runtime.clone(), &self.path).await?;
+        self.state.borrow_mut().read_only = Rc::new(read_only);
+        Ok(())
+    }
+
+    fn check_next_offset(&self, offset: i64) -> Result<(), Error> {
+        let state = self.state.borrow();
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        if offset < 0 {
+            return Err(Error::InvalidOffset { offset });
+        }
+        if state.last_appended != INVALID_OFFSET && offset != state.last_appended + 1 {
+            return Err(Error::InvalidNextOffset {
+                offset,
+                expected: state.last_appended + 1,
+            });
+        }
+        Ok(())
+    }
+
+    async fn append_payload(
+        &self,
+        offset: i64,
+        payload: &[u8],
+        previous_crc: Option<u32>,
+    ) -> Result<u32, Error> {
+        let restart = {
+            let state = self.state.borrow();
+            state.last_appended == INVALID_OFFSET
+                && offset != 0
+                && state.current.as_ref().is_none_or(|c| c.base_offset() == 0)
+        };
+        if restart {
+            self.restart_at(offset, previous_crc.unwrap_or(0)).await?;
+        }
+        let mut current = self.current()?;
+        match current.append(offset, payload) {
+            Ok(()) => {}
+            Err(Error::SegmentFull { .. }) => {
+                current = self.roll_over(current).await?;
+                current.append(offset, payload)?;
+            }
+            Err(e) => return Err(e),
+        }
+        let mut state = self.state.borrow_mut();
+        state.last_appended = offset;
+        if state.first_offset == INVALID_OFFSET {
+            state.first_offset = offset;
+        }
+        Ok(current.last_crc())
+    }
+
+    async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), Error> {
+        let _files = self.files.exclusive().await;
+        let current = self.state.borrow_mut().current.take();
+        if let Some(current) = current {
+            unique(current).delete().await?;
+        }
+        let current = self.open_segment(offset, last_crc).await?;
+        self.state.borrow_mut().current = Some(Rc::new(current));
+        Ok(())
+    }
+
+    async fn roll_over(
+        &self,
+        rolled: Rc<ReadWriteSegment<F>>,
+    ) -> Result<Rc<ReadWriteSegment<F>>, Error> {
+        let base_offset = self.state.borrow().last_appended + 1;
+        let next = Rc::new(self.open_segment(base_offset, rolled.last_crc()).await?);
+        self.state.borrow_mut().current = Some(next.clone());
+        if self.options.sync_data {
+            self.state.borrow_mut().pending_close.push(rolled);
+            return Ok(next);
+        }
+        let synced = rolled.sync_file_if_needed().await;
+        self.read_only().add(rolled.base_offset());
+        let closed = release(rolled).await;
+        synced.and(closed)?;
+        Ok(next)
+    }
+
+    async fn drain_pending(&self) -> Result<(), Error> {
+        let pending = mem::take(&mut self.state.borrow_mut().pending_close);
+        let mut result = Ok(());
+        for segment in pending {
+            let base_offset = segment.base_offset();
+            let synced = segment.sync_file_if_needed().await;
+            let flushed = segment.flush().await;
+            let closed = release(segment).await;
+            result = result.and(synced).and(flushed).and(closed);
+            self.read_only().add(base_offset);
+        }
+        result
+    }
+
+    async fn clear_locked(&self) -> Result<(), Error> {
+        let drained = self.drain_pending().await;
+        let current = self.state.borrow_mut().current.take();
+        let closed = match current {
+            Some(current) => unique(current).close().await,
+            None => Ok(()),
+        };
+        let read_only = self.read_only().close().await;
+        let removed = self.remove_files().await;
+        drained.and(closed).and(read_only).and(removed)?;
+
+        let current = self.open_segment(0, 0).await?;
+        self.state.borrow_mut().current = Some(Rc::new(current));
+        self.reopen_read_only().await?;
+        let mut state = self.state.borrow_mut();
+        state.first_offset = INVALID_OFFSET;
+        state.last_appended = INVALID_OFFSET;
+        state.last_synced = INVALID_OFFSET;
+        Ok(())
+    }
+
+    async fn remove_files(&self) -> Result<(), Error> {
+        let files = self.fs.list(&self.path).await.map_err(io_error(
+            "failed to list files in wal directory",
+            &self.path,
+        ))?;
+        for file in files {
+            let path = self.path.join(&file.name);
+            self.fs
+                .remove(&path)
+                .await
+                .map_err(io_error("failed to remove wal file", &path))?;
+        }
+        self.fs
+            .sync_dir(&self.path)
+            .await
+            .map_err(io_error("failed to sync the wal directory", &self.path))
+    }
+
+    async fn open_segment(
+        &self,
+        base_offset: i64,
+        last_crc: u32,
+    ) -> Result<ReadWriteSegment<F>, Error> {
+        let commit_offset = self.commit_offset.as_ref().map(|offset| offset());
+        ReadWriteSegment::open(
+            self.fs.clone(),
+            &self.path,
+            base_offset,
+            self.options.segment_size,
+            last_crc,
+            commit_offset,
+        )
+        .await
+    }
+
+    fn current(&self) -> Result<Rc<ReadWriteSegment<F>>, Error> {
+        self.state.borrow().current.clone().ok_or(Error::Closed)
+    }
+
+    fn read_only(&self) -> Rc<ReadOnlySegments<F>> {
+        self.state.borrow().read_only.clone()
+    }
+}
+
+async fn release<F: Fs>(segment: Rc<ReadWriteSegment<F>>) -> Result<(), Error> {
+    match Rc::try_unwrap(segment) {
+        Ok(segment) => segment.close().await,
+        Err(_) => Ok(()),
+    }
+}
+
+fn unique<T>(segment: Rc<T>) -> T {
+    Rc::into_inner(segment).expect("no read or sync holds a segment while the log waits for them")
+}
+
+#[cfg(test)]
+mod tests;

@@ -244,6 +244,15 @@ the entries not on the disk. The Go log only syncs its mapping again. The Rust l
 the entries in memory until a sync succeeds, and the next flush writes them, and the
 zeroes of a truncation, again before it syncs. The files are the same either way.
 
+**Without the sync**, the Go log leaves the entries in its mapping, where the kernel
+writes them back. The Rust log writes them to the segment when the log would sync, and
+doesn't sync it, so that a crash of the process loses none: a crash of the machine may
+lose them, in both.
+
+**Clearing and deleting** remove the log's files and leave its directory, empty, where
+the Go log removes the directory: roble's filesystem doesn't remove one, as for the
+database. A clear then creates `0.txnx` in it, as in Go.
+
 ### 2.3 Snapshots
 
 A follower too far behind receives the whole database (`SendSnapshot`).

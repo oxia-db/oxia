@@ -394,8 +394,8 @@ With one shard, a flush is two operations where Go makes one `msync`, and costs 
 entry, nearly all of it in the kernel, where io_uring's workers run the syncs. The
 mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
 roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
-question of the [architecture](2-architecture.md) §7. Left for the next steps are the
-log itself, with its group of read-only segments, its trimming and its readers.
+question of the [architecture](2-architecture.md) §7. The log itself and its group of
+read-only segments came next; left for the next steps are its trimming and its readers.
 
 **On a real disk**, the VM's syncs turn out to have been cheap: its disk sat on the
 host's write-back cache. The same benchmark, built from `main` after the spike merged,

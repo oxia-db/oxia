@@ -15,20 +15,18 @@
 //! A shard's write-ahead log, as `oxiad/dataserver/wal` is in Go
 //! (`docs/rust/2-architecture.md` §4).
 //!
-//! It has the format of the files so far, [`codec`], and the segments, which
-//! hold the entries of the log in those files: [`ReadWriteSegment`], the one
-//! that the log appends to, and [`ReadOnlySegment`], one that it no longer
-//! appends to. They read and write their files through roble's [`Fs`], where
+//! [`Wal`] is the log. It has the format of the files, [`codec`], and the
+//! segments, which hold the entries of the log in those files:
+//! [`ReadWriteSegment`], the one that the log appends to, and
+//! [`ReadOnlySegment`], one that it no longer appends to. They read and write their files through roble's [`Fs`], where
 //! the Go segments map them in memory.
 //!
 //! [`Fs`]: roble::Fs
 
 pub mod codec;
+mod gate;
+mod log;
 mod readonly_segment;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the log uses it from the next change on")
-)]
 mod readonly_segments;
 mod readwrite_segment;
 mod segment_config;
@@ -36,6 +34,7 @@ mod segment_config;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use log::{CommitOffset, Options, Wal};
 pub use readonly_segment::ReadOnlySegment;
 pub use readwrite_segment::ReadWriteSegment;
 
@@ -115,6 +114,14 @@ pub enum Error {
         /// The file.
         path: PathBuf,
     },
+    /// The log is closed, or a failed truncation or clear left it without a
+    /// segment to append to, as `ErrResourceUnavailable` in Go.
+    Closed,
+    /// An append of an entry at a negative offset.
+    InvalidOffset {
+        /// The offset of the entry.
+        offset: i64,
+    },
 }
 
 impl Error {
@@ -173,6 +180,10 @@ impl fmt::Display for Error {
             }
             Error::InvalidSegmentName { path } => {
                 write!(f, "invalid wal segment file name {}", path.display())
+            }
+            Error::Closed => f.write_str("the wal is closed"),
+            Error::InvalidOffset { offset } => {
+                write!(f, "invalid next offset. {offset} should be > 0")
             }
         }
     }
