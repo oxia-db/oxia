@@ -17,14 +17,14 @@
 //! format it is in, and the reads of its records and of its index through the
 //! filesystem.
 
-use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
 
-use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
+use roble::{Access, Disk, Fs};
 
 use super::Error;
 use super::codec::{self, Codec, Record, Recovery, RecoveryError};
+use super::file_io::{io_error, is_not_found, read_buf, read_exact, read_file, write_file};
 
 /// How much of a segment's file the recovery reads at once: a segment is
 /// 64 MiB, of which its records usually fill a part, and the Go log maps it
@@ -311,51 +311,6 @@ fn position_at(index: &[u8], i: usize) -> u32 {
     let mut bytes = [0; 4];
     bytes.copy_from_slice(&index[i * 4..i * 4 + 4]);
     u32::from_be_bytes(bytes)
-}
-
-/// `buf`, `len` bytes long, to read into: it keeps its capacity.
-pub(super) fn read_buf(mut buf: Vec<u8>, len: u32) -> ReadBuf {
-    buf.clear();
-    buf.resize(len as usize, 0);
-    ReadBuf::from_vec(buf)
-}
-
-/// `len` bytes of `disk` from `offset`, in a new buffer.
-pub(super) async fn read_exact<D: Disk>(disk: &D, offset: u64, len: u32) -> roble::Result<Vec<u8>> {
-    let (result, buf) = disk
-        .read(read_buf(Vec::new(), len), offset, Default::default())
-        .await;
-    result.map(|()| buf.into_vec())
-}
-
-/// The whole of the file of `disk`.
-async fn read_file<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
-    let len = disk.len().await?;
-    read_exact(disk, 0, len as u32).await
-}
-
-/// Creates the file `path`, holding `bytes`, without syncing it.
-async fn write_file<F: Fs>(fs: &F, path: &Path, bytes: Vec<u8>) -> roble::Result<()> {
-    let disk = fs.create(path).await?;
-    let (written, _) = disk
-        .write(WriteBuf::new(bytes), 0, Default::default())
-        .await;
-    let closed = disk.close().await;
-    written?;
-    closed
-}
-
-/// The error of an operation of the filesystem on `path`, while doing what
-/// `context` says.
-pub(super) fn io_error<'a>(
-    context: &'static str,
-    path: &'a Path,
-) -> impl FnOnce(roble::Error) -> Error + 'a {
-    move |source| Error::io(context, path, source)
-}
-
-pub(super) fn is_not_found(e: &roble::Error) -> bool {
-    matches!(e, roble::Error::Io(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]

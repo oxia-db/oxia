@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
+use std::{fs, io};
 
 use oxia_runtime::Simulation;
 use roble::sim::{SimDisk, SimFs};
-use roble::{DirEntry, DiskUsage};
+use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
 
 use super::*;
 use crate::db::tests::Logs;

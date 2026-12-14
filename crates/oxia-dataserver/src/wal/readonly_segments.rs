@@ -23,8 +23,9 @@ use roble::Fs;
 
 use super::Error;
 use super::codec::Codec;
+use super::file_io::{io_error, is_not_found};
 use super::readonly_segment::ReadOnlySegment;
-use super::segment_config::{SegmentConfig, io_error, is_not_found};
+use super::segment_config::SegmentConfig;
 
 const MAX_OPEN_SEGMENTS: usize = 5;
 
