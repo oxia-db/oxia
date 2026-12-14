@@ -1283,9 +1283,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "roble"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f84400da530d66524969b308535f2b6125021f81d8f5f5613dde5b3a18e1347"
+checksum = "e0d5291f5fccd9c66b2364f81bca882e1de7977aea4bb3c3302e2915e01ec97e"
 dependencies = [
  "compio",
  "libc",
@@ -1297,9 +1297,9 @@ dependencies = [
 
 [[package]]
 name = "roble-format"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ad5b8a80f1b6dfda2b7ada67b9b0d56b23ea2b095b244aaff1118ddc497bd21"
+checksum = "bfb3e1544fddf3668b7fdafbe41eefaf099564c5262da1f725044961dd1e47fd"
 dependencies = [
  "crc-fast",
  "snap",
