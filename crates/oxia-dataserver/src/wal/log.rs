@@ -21,9 +21,9 @@ use buffa::Message;
 use oxia_proto::replication::LogEntry;
 use oxia_runtime::Runtime;
 use roble::Fs;
+use tokio::sync::{Mutex, RwLock};
 
 use super::codec::{Codec, Record};
-use super::gate::Gate;
 use super::readonly_segments::{self, ReadOnlySegments, list_segments};
 use super::readwrite_segment::ReadWriteSegment;
 use super::segment_config::{SegmentConfig, io_error};
@@ -69,9 +69,9 @@ pub struct Wal<F: Fs> {
     path: PathBuf,
     options: Options,
     commit_offset: Option<CommitOffset>,
-    writes: Gate,
-    files: Gate,
-    syncs: Gate,
+    writes: Mutex<()>,
+    files: RwLock<()>,
+    syncs: Mutex<()>,
     state: RefCell<State<F>>,
 }
 
@@ -129,9 +129,9 @@ impl<F: Fs> Wal<F> {
             path: path.to_path_buf(),
             options,
             commit_offset,
-            writes: Gate::default(),
-            files: Gate::default(),
-            syncs: Gate::default(),
+            writes: Default::default(),
+            files: Default::default(),
+            syncs: Default::default(),
             state: RefCell::new(State {
                 current: None,
                 pending_close: Vec::new(),
@@ -213,7 +213,7 @@ impl<F: Fs> Wal<F> {
         entry: &LogEntry,
         previous_crc: Option<u32>,
     ) -> Result<u32, Error> {
-        let _writes = self.writes.exclusive().await;
+        let _writes = self.writes.lock().await;
         self.check_next_offset(entry.offset)?;
         let mut payload = mem::take(&mut self.state.borrow_mut().payload);
         payload.clear();
@@ -240,8 +240,8 @@ impl<F: Fs> Wal<F> {
     ///
     /// [`last_offset`]: Self::last_offset
     pub async fn sync(&self) -> Result<(), Error> {
-        let _files = self.files.shared().await;
-        let _turn = self.syncs.exclusive().await;
+        let _files = self.files.read().await;
+        let _turn = self.syncs.lock().await;
         let (current, pending, last_appended) = {
             let state = self.state.borrow();
             if state.closed {
@@ -285,7 +285,7 @@ impl<F: Fs> Wal<F> {
     /// - [`Error::Record`]: its record is corrupted.
     /// - [`Error::Io`]: the filesystem failed.
     pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
-        let _files = self.files.shared().await;
+        let _files = self.files.read().await;
         let (segment, read_only) = {
             let state = self.state.borrow();
             if state.closed {
@@ -335,8 +335,8 @@ impl<F: Fs> Wal<F> {
             self.clear().await?;
             return Ok(self.last_offset());
         }
-        let _writes = self.writes.exclusive().await;
-        let _files = self.files.exclusive().await;
+        let _writes = self.writes.lock().await;
+        let _files = self.files.write().await;
         let current = self.current()?;
         self.drain_pending().await?;
         if self.state.borrow().last_appended == INVALID_OFFSET {
@@ -381,8 +381,8 @@ impl<F: Fs> Wal<F> {
     /// - [`Error::Io`]: the filesystem failed. The log may be left without a
     ///   segment to append to: then it can only be closed.
     pub async fn clear(&self) -> Result<(), Error> {
-        let _writes = self.writes.exclusive().await;
-        let _files = self.files.exclusive().await;
+        let _writes = self.writes.lock().await;
+        let _files = self.files.write().await;
         if self.state.borrow().closed {
             return Err(Error::Closed);
         }
@@ -397,8 +397,8 @@ impl<F: Fs> Wal<F> {
     ///
     /// [`Error::Io`]: the filesystem failed. The log is closed all the same.
     pub async fn close(&self) -> Result<(), Error> {
-        let _writes = self.writes.exclusive().await;
-        let _files = self.files.exclusive().await;
+        let _writes = self.writes.lock().await;
+        let _files = self.files.write().await;
         if mem::replace(&mut self.state.borrow_mut().closed, true) {
             return Ok(());
         }
@@ -420,8 +420,8 @@ impl<F: Fs> Wal<F> {
     /// [`Error::Io`]: the filesystem failed.
     pub async fn delete(&self) -> Result<(), Error> {
         self.close().await?;
-        let _writes = self.writes.exclusive().await;
-        let _files = self.files.exclusive().await;
+        let _writes = self.writes.lock().await;
+        let _files = self.files.write().await;
         self.remove_files().await
     }
 
@@ -529,7 +529,7 @@ impl<F: Fs> Wal<F> {
     }
 
     async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), Error> {
-        let _files = self.files.exclusive().await;
+        let _files = self.files.write().await;
         let current = self.state.borrow_mut().current.take();
         if let Some(current) = current {
             unique(current).delete().await?;

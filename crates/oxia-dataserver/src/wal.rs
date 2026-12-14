@@ -24,7 +24,6 @@
 //! [`Fs`]: roble::Fs
 
 pub mod codec;
-mod gate;
 mod log;
 mod readonly_segment;
 mod readonly_segments;
