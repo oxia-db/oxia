@@ -43,6 +43,7 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/dataserver/wal"
 
+	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/process"
 	commontime "github.com/oxia-db/oxia/common/time"
@@ -443,6 +444,11 @@ func (fc *followerController) NewTerm(req *proto.NewTermRequest) (*proto.NewTerm
 	if err = fc.wal.Sync(fc.ctx); err != nil {
 		return nil, errors.Wrapf(multierr.Combine(constant.ErrResourceUnavailable, err), "wal sync failed")
 	}
+	// The syncer of the stream wakes up the state applier after each sync, and a
+	// closed stream can skip its last one: the applier must still apply the
+	// entries up to the commit offset that the leader advertised, which the
+	// follower reports
+	channel.PushNoBlock(fc.stateApplierCond, struct{}{})
 	headEntryId, dbCommitOffset, err := lead.GetLogState(fc.wal, fc.db)
 	if err != nil {
 		fc.log.Warn("Failed to get the head entry", slog.Any("error", err), slog.Int64("new-term", req.Term))
