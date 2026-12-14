@@ -283,4 +283,4 @@ pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

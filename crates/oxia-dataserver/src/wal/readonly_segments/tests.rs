@@ -568,10 +568,10 @@ async fn futures_join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output
     (ra.unwrap(), rb.unwrap())
 }
 
-struct TempDir(PathBuf);
+pub(in crate::wal) struct TempDir(pub(in crate::wal) PathBuf);
 
 impl TempDir {
-    fn new(name: &str) -> Self {
+    pub(in crate::wal) fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("oxia-wal-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

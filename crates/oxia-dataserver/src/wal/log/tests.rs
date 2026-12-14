@@ -18,10 +18,11 @@ use std::task::{Context, Poll, Waker};
 
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
-use roble::{Access, Disk, WriteBuf};
+use roble::{Access, Disk, FileFs, WriteBuf};
 
 use super::*;
-use crate::wal::codec::tests::{GO_LOG_SEGMENT_SIZE, GO_LOGS, go_log_entry};
+use crate::wal::codec::tests::{GO_LOG_SEGMENT_SIZE, GO_LOGS, GO_LOGS_DIR, go_log_entry};
+use crate::wal::readonly_segments::tests::TempDir;
 use crate::wal::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, capture_logs, copy_go_log, create_file, file_bytes,
 };
@@ -1581,4 +1582,79 @@ async fn fill_segment(wal: &Wal<SimFs>) -> i64 {
         offset += 1;
     }
     offset
+}
+
+#[test]
+fn test_wal_on_file_fs() {
+    let dir = TempDir::new("log");
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let open = async || {
+            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None)
+                .await
+                .unwrap()
+        };
+        let wal = open().await;
+        for i in 0..300 {
+            let entry = entry(i, &format!("{PAYLOAD}-{i}"));
+            if i % 10 == 9 {
+                wal.append(&entry).await.unwrap();
+            } else {
+                wal.append_async(&entry, None).await.unwrap();
+            }
+        }
+        assert_eq!(wal.last_offset(), 299);
+        assert_eq!(values(&wal, 0..300).await, expected(0..300, PAYLOAD));
+        assert_eq!(wal.truncate(100).await.unwrap(), 100);
+        append_entries(&wal, 101..120, "term-2").await;
+        wal.close().await.unwrap();
+
+        let wal = open().await;
+        assert_eq!(wal.first_offset(), 0);
+        assert_eq!(wal.last_offset(), 119);
+        let mut values_after = expected(0..101, PAYLOAD);
+        values_after.extend(expected(101..120, "term-2"));
+        assert_eq!(values(&wal, 0..120).await, values_after);
+        crcs_chain(&wal, 0..120).await;
+        wal.delete().await.unwrap();
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    });
+}
+
+#[test]
+fn test_wal_golden_on_file_fs() {
+    let dir = TempDir::new("golden");
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let (_, entries) = GO_LOGS[0];
+        let options = Options {
+            segment_size: GO_LOG_SEGMENT_SIZE as u32,
+            sync_data: true,
+        };
+        let wal = Wal::open(FileFs, Runtime::compio(), &dir.0, options, None)
+            .await
+            .unwrap();
+        for offset in 0..entries {
+            wal.append(&go_log_entry(offset)).await.unwrap();
+        }
+        wal.close().await.unwrap();
+
+        let go = Path::new(GO_LOGS_DIR).join("shard-0");
+        let mut names: Vec<_> = std::fs::read_dir(&go)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        let mut written: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        written.sort();
+        assert_eq!(written, names);
+        for name in names {
+            assert_eq!(
+                std::fs::read(dir.0.join(&name)).unwrap(),
+                std::fs::read(go.join(&name)).unwrap(),
+                "{name:?}"
+            );
+        }
+    });
 }
