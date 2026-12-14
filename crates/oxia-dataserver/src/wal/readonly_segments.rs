@@ -120,6 +120,10 @@ impl<F: Fs> ReadOnlySegments<F> {
         Ok(last_crc)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the trimmer uses it from a later change on")
+    )]
     pub(super) async fn trim(
         &self,
         offset: i64,
@@ -151,6 +155,10 @@ impl<F: Fs> ReadOnlySegments<F> {
         result.and(synced)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the trimmer uses it from a later change on")
+    )]
     fn cutoff(&self, offset: i64, current: i64) -> Option<i64> {
         let state = self.state.borrow();
         let kept = if offset >= current {
@@ -166,6 +174,10 @@ impl<F: Fs> ReadOnlySegments<F> {
         state.all.range(..kept).next_back().copied()
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the trimmer uses it from a later change on")
+    )]
     async fn remove_files(&self, base_offset: i64) -> Result<(), Error> {
         let config = SegmentConfig::new(&self.fs, &self.base_path, base_offset).await?;
         let mut result = Ok(());
@@ -271,4 +283,4 @@ pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

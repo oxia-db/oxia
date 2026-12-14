@@ -98,8 +98,8 @@ rustix = { version = "1", default-features = false, features = ["process", "std"
 # version, with the features that compio turns on: `all` adds the count of the
 # keep-alive probes.
 socket2 = { version = "0.6", features = ["all"] }
-# The traits of the IO that h2 reads and writes, with none of tokio's runtime:
-# its default features are none.
+# The traits of the IO that h2 reads and writes, and the locks of the log, with
+# none of tokio's runtime: its default features are none.
 tokio = "1"
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.

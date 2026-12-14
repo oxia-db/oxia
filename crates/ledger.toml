@@ -515,6 +515,68 @@ TestReadOnlySegmentsGroupGetEvictsExpiredSegments = { ported = "oxia_dataserver:
 TestReadOnlySegmentsGroupTrimSegmentsReportsUnremovableFiles = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unremovable_file" }
 TestReadOnlySegmentsGroupTrimSegmentsReportsUnstattableSegment = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unlistable_segment" }
 TestReadOnlySegmentsGroupPollHighestSegmentFailsWhenTxnFileIsMissing = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_pop_highest_fails_when_file_is_missing" }
+# Owed: TestAppend, for its reverse reader and its reader that waits for new entries, which come with the readers. oxia_dataserver::wal::log::tests::test_wal_append checks the rest: the appends, the reads of the entries, and the append at a wrong offset.
+# Owed: TestAppendAsync, for its readers, which come with the readers. oxia_dataserver::wal::log::tests::test_wal_append_async checks the rest: the entries count as synced once a sync makes them durable.
+TestRollover = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover" }
+TestWalGolden = { ported = "oxia_dataserver::wal::log::tests::test_wal_golden" }
+TestTruncate = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate" }
+TestTruncateClear = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_clear" }
+TestReopen = { ported = "oxia_dataserver::wal::log::tests::test_wal_reopen" }
+TestClear = { ported = "oxia_dataserver::wal::log::tests::test_wal_clear" }
+TestDelete = { ported = "oxia_dataserver::wal::log::tests::test_wal_delete" }
+TestAppendAsyncWithPreviousCrc = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_async_with_previous_crc" }
+TestWal_TruncateKeepsCrcChain = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_keeps_crc_chain" }
+TestWal_RolloverWithoutSyncRounds = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover_without_sync" }
+TestWal_RolloverWithDeferredFileSync = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover_defers_file_sync" }
+TestWal_RolloverKeepsPendingSegmentsReadable = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover_keeps_pending_segments_readable" }
+TestWal_TruncateWithPendingCloseSegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_drains_pending_segments" }
+TestWal_ReadOnlySegmentMissingIndex = { ported = "oxia_dataserver::wal::log::tests::test_wal_rebuilds_missing_index" }
+TestWal_RecoverAfterLostRolledOverSegment = { ported = "oxia_dataserver::wal::log::tests::test_wal_recover_after_lost_rolled_over_segment" }
+TestWal_RecoverAfterAllSegmentsContentLost = { ported = "oxia_dataserver::wal::log::tests::test_wal_recover_after_all_segments_lost" }
+TestWal_DiscardedEntriesNotResurrected = { ported = "oxia_dataserver::wal::log::tests::test_wal_discarded_entries_not_resurrected" }
+TestWal_TruncateBelowAllSegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_below_all_segments" }
+TestWal_TruncateEvictsCachedSegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_evicts_cached_segments" }
+TestWalReadAtIndexDoesNotBlockAppends = { ported = "oxia_dataserver::wal::log::tests::test_wal_read_does_not_block_appends" }
+TestWalReadAtIndexRetriesSegmentClosedByRollover = { not_applicable = "A read holds the segment it reads until it is done, and closes it if a sync moved it to the read-only segments meanwhile: it never finds it closed, and has nothing to retry. oxia_dataserver::wal::log::tests::test_wal_read_keeps_segment_that_sync_closes covers it." }
+TestWalTruncateLogWaitsForReads = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_waits_for_reads" }
+TestFactoryNewWalFailsWhenWalPathIsFile = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_directory_cannot_be_listed" }
+TestFactoryNewWalFailsOnMalformedSegmentFileName = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_on_malformed_segment_name" }
+TestFactoryNewWalFailsWhenPrecedingSegmentIsCorrupted = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_preceding_segment_is_corrupted" }
+TestFactoryNewWalFailsWhenTrailingSegmentCannotBeDiscarded = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_trailing_segment_cannot_be_discarded" }
+TestWalRecoverWalFailsWhenReadOnlySegmentsCannotBeClosed = { not_applicable = "The read-only segments hold no open segment when the recovery discards one: they keep only the segment whose CRC the recovery read, after which it discards nothing. Go puts a failing segment in the group by hand. oxia_dataserver::wal::log::tests::test_wal_open_fails_on_filesystem_errors fails each operation of a recovery that discards a segment." }
+TestWalAppendRejectsNegativeOffset = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_rejects_negative_offset" }
+TestWalAppendRejectsEmptyEntry = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_rejects_empty_entry" }
+TestWalAppendFailsToSerializeEntry = { not_applicable = "Encoding an entry into a buffer can't fail in Rust: buffa's encode returns nothing, where Go's marshal returns an error." }
+TestWalAppendRejectsEntryLargerThanSegment = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_rejects_entry_larger_than_segment" }
+TestWalAppendFailsWhenClearedSegmentCannotBeDeleted = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_fails_when_cleared_segment_cannot_be_deleted" }
+TestWalAppendAndSyncReportsAppendFailure = { ported = "oxia_dataserver::wal::log::tests::test_wal_append" }
+TestWalAppendAsyncWithPreviousCrcRejectsWrongOffset = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_async_with_previous_crc_rejects_wrong_offset" }
+TestWalAppendAsyncWithPreviousCrcFailsWhenClosed = { ported = "oxia_dataserver::wal::log::tests::test_wal_fails_when_closed" }
+TestWalReadAtIndexFailsOnUndecodableEntry = { ported = "oxia_dataserver::wal::log::tests::test_wal_read_returns_undecodable_payload" }
+TestWalReadAtIndexFailsWhenSegmentFileIsMissing = { ported = "oxia_dataserver::wal::log::tests::test_wal_read_fails_when_segment_file_is_missing" }
+TestWalTruncateLogRejectsOffsetPastLastEntry = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_rejects_offset_past_last_entry" }
+TestWalTruncateLogFailsWhenWalDirectoryCannotBeRemoved = { ported = "oxia_dataserver::wal::log::tests::test_wal_clear_fails_on_filesystem_errors" }
+TestWalTruncateLogFailsWhenClearingBelowAllSegmentsFails = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_below_all_segments_fails_on_filesystem_errors" }
+TestWalTruncateLogFailsWhenCurrentSegmentCannotBeDeleted = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_fails_when_current_segment_cannot_be_deleted" }
+TestWalTruncateLogFailsWhenSegmentFileIsMissing = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_fails_when_segment_file_is_missing" }
+TestWalAppendRetriesSegmentAfterClearThatCannotBeOpened = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_retries_segment_that_cannot_be_opened" }
+TestWalAppendFailsWhenRolledSegmentCannotBeClosed = { ported = "oxia_dataserver::wal::log::tests::test_wal_append_fails_when_rolled_segment_cannot_be_closed" }
+TestWalAppendRetriesRolloverAfterSegmentCreationFailure = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover_failure_is_retried" }
+TestWalRecoversSegmentThatFailedToBeCreated = { ported = "oxia_dataserver::wal::log::tests::test_wal_recovers_segment_that_failed_to_be_created" }
+TestWalSyncReportsRolledSegmentFailure = { ported = "oxia_dataserver::wal::log::tests::test_wal_sync_failure_is_retried" }
+TestWalSyncSkipsRolledSegmentDrainedByClose = { not_applicable = "A close waits for the sync that runs, so it never drains a segment that a sync is closing. oxia_dataserver::wal::log::tests::test_wal_close_waits_for_sync covers it." }
+TestWalSyncDoesNotUndoConcurrentTruncateLog = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_waits_for_sync" }
+TestWalClearFailsWhenSegmentCannotBeReopened = { ported = "oxia_dataserver::wal::log::tests::test_wal_clear_fails_on_filesystem_errors" }
+TestWalClearFailsWhenWalDirectoryCannotBeListed = { ported = "oxia_dataserver::wal::log::tests::test_wal_clear_fails_on_filesystem_errors" }
+TestWalDeleteFailsWhenSegmentCannotBeClosed = { ported = "oxia_dataserver::wal::log::tests::test_wal_delete_fails_when_segment_cannot_be_closed" }
+TestWalTruncateLogFailsWhenRolledSegmentCannotBeSynced = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_with_pending_segments_fails_on_filesystem_errors" }
+TestWalTruncateLogFailsOnFilesystemErrors = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_fails_on_filesystem_errors" }
+TestWalTruncateLogFailsWhenDiscardedSegmentCannotBeClosed = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_fails_when_discarded_segment_cannot_be_closed" }
+TestFactoryNewWalFailsWhenWalDirectoryCannotBeListed = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_directory_cannot_be_listed" }
+TestFactoryNewWalFailsWhenTrailingSegmentCannotBeStatted = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_trailing_segment_cannot_be_statted" }
+TestWalRolloverFailureKeepsWalUsable = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover_failure_is_retried" }
+TestWalTruncateLogReopenFailureKeepsWalClosable = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_fails_on_filesystem_errors" }
+TestWalMaxEntrySize = { ported = "oxia_dataserver::wal::log::tests::test_wal_max_entry_size" }
 
 ["oxiad/dataserver/wal/codec"]
 TestCodec_ReadRecordCopiesPayload = { not_applicable = "read_record returns the payload in the segment's buffer, which can't be freed while the payload is borrowed: the copy that the test checks is what the Rust codec avoids (D39). test_codec_does_not_allocate checks that the payload is in the buffer." }
