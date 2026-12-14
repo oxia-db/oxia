@@ -73,6 +73,21 @@ TestEncoderNaturalDecodeDoesNotMutateInput = { not_applicable = "Decode takes th
 TestGetEncoder = { ported = "oxia_common::compare::tests::test_get_encoder" }
 TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" }
 
+["common/constant"]
+TestWithLeaderHint = { ported = "oxia_common::constant::errors::tests::test_status_with_leader_hint" }
+TestWithCoordinatorLeaderHint = { not_applicable = "The hint of the coordinator's leader, which Go's coordinator gives and the clients read. The data server does neither." }
+TestErrorMetadataGetLeaderHintInvalidShard = { not_applicable = "The clients read the hint of a shard's leader. The data server only writes it, with the shard as a number, which test_status_with_leader_hint checks." }
+TestWithLeaderHintEmptyLeader = { ported = "oxia_common::constant::errors::tests::test_status_with_an_empty_leader_hint" }
+TestWithCoordinatorLeaderHintEmptyLeader = { not_applicable = "As TestWithCoordinatorLeaderHint: the hint of the coordinator's leader is the coordinator's and the clients'." }
+TestIntoGrpcStatusError = { ported = "oxia_common::constant::errors::tests::test_status_of_each_error" }
+TestIntoGrpcStatusUnknown = { not_applicable = "Go's IntoGrpcStatusError takes any error, and gives the code UNKNOWN and no details to one that is neither a status nor one of Oxia's. A Rust error has a type, and the RPCs build the statuses of their own. test_from_status_as_go_reads_it checks that a status without details is none of Oxia's errors." }
+TestIntoGrpcStatusNil = { not_applicable = "Rust has no nil error to convert: a call that succeeds ends with a status of the code OK, which with_unknown_reason leaves as it is (test_with_unknown_reason_leaves_an_ok_status)." }
+TestIntoGrpcStatusReturnsUnknownGrpcStatusError = { ported = "oxia_common::constant::errors::tests::test_with_unknown_reason_keeps_the_code_and_the_message" }
+TestIntoGrpcStatusAddsErrorInfoToGrpcStatusError = { ported = "oxia_common::constant::errors::tests::test_with_unknown_reason_adds_error_info" }
+TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_common::constant::errors::tests::test_with_unknown_reason_leaves_an_ok_status" }
+TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_common::constant::errors::tests::test_from_status_skips_foreign_error_info" }
+TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
+
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }

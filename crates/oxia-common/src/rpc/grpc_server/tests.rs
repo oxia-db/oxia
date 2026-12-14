@@ -27,6 +27,7 @@ use oxia_runtime::{JoinHandle, Simulation};
 use tokio::io::{AsyncWriteExt, duplex};
 
 use super::*;
+use crate::constant;
 use crate::rpc::grpc::MAX_SEND_MESSAGE_LEN;
 
 /// The seeds of the simulations that the tests run in.
@@ -108,6 +109,12 @@ fn go_calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
         ("server stream fails late",
          vec![call("/test.Echo/Fail", false), send(msg("hi"), true), Pause],
          r#"HEADERS[:status="200" content-type="application/grpc"] DATA[00000000040a026869] HEADERS[grpc-status="10" grpc-message="late" END_STREAM] |"#),
+        ("details, trailers only",
+         vec![call("/test.Echo/NotInitialized", true), Pause],
+         r#"HEADERS[:status="200" content-type="application/grpc" grpc-status="14" grpc-message="oxia: server not initialized yet" grpc-status-details-bin="CA4SIG94aWE6IHNlcnZlciBub3QgaW5pdGlhbGl6ZWQgeWV0GkYKKHR5cGUuZ29vZ2xlYXBpcy5jb20vZ29vZ2xlLnJwYy5FcnJvckluZm8SGgoPTk9UX0lOSVRJQUxJWkVEEgdveGlhLmlv" END_STREAM] |"#),
+        ("details, after a message",
+         vec![call("/test.Echo/NotInitializedLate", false), send(msg("hi"), true), Pause],
+         r#"HEADERS[:status="200" content-type="application/grpc"] DATA[00000000040a026869] HEADERS[grpc-status="14" grpc-message="oxia: server not initialized yet" grpc-status-details-bin="CA4SIG94aWE6IHNlcnZlciBub3QgaW5pdGlhbGl6ZWQgeWV0GkYKKHR5cGUuZ29vZ2xlYXBpcy5jb20vZ29vZ2xlLnJwYy5FcnJvckluZm8SGgoPTk9UX0lOSVRJQUxJWkVEEgdveGlhLmlv" END_STREAM] |"#),
         ("bidi echo",
          vec![call("/test.Echo/Bidi", false), send(msg("a"), false), Pause, send(msg("b"), true), Pause],
          r#"HEADERS[:status="200" content-type="application/grpc"] DATA[00000000030a0161] | DATA[00000000030a0162] HEADERS[grpc-status="0" grpc-message="" END_STREAM] |"#),
@@ -653,6 +660,12 @@ impl Echo {
                 let message = call.requests.single().await?;
                 call.responses.send(message).await?;
                 Err(Status::new(Code::Aborted, "late"))
+            }
+            "/test.Echo/NotInitialized" => Err(constant::Error::NotInitialized.into()),
+            "/test.Echo/NotInitializedLate" => {
+                let message = call.requests.single().await?;
+                call.responses.send(message).await?;
+                Err(constant::Error::NotInitialized.into())
             }
             "/test.Echo/Bidi" => {
                 while let Some(message) = call.requests.next().await? {

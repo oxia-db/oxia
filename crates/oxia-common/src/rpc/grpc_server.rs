@@ -56,7 +56,9 @@ use oxia_runtime::{Instant, Runtime};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
-use crate::rpc::grpc::{Code, MessageDeframer, PREFIX_LEN, Status, encode_message, message_prefix};
+use crate::rpc::grpc::{
+    Code, MessageDeframer, PREFIX_LEN, Status, encode_details, encode_message, message_prefix,
+};
 
 mod head;
 mod listener;
@@ -67,6 +69,7 @@ pub use listener::{GrpcServer, StartError};
 
 const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
 const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");
+const GRPC_STATUS_DETAILS_BIN: HeaderName = HeaderName::from_static("grpc-status-details-bin");
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -586,7 +589,7 @@ fn trailers(status: &Status) -> HeaderMap {
 }
 
 /// Inserts the headers that carry `status`, as grpc-go writes them: its code,
-/// and its message, even an empty one.
+/// its message, even an empty one, and its details if it has any.
 fn insert_status(headers: &mut HeaderMap, status: &Status) {
     const CODES: [&str; 17] = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
@@ -599,6 +602,11 @@ fn insert_status(headers: &mut HeaderMap, status: &Status) {
     };
     let message = message.expect("checked: encode_message writes printable ASCII");
     headers.insert(GRPC_MESSAGE, message);
+    if let Some(details) = encode_details(status) {
+        let details = HeaderValue::from_maybe_shared(Bytes::from(details))
+            .expect("checked: base64 is printable ASCII");
+        headers.insert(GRPC_STATUS_DETAILS_BIN, details);
+    }
 }
 
 /// A message after its prefix, as one buffer for h2, which doesn't copy the

@@ -25,10 +25,16 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+# The base64 of the headers whose names end in `-bin`, such as the details of a
+# gRPC status, which grpc-go writes without padding.
+base64 = "0.22.1"
 # The protobuf library (D41). Its default features add a faster UTF-8 check,
 # which the data path doesn't do: its strings are bytes (oxia-proto).
 buffa = { version = "0.9", default-features = false, features = ["std"] }
 buffa-build = "0.9"
+# The messages of `google/protobuf`, which buffa takes the imports of these
+# files from: the details of a gRPC status are `google.protobuf.Any`.
+buffa-types = { version = "0.9", default-features = false, features = ["std"] }
 # The messages of a gRPC stream, as reference-counted buffers: a message
 # crosses between cores as one, and is decoded in place
 # (docs/rust/3-routing.md §4).
@@ -131,4 +137,4 @@ missing_debug_implementations = "warn"
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
-baseline = "0c81d5fa3014be1648ec766e161be225816509f1"
+baseline = "d3dfc362cd4ddc6d703be75e8e0ed81e4bffc591"

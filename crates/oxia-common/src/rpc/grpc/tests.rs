@@ -129,6 +129,43 @@ fn test_status_display() {
     );
 }
 
+/// A status takes details after those that it has, but not a status of
+/// `Code::Ok`, which grpc-go's `WithDetails` refuses to detail.
+#[test]
+fn test_status_with_detail() {
+    let first = detail("a/b", &[1]);
+    let second = detail("c/d", &[2]);
+    let status = Status::new(Code::Aborted, "x")
+        .with_detail(first.clone())
+        .with_detail(second.clone());
+    assert_eq!(status.details(), [first.clone(), second]);
+    assert!(Status::new(Code::Aborted, "x").details().is_empty());
+    assert!(
+        Status::new(Code::Ok, "")
+            .with_detail(first)
+            .details()
+            .is_empty()
+    );
+}
+
+/// A status with details has the `google.rpc.Status` of its code, its message
+/// and its details, in base64 without padding. The tests of Oxia's errors
+/// check the values against Go's.
+#[test]
+fn test_encode_details() {
+    assert_eq!(encode_details(&Status::new(Code::Aborted, "x")), None);
+    let detail = detail("a/b", &[1, 2]);
+    let status = Status::new(Code::Aborted, "x").with_detail(detail.clone());
+    let encoded = encode_details(&status).unwrap();
+    // Sixteen bytes, which base64 with padding would end with "=="
+    let bytes = STANDARD_NO_PAD.decode(&encoded).unwrap();
+    assert_eq!(bytes.len(), 16);
+    let decoded = oxia_proto::google::rpc::Status::decode_from_slice(&bytes).unwrap();
+    assert_eq!(decoded.code, Code::Aborted as i32);
+    assert_eq!(decoded.message, "x");
+    assert_eq!(decoded.details, [detail]);
+}
+
 #[test]
 fn test_encode_message() {
     for &(message, encoded) in GO_ENCODED_MESSAGES {
@@ -464,4 +501,13 @@ fn chunks(data: &[u8], cuts: &[usize]) -> Vec<Bytes> {
         at = cut;
     }
     chunks
+}
+
+/// A detail that holds `value` as a message of the type at `type_url`.
+fn detail(type_url: &str, value: &[u8]) -> Any {
+    Any {
+        type_url: type_url.to_owned(),
+        value: Bytes::copy_from_slice(value),
+        ..Default::default()
+    }
 }

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Generates the messages of `common/proto` with buffa, compiled by protox, so
-//! that building needs no `protoc`.
+//! Generates the messages of `common/proto`, and of googleapis' files under
+//! `googleapis`, with buffa, compiled by protox, so that building needs no
+//! `protoc`.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -32,6 +33,12 @@ const FILES: [&str; 6] = [
     "storage.proto",
 ];
 
+/// The files of googleapis that the data server uses: the details of a gRPC
+/// status, which grpc-go sends in `grpc-status-details-bin`. Copied from
+/// github.com/googleapis/googleapis at ebd1d23ac613b177828dad42ad8dfb13ba498279,
+/// the last commit that changed them.
+const GOOGLEAPIS: [&str; 2] = ["google/rpc/error_details.proto", "google/rpc/status.proto"];
+
 /// The files of the data path, whose string fields are generated as bytes: the
 /// same wire type, without the check that they are UTF-8, which Go doesn't do
 /// either, so that a key can be any bytes. The coordinator's files keep their
@@ -45,11 +52,19 @@ const STRINGS_AS_BYTES: [&str; 4] = [
 ];
 
 fn main() {
-    let proto_dir = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../common/proto");
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let proto_dir = manifest_dir.join("../../common/proto");
+    let googleapis_dir = manifest_dir.join("googleapis");
     // buffa watches only the descriptor set that it reads
     println!("cargo:rerun-if-changed={}", proto_dir.display());
-    let mut descriptors =
-        protox::compile(FILES, [&proto_dir]).expect("protox compiles common/proto");
+    println!("cargo:rerun-if-changed={}", googleapis_dir.display());
+    // protox has the files of google/protobuf that they import, which buffa
+    // takes from buffa-types
+    let mut descriptors = protox::compile(
+        FILES.iter().chain(&GOOGLEAPIS),
+        [&proto_dir, &googleapis_dir],
+    )
+    .expect("protox compiles common/proto and googleapis");
     for file in &mut descriptors.file {
         if STRINGS_AS_BYTES.contains(&file.name()) {
             file.message_type.iter_mut().for_each(strings_as_bytes);
@@ -60,6 +75,7 @@ fn main() {
     buffa_build::Config::new()
         .descriptor_set(&path)
         .files(&FILES)
+        .files(&GOOGLEAPIS)
         .generate_views(true)
         // As Go does: a field that this version doesn't know is kept, and
         // written back
@@ -69,7 +85,7 @@ fn main() {
         .unbox_oneof()
         .include_file("protos.rs")
         .compile()
-        .expect("buffa generates common/proto");
+        .expect("buffa generates common/proto and googleapis");
 }
 
 fn strings_as_bytes(message: &mut DescriptorProto) {
