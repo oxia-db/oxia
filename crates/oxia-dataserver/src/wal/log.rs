@@ -24,30 +24,11 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::codec::{Codec, Record};
+use super::options::Options;
 use super::readonly_segments::{self, ReadOnlySegments, list_segments};
 use super::readwrite_segment::ReadWriteSegment;
 use super::segment_config::{SegmentConfig, io_error};
 use super::{Error, INVALID_OFFSET};
-
-/// How a [`Wal`] writes its segments, as the `FactoryOptions` of the Go log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Options {
-    /// The size of a segment file, in bytes.
-    pub segment_size: u32,
-    /// Whether [`Wal::sync`] syncs the entries to the disk. Without it, they
-    /// count as synced once they are written to the segment, as
-    /// `storage.wal.sync` off does in Go.
-    pub sync_data: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Options {
-            segment_size: 64 * 1024 * 1024,
-            sync_data: true,
-        }
-    }
-}
 
 /// The offset up to which the entries of the log are committed, as the Go
 /// log's `CommitOffsetProvider`: opening a segment asks it, so that the

@@ -25,6 +25,7 @@
 
 pub mod codec;
 mod log;
+mod options;
 mod readonly_segment;
 mod readonly_segments;
 mod readwrite_segment;
@@ -33,7 +34,8 @@ mod segment_config;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use log::{CommitOffset, Options, Wal};
+pub use log::{CommitOffset, Wal};
+pub use options::Options;
 pub use readonly_segment::ReadOnlySegment;
 pub use readwrite_segment::ReadWriteSegment;
 

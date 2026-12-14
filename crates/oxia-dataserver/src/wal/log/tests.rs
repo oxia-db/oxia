@@ -45,17 +45,6 @@ const SMALL: Options = Options {
 const PAYLOAD: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 
 #[test]
-fn test_wal_options_default() {
-    assert_eq!(
-        Options::default(),
-        Options {
-            segment_size: 64 * 1024 * 1024,
-            sync_data: true,
-        }
-    );
-}
-
-#[test]
 fn test_wal_append() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;
