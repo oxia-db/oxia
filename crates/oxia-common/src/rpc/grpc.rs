@@ -13,9 +13,10 @@
 // limitations under the License.
 
 //! gRPC on the wire, as the spec of gRPC over HTTP/2 defines it: the code and
-//! the status that a call ends with, the message of a status as `grpc-message`
-//! carries it, the deadline in `grpc-timeout`, and the messages of a stream,
-//! each after a prefix of five bytes.
+//! the status that a call ends with, the message and the details of a status
+//! as `grpc-message` and `grpc-status-details-bin` carry them, the deadline in
+//! `grpc-timeout`, and the messages of a stream, each after a prefix of five
+//! bytes.
 //!
 //! The Go server leaves all this to grpc-go 1.85. Where the spec leaves room,
 //! this module does what grpc-go does: it reads the same values, and fails a
@@ -28,6 +29,10 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use buffa::Message;
+use buffa_types::google::protobuf::Any;
 use bytes::{Buf, Bytes, BytesMut};
 
 #[cfg(test)]
@@ -97,20 +102,34 @@ impl fmt::Display for Code {
     }
 }
 
-/// The status that a call ends with: its code, and a message for the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The status that a call ends with: its code, a message for the caller, and
+/// the messages that detail it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     code: Code,
     message: String,
+    /// As those of a `google.rpc.Status`. A status of `Code::Ok` has none.
+    details: Vec<Any>,
 }
 
 impl Status {
-    /// A status of `code`, with `message`.
+    /// A status of `code`, with `message`, and no details.
     pub fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
+            details: Vec::new(),
         }
+    }
+
+    /// The status with `detail` after its details, as grpc-go's `WithDetails`
+    /// gives it. A status of `Code::Ok` stays as it is: grpc-go refuses to
+    /// detail one.
+    pub fn with_detail(mut self, detail: Any) -> Self {
+        if self.code != Code::Ok {
+            self.details.push(detail);
+        }
+        self
     }
 
     /// The code of the status.
@@ -121,6 +140,11 @@ impl Status {
     /// The message of the status.
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// The messages that detail the status.
+    pub fn details(&self) -> &[Any] {
+        &self.details
     }
 }
 
@@ -159,6 +183,23 @@ pub fn encode_message(message: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(encoded)
+}
+
+/// `grpc-status-details-bin` for `status`, as grpc-go writes it: the
+/// `google.rpc.Status` of its code, its message and its details, in base64
+/// without padding. None when the status has no details, for which grpc-go
+/// writes no header.
+pub fn encode_details(status: &Status) -> Option<String> {
+    if status.details.is_empty() {
+        return None;
+    }
+    let status = oxia_proto::google::rpc::Status {
+        code: status.code as i32,
+        message: status.message.clone(),
+        details: status.details.clone(),
+        ..Default::default()
+    };
+    Some(STANDARD_NO_PAD.encode(status.encode_to_vec()))
 }
 
 /// The time that a call is given, from its `grpc-timeout`, or None when the

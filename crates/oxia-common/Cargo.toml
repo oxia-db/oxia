@@ -23,7 +23,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 buffa.workspace = true
+buffa-types.workspace = true
 bytes.workspace = true
 compio = { workspace = true, features = ["net"] }
 compio-io = { workspace = true, features = ["compat"] }

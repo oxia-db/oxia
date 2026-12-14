@@ -41,7 +41,7 @@ pub(super) struct Start {
 }
 
 /// The answer to a request whose head ends the call before it runs.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Refusal {
     pub(super) http_status: StatusCode,
     pub(super) content_type: HeaderValue,
