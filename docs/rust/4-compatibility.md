@@ -87,7 +87,8 @@ part of the protocol:
 | `ErrSessionNotFound`, `ErrNamespaceNotFound`, `ErrShardNotFound` | `NOT_FOUND` | `SESSION_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `SHARD_NOT_FOUND` |
 | `ErrInvalidTerm`, `ErrInvalidStatus`, `ErrNotificationsNotEnabled`, `ErrResourceConflict`, `ErrUnsupportedFeatures` | `FAILED_PRECONDITION` | `INVALID_TERM`, `INVALID_STATUS`, `NOTIFICATIONS_NOT_ENABLED`, `RESOURCE_CONFLICT`, `UNSUPPORTED_FEATURES` |
 | `ErrNotInitialized`, `ErrResourceUnavailable` | `UNAVAILABLE` | `NOT_INITIALIZED`, `RESOURCE_UNAVAILABLE` |
-| A status that the server built, such as `INVALID_ARGUMENT` | Its own | `UNKNOWN` |
+| A status that a call passes on, such as the error of a stream | Its own | `UNKNOWN` |
+| A request that the server's checks refuse, such as one without a shard id | Its own | none |
 | Anything else | `UNKNOWN` | none |
 
 The leader hint is the metadata `shard` and `leader` on `NODE_IS_NOT_LEADER`, set when

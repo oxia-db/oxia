@@ -35,7 +35,7 @@ mod tests;
 /// The domain of the `ErrorInfo` of Oxia's errors.
 const DOMAIN: &str = "oxia.io";
 
-/// The reason that Go gives a gRPC status that is none of Oxia's errors.
+/// The reason that Go gives a gRPC status that a call passes on.
 const REASON_UNKNOWN: &str = "UNKNOWN";
 
 /// One of Oxia's errors, as Go's `ErrXxx` of `common/constant`: its text, and
@@ -192,9 +192,11 @@ pub struct LeaderHint<'a> {
     pub leader: &'a str,
 }
 
-/// `status`, which is none of Oxia's errors, as Go's `IntoGrpcStatusError`
-/// gives a gRPC status: with an `ErrorInfo` of the reason `UNKNOWN` after its
-/// details, unless its code is `Code::Ok`.
+/// `status` as Go's `IntoGrpcStatusError` gives a gRPC status that a call
+/// passes on, such as the error of a stream: with an `ErrorInfo` of the reason
+/// `UNKNOWN` after its details, unless its code is `Code::Ok`. The statuses of
+/// the server's own checks, such as of a request without a shard id, have no
+/// details: Go doesn't pass them through it.
 pub fn with_unknown_reason(status: Status) -> Status {
     with_error_info(status, REASON_UNKNOWN, None)
 }
