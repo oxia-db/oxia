@@ -16,7 +16,7 @@ use std::error::Error as _;
 use std::io;
 
 use super::*;
-use crate::wal::codec::RecoveryError;
+use crate::wal::codec::{self, RecoveryError};
 
 #[test]
 fn test_error_display() {

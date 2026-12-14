@@ -25,7 +25,8 @@ use roble::{Access, Disk, Fs, WriteBuf};
 
 use super::Error;
 use super::codec::Record;
-use super::segment_config::{SCAN_CHUNK, SegmentConfig, io_error, is_not_found, read_exact};
+use super::file_io::{io_error, is_not_found, read_exact};
+use super::segment_config::{SCAN_CHUNK, SegmentConfig};
 
 /// The segment that the log appends to.
 ///

@@ -21,7 +21,8 @@ use roble::{Access, Disk, Fs};
 
 use super::Error;
 use super::codec::Record;
-use super::segment_config::{SegmentConfig, io_error, read_exact};
+use super::file_io::{io_error, read_exact};
+use super::segment_config::SegmentConfig;
 
 /// A segment that the log no longer appends to: its records, found through
 /// its index file, each read from the file when it is asked for.

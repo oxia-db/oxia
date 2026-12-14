@@ -24,10 +24,11 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::codec::{Codec, Record};
+use super::file_io::io_error;
 use super::options::Options;
 use super::readonly_segments::{self, ReadOnlySegments, list_segments};
 use super::readwrite_segment::ReadWriteSegment;
-use super::segment_config::{SegmentConfig, io_error};
+use super::segment_config::SegmentConfig;
 use super::{Error, INVALID_OFFSET};
 
 /// The offset up to which the entries of the log are committed, as the Go
