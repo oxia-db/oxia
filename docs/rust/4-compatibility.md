@@ -94,6 +94,19 @@ part of the protocol:
 The leader hint is the metadata `shard` and `leader` on `NODE_IS_NOT_LEADER`, set when
 the assignments name a leader ([routing](3-routing.md) §7).
 
+**The checks of a call.** Before a call reaches its shard, it is checked in the order of
+grpc-go and of the Go handlers: the method; the request message, which grpc-go decodes
+first; the instance id, on the internal port; the headers, or the shard of the request;
+then the authority, on the public port. An integer in a header is read as Go's
+`fmt.Sscan` reads one: past spaces, with a sign, a base prefix and underscores, up to
+the first character that isn't a digit of its base. So `shard-id: 0789` is shard 7.
+Where it differs:
+
+- A `host` header that isn't UTF-8 is refused as an invalid authority,
+  `INVALID_ARGUMENT`, where Go refuses it as another server's, `PERMISSION_DENIED`.
+- A message that quotes a header's value quotes it as Rust's `{:?}` does, which is Go's
+  `%q` for a printable value.
+
 **Fields a server doesn't know.** The Go messages keep the fields they don't recognize
 and write them back when encoded again. A data server passes on messages it didn't
 build: the assignments, from the coordinator to every client, and the writes inside a
