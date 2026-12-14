@@ -90,10 +90,12 @@ The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClien
 the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers: the table of
 methods has both. An unknown method, or a request message larger than the limit
 (256 MiB, `MaxGrpcFrameSize`), is answered on the accepting core, as gRPC-go would.
+gRPC-go decodes the request message before the handler: the router decodes the message
+of a call that it refuses, and answers one that doesn't decode with `Internal` instead.
 
 On the internal port, every call except `Handshake` and the health checks carries the
 `instance-id` header, which is checked against the server's `MANIFEST` before anything
-else. That check is the transport's too, on the accepting core.
+else but the request message. That check is the transport's too, on the accepting core.
 
 ## 4. What crosses cores
 

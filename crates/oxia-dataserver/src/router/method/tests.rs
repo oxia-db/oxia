@@ -1,0 +1,272 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::path::Path;
+
+use oxia_alloc_counter::allocations;
+use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
+
+use super::*;
+
+#[test]
+fn test_find() {
+    let cases = [
+        (
+            Port::Public,
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            ("io.oxia.proto.v1.OxiaClient", "Write"),
+        ),
+        // The same handlers, under the former name of the service
+        (
+            Port::Public,
+            "/io.streamnative.oxia.proto.OxiaClient/Write",
+            ("io.streamnative.oxia.proto.OxiaClient", "Write"),
+        ),
+        (
+            Port::Internal,
+            "/replication.OxiaLogReplication/Replicate",
+            ("replication.OxiaLogReplication", "Replicate"),
+        ),
+    ];
+    for (port, path, (service, name)) in cases {
+        let method = find(port, path).unwrap();
+        assert_eq!((method.service, method.name), (service, name));
+    }
+}
+
+#[test]
+fn test_find_unknown_methods() {
+    let cases = [
+        (Port::Public, "", r#"malformed method name: """#),
+        (Port::Public, "/Write", r#"malformed method name: "/Write""#),
+        // grpc-go needs the leading slash
+        (
+            Port::Public,
+            "io.oxia.proto.v1.OxiaClient/Write",
+            r#"malformed method name: "io.oxia.proto.v1.OxiaClient/Write""#,
+        ),
+        // and takes only one
+        (
+            Port::Public,
+            "//io.oxia.proto.v1.OxiaClient/Write",
+            "unknown service /io.oxia.proto.v1.OxiaClient",
+        ),
+        // A query is part of the name
+        (
+            Port::Public,
+            "/io.oxia.proto.v1.OxiaClient/Write?a=b",
+            "unknown method Write?a=b for service io.oxia.proto.v1.OxiaClient",
+        ),
+        // Each port serves its own services
+        (
+            Port::Public,
+            "/replication.OxiaCoordination/NewTerm",
+            "unknown service replication.OxiaCoordination",
+        ),
+        (
+            Port::Internal,
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            "unknown service io.oxia.proto.v1.OxiaClient",
+        ),
+        (
+            Port::Internal,
+            "/replication.OxiaCoordination/Write",
+            "unknown method Write for service replication.OxiaCoordination",
+        ),
+        // Not served yet
+        (
+            Port::Internal,
+            "/grpc.health.v1.Health/Check",
+            "unknown service grpc.health.v1.Health",
+        ),
+    ];
+    for (port, path, message) in cases {
+        let status = find(port, path).unwrap_err();
+        assert_eq!(status.code(), Code::Unimplemented, "{path}");
+        assert_eq!(status.message(), message, "{path}");
+    }
+}
+
+#[test]
+fn test_find_allocations() {
+    let (n, found) = allocations(|| find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read"));
+    assert_eq!(found.unwrap().name, "Read");
+    assert_eq!(n, 0);
+}
+
+/// The table of each port has the methods of the services that the Go server
+/// registers on it, as `common/proto` declares them: their streams, their
+/// requests, and the `int64 shard` field of the request, which locates a
+/// call that isn't client streaming. A client-streaming call is located by
+/// its headers, which the handlers of `WriteStream`, `Replicate` and
+/// `SendSnapshot` read.
+#[test]
+fn test_methods_match_the_protos() {
+    let proto_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../common/proto");
+    let files = protox::compile(
+        [
+            "client.proto",
+            "compat/client_grpc_sn.proto",
+            "replication.proto",
+        ],
+        [proto_dir],
+    )
+    .unwrap()
+    .file;
+    let messages: Vec<_> = files
+        .iter()
+        .flat_map(|file| {
+            file.message_type
+                .iter()
+                .map(move |message| (format!("{}.{}", file.package(), message.name()), message))
+        })
+        .collect();
+    let ports = [
+        (
+            Port::Public,
+            PUBLIC.as_flattened(),
+            [
+                "io.oxia.proto.v1.OxiaClient",
+                "io.streamnative.oxia.proto.OxiaClient",
+            ],
+        ),
+        (
+            Port::Internal,
+            &INTERNAL[..],
+            [
+                "replication.OxiaCoordination",
+                "replication.OxiaLogReplication",
+            ],
+        ),
+    ];
+    for (port, table, services) in ports {
+        let mut declared = Vec::new();
+        for file in &files {
+            for service in &file.service {
+                let service_name = format!("{}.{}", file.package(), service.name());
+                if !services.contains(&service_name.as_str()) {
+                    continue;
+                }
+                for method in &service.method {
+                    let request = method.input_type().trim_start_matches('.');
+                    let kind = match (method.client_streaming(), method.server_streaming()) {
+                        (false, false) => Kind::Unary,
+                        (false, true) => Kind::ServerStreaming,
+                        (true, false) => Kind::ClientStreaming,
+                        (true, true) => Kind::BidiStreaming,
+                    };
+                    let shard = if kind.client_streaming() {
+                        match method.name() {
+                            "WriteStream" | "Replicate" | "SendSnapshot" => ShardIn::Header,
+                            _ => ShardIn::None,
+                        }
+                    } else {
+                        let (_, message) =
+                            messages.iter().find(|(name, _)| name == request).unwrap();
+                        message
+                            .field
+                            .iter()
+                            .find(|field| field.name() == "shard")
+                            .map_or(ShardIn::None, |field| {
+                                assert_eq!(field.r#type(), Type::Int64, "{request}");
+                                ShardIn::Field {
+                                    number: u32::try_from(field.number()).unwrap(),
+                                    optional: field.proto3_optional(),
+                                }
+                            })
+                    };
+                    declared.push((
+                        service_name.clone(),
+                        method.name().to_owned(),
+                        kind,
+                        shard,
+                        request.to_owned(),
+                    ));
+                }
+            }
+        }
+        let mut served: Vec<_> = table
+            .iter()
+            .map(|method| {
+                (
+                    method.service.to_owned(),
+                    method.name.to_owned(),
+                    method.kind,
+                    method.shard,
+                    method.request.to_owned(),
+                )
+            })
+            .collect();
+        declared.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        served.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        assert_eq!(served, declared, "{port:?}");
+    }
+}
+
+/// The table of `OxiaClient` is built at compile time, where no test sees it
+/// built: built at run time, it is the one that the public port serves.
+#[test]
+fn test_client() {
+    let methods = |table: &[Method]| -> Vec<_> {
+        table
+            .iter()
+            .map(|method| {
+                (
+                    method.service,
+                    method.name,
+                    method.kind,
+                    method.shard,
+                    method.request,
+                )
+            })
+            .collect()
+    };
+    for table in &PUBLIC {
+        assert_eq!(methods(&client(table[0].service)), methods(table));
+    }
+}
+
+#[test]
+fn test_method_decode() {
+    let write = find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Write").unwrap();
+    let request = WriteRequest {
+        shard: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(write.decode(&request.encode_to_vec()), Ok(()));
+
+    // Field 1 as a string
+    let status = write.decode(b"\x0a\x01a").unwrap_err();
+    assert_eq!(status.code(), Code::Internal);
+    assert!(
+        status
+            .message()
+            .starts_with("error decoding the request message: "),
+        "{}",
+        status.message()
+    );
+}
+
+#[test]
+fn test_kind_client_streaming() {
+    let kinds = [
+        (Kind::Unary, false),
+        (Kind::ServerStreaming, false),
+        (Kind::ClientStreaming, true),
+        (Kind::BidiStreaming, true),
+    ];
+    for (kind, client_streaming) in kinds {
+        assert_eq!(kind.client_streaming(), client_streaming, "{kind:?}");
+    }
+}

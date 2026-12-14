@@ -117,9 +117,35 @@ TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::lis
 TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error" }
 # Owed: TestGrpcServerStartRejectsUnsupportedAuthProvider, for the check of the provider of authentication, which comes with authentication.
 TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
+TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
+
+["oxiad/dataserver"]
+# Owed: TestInternalGetInfoRejectedWhileUninitialized, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_get_info_rejected_while_uninitialized checks the rest: the router's answer.
+# Owed: TestInternalProtectedRpcRejectedWhileUninitialized, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_protected_rpc_rejected_while_uninitialized checks the rest: the router's answer.
+# Owed: TestInternalReplicateRejectsWrongInstanceID, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_replicate_rejects_wrong_instance_id checks the rest: the router's answer.
+# Owed: TestInternalPushShardAssignmentsAcceptsMatchingInstanceID, for its run through a gRPC server, and the push of the assignments, which come with the serving of the internal port and the control thread. test_internal_push_shard_assignments_accepts_matching_instance_id checks the rest: the router lets the call through.
+# Owed: TestInternalGetInfoAcceptsMatchingInstanceID, for its run through a gRPC server, and the answer of GetInfo, which come with the serving of the internal port and the control thread. test_internal_get_info_accepts_matching_instance_id checks the rest: the router lets the call through.
+TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }
+TestReadSplitParentHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_parent_hash_range" }
+# Owed: TestInternalReplicateInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_replicate_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
+# Owed: TestInternalSendSnapshotInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_send_snapshot_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
+TestReadHeader = { ported = "oxia_dataserver::router::metadata::tests::test_read_header" }
+TestReadHeaderInt64 = { ported = "oxia_dataserver::router::metadata::tests::test_read_header_int64" }
+TestReadTerm = { ported = "oxia_dataserver::router::metadata::tests::test_read_term" }
+TestReadHashRangeInvalidNumbers = { ported = "oxia_dataserver::router::metadata::tests::test_read_hash_range_invalid_numbers" }
+TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dataserver::router::tests::test_validate_authority_rejects_wrong_authority" }
+TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dataserver::router::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
+TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_dataserver::router::tests::test_validate_authority_skipped_when_disabled" }
+TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_dataserver::router::tests::test_get_shard_assignments_validates_authority" }
+# Owed: TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled, for the registration of the client's stream, which comes with the serving of GetShardAssignments. test_get_shard_assignments_skips_authority_validation_when_disabled checks the rest: the router lets the call through.
+TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataserver::router::tests::test_resolve_leader_validates_authority_before_leader_lookup" }
+TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dataserver::router::tests::test_validate_authority_rejects_missing_authority" }
+TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_public_rpc_server_write_stream_invalid_metadata" }
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }

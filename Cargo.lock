@@ -1096,6 +1096,7 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "compio",
+ "http",
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -1103,6 +1104,7 @@ dependencies = [
  "oxia-common",
  "oxia-proto",
  "oxia-runtime",
+ "protox",
  "roble",
  "serde",
  "serde_json",
