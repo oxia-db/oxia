@@ -161,6 +161,8 @@ TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_dataserver::contr
 # Owed: TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys, for its run through the leader controller, which comes with it. test_secondary_index_get_skips_entries_of_longer_secondary_keys checks the gets through the index, on the database.
 TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
 TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
+TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
 # Owed: TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild, for its split child, which comes with the split filters.
 # Owed: TestSecondaryIndices_ListFollowsKeySorting, for its run through the leader controller and its session, which come with them. test_secondary_indices_list_follows_key_sorting checks the lists and the range scans, through the index and of the keys, on the database, with the key of the session.
 # Owed: TestSecondaryIndexListAndRangeScanEndInclusive, for its run through the leader controller and its session, which come with them. test_secondary_index_list_and_range_scan_end_inclusive checks the lists and the range scans, through the index and of the keys, on the database, with the key of the session.
@@ -179,6 +181,8 @@ TestSecondaryIndexQueriesFailWhenIteratorCreationFails = { not_applicable = "Go'
 TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
 TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
 TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_skips_entries_without_primary_key" }
+# Owed: TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey, for its run through the leader controller, which comes with it. test_secondary_indices_get_higher_skips_shared_secondary_key checks the gets through the index, on the database.
+# Owed: TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator, for its run through the leader controller, which comes with it. test_secondary_index_get_higher_returns_longer_key_with_separator checks the get through the index, on the database.
 TestSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_key" }
 TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
 TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
@@ -289,6 +293,7 @@ TestDBProcessWriteFailsWhenDeleteRangeCallbackFails = { ported = "oxia_dataserve
 TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::tests::test_db_process_write_logs_operations_at_debug_level" }
 TestDBGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_get_fails_on_corrupted_record" }
 TestDBRangeScanReturnsNotificationsAsStored = { ported = "oxia_dataserver::db::tests::test_db_range_scan_returns_notifications_as_stored" }
+TestDBRangeScanCopiesNotificationsOutOfTheIterator = { not_applicable = "Go's response kept the value that the iterator lent, which Pebble can overwrite once the iterator moves, as the hook of the test does. A Rust response borrows nothing: RangeScanIter::record copies the value into it. test_db_range_scan_returns_notifications_as_stored checks the values of the responses once the scan is over." }
 TestDBRangeScanFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::tests::test_db_range_scan_fails_on_corrupted_record" }
 TestDBReadTermWithoutOptions = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_without_options" }
 TestDBReadTermFailsOnCorruptedRecords = { ported = "oxia_dataserver::db::term::tests::test_db_read_term_fails_on_corrupted_records" }
