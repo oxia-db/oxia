@@ -68,7 +68,7 @@ fn test_public_router_call_passes_a_call_to_its_shard() {
 #[test]
 fn test_public_router_call_relays_the_responses_and_the_status() {
     simulate(|runtime| async move {
-        let status = Status::from(Error::SessionNotFound);
+        let status = Status::from(ProtocolError::SessionNotFound);
         let core = Core::new({
             let runtime = runtime.clone();
             let status = status.clone();
@@ -238,7 +238,7 @@ fn test_public_router_call_refuses_a_shard_not_run_here() {
             shard: 5,
             leader: "leader:6648",
         };
-        let status = Error::NodeIsNotLeader.status("oxia: node is not leader", Some(hint));
+        let status = ProtocolError::NodeIsNotLeader.status("oxia: node is not leader", Some(hint));
         for service in [
             "io.oxia.proto.v1.OxiaClient",
             "io.streamnative.oxia.proto.OxiaClient",
@@ -268,12 +268,12 @@ fn test_internal_router_call_answers_a_shard_not_run_here_as_go() {
         let core = Core::new(echoing(&runtime, &log, Status::new(Code::Ok, "")));
         let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
         let id = ("instance-id", "cluster-a");
-        let not_leader = Status::from(Error::NodeIsNotLeader);
+        let not_leader = Status::from(ProtocolError::NodeIsNotLeader);
         let refusals = [
             (ADD_FOLLOWER, &not_leader),
             (REMOVE_OBSERVER, &not_leader),
             (FREEZE_SHARD, &not_leader),
-            (GET_STATUS, &Status::from(Error::NodeIsNotMember)),
+            (GET_STATUS, &Status::from(ProtocolError::NodeIsNotMember)),
         ];
         for (path, status) in refusals {
             let message = if path == GET_STATUS {
@@ -463,7 +463,7 @@ fn test_internal_freeze_shard_get_leader_error() {
         let id = ("instance-id", "cluster-a");
         // FreezeShardRequest{Shard: 1, Term: 1}
         let (response, _send) = start(&client, FREEZE_SHARD, &[id], &[b"\x10\x01\x18\x01"]).await;
-        let status = Status::from(Error::NodeIsNotLeader);
+        let status = Status::from(ProtocolError::NodeIsNotLeader);
         assert_eq!(answer(response).await, expected(&[], &status));
     });
 }
@@ -475,7 +475,7 @@ fn test_public_rpc_server_get_notifications_not_leader() {
         let client = connect(&runtime, core.public(false)).await;
         let path = "/io.oxia.proto.v1.OxiaClient/GetNotifications";
         let (response, _send) = start(&client, path, &[], &[b""]).await;
-        let status = Status::from(Error::NodeIsNotLeader);
+        let status = Status::from(ProtocolError::NodeIsNotLeader);
         assert_eq!(answer(response).await, expected(&[], &status));
     });
 }
@@ -485,7 +485,7 @@ fn test_public_rpc_server_sessions_not_leader() {
     simulate(|runtime| async move {
         let core = Core::new(drop_call);
         let client = connect(&runtime, core.public(false)).await;
-        let status = Status::from(Error::NodeIsNotLeader);
+        let status = Status::from(ProtocolError::NodeIsNotLeader);
         let calls: [(&str, &[u8]); 3] = [
             ("CreateSession", b""),
             // SessionHeartbeat{SessionId: 5}
