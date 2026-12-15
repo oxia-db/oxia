@@ -37,7 +37,7 @@ use oxia_proto::io::oxia::proto::v1::NotificationType;
 use roble::Fs;
 
 use self::cache::Cache;
-use super::kvstore::{self, Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
 use super::{DbError, INVALID_OFFSET, push_hex16};
 
 mod cache;
@@ -166,10 +166,7 @@ impl Notifications {
     /// tracker caches once the write commits (see [`Tracker::committed`]):
     /// encoded into `batch`, roble would copy it out for the index of the
     /// batch, into a buffer that it allocates.
-    pub(super) fn write<F: Fs>(
-        &mut self,
-        batch: &mut WriteBatch<'_, F>,
-    ) -> Result<(), kvstore::KvError> {
+    pub(super) fn write<F: Fs>(&mut self, batch: &mut WriteBatch<'_, F>) -> Result<(), DbError> {
         if !self.enabled {
             return Ok(());
         }

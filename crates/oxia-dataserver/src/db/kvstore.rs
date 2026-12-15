@@ -43,13 +43,15 @@ use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
-use oxia_common::validation::{InvalidNamespace, validate_namespace};
+use oxia_common::validation::validate_namespace;
 use oxia_runtime::Runtime;
 use roble::{
     Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Snapshot, Wal,
 };
 
 pub use roble::Comparison;
+
+use super::DbError;
 
 mod formats;
 
@@ -197,7 +199,7 @@ impl<F: Fs> Factory<F> {
         namespace: &str,
         shard: i64,
         key_sorting: Option<Encoder>,
-    ) -> Result<Kv<F>, KvError> {
+    ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
         let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
@@ -214,7 +216,7 @@ impl<F: Fs> Factory<F> {
         }
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv { db, encoder }),
-            Err(source) => Err(KvError::Open { dir, source }),
+            Err(source) => Err(DbError::Open { dir, source }),
         }
     }
 }
@@ -299,7 +301,7 @@ impl<F: Fs> Kv<F> {
         comparison: Comparison,
         opts: IteratorOpts,
         buf: &mut GetBuf,
-    ) -> Result<bool, KvError> {
+    ) -> Result<bool, DbError> {
         let GetBuf {
             read,
             encoded,
@@ -390,7 +392,7 @@ impl<F: Fs> Kv<F> {
         lower: &[u8],
         upper: &[u8],
         opts: IteratorOpts,
-    ) -> Result<KeyIter<F>, KvError> {
+    ) -> Result<KeyIter<F>, DbError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
             None
@@ -422,7 +424,7 @@ impl<F: Fs> Kv<F> {
         lower: &[u8],
         upper: &[u8],
         opts: IteratorOpts,
-    ) -> Result<KeyIter<F>, KvError> {
+    ) -> Result<KeyIter<F>, DbError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
             None
@@ -444,7 +446,7 @@ impl<F: Fs> Kv<F> {
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now: the iterator is positioned with `seek_ge` or `seek_lt`, and its
     /// lookups read the other keys at the same point in time.
-    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, KvError> {
+    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
         let ranges = self.encoder.prefix_ranges(prefix);
         let mut buf = Vec::new();
         let (lower, mut upper) = ranges.bounds();
@@ -474,7 +476,7 @@ impl<F: Fs> Kv<F> {
     /// `comparison`, which can't be `Equal`, moving away from `key`: with
     /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
     /// `Lower`.
-    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, KvError> {
+    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, DbError> {
         let mut buf = Vec::new();
         let k = self.encoder.encode(key, &mut buf);
         let successor;
@@ -486,7 +488,7 @@ impl<F: Fs> Kv<F> {
             }
             // Below the empty key, which leaves no key
             Comparison::Lower => (None, Some(k)),
-            Comparison::Equal => return Err(KvError::UnsupportedComparison(comparison)),
+            Comparison::Equal => return Err(DbError::UnsupportedSeek(comparison)),
         };
         let opts = IteratorOpts::NO_INTERNAL_KEYS;
         let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
@@ -509,7 +511,7 @@ impl<F: Fs> Kv<F> {
     /// to start the next scan from, right after the last key visited, or
     /// `None` if that was the last key. A stored key keeps its position, which
     /// the key decoded from it can lose (see [`Encoder::decode`]).
-    pub async fn scan<E: From<KvError>>(
+    pub async fn scan<E: From<DbError>>(
         &self,
         start: &[u8],
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
@@ -517,7 +519,7 @@ impl<F: Fs> Kv<F> {
         let opts = IteratorOpts::NO_INTERNAL_KEYS;
         let scan = self
             .bounded_scan(Some(start), None, opts)
-            .map_err(KvError::from)?;
+            .map_err(DbError::from)?;
         let mut it = KeyIter::new(scan, self.encoder, opts);
         let mut valid = it.first().await?;
         while valid {
@@ -545,13 +547,13 @@ impl<F: Fs> Kv<F> {
     }
 
     /// Writes what the memtable holds to a table.
-    pub async fn flush(&self) -> Result<(), KvError> {
+    pub async fn flush(&self) -> Result<(), DbError> {
         self.db.flush().await?;
         Ok(())
     }
 
     /// Flushes the store, then closes it, even when the flush fails.
-    pub async fn close(self) -> Result<(), KvError> {
+    pub async fn close(self) -> Result<(), DbError> {
         let flushed = self.db.flush().await;
         self.db.close().await?;
         flushed?;
@@ -560,13 +562,13 @@ impl<F: Fs> Kv<F> {
 
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
-    pub async fn delete(self) -> Result<(), KvError> {
+    pub async fn delete(self) -> Result<(), DbError> {
         self.db.destroy().await?;
         Ok(())
     }
 
     /// The bytes that the files of the store take.
-    pub async fn disk_usage(&self) -> Result<u64, KvError> {
+    pub async fn disk_usage(&self) -> Result<u64, DbError> {
         Ok(self.db.disk_usage().await?)
     }
 
@@ -721,21 +723,21 @@ impl<F: Fs> KeyIter<F> {
     }
 
     /// Moves to the next key.
-    pub async fn next(&mut self) -> Result<bool, KvError> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         self.scan.next().await?;
         self.skipper.forward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
     /// Moves to the previous key.
-    pub async fn prev(&mut self) -> Result<bool, KvError> {
+    pub async fn prev(&mut self) -> Result<bool, DbError> {
         self.scan.prev().await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
     /// Moves to the first key at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, KvError> {
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_ge(encoded).await?;
         self.skipper.forward(&mut self.scan).await?;
@@ -743,20 +745,20 @@ impl<F: Fs> KeyIter<F> {
     }
 
     /// Moves to the last key before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, KvError> {
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_lt(encoded).await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
-    async fn first(&mut self) -> Result<bool, KvError> {
+    async fn first(&mut self) -> Result<bool, DbError> {
         self.scan.first().await?;
         self.skipper.forward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
-    async fn last(&mut self) -> Result<bool, KvError> {
+    async fn last(&mut self) -> Result<bool, DbError> {
         self.scan.last().await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
@@ -807,26 +809,26 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Moves to the next key with the prefix.
-    pub async fn next(&mut self) -> Result<bool, KvError> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         self.scan.next().await?;
         self.forward().await
     }
 
     /// Moves to the previous key with the prefix.
-    pub async fn prev(&mut self) -> Result<bool, KvError> {
+    pub async fn prev(&mut self) -> Result<bool, DbError> {
         self.scan.prev().await?;
         self.backward().await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, KvError> {
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_ge(encoded).await?;
         self.forward().await
     }
 
     /// Moves to the last key with the prefix before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, KvError> {
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_lt(encoded).await?;
         self.backward().await
@@ -836,7 +838,7 @@ impl<F: Fs> PrefixIter<F> {
     /// iterator was made, or `None` if it held none. The iterator stays where
     /// it is. Once the buffers of the lookups have grown and the blocks they
     /// read are in the cache, a lookup allocates nothing (D39).
-    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, KvError> {
+    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         let found = self
             .snapshot
@@ -847,7 +849,7 @@ impl<F: Fs> PrefixIter<F> {
 
     /// Moves the scan from a key between two ranges to the start of the next
     /// one, which there is: the scan ends where the last range does.
-    async fn forward(&mut self) -> Result<bool, KvError> {
+    async fn forward(&mut self) -> Result<bool, DbError> {
         while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
             let start = self
                 .ranges
@@ -861,7 +863,7 @@ impl<F: Fs> PrefixIter<F> {
     /// Moves the scan from a key between two ranges to the end of the
     /// previous one, which there is: the scan starts where the first range
     /// does.
-    async fn backward(&mut self) -> Result<bool, KvError> {
+    async fn backward(&mut self) -> Result<bool, DbError> {
         while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
             let end = self
                 .ranges
@@ -900,7 +902,7 @@ pub struct WriteBatch<'a, F: Fs = FileFs> {
 
 impl<F: Fs> WriteBatch<'_, F> {
     /// Puts `value` in `key`.
-    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), KvError> {
+    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.put(key, value)?)
     }
@@ -913,13 +915,13 @@ impl<F: Fs> WriteBatch<'_, F> {
         key: &[u8],
         len: usize,
         fill: impl FnOnce(&mut [u8]),
-    ) -> Result<(), KvError> {
+    ) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.put_with(key, len, fill)?)
     }
 
     /// Deletes `key`.
-    pub fn delete(&mut self, key: &[u8]) -> Result<(), KvError> {
+    pub fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.delete(key)?)
     }
@@ -927,7 +929,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
     /// encodes below `upper`: roble refuses the other ranges, which Pebble
     /// takes as nothing to delete (`docs/rust/2-architecture.md` §5).
-    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), KvError> {
+    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);
         Ok(self.batch.delete_range(lower, upper)?)
@@ -935,7 +937,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The value of `key`, with the writes of the batch applied, or `None` if
     /// it has none.
-    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, KvError> {
+    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         let found = self.batch.get(key, Comparison::Equal).await?;
         Ok(found.map(|found| found.value))
@@ -943,7 +945,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The greatest key below `key`, internal keys included, with the writes
     /// of the batch applied, or `None` if there is none.
-    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, KvError> {
+    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         let Some(found) = self.batch.get(key, Comparison::Lower).await? else {
             return Ok(None);
@@ -956,7 +958,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// The keys from `lower` up to `upper`, internal keys included, with their
     /// values, and with the writes of the batch as they are now, positioned on
     /// the first. An upper bound that encodes to the empty key is no bound.
-    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, KvError> {
+    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, DbError> {
         let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
         let scan = self.batch.range((Bound::Included(lower), bound(upper)))?;
         let mut it = KeyIter::new(scan, self.encoder, IteratorOpts::SHOW_INTERNAL_KEYS);
@@ -1004,7 +1006,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     }
 
     /// Applies the writes to the store.
-    pub async fn commit(self) -> Result<(), KvError> {
+    pub async fn commit(self) -> Result<(), DbError> {
         Ok(self.batch.commit().await?)
     }
 }
@@ -1022,79 +1024,6 @@ fn scan_bounds<'a>(
     let lower = encoder.encode(lower, lower_buf);
     let upper = encoder.encode(upper, upper_buf);
     (lower, (!upper.is_empty()).then_some(upper))
-}
-
-/// An error of a store.
-#[derive(Debug, thiserror::Error)]
-pub enum KvError {
-    /// The namespace can't name a directory of the data directory.
-    #[error("{0}")]
-    InvalidNamespace(#[from] InvalidNamespace),
-    /// The marker of the store names no key encoding.
-    #[error("unknown key encoding {name:?} in the marker of the store in {}", dir.display())]
-    UnknownKeyEncoding {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// The name in the marker.
-        name: String,
-    },
-    /// The store has another key encoding than the one asked for. Go converts
-    /// it, which is not ported yet.
-    #[error(
-        "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
-        dir.display(),
-        found.name(),
-        wanted.name()
-    )]
-    OtherKeyEncoding {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// The encoding of the store.
-        found: Encoder,
-        /// The encoding asked for.
-        wanted: Encoder,
-    },
-    /// The store has no marker of its key encoding: it is in the encoding
-    /// before them, which roble can't read. A Go server of 0.15 or later
-    /// converts it when it opens it (D20).
-    #[error(
-        "the store in {} has no key encoding marker: it is in the encoding before 0.15, which a \
-         Go server of 0.15 or later converts when it opens it",
-        dir.display()
-    )]
-    LegacyEncoding {
-        /// The directory of the store.
-        dir: PathBuf,
-    },
-    /// A conversion of the store by the Go server didn't finish: it left a
-    /// backup of the store's directory, which the Go server puts back, or
-    /// removes, when it opens the store again (`formats`).
-    #[error(
-        "the store in {} has a backup in {}, from a conversion of the Go server that didn't \
-         finish: open the shard with the Go server, which puts the backup back or removes it",
-        dir.display(),
-        backup.display()
-    )]
-    UnfinishedConversion {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// The directory of the backup.
-        backup: PathBuf,
-    },
-    /// The store couldn't be opened.
-    #[error("failed to open the store in {}: {source}", dir.display())]
-    Open {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// Why.
-        source: roble::Error,
-    },
-    /// The store failed.
-    #[error("{0}")]
-    Store(#[from] roble::Error),
-    /// [`Kv::seek`] with a comparison it doesn't take.
-    #[error("unsupported comparison type: {0:?}")]
-    UnsupportedComparison(Comparison),
 }
 
 #[cfg(test)]

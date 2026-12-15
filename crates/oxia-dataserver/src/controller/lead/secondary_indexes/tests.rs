@@ -36,7 +36,7 @@ use crate::controller::lead::tests::{
 };
 use crate::controller::statemachine::apply_log_entry;
 use crate::db::Db;
-use crate::db::kvstore::{self, IteratorOpts, Kv};
+use crate::db::kvstore::{IteratorOpts, Kv};
 use crate::db::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, feature_enable, get, go_batches, index, list, poll_now,
     put, put_statuses, puts, range_scan, simulate, simulate_with_wal, status, text, write_with,
@@ -481,7 +481,7 @@ fn test_wrapper_update_callback_allocations() {
         let mut callback = WrapperUpdateCallback::default();
 
         let raw_put =
-            async |batch: &mut WriteBatch<'_, SimFs>, skip: bool| -> Result<(), kvstore::KvError> {
+            async |batch: &mut WriteBatch<'_, SimFs>, skip: bool| -> Result<(), DbError> {
                 batch.get(&session).await?;
                 batch.delete(&shadow)?;
                 batch.put(&shadow, &[])?;
@@ -519,7 +519,7 @@ fn test_wrapper_update_callback_allocations() {
             assert_eq!(batch.checksum(Checksum(0)), raw.checksum(Checksum(0)));
         }
 
-        let raw_delete = |batch: &mut WriteBatch<'_, SimFs>| -> Result<(), kvstore::KvError> {
+        let raw_delete = |batch: &mut WriteBatch<'_, SimFs>| -> Result<(), DbError> {
             batch.delete(&shadow)?;
             batch.delete(&x)?;
             batch.delete(&y)

@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use oxia_common::compare::Encoder;
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 
-use super::KvError;
+use super::DbError;
 
 /// The file of the marker, in the store's directory.
 const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
@@ -49,14 +49,14 @@ pub(super) async fn prepare<F: Fs>(
     fs: &F,
     dir: &Path,
     key_sorting: Option<Encoder>,
-) -> Result<Encoder, KvError> {
-    let open_error = |source| KvError::Open {
+) -> Result<Encoder, DbError> {
+    let open_error = |source| DbError::Open {
         dir: dir.to_path_buf(),
         source,
     };
     let backup = backup_dir(dir);
     if holds_files(fs, &backup).await.map_err(open_error)? {
-        return Err(KvError::UnfinishedConversion {
+        return Err(DbError::UnfinishedConversion {
             dir: dir.to_path_buf(),
             backup,
         });
@@ -69,7 +69,7 @@ pub(super) async fn prepare<F: Fs>(
         (None, None) => Encoder::Hierarchical,
         (None, Some(Some(encoder))) => encoder,
         (None, Some(None)) => {
-            return Err(KvError::UnknownKeyEncoding {
+            return Err(DbError::UnknownKeyEncoding {
                 dir: dir.to_path_buf(),
                 name: marker.unwrap_or_default(),
             });
@@ -77,14 +77,14 @@ pub(super) async fn prepare<F: Fs>(
     };
     match found {
         Some(Some(found)) if found != encoder => {
-            return Err(KvError::OtherKeyEncoding {
+            return Err(DbError::OtherKeyEncoding {
                 dir: dir.to_path_buf(),
                 found,
                 wanted: encoder,
             });
         }
         None if holds_files(fs, dir).await.map_err(open_error)? => {
-            return Err(KvError::LegacyEncoding {
+            return Err(DbError::LegacyEncoding {
                 dir: dir.to_path_buf(),
             });
         }

@@ -1808,8 +1808,8 @@ fn test_db_delete_range_without_end_past_threshold() {
             ..Default::default()
         };
         let err = write(&mut db, &request, 1).await.unwrap_err();
-        let refused = matches!(err, DbError::Store(kvstore::KvError::Store(_)))
-            && err.to_string().contains("is not below its end");
+        let refused =
+            matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");
         assert!(std::error::Error::source(&err).is_some());
         assert_eq!(db.read_commit_offset().await.unwrap(), 0);
@@ -2795,7 +2795,7 @@ fn test_db_process_write_allocations() {
         for key in keys {
             values.push(stored_value(&db, key).await.unwrap());
         }
-        let raw_write = async || -> Result<(), kvstore::KvError> {
+        let raw_write = async || -> Result<(), DbError> {
             let put = |batch: &mut WriteBatch<'_, SimFs>, i: usize| {
                 let value: &[u8] = &values[i];
                 batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
