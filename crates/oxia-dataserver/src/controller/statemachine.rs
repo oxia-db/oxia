@@ -19,8 +19,6 @@
 //! Not ported yet: the proposals of the leader, and the split filters, with
 //! which a split child applies the entries of its parent.
 
-use std::fmt;
-
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
@@ -68,41 +66,18 @@ pub async fn apply_log_entry<F: Fs>(
 }
 
 /// Why a log entry doesn't apply.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The value of the entry doesn't decode.
-    InvalidEntry(DecodeError),
+    #[error("invalid log entry: {0}")]
+    InvalidEntry(#[source] DecodeError),
     /// The value of the entry holds no request that this version knows.
+    // Go's message
+    #[error("unknown proposal type")]
     UnknownEntryType,
     /// The database failed to apply a request of the entry.
-    Db(db::Error),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidEntry(e) => write!(f, "invalid log entry: {e}"),
-            // Go's message
-            Error::UnknownEntryType => f.write_str("unknown proposal type"),
-            Error::Db(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::InvalidEntry(e) => Some(e),
-            Error::UnknownEntryType => None,
-            Error::Db(e) => Some(e),
-        }
-    }
-}
-
-impl From<db::Error> for Error {
-    fn from(e: db::Error) -> Self {
-        Error::Db(e)
-    }
+    #[error("{0}")]
+    Db(#[from] db::Error),
 }
 
 #[cfg(test)]

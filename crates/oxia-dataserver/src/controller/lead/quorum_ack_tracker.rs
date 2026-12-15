@@ -30,7 +30,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::fmt;
 use std::future::poll_fn;
 use std::iter;
 use std::rc::Rc;
@@ -359,16 +358,18 @@ impl Drop for ProgressWaiter {
 }
 
 /// Why the tracker refuses a cursor, or fails a wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The leader has a cursor for each of its followers already, as Go's
     /// `ErrInvalidArgument`.
+    #[error("too many cursors for a replication factor of {replication_factor}")]
     TooManyCursors {
         /// The number of the replicas, the leader's included.
         replication_factor: u32,
     },
     /// A cursor would start past the head offset, from an entry that the
     /// leader didn't write, as Go's `ErrInvalidArgument`.
+    #[error("the ack offset {ack_offset} is past the head offset {head_offset}")]
     AckOffsetPastHead {
         /// The offset of the last entry that the follower holds.
         ack_offset: i64,
@@ -377,29 +378,9 @@ pub enum Error {
     },
     /// The tracker is closed: its term ended, as Go's
     /// `ErrResourceUnavailable`.
+    #[error("the tracker of the acknowledgments is closed")]
     Closed,
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::TooManyCursors { replication_factor } => write!(
-                f,
-                "too many cursors for a replication factor of {replication_factor}"
-            ),
-            Error::AckOffsetPastHead {
-                ack_offset,
-                head_offset,
-            } => write!(
-                f,
-                "the ack offset {ack_offset} is past the head offset {head_offset}"
-            ),
-            Error::Closed => f.write_str("the tracker of the acknowledgments is closed"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests;
