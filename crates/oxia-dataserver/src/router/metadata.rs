@@ -32,26 +32,29 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 
 /// The value of the header `key`, which `metadata` must have once, as Go's
 /// `readHeader`.
-pub fn read_header<'a>(metadata: &'a HeaderMap, key: &'static str) -> Result<&'a [u8], Error> {
+pub fn read_header<'a>(
+    metadata: &'a HeaderMap,
+    key: &'static str,
+) -> Result<&'a [u8], MetadataError> {
     let mut values = metadata.get_all(key).iter();
     match (values.next(), values.next()) {
-        (None, _) => Err(Error::Missing(key)),
+        (None, _) => Err(MetadataError::Missing(key)),
         (Some(value), None) => Ok(value.as_bytes()),
-        (Some(_), Some(_)) => Err(Error::Repeated(key)),
+        (Some(_), Some(_)) => Err(MetadataError::Repeated(key)),
     }
 }
 
 /// The integer in the header `key`, which `metadata` must have once, as Go's
 /// `ReadHeaderInt64`.
-pub fn read_header_int64(metadata: &HeaderMap, key: &'static str) -> Result<i64, Error> {
+pub fn read_header_int64(metadata: &HeaderMap, key: &'static str) -> Result<i64, MetadataError> {
     let value = read_header(metadata, key)?;
-    scan_int64(value).map_err(Error::Integer)
+    scan_int64(value).map_err(MetadataError::Integer)
 }
 
 /// The term of a replication stream, as Go's `readTerm`: -1 when `metadata`
 /// has none, as from a leader of a version before the header, which the
 /// follower takes without checking it.
-pub fn read_term(metadata: &HeaderMap) -> Result<i64, Error> {
+pub fn read_term(metadata: &HeaderMap) -> Result<i64, MetadataError> {
     if !metadata.contains_key(METADATA_TERM) {
         return Ok(-1);
     }
@@ -60,7 +63,7 @@ pub fn read_term(metadata: &HeaderMap) -> Result<i64, Error> {
 
 /// The hash range that a split child keeps, as Go's `readSplitHashRange`:
 /// None when the stream doesn't come from a split.
-pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, Error> {
+pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, MetadataError> {
     read_hash_range(
         metadata,
         "split hash range",
@@ -71,7 +74,9 @@ pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, 
 
 /// The hash range of the parent of a split child, as Go's
 /// `readSplitParentHashRange`: None from a coordinator that predates it.
-pub fn read_split_parent_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, Error> {
+pub fn read_split_parent_hash_range(
+    metadata: &HeaderMap,
+) -> Result<Option<HashRange>, MetadataError> {
     read_hash_range(
         metadata,
         "split parent hash range",
@@ -88,12 +93,12 @@ fn read_hash_range(
     name: &'static str,
     min_key: &'static str,
     max_key: &'static str,
-) -> Result<Option<HashRange>, Error> {
+) -> Result<Option<HashRange>, MetadataError> {
     let (Some(min), Some(max)) = (metadata.get(min_key), metadata.get(max_key)) else {
         return Ok(None);
     };
     let bound = |which, value: &[u8]| {
-        scan_uint32(value).map_err(|source| Error::HashRangeBound {
+        scan_uint32(value).map_err(|source| MetadataError::HashRangeBound {
             name,
             which,
             value: String::from_utf8_lossy(value).into_owned(),
@@ -103,7 +108,7 @@ fn read_hash_range(
     let min = bound("min", min.as_bytes())?;
     let max = bound("max", max.as_bytes())?;
     if min > max {
-        return Err(Error::ReversedHashRange { name, min, max });
+        return Err(MetadataError::ReversedHashRange { name, min, max });
     }
     Ok(Some(HashRange {
         min,
@@ -118,7 +123,7 @@ fn read_hash_range(
 /// and Rust's `{:?}` quote a printable value alike, and escape the others each
 /// their own way.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum MetadataError {
     /// The header is missing.
     #[error("Request must include '{0}' metadata field")]
     Missing(&'static str),
@@ -152,10 +157,10 @@ pub enum Error {
     },
 }
 
-impl From<Error> for Status {
+impl From<MetadataError> for Status {
     /// The status that grpc-go answers a handler's error with, which is no
     /// gRPC status: `Unknown`, with its message, and no details.
-    fn from(error: Error) -> Self {
+    fn from(error: MetadataError) -> Self {
         Status::new(Code::Unknown, error.to_string())
     }
 }

@@ -74,7 +74,7 @@ fn test_apply_log_entry_invalid_bytes() {
             ..Default::default()
         };
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, Error::InvalidEntry(_)), "{err}");
+        assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
         assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
         assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
@@ -202,7 +202,7 @@ fn test_apply_log_entry_control_request_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Db(db::DbError::UnsupportedFeatures(features))
+            matches!(&err, StateMachineError::Db(db::DbError::UnsupportedFeatures(features))
                 if *features == [unsupported]),
             "{err}"
         );
@@ -221,7 +221,7 @@ fn test_apply_log_entry_write_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Db(db::DbError::CorruptedRecord { key, .. })
+            matches!(&err, StateMachineError::Db(db::DbError::CorruptedRecord { key, .. })
                 if key == FAILURE_KEY.as_bytes()),
             "{err}"
         );
@@ -243,7 +243,7 @@ fn test_apply_log_entry_unknown_type() {
             ..Default::default()
         };
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, Error::UnknownEntryType));
+        assert!(matches!(err, StateMachineError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
         db.close().await.unwrap();
@@ -319,7 +319,7 @@ async fn apply(
     db: &mut Db<SimFs>,
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
-) -> Result<Option<Checksum>, Error> {
+) -> Result<Option<Checksum>, StateMachineError> {
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry(db, &view, callback, &mut WriteResponse::default()).await

@@ -202,22 +202,22 @@ impl ShardAssignmentsDispatcher {
         &self,
         namespace: &[u8],
         authority: Option<&str>,
-    ) -> Result<ClientUpdates, Error> {
+    ) -> Result<ClientUpdates, AssignmentError> {
         let shared = &self.shared;
         let current = shared.current.borrow();
         if current.version == 0 {
-            return Err(Error::NotInitialized);
+            return Err(AssignmentError::NotInitialized);
         }
         let namespace = match namespace {
             b"" => DEFAULT_NAMESPACE,
             // No namespace of the assignments is anything but UTF-8
-            _ => str::from_utf8(namespace).map_err(|_| Error::NamespaceNotFound)?,
+            _ => str::from_utf8(namespace).map_err(|_| AssignmentError::NamespaceNotFound)?,
         };
         if !current.assignments.namespaces.contains_key(namespace) {
-            return Err(Error::NamespaceNotFound);
+            return Err(AssignmentError::NamespaceNotFound);
         }
         let leader = if shared.standalone {
-            Some(authority::from_header(authority).map_err(Error::Authority)?)
+            Some(authority::from_header(authority).map_err(AssignmentError::Authority)?)
         } else {
             None
         };
@@ -326,7 +326,7 @@ impl Drop for ClientUpdates {
 
 /// Why the dispatcher refuses the stream of a client.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum AssignmentError {
     /// The assignments haven't arrived yet, as Go's `ErrNotInitialized`:
     /// `UNAVAILABLE`, which the clients retry.
     #[error("{}", ProtocolError::NotInitialized)]
@@ -339,28 +339,30 @@ pub enum Error {
     /// to, which its assignments name as the leader: `INTERNAL` if the request
     /// has none, else `INVALID_ARGUMENT`, as in Go.
     #[error("{}", authority_message(.0))]
-    Authority(authority::Error),
+    Authority(authority::AuthorityError),
 }
 
-fn authority_message(error: &authority::Error) -> String {
+fn authority_message(error: &authority::AuthorityError) -> String {
     match error {
-        authority::Error::NotIdentified => "oxia: authority not identified".to_owned(),
+        authority::AuthorityError::NotIdentified => "oxia: authority not identified".to_owned(),
         error => format!("oxia: invalid authority address: {error}"),
     }
 }
 
 /// The status of the error, as Go gives it: the code and the reason of its
 /// protocol error, or a status of its own, with no reason, for the authority.
-impl From<Error> for Status {
-    fn from(error: Error) -> Self {
+impl From<AssignmentError> for Status {
+    fn from(error: AssignmentError) -> Self {
         let message = error.to_string();
         match error {
-            Error::NotInitialized => ProtocolError::NotInitialized.status(message, None),
-            Error::NamespaceNotFound => ProtocolError::NamespaceNotFound.status(message, None),
-            Error::Authority(authority::Error::NotIdentified) => {
+            AssignmentError::NotInitialized => ProtocolError::NotInitialized.status(message, None),
+            AssignmentError::NamespaceNotFound => {
+                ProtocolError::NamespaceNotFound.status(message, None)
+            }
+            AssignmentError::Authority(authority::AuthorityError::NotIdentified) => {
                 Status::new(Code::Internal, message)
             }
-            Error::Authority(authority::Error::Invalid { .. }) => {
+            AssignmentError::Authority(authority::AuthorityError::Invalid { .. }) => {
                 Status::new(Code::InvalidArgument, message)
             }
         }

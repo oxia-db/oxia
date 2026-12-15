@@ -19,8 +19,8 @@
 /// The authority of a request whose `:authority` is `header`, as Go's
 /// `GetAuthority`, which reads it from the metadata of the request: here the
 /// transport reads it.
-pub fn from_header(header: Option<&str>) -> Result<&str, Error> {
-    let authority = header.ok_or(Error::NotIdentified)?;
+pub fn from_header(header: Option<&str>) -> Result<&str, AuthorityError> {
+    let authority = header.ok_or(AuthorityError::NotIdentified)?;
     validate_authority_address(authority)?;
     Ok(authority)
 }
@@ -36,7 +36,7 @@ pub fn strip_authority_scheme(authority: &str) -> &str {
 /// Checks that `address` is a `host:port` pair and nothing more, as Go's
 /// `ValidateAuthorityAddress`: a scheme, a path, a query or a fragment would
 /// be one that a client sends an address with.
-pub fn validate_authority_address(address: &str) -> Result<(), Error> {
+pub fn validate_authority_address(address: &str) -> Result<(), AuthorityError> {
     let problem = if address.contains("://") {
         Problem::Scheme
     } else if address.contains('/') {
@@ -52,7 +52,7 @@ pub fn validate_authority_address(address: &str) -> Result<(), Error> {
             Err(reason) => Problem::NotHostPort(reason),
         }
     };
-    Err(Error::Invalid {
+    Err(AuthorityError::Invalid {
         address: address.to_owned(),
         problem,
     })
@@ -104,7 +104,7 @@ fn split_host(address: &str) -> Result<&str, &'static str> {
 /// Rust's `{:?}` quote a printable address alike, and escape the others each
 /// their own way.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum AuthorityError {
     /// The request has no `:authority`.
     #[error("authority not identified")]
     NotIdentified,

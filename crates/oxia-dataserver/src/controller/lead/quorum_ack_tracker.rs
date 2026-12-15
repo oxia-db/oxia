@@ -190,19 +190,19 @@ impl QuorumAckTracker {
     ///
     /// Fails if the leader has a cursor for each of its followers already, or
     /// if `ack_offset` is past the head offset.
-    pub fn new_cursor_acker(&self, ack_offset: i64) -> Result<CursorAcker, Error> {
+    pub fn new_cursor_acker(&self, ack_offset: i64) -> Result<CursorAcker, QuorumAckError> {
         let shared = &*self.shared;
         let index = shared.cursors.get();
         // As Go's unsigned subtraction, a replication factor of 0, that of a
         // request that leaves it unset, leaves room for any number
         if index >= shared.replication_factor.wrapping_sub(1) {
-            return Err(Error::TooManyCursors {
+            return Err(QuorumAckError::TooManyCursors {
                 replication_factor: shared.replication_factor,
             });
         }
         let head_offset = shared.head_offset.get();
         if ack_offset > head_offset {
-            return Err(Error::AckOffsetPastHead {
+            return Err(QuorumAckError::AckOffsetPastHead {
                 ack_offset,
                 head_offset,
             });
@@ -302,14 +302,14 @@ impl ProgressWaiter {
     /// advances of the head offset, so that it never ends before the entry is
     /// synced. They agree for the leader, which waits for an entry once it
     /// advanced the head offset to it, or for one committed already.
-    pub async fn wait_for_commit_offset(&mut self, offset: i64) -> Result<(), Error> {
+    pub async fn wait_for_commit_offset(&mut self, offset: i64) -> Result<(), QuorumAckError> {
         self.wait(|shared| shared.commit_offset.get() >= offset)
             .await
     }
 
     /// Waits until the head offset reaches `offset`, as Go's
     /// `WaitForHeadOffset`.
-    pub async fn wait_for_head_offset(&mut self, offset: i64) -> Result<(), Error> {
+    pub async fn wait_for_head_offset(&mut self, offset: i64) -> Result<(), QuorumAckError> {
         self.wait(|shared| shared.head_offset.get() >= offset).await
     }
 
@@ -321,7 +321,7 @@ impl ProgressWaiter {
         &mut self,
         head_offset: i64,
         commit_offset: i64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), QuorumAckError> {
         self.wait(|shared| {
             shared.head_offset.get() >= head_offset || shared.commit_offset.get() > commit_offset
         })
@@ -329,10 +329,10 @@ impl ProgressWaiter {
     }
 
     /// Waits until `ready` holds, or fails once the tracker is closed.
-    async fn wait(&mut self, ready: impl Fn(&Shared) -> bool) -> Result<(), Error> {
+    async fn wait(&mut self, ready: impl Fn(&Shared) -> bool) -> Result<(), QuorumAckError> {
         poll_fn(|cx| {
             if self.shared.closed.get() {
-                return Poll::Ready(Err(Error::Closed));
+                return Poll::Ready(Err(QuorumAckError::Closed));
             }
             if ready(&self.shared) {
                 return Poll::Ready(Ok(()));
@@ -359,7 +359,7 @@ impl Drop for ProgressWaiter {
 
 /// Why the tracker refuses a cursor, or fails a wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum QuorumAckError {
     /// The leader has a cursor for each of its followers already, as Go's
     /// `ErrInvalidArgument`.
     #[error("too many cursors for a replication factor of {replication_factor}")]

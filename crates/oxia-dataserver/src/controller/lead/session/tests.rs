@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::controller::lead::session_manager::Error;
+use crate::controller::lead::session_manager::SessionError;
 
 /// A keep-alive moves the deadline of the session to its time plus the
 /// timeout of the session, and leaves the session where it is queued.
@@ -39,7 +39,10 @@ fn test_session_keep_alive_after_remove() {
     let session = Rc::clone(&manager.sessions[&1]);
 
     manager.remove_session(1);
-    assert_eq!(manager.keep_alive(1, at(1)), Err(Error::SessionNotFound));
+    assert_eq!(
+        manager.keep_alive(1, at(1)),
+        Err(SessionError::SessionNotFound)
+    );
     session.heartbeat(at(1));
     // A second removal is the no-op of the loser of a race of the expiry
     // task and of the close of the session
