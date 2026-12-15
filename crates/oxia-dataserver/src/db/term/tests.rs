@@ -26,7 +26,7 @@ use crate::db::tests::{NAMESPACE, dump, entry_of, put_raw, simulate, simulate_st
 #[test]
 fn test_db_update_term() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let none = (INVALID_TERM, TermOptions::default());
         assert_eq!(db.read_term().await.unwrap(), none);
 
@@ -75,7 +75,7 @@ fn test_db_update_term_records() {
     ];
     for (options, json) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             db.update_term(12, &options, 1234).await.unwrap();
             let entry = |value: &[u8]| {
                 StorageEntry {
@@ -103,7 +103,7 @@ fn test_db_update_term_records() {
 #[test]
 fn test_db_update_term_pinned_features() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = NewTermOptions {
             enable_notifications: true,
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
@@ -130,7 +130,7 @@ fn test_db_update_term_pinned_features() {
 #[test]
 fn test_db_update_term_survives_crash() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let options = options(true, 0, &[1]);
         db.update_term(3, &options, 0).await.unwrap();
         // Dropped without closing it, which would flush it

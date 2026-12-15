@@ -45,16 +45,17 @@ impl<F: Fs> Db<F> {
     ///
     /// It commits a batch of its own, which the checksum doesn't chain: each
     /// replica deletes its batches at its own pace, by its own clock. It holds
-    /// the database, as a write does, so that no write or read comes between
-    /// its reads and its commit.
+    /// the writes, as a write does, so that no write comes between its reads
+    /// and its commit.
     ///
     /// Fails if the store fails, or on a batch that doesn't decode, or whose
     /// key holds no offset: it deletes nothing then.
     pub async fn trim_notifications(
-        &mut self,
+        &self,
         now: SystemTime,
         retention: Duration,
     ) -> Result<(), DbError> {
+        let mut scratch = self.scratch.lock().await;
         let Some((first, last, first_timestamp)) = first_and_last(&self.kv).await? else {
             return Ok(());
         };
@@ -74,7 +75,7 @@ impl<F: Fs> Db<F> {
             .expect("now is past the time of the first batch");
         put_number(
             &mut batch,
-            &mut self.scratch.sizes,
+            &mut scratch.sizes,
             TRIMMED_NOTIFICATIONS_KEY,
             trimmed,
             timestamp.as_millis() as u64,

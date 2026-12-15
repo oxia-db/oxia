@@ -26,6 +26,7 @@
 //! applies and of a reader of the notifications that waits. A store that a
 //! split left with a filter is refused.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -48,6 +49,7 @@ use oxia_proto::proto::ControlRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
+use tokio::sync::Mutex;
 
 use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
 use self::notifications::{NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker};
@@ -177,25 +179,28 @@ impl UpdateCallback for NoOpCallback {
 /// The database of a shard: its records, and what each write chains to the
 /// next, the last version id and the checksum.
 ///
-/// It applies one write at a time, which takes it mutably, and reads through a
-/// shared reference.
+/// It applies one write at a time, and reads through the same shared
+/// reference meanwhile: a read that runs while a write waits on the store sees
+/// the records as they were before it. A write that starts while another
+/// waits on the store waits for it.
 #[derive(Debug)]
 pub struct Db<F: Fs = FileFs> {
     kv: Kv<F>,
     shard: i64,
     /// The version id of the last put committed: the next put has the one
     /// after it.
-    committed_version_id: i64,
+    committed_version_id: Cell<i64>,
     /// The checksum of the batches committed, or zero before the first that
     /// `FEATURE_DB_CHECKSUM` chains.
-    committed_checksum: Checksum,
-    features: Features,
+    committed_checksum: Cell<Checksum>,
+    features: Cell<Features>,
     /// The tracker of the notification batches. The database owns it: its
     /// writes give it the batches they commit, and it ends the readers when
     /// the database closes or drops.
     notifications_tracker: Tracker,
-    /// What the writes work with, kept from one write to the next (D39).
-    scratch: Scratch,
+    /// What the writes work with, kept from one write to the next (D39). The
+    /// write that holds it is the only one that runs.
+    scratch: Mutex<Scratch>,
     /// The waiters of the sequences. The database owns them: its writes give
     /// them the keys they commit, and they end when it closes or drops. Each
     /// waiter borrows them, from the task that waits on it, until it drops.
@@ -266,14 +271,14 @@ impl<F: Fs> Db<F> {
         Ok(Db {
             kv,
             shard,
-            committed_version_id,
-            committed_checksum,
-            features,
+            committed_version_id: Cell::new(committed_version_id),
+            committed_checksum: Cell::new(committed_checksum),
+            features: Cell::new(features),
             notifications_tracker: Tracker::new(
                 last_notification_offset,
                 trimmed_notifications_offset,
             ),
-            scratch: Scratch::default(),
+            scratch: Mutex::default(),
             sequence_waiters: SequenceWaiters::default(),
         })
     }
@@ -285,23 +290,25 @@ impl<F: Fs> Db<F> {
 
     /// Enables or disables the notifications, which the writes record, and
     /// the readers read. A reader that waits keeps waiting.
-    pub fn enable_notifications(&mut self, enabled: bool) {
+    pub fn enable_notifications(&self, enabled: bool) {
         self.notifications_tracker.set_enabled(enabled);
     }
 
     /// The features that the shard enabled.
     pub fn features(&self) -> Features {
-        self.features
+        self.features.get()
     }
 
     /// Enables `feature`, for the writes from now on, without recording it.
-    pub fn enable_feature(&mut self, feature: Feature) {
-        self.features.insert(feature);
+    pub fn enable_feature(&self, feature: Feature) {
+        let mut features = self.features.get();
+        features.insert(feature);
+        self.features.set(features);
     }
 
     /// The checksum of the batches committed.
     pub fn checksum(&self) -> Checksum {
-        self.committed_checksum
+        self.committed_checksum.get()
     }
 
     /// The encoding of the keys, which gives their order in the store.
@@ -317,7 +324,7 @@ impl<F: Fs> Db<F> {
     /// other error, nothing is committed. Either way, the response says
     /// nothing.
     pub async fn process_write(
-        &mut self,
+        &self,
         request: WriteRequestView<'_>,
         commit_offset: i64,
         timestamp: u64,
@@ -338,26 +345,28 @@ impl<F: Fs> Db<F> {
     /// Applies the write of [`Db::process_write`]. On an error, `response`
     /// still says what the operations before it did.
     async fn apply_write(
-        &mut self,
+        &self,
         request: WriteRequestView<'_>,
         commit_offset: i64,
         timestamp: u64,
         callback: &mut impl UpdateCallback,
         response: &mut WriteResponse,
     ) -> Result<(), DbError> {
+        let mut scratch = self.scratch.lock().await;
+        let scratch = &mut *scratch;
         let mut batch = self.kv.write_batch();
-        self.scratch.notifications.start(
+        scratch.notifications.start(
             self.notifications_tracker.enabled(),
             self.shard,
             commit_offset,
             timestamp,
         );
-        self.scratch.sequence_updates.clear();
+        scratch.sequence_updates.clear();
         let mut write = Write {
             batch: &mut batch,
-            scratch: &mut self.scratch,
-            features: self.features,
-            version_id: self.committed_version_id,
+            scratch,
+            features: self.features.get(),
+            version_id: self.committed_version_id.get(),
             timestamp,
             callback,
             records_deleted: false,
@@ -370,13 +379,15 @@ impl<F: Fs> Db<F> {
         match applied {
             Err(DbError::WriteRejected(rejection)) => {
                 drop(batch);
-                return self.reject_write(rejection, commit_offset, timestamp).await;
+                return self
+                    .reject_write(rejection, commit_offset, timestamp, &mut scratch.sizes)
+                    .await;
             }
             result => result?,
         }
         let version_id = write.version_id;
 
-        let sizes = &mut self.scratch.sizes;
+        let sizes = &mut scratch.sizes;
         put_number(
             &mut batch,
             sizes,
@@ -391,29 +402,22 @@ impl<F: Fs> Db<F> {
             version_id,
             timestamp,
         )?;
-        self.scratch.notifications.write(&mut batch)?;
-        let mut checksum = self.committed_checksum;
-        if !checksum.is_zero() || self.features.contains(Feature::FEATURE_DB_CHECKSUM) {
+        scratch.notifications.write(&mut batch)?;
+        let mut checksum = self.committed_checksum.get();
+        if !checksum.is_zero() || self.features.get().contains(Feature::FEATURE_DB_CHECKSUM) {
             checksum = batch.checksum(checksum);
             // The CRC as it is, not the masked value of a stored CRC, as Go
             // records it
             let crc = i64::from(checksum.0);
-            put_number(
-                &mut batch,
-                &mut self.scratch.sizes,
-                CHECKSUM_KEY,
-                crc,
-                timestamp,
-            )?;
+            put_number(&mut batch, &mut scratch.sizes, CHECKSUM_KEY, crc, timestamp)?;
         }
         batch.commit().await?;
-        self.committed_version_id = version_id;
-        self.committed_checksum = checksum;
-        self.notifications_tracker
-            .committed(&self.scratch.notifications);
+        self.committed_version_id.set(version_id);
+        self.committed_checksum.set(checksum);
+        self.notifications_tracker.committed(&scratch.notifications);
         // Only once committed, as in Go: a waiter must never get a key that
         // no record has, e.g. of a write that failed after its sequential put
-        for (sequence, key) in self.scratch.sequence_updates.iter() {
+        for (sequence, key) in scratch.sequence_updates.iter() {
             self.sequence_waiters.updated(sequence, key);
         }
         Ok(())
@@ -430,15 +434,16 @@ impl<F: Fs> Db<F> {
     /// that dropped the request without recording it, like the leaders of the
     /// versions before.
     async fn reject_write(
-        &mut self,
+        &self,
         rejection: Rejection,
         commit_offset: i64,
         timestamp: u64,
+        sizes: &mut SizeCache,
     ) -> Result<(), DbError> {
         let mut batch = self.kv.write_batch();
         put_number(
             &mut batch,
-            &mut self.scratch.sizes,
+            sizes,
             COMMIT_OFFSET_KEY,
             commit_offset,
             timestamp,
@@ -455,7 +460,7 @@ impl<F: Fs> Db<F> {
     /// support: applying the entries after it with the feature off would
     /// silently diverge from the replicas that support it.
     pub async fn process_control_request(
-        &mut self,
+        &self,
         request: ControlRequestView<'_>,
         commit_offset: i64,
         timestamp: u64,
@@ -473,8 +478,9 @@ impl<F: Fs> Db<F> {
             return Err(DbError::UnsupportedFeatures(unsupported));
         }
 
+        let mut scratch = self.scratch.lock().await;
+        let Scratch { key, sizes, .. } = &mut *scratch;
         let mut batch = self.kv.write_batch();
-        let Scratch { key, sizes, .. } = &mut self.scratch;
         put_number(
             &mut batch,
             sizes,
@@ -493,9 +499,9 @@ impl<F: Fs> Db<F> {
             .iter()
             .filter_map(|feature| feature::supported(*feature))
         {
-            self.features.insert(feature);
+            self.enable_feature(feature);
         }
-        Ok(self.committed_checksum)
+        Ok(self.committed_checksum.get())
     }
 
     /// Reads the record that `request` asks for, and writes it to `response`:

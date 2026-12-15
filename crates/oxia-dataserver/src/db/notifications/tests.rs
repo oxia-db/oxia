@@ -278,7 +278,7 @@ fn test_db_notifications_cache_checksum() {
     simulate(async |stores| {
         let mut replicas = Vec::new();
         for namespace in ["leader", "follower"] {
-            let mut db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
+            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -355,7 +355,7 @@ fn test_db_delete_range_notification_records_cached() {
             )],
             ..Default::default()
         };
-        let response = write(&mut db, &request, 3).await.unwrap();
+        let response = write(&db, &request, 3).await.unwrap();
         assert_eq!(delete_range_statuses(&response), [Status::OK]);
 
         // Only the batch of the range deletion itself is left
@@ -385,7 +385,7 @@ fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
             )],
             ..Default::default()
         };
-        let response = write(&mut db, &request, 3).await.unwrap();
+        let response = write(&db, &request, 3).await.unwrap();
         assert_eq!(delete_range_statuses(&response), [Status::OK]);
 
         let mut reader = db.notifications_reader(2);
@@ -406,7 +406,7 @@ fn test_notifications_tracker_committed_skips_disabled_notifications() {
         cache_notifications(&db);
         write_notification(&mut db, 0).await;
         db.enable_notifications(false);
-        write(&mut db, &puts(vec![put("a", "v")]), 1).await.unwrap();
+        write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         db.enable_notifications(true);
 
         let mut reader = db.notifications_reader(1);

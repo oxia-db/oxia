@@ -94,7 +94,7 @@ fn test_apply_log_entry_rejected_write() {
         }])
     };
     simulate(async |stores| {
-        let mut leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
+        let leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
             .await
             .unwrap();
         let mut follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
@@ -107,7 +107,7 @@ fn test_apply_log_entry_rejected_write() {
             .enumerate()
         {
             let offset = offset as i64;
-            let applied = write_with(&mut leader, &request, offset, 0, &mut NoOpCallback).await;
+            let applied = write_with(&leader, &request, offset, 0, &mut NoOpCallback).await;
             match offset {
                 1 => assert!(matches!(
                     applied,
