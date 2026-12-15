@@ -120,7 +120,7 @@ fn test_notifications_trimmer_trimmed_offset() {
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &batch_key(0), &[0xff]).await;
         put_batch(&db, 1, 1000).await;
 
@@ -137,7 +137,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch(
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         for offset in 0..5 {
             put_batch(&db, offset, 1000).await;
         }
@@ -166,14 +166,14 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
     let past = b"__oxia/notifications/5".to_vec();
     for (key, value) in [(batch_key(2), "v"), (batch_key(2), ""), (past, "")] {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             for offset in [0, 1, 3, 4] {
                 put_batch(&db, offset, 1000).await;
             }
             // Without a batch of its own, past the others
             db.enable_notifications(false);
             let request = puts(vec![put(&key, value)]);
-            write_with(&mut db, &request, 5, 1000, &mut NoOpCallback)
+            write_with(&db, &request, 5, 1000, &mut NoOpCallback)
                 .await
                 .unwrap();
 
@@ -209,9 +209,9 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
     let mut failed_ops = Vec::new();
     for n in 1.. {
         let (failed, error) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             db.enable_notifications(false);
-            write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+            write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
             for offset in 0..5 {
                 let key = if offset == 4 { &last_key } else { &key };
                 put_raw(&db, &batch_key(offset), &batch_of(offset, 1000, key)).await;
@@ -220,7 +220,7 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             db.close().await.unwrap();
 
             let factory = stores.cold_factory();
-            let mut db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
@@ -277,7 +277,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
     ];
     for (name, suffixes, invalid) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             for suffix in suffixes {
                 let key = [NOTIFICATIONS_PREFIX, suffix].concat();
                 put_raw(&db, &key, &batch_at(0, 1000)).await;
@@ -306,7 +306,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
 #[test]
 fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         put_batch(&db, 0, 0).await;
         // Within the retention
         put_batch(&db, 10, IDLE_NOW).await;
@@ -327,7 +327,7 @@ fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
 #[test]
 fn test_notifications_trimmer_trims_batches_of_any_size() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // More notifications, empty, and unknown fields than buffa decodes by
         // default
         let entry = size_of::<oxia_proto::io::oxia::proto::v1::NotificationEntryView<'_>>();

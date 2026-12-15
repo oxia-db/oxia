@@ -143,16 +143,14 @@ fn test_secondary_indices_session_end() {
     ];
     for (name, features, entries, my_index, other_index) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Hierarchical).await;
+            let db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
                 db.enable_feature(feature);
             }
             let mut callback = WrapperUpdateCallback::default();
             let session = session_of(SESSION_ID);
             let setup = puts(vec![put(&session, "")]);
-            write_with(&mut db, &setup, 0, 0, &mut callback)
-                .await
-                .unwrap();
+            write_with(&db, &setup, 0, 0, &mut callback).await.unwrap();
             let write = puts(vec![
                 PutRequest {
                     session_id: Some(SESSION_ID),
@@ -164,9 +162,7 @@ fn test_secondary_indices_session_end() {
                     ..put("/persistent", "1")
                 },
             ]);
-            let response = write_with(&mut db, &write, 1, 0, &mut callback)
-                .await
-                .unwrap();
+            let response = write_with(&db, &write, 1, 0, &mut callback).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 2], "{name}");
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
@@ -175,9 +171,7 @@ fn test_secondary_indices_session_end() {
                 }],
                 ..Default::default()
             };
-            write_with(&mut db, &end, 2, 0, &mut callback)
-                .await
-                .unwrap();
+            write_with(&db, &end, 2, 0, &mut callback).await.unwrap();
 
             // The ephemeral record goes with its session
             let mut expected = entries;
@@ -353,10 +347,10 @@ fn test_wrapper_update_callback_on_put_deletes_then_writes_in_order() {
 #[test]
 fn test_wrapper_update_callback_on_put_uses_generated_key() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let session = session_of(SESSION_ID);
-        write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+        write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
             .await
             .unwrap();
         let sequential = PutRequest {
@@ -366,7 +360,7 @@ fn test_wrapper_update_callback_on_put_uses_generated_key() {
             secondary_indexes: vec![index("idx", "s")],
             ..put("s", "v")
         };
-        let response = write_with(&mut db, &puts(vec![sequential]), 1, 0, &mut callback)
+        let response = write_with(&db, &puts(vec![sequential]), 1, 0, &mut callback)
             .await
             .unwrap();
         let key = response.puts[0].key.clone().unwrap();
@@ -679,9 +673,9 @@ fn test_parse_secondary_index_key_rejects_malformed_key() {
 #[test]
 fn test_secondary_indices_list() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+        write_with(&db, &indexed_puts("my-idx"), 0, 0, &mut callback)
             .await
             .unwrap();
         let list = |start, end| list_request(Some("my-idx"), start, end, false);
@@ -691,7 +685,7 @@ fn test_secondary_indices_list() {
         assert!(list_index(&db, &wrong_index).await.is_empty());
 
         // Individual delete
-        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+        write_with(&db, &deletes(&[b"/b"]), 1, 0, &mut callback)
             .await
             .unwrap();
         let listed = list_index(&db, &list("0", "99999")).await;
@@ -706,7 +700,7 @@ fn test_secondary_indices_list() {
             }],
             ..Default::default()
         };
-        write_with(&mut db, &delete_range, 2, 0, &mut callback)
+        write_with(&db, &delete_range, 2, 0, &mut callback)
             .await
             .unwrap();
         assert_eq!(list_index(&db, &list("0", "99999")).await, ["/d", "/e"]);
@@ -719,13 +713,13 @@ fn test_secondary_indices_list() {
 #[test]
 fn test_secondary_indices_multiple_keys_for_same_idx() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut callback = WrapperUpdateCallback::default();
         let records = ["a", "b", "c", "d", "e"].map(|key| PutRequest {
             secondary_indexes: vec![index("idx", key), index("idx", &key.to_uppercase())],
             ..put(format!("/{key}"), "0")
         });
-        write_with(&mut db, &puts(records.into()), 0, 0, &mut callback)
+        write_with(&db, &puts(records.into()), 0, 0, &mut callback)
             .await
             .unwrap();
         let list = |start, end| list_request(Some("idx"), start, end, false);
@@ -738,7 +732,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
         let expected = ["/a", "/b", "/c", "/d", "/e", "/a", "/b", "/c", "/d", "/e"];
         assert_eq!(listed, expected);
 
-        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+        write_with(&db, &deletes(&[b"/b"]), 1, 0, &mut callback)
             .await
             .unwrap();
         let listed = list_index(&db, &list("a", "z")).await;
@@ -754,7 +748,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
 #[test]
 fn test_secondary_indices_secondary_key_with_separator() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut sneaky = b"k1\x01".to_vec();
         path_escape(b"/not-a-real-key", &mut sneaky);
         let sneaky = String::from_utf8(sneaky).unwrap();
@@ -768,7 +762,7 @@ fn test_secondary_indices_secondary_key_with_separator() {
                 ..put("/b", "1")
             },
         ]);
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
 
@@ -800,9 +794,9 @@ fn test_secondary_indices_secondary_key_with_separator() {
 #[test]
 fn test_secondary_indices_range_scan() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+        write_with(&db, &indexed_puts("my-idx"), 0, 0, &mut callback)
             .await
             .unwrap();
         let scan = async |db: &Db<SimFs>, start, end| {
@@ -817,7 +811,7 @@ fn test_secondary_indices_range_scan() {
         assert!(scan_index(&db, &wrong_index).await.is_empty());
 
         // Individual delete
-        write_with(&mut db, &deletes(&[b"/b"]), 1, 0, &mut callback)
+        write_with(&db, &deletes(&[b"/b"]), 1, 0, &mut callback)
             .await
             .unwrap();
         let expected = [
@@ -837,7 +831,7 @@ fn test_secondary_indices_range_scan() {
             }],
             ..Default::default()
         };
-        write_with(&mut db, &delete_range, 2, 0, &mut callback)
+        write_with(&db, &delete_range, 2, 0, &mut callback)
             .await
             .unwrap();
         let expected = [record("/d", "3"), record("/e", "4")];
@@ -851,7 +845,7 @@ fn test_secondary_indices_range_scan() {
 #[test]
 fn test_secondary_index_range_scan_without_values() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let write = puts(vec![
             PutRequest {
                 secondary_indexes: vec![index("my-idx", "1")],
@@ -862,7 +856,7 @@ fn test_secondary_index_range_scan_without_values() {
                 ..put("/b", "1")
             },
         ]);
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
 
@@ -887,9 +881,9 @@ fn test_secondary_index_range_scan_without_values() {
 #[test]
 fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &indexed_puts("my-idx"), 0, 0, &mut callback)
+        write_with(&db, &indexed_puts("my-idx"), 0, 0, &mut callback)
             .await
             .unwrap();
 
@@ -904,9 +898,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
             }],
             ..deletes(&[b"/b", b"/e"])
         };
-        write_with(&mut db, &write, 1, 0, &mut callback)
-            .await
-            .unwrap();
+        write_with(&db, &write, 1, 0, &mut callback).await.unwrap();
         let mut keys = Vec::new();
         while it.is_valid() {
             let record = it.record();
@@ -934,10 +926,10 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 #[test]
 fn test_secondary_index_range_scan_skips_leaked_entries() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let mut callback = WrapperUpdateCallback::default();
         let session = session_of(SESSION_ID);
-        write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+        write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
             .await
             .unwrap();
         let write = puts(vec![
@@ -951,10 +943,8 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
                 ..put("/persistent", "1")
             },
         ]);
-        write_with(&mut db, &write, 1, 0, &mut callback)
-            .await
-            .unwrap();
-        write_with(&mut db, &deletes(&[&session]), 2, 0, &mut callback)
+        write_with(&db, &write, 1, 0, &mut callback).await.unwrap();
+        write_with(&db, &deletes(&[&session]), 2, 0, &mut callback)
             .await
             .unwrap();
 
@@ -974,12 +964,12 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
 #[test]
 fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let write = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "s")],
             ..put("/a", "v")
         }]);
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
 
@@ -1023,10 +1013,10 @@ fn test_secondary_indices_list_follows_key_sorting() {
     ];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let mut callback = WrapperUpdateCallback::default();
             let session = session_of(SESSION_ID);
-            write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+            write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
                 .await
                 .unwrap();
             let records = keys.map(|key| PutRequest {
@@ -1034,7 +1024,7 @@ fn test_secondary_indices_list_follows_key_sorting() {
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            let response = write_with(&mut db, &puts(records.into()), 1, 0, &mut callback)
+            let response = write_with(&db, &puts(records.into()), 1, 0, &mut callback)
                 .await
                 .unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 10]);
@@ -1127,10 +1117,10 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
         };
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let mut callback = WrapperUpdateCallback::default();
             let session = session_of(SESSION_ID);
-            write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+            write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
                 .await
                 .unwrap();
             let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
@@ -1139,7 +1129,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
                 ..put(key, key)
             });
             let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
-            let response = write_with(&mut db, &puts(all), 1, 0, &mut callback)
+            let response = write_with(&db, &puts(all), 1, 0, &mut callback)
                 .await
                 .unwrap();
             assert!(
@@ -1265,7 +1255,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
 #[test]
 fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
         let mut records = vec![("p-a".to_string(), "a//".to_string())];
         for i in 0..100 {
@@ -1281,7 +1271,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
             ..put(key, key)
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(write.collect()), 0, 0, &mut callback)
+        write_with(&db, &puts(write.collect()), 0, 0, &mut callback)
             .await
             .unwrap();
         // The entries go to the disk
@@ -1324,7 +1314,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
 #[test]
 fn test_secondary_index_reads_fail_on_read_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let long = "x".repeat(100_000);
         let records = (0..3).map(|i| PutRequest {
             secondary_indexes: vec![
@@ -1334,7 +1324,7 @@ fn test_secondary_index_reads_fail_on_read_error() {
             ..put(format!("/{i}"), &long)
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(records.collect()), 0, 0, &mut callback)
+        write_with(&db, &puts(records.collect()), 0, 0, &mut callback)
             .await
             .unwrap();
         // The entries and the records go to the disk
@@ -1422,7 +1412,7 @@ fn test_secondary_index_list_fails_on_malformed_entry() {
 #[test]
 fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // In the order of their entries. The first is the longest, so that its
         // keys grow the buffers
         let records = [
@@ -1438,7 +1428,7 @@ fn test_secondary_index_reads_allocations() {
             ..put(key, "v")
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+        write_with(&db, &puts(write.into()), 0, 0, &mut callback)
             .await
             .unwrap();
 
@@ -1512,7 +1502,7 @@ fn test_secondary_index_reads_allocations() {
 #[test]
 fn test_secondary_indices_get_bounded_to_requested_index() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // Three indexes whose entries are next to each other among the keys:
         // "id" < "md5" < "schemaId". The "md5" index only has "m"
         let records = [
@@ -1525,7 +1515,7 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             ..put(key, "v")
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+        write_with(&db, &puts(write.into()), 0, 0, &mut callback)
             .await
             .unwrap();
 
@@ -1592,10 +1582,10 @@ fn test_secondary_indices_get_follows_key_sorting() {
     ];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let mut callback = WrapperUpdateCallback::default();
             let session = session_of(SESSION_ID);
-            write_with(&mut db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
+            write_with(&db, &puts(vec![put(&session, "")]), 0, 0, &mut callback)
                 .await
                 .unwrap();
             let records = keys.map(|key| PutRequest {
@@ -1603,7 +1593,7 @@ fn test_secondary_indices_get_follows_key_sorting() {
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            let response = write_with(&mut db, &puts(records.into()), 1, 0, &mut callback)
+            let response = write_with(&db, &puts(records.into()), 1, 0, &mut callback)
                 .await
                 .unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 5]);
@@ -1641,7 +1631,7 @@ fn test_secondary_indices_get_follows_key_sorting() {
 #[test]
 fn test_secondary_index_get_returns_record_as_of_entry() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let put_at = |secondary_key: &str| {
             puts(vec![PutRequest {
@@ -1649,7 +1639,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
                 ..put("/a", secondary_key)
             }])
         };
-        write_with(&mut db, &put_at("0"), 0, 0, &mut callback)
+        write_with(&db, &put_at("0"), 0, 0, &mut callback)
             .await
             .unwrap();
 
@@ -1662,7 +1652,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
         let mut buf = IndexGetBuf::default();
         buf.set_index(b"my-idx");
         let mut it = db.key_prefix_iterator(&buf.prefix, b"").unwrap();
-        write_with(&mut db, &put_at("1"), 1, 0, &mut callback)
+        write_with(&db, &put_at("1"), 1, 0, &mut callback)
             .await
             .unwrap();
         let mut response = GetResponse::default();
@@ -1688,7 +1678,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
 fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
                 ("/b", "a\x01"),
@@ -1701,7 +1691,7 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1738,14 +1728,14 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
 fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("/a", "a"), ("/c", "a\x01x"), ("/d", "b")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1764,7 +1754,7 @@ fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
 fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             // Many records share the secondary key "m", with one record on each
             // side of it
             let mut records = vec![("l".to_string(), "l"), ("n".to_string(), "n")];
@@ -1774,7 +1764,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.collect()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.collect()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1801,7 +1791,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
                 ("/b", "a\x01"),
@@ -1814,7 +1804,7 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1861,14 +1851,14 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("/y", "9"), ("/x", "a"), ("/z", "b"), ("/w", "c\x00d")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1909,14 +1899,14 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul()
 fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/y", "a\x00b")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1949,14 +1939,14 @@ fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
 fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("/w", "c\x00d"), ("/v", "c\x01x")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -1982,14 +1972,14 @@ fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension()
 fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/z", "a\x00b\x00")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -2014,14 +2004,14 @@ fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
 fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let records = [("0", "a"), ("x", "a"), ("/c", "a\x01x")];
             let write = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
             let mut callback = WrapperUpdateCallback::default();
-            write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+            write_with(&db, &puts(write.into()), 0, 0, &mut callback)
                 .await
                 .unwrap();
 
@@ -2045,12 +2035,12 @@ fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
 #[test]
 fn test_secondary_index_get_lower_ignores_shorter_key_entry_without_primary_key() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let write = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "a")],
             ..put("/c", "0")
         }]);
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -2075,7 +2065,7 @@ fn test_secondary_index_get_lower_ignores_shorter_key_entry_without_primary_key(
 #[test]
 fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
         let mut records = vec![("/a".to_string(), "a")];
         for i in 0..100 {
@@ -2089,7 +2079,7 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
             ..put(key, "v")
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(write.collect()), 0, 0, &mut callback)
+        write_with(&db, &puts(write.collect()), 0, 0, &mut callback)
             .await
             .unwrap();
         // The entries go to the disk
@@ -2132,12 +2122,12 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
 #[test]
 fn test_secondary_index_get_unsupported_comparison_type() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let write = puts(vec![PutRequest {
             secondary_indexes: vec![index("my-idx", "0")],
             ..put("/a", "0")
         }]);
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
 
@@ -2216,7 +2206,7 @@ fn test_secondary_index_get_skips_entries_without_primary_key() {
 #[test]
 fn test_secondary_index_get_floor_steps_past_entries_without_primary_key() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let write = puts(
             ["a", "c"]
                 .map(|key| PutRequest {
@@ -2225,7 +2215,7 @@ fn test_secondary_index_get_floor_steps_past_entries_without_primary_key() {
                 })
                 .into(),
         );
-        write_with(&mut db, &write, 0, 0, &mut WrapperUpdateCallback::default())
+        write_with(&db, &write, 0, 0, &mut WrapperUpdateCallback::default())
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -2286,7 +2276,7 @@ fn test_secondary_index_get_allocations() {
     }
 
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // In the order of their entries: the one of "b\x01#", which extends
         // "b" with the separator, sorts before the one of "b", and the one of
         // "c\x01x", which extends "c", after the one of "c"
@@ -2302,7 +2292,7 @@ fn test_secondary_index_get_allocations() {
             ..put(key, "v")
         });
         let mut callback = WrapperUpdateCallback::default();
-        write_with(&mut db, &puts(write.into()), 0, 0, &mut callback)
+        write_with(&db, &puts(write.into()), 0, 0, &mut callback)
             .await
             .unwrap();
         // The longest record grows the response of the moves

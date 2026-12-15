@@ -187,7 +187,7 @@ fn test_error_status() {
 fn test_read_sessions_follows_key_sorting() {
     for encoder in [Encoder::Hierarchical, Encoder::Natural] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let ids = [SESSION_ID, SESSION_ID + 1];
             let mut requests = Vec::new();
             for (i, id) in ids.into_iter().enumerate() {
@@ -198,7 +198,7 @@ fn test_read_sessions_follows_key_sorting() {
                 });
             }
             let response = write_with(
-                &mut db,
+                &db,
                 &puts(requests),
                 0,
                 0,
@@ -261,9 +261,9 @@ fn test_read_sessions_skips_malformed_sessions() {
         simulate(async |stores| {
             // The natural sorting places the shadow keys among the keys of
             // the sessions
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let mut callback = WrapperUpdateCallback::default();
-            let response = write_with(&mut db, &request, 0, 0, &mut callback)
+            let response = write_with(&db, &request, 0, 0, &mut callback)
                 .await
                 .unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 9]);
@@ -320,7 +320,7 @@ fn test_read_sessions_fails_on_damaged_record() {
 #[test]
 fn test_read_sessions_orphaned_records() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let (closed, live) = (SESSION_ID, SESSION_ID + 1);
         let ephemeral = |key: &str, id| PutRequest {
@@ -359,7 +359,7 @@ fn test_read_sessions_orphaned_records() {
         ]);
         for (offset, request) in [puts(requests), end, overwrites].iter().enumerate() {
             let offset = i64::try_from(offset).unwrap();
-            write_with(&mut db, request, offset, 0, &mut callback)
+            write_with(&db, request, offset, 0, &mut callback)
                 .await
                 .unwrap();
         }
@@ -391,7 +391,7 @@ fn test_read_sessions_fails_when_reads_fail() {
     let mut failures = 0;
     let logs = capture_logs(|| {
         failures = simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let mut callback = WrapperUpdateCallback::default();
             // Values longer than a block of a table, of 16 KiB
             let large = "x".repeat(20 * 1024);
@@ -418,7 +418,7 @@ fn test_read_sessions_fails_when_reads_fail() {
             };
             for (offset, request) in [sessions, end].iter().enumerate() {
                 let offset = i64::try_from(offset).unwrap();
-                write_with(&mut db, request, offset, 0, &mut callback)
+                write_with(&db, request, offset, 0, &mut callback)
                     .await
                     .unwrap();
             }
@@ -427,11 +427,11 @@ fn test_read_sessions_fails_when_reads_fail() {
             // which the open reads. The open also reads the block of the last
             // session: the list starts in the block of the first, and steps
             // into that of the second
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let live = (0..3)
                 .map(|i| put(session_of(SESSION_ID + i), metadata(60_000, &large)))
                 .collect();
-            write_with(&mut db, &puts(live), 2, 0, &mut callback)
+            write_with(&db, &puts(live), 2, 0, &mut callback)
                 .await
                 .unwrap();
             db.close().await.unwrap();
@@ -793,7 +793,7 @@ fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
 fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Hierarchical).await;
+            let db = stores.open(Encoder::Hierarchical).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
                 db.enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
@@ -810,7 +810,7 @@ fn test_session_shadow_skip_same_session_checksum() {
             let mut callback = WrapperUpdateCallback::default();
             let mut checksums = Vec::new();
             for (offset, write) in writes.iter().enumerate() {
-                write_with(&mut db, write, offset as i64, 0, &mut callback)
+                write_with(&db, write, offset as i64, 0, &mut callback)
                     .await
                     .unwrap();
                 checksums.push(db.checksum().0);
@@ -883,7 +883,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
     ];
     for (features, left, notified) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             for &feature in &features {
                 db.enable_feature(feature);
             }
@@ -903,9 +903,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 ephemeral("", SESSION_ID),
                 ephemeral("x", other),
             ]);
-            let response = write_with(&mut db, &setup, 0, 0, &mut callback)
-                .await
-                .unwrap();
+            let response = write_with(&db, &setup, 0, 0, &mut callback).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 6]);
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
@@ -914,9 +912,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 }],
                 ..Default::default()
             };
-            write_with(&mut db, &end, 1, 0, &mut callback)
-                .await
-                .unwrap();
+            write_with(&db, &end, 1, 0, &mut callback).await.unwrap();
 
             let context = format!("{features:?}");
             let mut expected: Vec<String> = left.into_iter().map(String::from).collect();
@@ -1027,17 +1023,11 @@ fn test_session_delete_shadow_keys_read_failure() {
         let mut failures = 0;
         for n in 1.. {
             let factory = stores.cold_factory();
-            let mut db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write_with(
-                &mut db,
-                &request,
-                0,
-                0,
-                &mut WrapperUpdateCallback::default(),
-            )
-            .await;
+            let written =
+                write_with(&db, &request, 0, 0, &mut WrapperUpdateCallback::default()).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {
