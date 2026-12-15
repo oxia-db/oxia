@@ -1111,6 +1111,7 @@ dependencies = [
  "roble",
  "serde",
  "serde_json",
+ "slotmap",
  "tokio",
  "tracing",
  "tracing-subscriber",

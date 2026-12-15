@@ -93,13 +93,17 @@ serde_json = "1"
 roble = { version = "0.3.3", default-features = false, features = ["opentelemetry"] }
 # The limit on a process's files, which a test of the transport lowers.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# The streams of a core, by ids that are never used again, so that a frame that
+# comes late for a stream finds none.
+slotmap = "1.1.1"
 # The socket of a server, which it binds as Go's `net.Listen` does, and the
 # options of the connections it accepts, where compio sets neither. compio's
 # version, with the features that compio turns on: `all` adds the count of the
 # keep-alive probes.
 socket2 = { version = "0.6", features = ["all"] }
-# The traits of the IO that h2 reads and writes, and the locks of the log, with
-# none of tokio's runtime: its default features are none.
+# The traits of the IO that h2 reads and writes, the locks of the log, and the
+# queues between the cores, with none of tokio's runtime: its default features
+# are none.
 tokio = "1"
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.

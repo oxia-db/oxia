@@ -36,7 +36,7 @@ use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 
 use super::method::{self, Lookup, Method, Port};
 use super::shards::{Shard, Shards};
-use super::stream::{self, CallerEnd, Open, ToCaller, credit_of};
+use super::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
 
@@ -47,6 +47,7 @@ mod tests;
 #[derive(Debug)]
 pub struct PublicRouter<S> {
     shards: Rc<Shards<S>>,
+    streams: Rc<Streams>,
     assignments: Rc<ShardAssignmentsDispatcher>,
     /// Whether a call must be sent to an authority that the assignments
     /// allow, as Go's option `validateAuthority`.
@@ -55,14 +56,17 @@ pub struct PublicRouter<S> {
 
 impl<S> PublicRouter<S> {
     /// The router of the calls to `shards`, the shards that the core runs,
-    /// with the core's copy of the `assignments`.
+    /// which passes them as `streams`, those of the core, with the core's
+    /// copy of the `assignments`.
     pub fn new(
         shards: Rc<Shards<S>>,
+        streams: Rc<Streams>,
         assignments: Rc<ShardAssignmentsDispatcher>,
         validate_authority: bool,
     ) -> Self {
         PublicRouter {
             shards,
+            streams,
             assignments,
             validate_authority,
         }
@@ -87,7 +91,9 @@ impl<S: Shard> Service for PublicRouter<S> {
             Ok::<_, Status>((method, message, target))
         };
         match found.await {
-            Ok((method, message, target)) => pass(target, method, message, call).await,
+            Ok((method, message, target)) => {
+                pass(&self.streams, target, method, message, call).await
+            }
             Err(status) => status,
         }
     }
@@ -97,6 +103,7 @@ impl<S: Shard> Service for PublicRouter<S> {
 #[derive(Debug)]
 pub struct InternalRouter<S> {
     shards: Rc<Shards<S>>,
+    streams: Rc<Streams>,
     /// The id of the instance that the server is bound to, as its `MANIFEST`
     /// has it, if it is bound.
     instance_id: Option<String>,
@@ -104,10 +111,12 @@ pub struct InternalRouter<S> {
 
 impl<S> InternalRouter<S> {
     /// The router of the calls to `shards`, the shards that the core runs,
-    /// in a server bound to `instance_id`, if it is.
-    pub fn new(shards: Rc<Shards<S>>, instance_id: Option<String>) -> Self {
+    /// which passes them as `streams`, those of the core, in a server bound
+    /// to `instance_id`, if it is.
+    pub fn new(shards: Rc<Shards<S>>, streams: Rc<Streams>, instance_id: Option<String>) -> Self {
         InternalRouter {
             shards,
+            streams,
             instance_id,
         }
     }
@@ -129,7 +138,9 @@ impl<S: Shard> Service for InternalRouter<S> {
             Ok::<_, Status>((method, message, target))
         };
         match found.await {
-            Ok((method, message, target)) => pass(target, method, message, call).await,
+            Ok((method, message, target)) => {
+                pass(&self.streams, target, method, message, call).await
+            }
             Err(status) => status,
         }
     }
@@ -202,10 +213,11 @@ fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> S
     Error::NodeIsNotLeader.status(Error::NodeIsNotLeader.to_string(), Some(hint))
 }
 
-/// Passes `call` to `method` to the shard of `target` as a stream, with the
-/// request `message` if the method takes one, and relays its frames until the
-/// shard ends the call: with the status that it returns.
+/// Passes `call` to `method` to the shard of `target` as one of the core's
+/// `streams`, with the request `message` if the method takes one, and relays
+/// its frames until the shard ends the call: with the status that it returns.
 async fn pass<S: Shard>(
+    streams: &Rc<Streams>,
     target: Target<S>,
     method: &'static Method,
     message: Option<Bytes>,
@@ -219,7 +231,7 @@ async fn pass<S: Shard>(
         deadline: call.deadline(),
     };
     let client_streaming = message.is_none();
-    let (caller, end) = stream::open(head, message);
+    let (caller, end) = streams.open_here(head, message);
     target.shard.open(end);
     let mut responses = pin!(relay_responses(&caller, &mut call.responses));
     if !client_streaming {

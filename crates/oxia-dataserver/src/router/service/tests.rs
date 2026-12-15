@@ -37,7 +37,8 @@ use oxia_runtime::{Runtime, Simulation};
 use tokio::io::duplex;
 
 use super::*;
-use crate::router::stream::{Cancelled, ShardEnd, ToShard};
+use crate::router::inbox::inbox;
+use crate::router::stream::{Cancelled, CoreId, ShardEnd, ToShard};
 
 /// A call to a shard that the core runs reaches it with its head, and the
 /// shard's answer comes back.
@@ -568,6 +569,7 @@ impl Shard for FakeShard {
 /// A core whose shards serve their calls with a hook of the test's.
 struct Core {
     shards: Rc<Shards<FakeShard>>,
+    streams: Rc<Streams>,
     assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
@@ -580,18 +582,24 @@ impl Core {
         });
         Core {
             shards: Rc::new(shards),
+            streams: Streams::new(CoreId(0), vec![inbox().0]),
             assignments: Rc::new(ShardAssignmentsDispatcher::new()),
         }
     }
 
     fn public(&self, validate_authority: bool) -> Rc<PublicRouter<FakeShard>> {
-        let (shards, assignments) = (Rc::clone(&self.shards), Rc::clone(&self.assignments));
-        Rc::new(PublicRouter::new(shards, assignments, validate_authority))
+        Rc::new(PublicRouter::new(
+            Rc::clone(&self.shards),
+            Rc::clone(&self.streams),
+            Rc::clone(&self.assignments),
+            validate_authority,
+        ))
     }
 
     fn internal(&self, instance_id: Option<&str>) -> Rc<InternalRouter<FakeShard>> {
         let instance_id = instance_id.map(str::to_owned);
-        Rc::new(InternalRouter::new(Rc::clone(&self.shards), instance_id))
+        let (shards, streams) = (Rc::clone(&self.shards), Rc::clone(&self.streams));
+        Rc::new(InternalRouter::new(shards, streams, instance_id))
     }
 }
 
