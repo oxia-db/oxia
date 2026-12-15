@@ -258,7 +258,8 @@ They must be the ones the Go server gives, with the same codes and details
   round trip, and a larger one would let a scan have several batches of 2 MiB on their
   way to one client. The router grants the credit back by halves, so short responses
   bring none back: a unary call to another core costs three frames, the call with its
-  request, the response, and the status.
+  request, the response, and the status. grpc-go gives the credit of each write back at
+  once, so a client that doesn't read can hold the shard back up to 32 KiB sooner here.
 
 **Why the router reads the frames.** Leaving them unread in `h2` would hold the client
 back too, but since 0.4.16, `h2` counts the DATA frames of less than 256 bytes that wait
