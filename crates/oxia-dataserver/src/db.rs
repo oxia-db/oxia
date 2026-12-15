@@ -1353,11 +1353,13 @@ impl fmt::Display for Rejection {
 }
 
 /// An error of the database.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The store failed.
-    Store(kvstore::Error),
+    #[error("{0}")]
+    Store(#[from] kvstore::Error),
     /// The record at `key` doesn't decode: it is damaged.
+    #[error("the record {} doesn't decode: {source}", key.escape_ascii())]
     CorruptedRecord {
         /// The key of the record.
         key: Vec<u8>,
@@ -1366,39 +1368,51 @@ pub enum Error {
     },
     /// A record in which the database keeps a number, such as the commit
     /// offset, holds something else.
+    #[error("the record {} holds no number", key.escape_ascii())]
     InvalidNumber {
         /// The key of the record.
         key: &'static [u8],
     },
     /// The record of the options of the term holds no options in JSON.
-    InvalidTermOptions(serde_json::Error),
+    #[error("the options of the term don't parse: {0}")]
+    InvalidTermOptions(#[source] serde_json::Error),
     /// A key of the flags of the features names no feature.
+    #[error("invalid feature flag key {}", key.escape_ascii())]
     InvalidFeatureFlagKey {
         /// The key.
         key: Vec<u8>,
     },
     /// A key of the notification batches holds no offset.
+    #[error("invalid notification batch key {}", key.escape_ascii())]
     InvalidNotificationKey {
         /// The key.
         key: Vec<u8>,
     },
     /// Features that this binary doesn't support, which the database enabled,
     /// or which a control request enables.
+    #[error("features not supported by this binary: {0:?}")]
     UnsupportedFeatures(Vec<EnumValue<Feature>>),
     /// The store holds `key`, a record of a split child, whose writes the
     /// splits change: they are not ported yet.
+    #[error(
+        "the database is a split child's, with the record {}: the splits are not supported yet",
+        key.escape_ascii()
+    )]
     SplitChild {
         /// The key of the record.
         key: &'static [u8],
     },
     /// A control request that the database doesn't apply: an unknown one, or
     /// a step of a split's filter, which is not ported yet.
+    #[error("unsupported control request")]
     UnsupportedControlRequest,
     /// A get with a comparison type that doesn't exist.
+    #[error("unsupported comparison type: {0}")]
     UnsupportedComparison(i32),
     /// The shadow key `key`, of an ephemeral record of a session that ends,
     /// doesn't unescape to the key of the record: the record can't be
     /// deleted with its session.
+    #[error("invalid shadow key {}", key.escape_ascii())]
     InvalidShadowKey {
         /// The shadow key.
         key: Vec<u8>,
@@ -1406,17 +1420,24 @@ pub enum Error {
     /// The key `key` of an entry of a secondary index doesn't hold a
     /// secondary key and the key of a record, escaped: a read of the index
     /// can't return the record of the entry.
+    #[error("invalid secondary index key {}", key.escape_ascii())]
     InvalidIndexEntryKey {
         /// The key of the entry.
         key: Vec<u8>,
     },
     /// The write request was rejected, and recorded as applied, with no
     /// effect.
+    #[error("write rejected: {0}")]
     WriteRejected(Rejection),
     /// A reader of the notifications waits while they are disabled.
+    #[error("notifications disabled")]
     NotificationsDisabled,
     /// The retention deleted the notification batches up to offset
     /// `trimmed`, some of which a read from offset `start` would skip.
+    #[error(
+        "the retention deleted the notifications up to offset {trimmed}, reading from \
+         offset {start}"
+    )]
     NotificationsTrimmed {
         /// The offset of the last batch that the retention deleted.
         trimmed: i64,
@@ -1424,78 +1445,8 @@ pub enum Error {
         start: i64,
     },
     /// The database is closed: its readers of the notifications end.
+    #[error("the database is closed")]
     Closed,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Store(e) => e.fmt(f),
-            Error::CorruptedRecord { key, source } => {
-                write!(
-                    f,
-                    "the record {} doesn't decode: {source}",
-                    key.escape_ascii()
-                )
-            }
-            Error::InvalidNumber { key } => {
-                write!(f, "the record {} holds no number", key.escape_ascii())
-            }
-            Error::InvalidTermOptions(e) => {
-                write!(f, "the options of the term don't parse: {e}")
-            }
-            Error::InvalidFeatureFlagKey { key } => {
-                write!(f, "invalid feature flag key {}", key.escape_ascii())
-            }
-            Error::InvalidNotificationKey { key } => {
-                write!(f, "invalid notification batch key {}", key.escape_ascii())
-            }
-            Error::UnsupportedFeatures(features) => {
-                write!(f, "features not supported by this binary: {features:?}")
-            }
-            Error::SplitChild { key } => write!(
-                f,
-                "the database is a split child's, with the record {}: the splits are not \
-                 supported yet",
-                key.escape_ascii()
-            ),
-            Error::UnsupportedControlRequest => write!(f, "unsupported control request"),
-            Error::UnsupportedComparison(comparison) => {
-                write!(f, "unsupported comparison type: {comparison}")
-            }
-            Error::InvalidShadowKey { key } => {
-                write!(f, "invalid shadow key {}", key.escape_ascii())
-            }
-            Error::InvalidIndexEntryKey { key } => {
-                write!(f, "invalid secondary index key {}", key.escape_ascii())
-            }
-            Error::WriteRejected(rejection) => write!(f, "write rejected: {rejection}"),
-            Error::NotificationsDisabled => write!(f, "notifications disabled"),
-            Error::NotificationsTrimmed { trimmed, start } => write!(
-                f,
-                "the retention deleted the notifications up to offset {trimmed}, reading from \
-                 offset {start}"
-            ),
-            Error::Closed => write!(f, "the database is closed"),
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Store(e) => Some(e),
-            Error::CorruptedRecord { source, .. } => Some(source),
-            Error::InvalidTermOptions(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<kvstore::Error> for Error {
-    fn from(e: kvstore::Error) -> Self {
-        Error::Store(e)
-    }
 }
 
 #[cfg(test)]

@@ -1025,11 +1025,13 @@ fn scan_bounds<'a>(
 }
 
 /// An error of a store.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The namespace can't name a directory of the data directory.
-    InvalidNamespace(InvalidNamespace),
+    #[error("{0}")]
+    InvalidNamespace(#[from] InvalidNamespace),
     /// The marker of the store names no key encoding.
+    #[error("unknown key encoding {name:?} in the marker of the store in {}", dir.display())]
     UnknownKeyEncoding {
         /// The directory of the store.
         dir: PathBuf,
@@ -1038,6 +1040,12 @@ pub enum Error {
     },
     /// The store has another key encoding than the one asked for. Go converts
     /// it, which is not ported yet.
+    #[error(
+        "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
+        dir.display(),
+        found.name(),
+        wanted.name()
+    )]
     OtherKeyEncoding {
         /// The directory of the store.
         dir: PathBuf,
@@ -1049,6 +1057,11 @@ pub enum Error {
     /// The store has no marker of its key encoding: it is in the encoding
     /// before them, which roble can't read. A Go server of 0.15 or later
     /// converts it when it opens it (D20).
+    #[error(
+        "the store in {} has no key encoding marker: it is in the encoding before 0.15, which a \
+         Go server of 0.15 or later converts when it opens it",
+        dir.display()
+    )]
     LegacyEncoding {
         /// The directory of the store.
         dir: PathBuf,
@@ -1056,6 +1069,12 @@ pub enum Error {
     /// A conversion of the store by the Go server didn't finish: it left a
     /// backup of the store's directory, which the Go server puts back, or
     /// removes, when it opens the store again (`formats`).
+    #[error(
+        "the store in {} has a backup in {}, from a conversion of the Go server that didn't \
+         finish: open the shard with the Go server, which puts the backup back or removes it",
+        dir.display(),
+        backup.display()
+    )]
     UnfinishedConversion {
         /// The directory of the store.
         dir: PathBuf,
@@ -1063,6 +1082,7 @@ pub enum Error {
         backup: PathBuf,
     },
     /// The store couldn't be opened.
+    #[error("failed to open the store in {}: {source}", dir.display())]
     Open {
         /// The directory of the store.
         dir: PathBuf,
@@ -1070,64 +1090,11 @@ pub enum Error {
         source: roble::Error,
     },
     /// The store failed.
-    Store(roble::Error),
+    #[error("{0}")]
+    Store(#[from] roble::Error),
     /// [`Kv::seek`] with a comparison it doesn't take.
+    #[error("unsupported comparison type: {0:?}")]
     UnsupportedComparison(Comparison),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidNamespace(e) => e.fmt(f),
-            Error::UnknownKeyEncoding { dir, name } => write!(
-                f,
-                "unknown key encoding {name:?} in the marker of the store in {}",
-                dir.display()
-            ),
-            Error::OtherKeyEncoding { dir, found, wanted } => write!(
-                f,
-                "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
-                dir.display(),
-                found.name(),
-                wanted.name()
-            ),
-            Error::LegacyEncoding { dir } => write!(
-                f,
-                "the store in {} has no key encoding marker: it is in the encoding before 0.15, \
-                 which a Go server of 0.15 or later converts when it opens it",
-                dir.display()
-            ),
-            Error::UnfinishedConversion { dir, backup } => write!(
-                f,
-                "the store in {} has a backup in {}, from a conversion of the Go server that \
-                 didn't finish: open the shard with the Go server, which puts the backup back \
-                 or removes it",
-                dir.display(),
-                backup.display()
-            ),
-            Error::Open { dir, source } => {
-                write!(f, "failed to open the store in {}: {source}", dir.display())
-            }
-            Error::Store(e) => e.fmt(f),
-            Error::UnsupportedComparison(comparison) => {
-                write!(f, "unsupported comparison type: {comparison:?}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<InvalidNamespace> for Error {
-    fn from(e: InvalidNamespace) -> Self {
-        Error::InvalidNamespace(e)
-    }
-}
-
-impl From<roble::Error> for Error {
-    fn from(e: roble::Error) -> Self {
-        Error::Store(e)
-    }
 }
 
 #[cfg(test)]
