@@ -26,8 +26,6 @@
 //! its payload from the segment's buffer, where Go copies it. It appends what
 //! it writes to the caller's vectors, which the caller reuses (D39).
 
-use std::fmt;
-
 use oxia_common::crc::Checksum;
 
 /// The format of a segment and of its index, which their files' extensions
@@ -284,10 +282,11 @@ pub struct Recovery {
 }
 
 /// What is wrong with a record, or with an index file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The record, or its header, ends at `end`, past the end of the buffer,
     /// at `len`: the record is cut short, or its length is corrupted.
+    #[error("offset overflow: the record ends at {end}, past the end of the buffer at {len}")]
     Overflow {
         /// Where the record, or its header, ends.
         end: u64,
@@ -295,9 +294,11 @@ pub enum Error {
         len: u64,
     },
     /// The record's length is zero, which is where the records end.
+    #[error("empty payload")]
     EmptyPayload,
     /// The CRC stored doesn't match the one computed from the bytes it
     /// covers.
+    #[error("data corrupted: stored CRC {stored:#010x}, computed {computed:#010x}")]
     Corrupted {
         /// The CRC stored.
         stored: u32,
@@ -305,51 +306,23 @@ pub enum Error {
         computed: u32,
     },
     /// The index file holds no position.
+    #[error("data corrupted: an index file of {len} bytes has no entries")]
     EmptyIndex {
         /// The length of the file.
         len: usize,
     },
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Overflow { end, len } => write!(
-                f,
-                "offset overflow: the record ends at {end}, past the end of the buffer at {len}"
-            ),
-            Self::EmptyPayload => f.write_str("empty payload"),
-            Self::Corrupted { stored, computed } => write!(
-                f,
-                "data corrupted: stored CRC {stored:#010x}, computed {computed:#010x}"
-            ),
-            Self::EmptyIndex { len } => write!(
-                f,
-                "data corrupted: an index file of {len} bytes has no entries"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
 /// A V2 record that [`Codec::recover_index`] can't discard, since its entry
 /// may have been acknowledged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("entry {entry_offset}: {error}")]
 pub struct RecoveryError {
     /// The entry of the record.
     pub entry_offset: i64,
     /// What is wrong with the record.
     pub error: Error,
 }
-
-impl fmt::Display for RecoveryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "entry {}: {}", self.entry_offset, self.error)
-    }
-}
-
-impl std::error::Error for RecoveryError {}
 
 /// The big-endian integer at `offset` in `buf`, as Go's `ReadInt`.
 fn read_u32(buf: &[u8], offset: usize) -> u32 {
