@@ -28,7 +28,7 @@ use crate::wal::segment_config::tests::DIR;
 // The entries are a second apart, and the clock moves by seconds: a trimming
 // every few milliseconds then sees the clock the test set.
 const SECOND: u64 = 1000;
-const RETENTION: Duration = Duration::from_secs(2);
+pub(in crate::wal) const RETENTION: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
 #[test]
@@ -379,10 +379,11 @@ fn test_trimming_uses_default_retention_for_zero() {
 }
 
 #[derive(Clone)]
-struct Provider {
-    commit_offset: Rc<Cell<i64>>,
-    flushes: Rc<Cell<u32>>,
-    fail_flush: Rc<Cell<bool>>,
+pub(in crate::wal) struct Provider {
+    pub(in crate::wal) commit_offset: Rc<Cell<i64>>,
+    pub(in crate::wal) flushes: Rc<Cell<u32>>,
+    pub(in crate::wal) fail_flush: Rc<Cell<bool>>,
+    pub(in crate::wal) commit_offset_calls: Rc<Cell<u32>>,
 }
 
 impl Default for Provider {
@@ -391,12 +392,15 @@ impl Default for Provider {
             commit_offset: Rc::new(Cell::new(i64::MAX)),
             flushes: Default::default(),
             fail_flush: Default::default(),
+            commit_offset_calls: Default::default(),
         }
     }
 }
 
 impl CommitOffsetProvider for Provider {
     fn commit_offset(&self) -> i64 {
+        self.commit_offset_calls
+            .set(self.commit_offset_calls.get() + 1);
         self.commit_offset.get()
     }
 
@@ -444,7 +448,11 @@ async fn wal_with_expired_segments(fs: &SimFs, runtime: &Runtime) -> (Rc<Wal<Sim
 
 /// Appends entries whose timestamps are their offsets, in seconds of the
 /// clock.
-async fn append(wal: &Wal<SimFs>, runtime: &Runtime, offsets: RangeInclusive<i64>) {
+pub(in crate::wal) async fn append(
+    wal: &Wal<SimFs>,
+    runtime: &Runtime,
+    offsets: RangeInclusive<i64>,
+) {
     for offset in offsets {
         let entry = LogEntry {
             offset,
@@ -457,7 +465,7 @@ async fn append(wal: &Wal<SimFs>, runtime: &Runtime, offsets: RangeInclusive<i64
 }
 
 /// The milliseconds since the epoch at `seconds` into the simulation.
-fn clock_ms(runtime: &Runtime, seconds: u64) -> i128 {
+pub(in crate::wal) fn clock_ms(runtime: &Runtime, seconds: u64) -> i128 {
     let start = runtime.system_time() - (runtime.now() - Instant::default());
     let start = start.duration_since(UNIX_EPOCH).unwrap().as_millis();
     i128::try_from(start).unwrap() + i128::from(seconds * SECOND)
@@ -465,7 +473,7 @@ fn clock_ms(runtime: &Runtime, seconds: u64) -> i128 {
 
 /// Moves the clock to `seconds` into the simulation, and lets the trimmer run
 /// at that time.
-async fn set_clock(runtime: &Runtime, seconds: u64) {
+pub(in crate::wal) async fn set_clock(runtime: &Runtime, seconds: u64) {
     let at = Instant::default() + Duration::from_secs(seconds);
     runtime.sleep_until(at).await;
     runtime.sleep(CHECK_INTERVAL * 2).await;

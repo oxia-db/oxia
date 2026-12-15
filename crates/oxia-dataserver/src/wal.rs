@@ -27,6 +27,7 @@
 
 pub mod codec;
 mod error;
+mod factory;
 mod file_io;
 mod log;
 mod options;
@@ -39,6 +40,7 @@ mod segment_config;
 mod trimmer;
 
 pub use error::Error;
+pub use factory::{Factory, FactoryOptions};
 pub use log::{CommitOffset, Wal};
 pub use options::Options;
 pub use reader::Reader;

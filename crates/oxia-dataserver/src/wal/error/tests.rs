@@ -24,7 +24,7 @@ use crate::wal::codec::{self, RecoveryError};
 #[test]
 fn test_error_display() {
     let io_error = || roble::Error::Io(io::Error::other("boom"));
-    let cases: [(Error, &str, bool); 14] = [
+    let cases: [(Error, &str, bool); 15] = [
         (
             Error::io("failed to open segment file", "wal/0.txnx", io_error()),
             "failed to open segment file wal/0.txnx: ",
@@ -114,6 +114,13 @@ fn test_error_display() {
                 source: "boom".into(),
             },
             "failed to flush the database: boom",
+            true,
+        ),
+        (
+            Error::InvalidNamespace {
+                source: oxia_common::validation::validate_namespace("../x").unwrap_err(),
+            },
+            "namespace \"../x\" contains invalid path traversal sequence",
             true,
         ),
     ];
