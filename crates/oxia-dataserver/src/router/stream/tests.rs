@@ -99,7 +99,8 @@ fn test_caller_end_drop_cancels_the_stream() {
     let (caller, end) = open(head(REPLICATE), None);
     end.grant(1);
     caller.send(message("unread"));
-    assert_eq!(poll_now(end.send(message("r1"))), Poll::Ready(Ok(())));
+    let first = taking(RESPONSE_CREDIT);
+    assert_eq!(poll_now(end.send(first)), Poll::Ready(Ok(())));
     let (count, waker) = counting_waker();
     let mut send = pin!(end.send(message("r2")));
     assert_eq!(poll(send.as_mut(), &waker), Poll::Pending);
@@ -114,24 +115,30 @@ fn test_caller_end_drop_cancels_the_stream() {
     );
 }
 
-/// The shard sends a response only with the router's credit, which wakes it:
-/// one message at first, and those that the router grants, which add up.
+/// The shard sends a response while a byte of the router's credit is left,
+/// and the response takes its length and its prefix, even past the credit.
+/// The next waits until the router has granted more than that, which wakes it.
 #[test]
 fn test_shard_end_send_waits_for_credit() {
     let (caller, end) = open(head(READ), Some(message("m")));
-    assert_eq!(poll_now(end.send(message("a"))), Poll::Ready(Ok(())));
+    let messages = [taking(RESPONSE_CREDIT - 1), taking(100), taking(10)];
+    for message in &messages[..2] {
+        assert_eq!(poll_now(end.send(message.clone())), Poll::Ready(Ok(())));
+    }
     let (count, waker) = counting_waker();
-    let mut send = pin!(end.send(message("b")));
+    let mut send = pin!(end.send(messages[2].clone()));
     assert_eq!(poll(send.as_mut(), &waker), Poll::Pending);
-    caller.grant(1);
+    caller.grant(90);
+    caller.grant(9);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert_eq!(poll(send.as_mut(), &waker), Poll::Pending);
     caller.grant(1);
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert_eq!(poll(send.as_mut(), &waker), Poll::Ready(Ok(())));
-    assert_eq!(poll_now(end.send(message("c"))), Poll::Ready(Ok(())));
     assert_eq!(poll_now(end.send(message("d"))), Poll::Pending);
-    for expected in ["a", "b", "c"] {
+    for expected in messages {
         let next = poll_now(caller.next());
-        assert_eq!(next, Poll::Ready(ToCaller::Message(message(expected))));
+        assert_eq!(next, Poll::Ready(ToCaller::Message(expected)));
     }
 }
 
@@ -253,7 +260,7 @@ fn test_stream_allocations() {
             poll_now(caller.next()),
             Poll::Ready(ToCaller::Message(response.clone()))
         );
-        caller.grant(1);
+        caller.grant(credit_of(&response));
     };
     round();
     let (n, ()) = allocations(|| (0..100).for_each(|_| round()));
@@ -281,6 +288,11 @@ fn head(path: &str) -> Open {
 
 fn message(text: &'static str) -> Bytes {
     Bytes::from_static(text.as_bytes())
+}
+
+/// A response message that takes `credit` bytes, with its prefix of 5.
+fn taking(credit: i64) -> Bytes {
+    Bytes::from(vec![0; usize::try_from(credit).unwrap() - 5])
 }
 
 /// Polls `future` once, with a waker that does nothing.
