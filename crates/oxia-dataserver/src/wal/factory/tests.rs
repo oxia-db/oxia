@@ -47,7 +47,7 @@ fn test_factory_new_wal_rejects_invalid_namespace() {
             .new_wal("../escape", 1, Provider::default())
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::InvalidNamespace { .. }), "{err}");
+        assert!(matches!(err, WalError::InvalidNamespace { .. }), "{err}");
         assert!(err.to_string().contains("path traversal"), "{err}");
     });
 }
@@ -77,7 +77,7 @@ fn test_factory_new_wal_fails_when_log_cannot_be_opened() {
             .await
             .unwrap_err();
         fs.stop_failing();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
     });
 }
 

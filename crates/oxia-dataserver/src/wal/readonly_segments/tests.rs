@@ -35,12 +35,12 @@ fn test_read_only_segments_open_leaves_out_last_segment() {
         );
         assert!(matches!(
             group.get(current).await,
-            Err(Error::SegmentNotFound { offset }) if offset == current
+            Err(WalError::SegmentNotFound { offset }) if offset == current
         ));
         let ops = fs.ops();
         assert!(matches!(
             group.get(current).await,
-            Err(Error::SegmentNotFound { .. })
+            Err(WalError::SegmentNotFound { .. })
         ));
         assert_eq!(fs.ops(), ops);
         group.close().await.unwrap();
@@ -55,7 +55,7 @@ fn test_read_only_segments_open_of_missing_directory() {
             .unwrap();
         assert!(matches!(
             group.get(0).await,
-            Err(Error::SegmentNotFound { offset: 0 })
+            Err(WalError::SegmentNotFound { offset: 0 })
         ));
     });
 }
@@ -84,7 +84,8 @@ fn test_read_only_segments_open_fails_on_malformed_segment_name() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::InvalidSegmentName { path } if path == Path::new("wal/x.txnx")),
+            matches!(&err, WalError::InvalidSegmentName { path }
+                if path == Path::new("wal/x.txnx")),
             "{err}"
         );
     });
@@ -110,7 +111,7 @@ fn test_read_only_segments_get_past_highest_segment() {
         let group = open(&fs, &runtime).await;
         assert!(matches!(
             group.get(current).await,
-            Err(Error::SegmentNotFound { offset }) if offset == current
+            Err(WalError::SegmentNotFound { offset }) if offset == current
         ));
     });
 }
@@ -122,7 +123,7 @@ fn test_read_only_segments_get_fails_before_first_segment() {
         let group = open(&fs, &runtime).await;
         assert!(matches!(
             group.get(-1).await,
-            Err(Error::SegmentNotFound { offset: -1 })
+            Err(WalError::SegmentNotFound { offset: -1 })
         ));
     });
 }
@@ -133,8 +134,8 @@ fn test_read_only_segments_get_fails_when_file_is_missing() {
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         fs.remove(Path::new("wal/0.txnx")).await.unwrap();
-        assert!(matches!(group.get(0).await, Err(Error::Io { .. })));
-        assert!(matches!(group.last_crc(0).await, Err(Error::Io { .. })));
+        assert!(matches!(group.get(0).await, Err(WalError::Io { .. })));
+        assert!(matches!(group.last_crc(0).await, Err(WalError::Io { .. })));
         assert!(open_segments(&group).is_empty());
     });
 }
@@ -275,7 +276,7 @@ fn test_read_only_segments_trim() {
         assert_eq!(segment_files(&fs).await, [6, 6, 9, 9, current, current]);
         assert!(matches!(
             group.get(ENTRIES).await,
-            Err(Error::SegmentNotFound { .. })
+            Err(WalError::SegmentNotFound { .. })
         ));
         assert_eq!(
             group.get(2 * ENTRIES).await.unwrap().base_offset(),
@@ -308,10 +309,10 @@ fn test_read_only_segments_trim_fails_when_before_delete_fails() {
         let current = write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         let err = group
-            .trim(current, current, async || Err(Error::EmptyPayload))
+            .trim(current, current, async || Err(WalError::EmptyPayload))
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::EmptyPayload));
+        assert!(matches!(err, WalError::EmptyPayload));
         assert_eq!(group.get(0).await.unwrap().base_offset(), 0);
     });
 }
@@ -325,7 +326,7 @@ fn test_read_only_segments_trim_at_current_segment_deletes_all_segments() {
         assert_eq!(segment_files(&fs).await, [current, current]);
         assert!(matches!(
             group.get(current - 1).await,
-            Err(Error::SegmentNotFound { .. })
+            Err(WalError::SegmentNotFound { .. })
         ));
 
         group.add(current);
@@ -367,7 +368,7 @@ fn test_read_only_segments_trim_reports_unremovable_file() {
         assert_eq!(segment_files(&fs).await, [0, 6, 6, current, current]);
         assert!(matches!(
             group.get(0).await,
-            Err(Error::SegmentNotFound { .. })
+            Err(WalError::SegmentNotFound { .. })
         ));
     });
 }
@@ -466,7 +467,7 @@ fn test_read_only_segments_pop_highest_fails_when_file_is_missing() {
         let group = open(&fs, &runtime).await;
         fs.remove(Path::new("wal/3.txnx")).await.unwrap();
         let err = group.pop_highest().await.unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
     });
 }
 
@@ -486,7 +487,7 @@ fn test_read_only_segments_close_reports_failure() {
         assert_eq!(held.base_offset(), ENTRIES);
         assert!(matches!(
             group.get(0).await,
-            Err(Error::SegmentNotFound { .. })
+            Err(WalError::SegmentNotFound { .. })
         ));
     });
 }

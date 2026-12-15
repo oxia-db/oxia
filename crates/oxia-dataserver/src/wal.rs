@@ -39,7 +39,7 @@ mod recent_entries;
 mod segment_config;
 mod trimmer;
 
-pub use error::Error;
+pub use error::WalError;
 pub use factory::{Factory, FactoryOptions};
 pub use log::{CommitOffset, Wal};
 pub use options::Options;

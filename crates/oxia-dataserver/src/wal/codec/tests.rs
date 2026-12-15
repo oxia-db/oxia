@@ -282,13 +282,13 @@ fn test_codec_recover_index_fails_at_committed_corruption() {
 
 #[test]
 fn test_error_display() {
-    let overflow = Error::Overflow { end: 20, len: 16 };
+    let overflow = CodecError::Overflow { end: 20, len: 16 };
     assert_eq!(
         overflow.to_string(),
         "offset overflow: the record ends at 20, past the end of the buffer at 16"
     );
-    assert_eq!(Error::EmptyPayload.to_string(), "empty payload");
-    let corrupted = Error::Corrupted {
+    assert_eq!(CodecError::EmptyPayload.to_string(), "empty payload");
+    let corrupted = CodecError::Corrupted {
         stored: 0xa282_ead8,
         computed: 1,
     };
@@ -297,7 +297,7 @@ fn test_error_display() {
         "data corrupted: stored CRC 0xa282ead8, computed 0x00000001"
     );
     assert_eq!(
-        Error::EmptyIndex { len: 4 }.to_string(),
+        CodecError::EmptyIndex { len: 4 }.to_string(),
         "data corrupted: an index file of 4 bytes has no entries"
     );
     let recovery_error = RecoveryError {
@@ -336,7 +336,7 @@ fn test_v1_breaking_point_size_overflow() {
     buf[..4].copy_from_slice(&u32::MAX.to_be_bytes());
 
     let record = Codec::V1.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Overflow { .. })));
+    assert!(matches!(record, Err(CodecError::Overflow { .. })));
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn test_v1_breaking_point_partial_header() {
 
     // An offset with fewer bytes than a header behind it has no header
     let record = Codec::V1.read_record(&buf, 99);
-    assert!(matches!(record, Err(Error::Overflow { .. })));
+    assert!(matches!(record, Err(CodecError::Overflow { .. })));
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn test_v1_read_empty_index() {
     Codec::V1.encode_index(&[], &mut file);
 
     let index = Codec::V1.decode_index(&file);
-    assert_eq!(index, Err(Error::EmptyIndex { len: 0 }));
+    assert_eq!(index, Err(CodecError::EmptyIndex { len: 0 }));
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn test_v1_recover_index() {
 #[test]
 fn test_v1_read_record_with_validation_rejects_truncated_header() {
     let record = Codec::V1.read_record(&[0; 2], 0);
-    assert!(matches!(record, Err(Error::Overflow { .. })));
+    assert!(matches!(record, Err(CodecError::Overflow { .. })));
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn test_v2_breaking_point_size() {
     buf[..4].copy_from_slice(&123_123_u32.to_be_bytes());
 
     let record = Codec::V2.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Overflow { .. })));
+    assert!(matches!(record, Err(CodecError::Overflow { .. })));
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn test_v2_breaking_point_size_overflow() {
     buf[..4].copy_from_slice(&u32::MAX.to_be_bytes());
 
     let record = Codec::V2.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Overflow { .. })));
+    assert!(matches!(record, Err(CodecError::Overflow { .. })));
 }
 
 #[test]
@@ -500,7 +500,10 @@ fn test_v2_breaking_point_partial_header() {
     // An offset with fewer bytes than a header behind it has no header
     for offset in [99, 100 - 12 + 1] {
         let record = Codec::V2.read_record(&buf, offset);
-        assert!(matches!(record, Err(Error::Overflow { .. })), "{offset}");
+        assert!(
+            matches!(record, Err(CodecError::Overflow { .. })),
+            "{offset}"
+        );
     }
 }
 
@@ -510,7 +513,7 @@ fn test_v2_breaking_point_previous_crc() {
     buf[4..8].copy_from_slice(&123_123_u32.to_be_bytes());
 
     let record = Codec::V2.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Corrupted { .. })));
+    assert!(matches!(record, Err(CodecError::Corrupted { .. })));
 }
 
 #[test]
@@ -519,7 +522,7 @@ fn test_v2_breaking_point_payload_crc() {
     buf[8..12].copy_from_slice(&123_123_u32.to_be_bytes());
 
     let record = Codec::V2.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Corrupted { .. })));
+    assert!(matches!(record, Err(CodecError::Corrupted { .. })));
 }
 
 #[test]
@@ -528,7 +531,7 @@ fn test_v2_breaking_point_payload() {
     buf[12..16].copy_from_slice(&1_231_242_u32.to_be_bytes());
 
     let record = Codec::V2.read_record(&buf, 0);
-    assert!(matches!(record, Err(Error::Corrupted { .. })));
+    assert!(matches!(record, Err(CodecError::Corrupted { .. })));
 }
 
 #[test]
@@ -549,7 +552,7 @@ fn test_v2_index_broken() {
     // Bytes that are no index, over the CRC and the first positions
     file[..16].copy_from_slice(&[0xab; 16]);
     let index = Codec::V2.decode_index(&file);
-    assert!(matches!(index, Err(Error::Corrupted { .. })));
+    assert!(matches!(index, Err(CodecError::Corrupted { .. })));
 }
 
 #[test]
@@ -558,20 +561,20 @@ fn test_v2_read_empty_index() {
     Codec::V2.encode_index(&[], &mut file);
 
     let index = Codec::V2.decode_index(&file);
-    assert_eq!(index, Err(Error::EmptyIndex { len: 4 }));
+    assert_eq!(index, Err(CodecError::EmptyIndex { len: 4 }));
 }
 
 #[test]
 fn test_v2_read_empty_index_file() {
     let index = Codec::V2.decode_index(&[]);
-    assert_eq!(index, Err(Error::EmptyIndex { len: 0 }));
+    assert_eq!(index, Err(CodecError::EmptyIndex { len: 0 }));
 }
 
 #[test]
 fn test_v2_read_short_index() {
     // Shorter than the header, which is 4 bytes
     let index = Codec::V2.decode_index(&[0x00, 0x01]);
-    assert_eq!(index, Err(Error::EmptyIndex { len: 2 }));
+    assert_eq!(index, Err(CodecError::EmptyIndex { len: 2 }));
 }
 
 #[test]

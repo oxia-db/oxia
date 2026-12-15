@@ -191,7 +191,7 @@ fn test_trimming_dropped_entries() {
             // The log holds the entries from its first offset.
             if first_offset > 0 {
                 let err = wal.reader(first_offset - 2).unwrap_err();
-                assert!(matches!(err, Error::Trimmed { .. }), "{err}");
+                assert!(matches!(err, WalError::Trimmed { .. }), "{err}");
             }
             let mut reader = wal.reader(first_offset - 1).unwrap();
             let mut buf = Vec::new();
@@ -262,7 +262,7 @@ fn test_trimming_fails_when_first_entry_is_unreadable() {
             .trim()
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
         assert_eq!(wal.first_offset(), 0);
     });
 }
@@ -281,7 +281,7 @@ fn test_trimming_fails_when_binary_search_hits_unreadable_entry() {
             .trim()
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
         assert_eq!(wal.first_offset(), 0);
     });
 }
@@ -304,7 +304,7 @@ fn test_trimming_fails_when_binary_search_entry_is_trimmed() {
         assert!(
             matches!(
                 err,
-                Error::Trimmed {
+                WalError::Trimmed {
                     offset: 5,
                     first: 10
                 }
@@ -333,7 +333,7 @@ fn test_trimming_fails_on_undecodable_entry() {
             .trim()
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Decode { offset: 0, .. }), "{err}");
+        assert!(matches!(err, WalError::Decode { offset: 0, .. }), "{err}");
     });
 }
 

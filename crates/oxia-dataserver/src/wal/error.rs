@@ -18,7 +18,7 @@ use super::codec;
 
 /// What failed in the log.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum WalError {
     /// An operation of the filesystem failed.
     #[error("{context} {}: {source}", path.display())]
     Io {
@@ -68,7 +68,7 @@ pub enum Error {
         offset: i64,
         /// What is wrong with it.
         #[source]
-        error: codec::Error,
+        error: codec::CodecError,
     },
     /// Rebuilding the index of a segment found a corrupted record that may
     /// have been acknowledged.
@@ -145,13 +145,13 @@ pub enum Error {
     },
 }
 
-impl Error {
+impl WalError {
     pub(super) fn io(
         context: &'static str,
         path: impl Into<PathBuf>,
         source: roble::Error,
     ) -> Self {
-        Error::Io {
+        WalError::Io {
             context,
             path: path.into(),
             source,
