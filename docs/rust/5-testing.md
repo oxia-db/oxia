@@ -217,8 +217,10 @@ each change (D27).
   files, the bytes of a write, the mixed clusters, Maelstrom. Longer
   simulations and Maelstrom runs go nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
-  the races it looks for inside a shard, and leaves the queues between cores, which are
-  small: they get their own tests under a concurrency checker.
+  the races it looks for inside a shard, and leaves the queues between cores. These are
+  tokio's channels ([routing](3-routing.md) §5), which tokio tests under a concurrency
+  checker, loom. What the server does with a frame is work of one thread, which the
+  simulation runs in any order of the cores' tasks.
 
 ## 7. Open questions
 

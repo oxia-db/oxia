@@ -124,6 +124,10 @@ encoded on the shard's core for the same reason.
 A stream's frames stay in order: in each direction they have one sender and go to one
 core's inbox, which keeps each sender's order (§5).
 
+The accepting core names the stream, with an id that it never uses again for that core.
+Either side can end a stream while frames of the other are on their way: they find no
+stream of that id, and are dropped.
+
 ## 5. The queues between cores
 
 Each core has one inbox, a queue with many senders and one receiver. Every other core
@@ -146,7 +150,7 @@ phase 0 measured it, with two cores and with up to five senders
   different stream could be a wake of its own.
 - **Not one queue per pair of cores.** A queue for each ordered pair has one sender, so
   two senders never touch the same memory, which is how Seastar does it. An inbox has
-  its senders meet at the queue's tail: one atomic exchange per frame, on a cache line
+  its senders meet at the queue's tail: a few atomic operations per frame, on cache lines
   that the sending cores pass around. With the two cores of the benchmark's data
   servers ([goals](1-goals.md) §2), the two designs are the same queue. With five cores
   sending to one, in the spike, the receiver's CPU per request rose about as much with a
@@ -161,10 +165,20 @@ phase 0 measured it, with two cores and with up to five senders
   exists to remove.
 - **Bounded by credit, not by the queue.** A queue never refuses a frame. What bounds
   the frames in flight is each stream's credit (§8).
+- **The queue is tokio's unbounded channel**, which needs none of tokio's runtime. It
+  keeps the frames in blocks of 32 and gives the blocks read back to the senders, so a
+  queue of up to 64 frames doesn't allocate once it is warm, and a longer one allocates
+  a block for each 32 frames at most (D39). On a Mac, with 16 or 64 requests in flight
+  from each of five cores to a sixth, a request and its answer took 95–162 ns through
+  it, 181–255 ns through a vector behind a mutex, and 387–426 ns through the channel of
+  `futures`, which allocates for each frame. From one core to another, with 64 in
+  flight, the mutex was ahead, at 109–115 ns to 139–142 ns. But a core that the system
+  stops while it holds the mutex stops every core that sends to the same inbox.
 
 **A frame waits for the loop.** The drain task runs when the receiving core's loop comes
 to it: compio takes the wakes from other threads once per round of its loop, and queues
-them behind the tasks that are already waiting. Under load, in the spike, a frame waited
+them behind the tasks that are already waiting. The task takes at most 256 frames in a
+row, and then leaves the core to the others. Under load, in the spike, a frame waited
 26–31 µs in each inbox at the median, which fits that wait, though no run varied the
 loop. Whether a core should drain its inbox more often is for phase 4.
 
@@ -242,7 +256,10 @@ They must be the ones the Go server gives, with the same codes and details
   with 64 KiB, and a message goes while some is left, however large it is. Counted in
   messages, a credit of one would have each small response between two cores wait for a
   round trip, and a larger one would let a scan have several batches of 2 MiB on their
-  way to one client.
+  way to one client. The router grants the credit back by halves, so short responses
+  bring none back: a unary call to another core costs three frames, the call with its
+  request, the response, and the status. grpc-go gives the credit of each write back at
+  once, so a client that doesn't read can hold the shard back up to 32 KiB sooner here.
 
 **Why the router reads the frames.** Leaving them unread in `h2` would hold the client
 back too, but since 0.4.16, `h2` counts the DATA frames of less than 256 bytes that wait
