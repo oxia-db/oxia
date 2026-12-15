@@ -588,6 +588,13 @@ impl<F: Fs> Db<F> {
         })
     }
 
+    /// Makes the batches committed durable, as Go's `Flush`: the log's
+    /// trimming flushes the database before it removes the entries that the
+    /// database applied.
+    pub async fn flush(&self) -> Result<(), DbError> {
+        self.kv.flush().await
+    }
+
     /// The offset of the last log entry that the database applied, or
     /// [`INVALID_OFFSET`] if it applied none.
     pub async fn read_commit_offset(&self) -> Result<i64, DbError> {
