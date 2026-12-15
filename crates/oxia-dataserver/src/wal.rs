@@ -15,7 +15,8 @@
 //! A shard's write-ahead log, as `oxiad/dataserver/wal` is in Go
 //! (`docs/rust/2-architecture.md` §4).
 //!
-//! [`Wal`] is the log, and a [`Reader`] reads its entries in order. It has the
+//! [`Wal`] is the log, a [`Reader`] reads its entries in order, and a [`Trimmer`]
+//! removes the old ones. It has the
 //! format of the files, [`codec`], and the
 //! segments, which hold the entries of the log in those files:
 //! [`ReadWriteSegment`], the one that the log appends to, and
@@ -35,6 +36,7 @@ mod readonly_segments;
 mod readwrite_segment;
 mod recent_entries;
 mod segment_config;
+mod trimmer;
 
 pub use error::Error;
 pub use log::{CommitOffset, Wal};
@@ -42,6 +44,9 @@ pub use options::Options;
 pub use reader::Reader;
 pub use readonly_segment::ReadOnlySegment;
 pub use readwrite_segment::ReadWriteSegment;
+pub use trimmer::{
+    CommitOffsetProvider, DEFAULT_CHECK_INTERVAL, DEFAULT_RETENTION, Trimmer, TrimmerOptions,
+};
 
 /// The offset before the first entry of a log, which the last offset of a log
 /// with no entry is, as `InvalidOffset` in Go.

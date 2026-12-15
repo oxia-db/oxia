@@ -68,6 +68,7 @@ struct State<F: Fs> {
     closed: bool,
     payload: Vec<u8>,
     recent: RecentEntries,
+    generation: u64,
 }
 
 impl<F: Fs> std::fmt::Debug for Wal<F> {
@@ -126,6 +127,7 @@ impl<F: Fs> Wal<F> {
                 closed: false,
                 payload: Vec::new(),
                 recent: RecentEntries::default(),
+                generation: 0,
             }),
         };
         match wal.recover().await {
@@ -331,7 +333,11 @@ impl<F: Fs> Wal<F> {
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         let current = self.current()?;
-        self.state.borrow_mut().recent.truncate(last_safe_offset);
+        {
+            let mut state = self.state.borrow_mut();
+            state.generation += 1;
+            state.recent.truncate(last_safe_offset);
+        }
         self.drain_pending().await?;
         if self.state.borrow().last_appended == INVALID_OFFSET {
             return Ok(INVALID_OFFSET);
@@ -417,6 +423,44 @@ impl<F: Fs> Wal<F> {
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         self.remove_files().await
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Incremented when a truncation or a clear drops entries: a trim offset
+    /// computed on the entries of an older generation doesn't apply to the
+    /// entries that the log holds instead.
+    pub(super) fn generation(&self) -> u64 {
+        self.state.borrow().generation
+    }
+
+    /// Makes `first_offset` the first entry, and removes the read-only
+    /// segments that end before the one holding it, calling `before_delete`
+    /// first, as `trim` in Go. It does nothing when the generation changed,
+    /// or when `first_offset` isn't after the first entry.
+    pub(super) async fn trim(
+        &self,
+        first_offset: i64,
+        generation: u64,
+        before_delete: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let _files = self.files.read().await;
+        let (read_only, current) = {
+            let state = self.state.borrow();
+            if state.closed {
+                return Err(Error::Closed);
+            }
+            if state.generation != generation || first_offset <= state.first_offset {
+                return Ok(());
+            }
+            let current = state.current.as_ref().ok_or(Error::Closed)?.base_offset();
+            (state.read_only.clone(), current)
+        };
+        read_only.trim(first_offset, current, before_delete).await?;
+        self.state.borrow_mut().first_offset = first_offset;
+        Ok(())
     }
 
     async fn recover(&self) -> Result<(), Error> {
@@ -575,7 +619,11 @@ impl<F: Fs> Wal<F> {
     }
 
     async fn clear_locked(&self) -> Result<(), Error> {
-        self.state.borrow_mut().recent.clear();
+        {
+            let mut state = self.state.borrow_mut();
+            state.generation += 1;
+            state.recent.clear();
+        }
         let drained = self.drain_pending().await;
         let current = self.state.borrow_mut().current.take();
         let closed = match current {

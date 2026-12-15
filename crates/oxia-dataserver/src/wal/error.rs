@@ -107,6 +107,19 @@ pub enum Error {
     },
     /// A read through a closed reader, as `ErrAlreadyClosed` in Go.
     ReaderClosed,
+    /// An entry that the trimming read doesn't decode.
+    Decode {
+        /// The offset of the entry.
+        offset: i64,
+        /// Why.
+        source: buffa::DecodeError,
+    },
+    /// The flush of the database, before the trimming removes segments,
+    /// failed.
+    FlushDatabase {
+        /// Why.
+        source: Box<dyn std::error::Error>,
+    },
 }
 
 impl Error {
@@ -179,6 +192,12 @@ impl fmt::Display for Error {
                 "not found: entry {offset} is before the first entry of the wal, {first}"
             ),
             Error::ReaderClosed => f.write_str("reader: already closed"),
+            Error::Decode { offset, source } => {
+                write!(f, "failed to decode the wal entry {offset}: {source}")
+            }
+            Error::FlushDatabase { source } => {
+                write!(f, "failed to flush the database: {source}")
+            }
         }
     }
 }
@@ -189,6 +208,8 @@ impl std::error::Error for Error {
             Error::Io { source, .. } => Some(source),
             Error::Record { error, .. } => Some(error),
             Error::Recovery { error, .. } => Some(error),
+            Error::Decode { source, .. } => Some(source),
+            Error::FlushDatabase { source } => Some(source.as_ref()),
             _ => None,
         }
     }

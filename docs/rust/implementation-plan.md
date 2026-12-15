@@ -395,7 +395,8 @@ entry, nearly all of it in the kernel, where io_uring's workers run the syncs. T
 mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`,
 roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
 question of the [architecture](2-architecture.md) §7. The log itself, its group of
-read-only segments and its readers came next; left for the next step is its trimming.
+read-only segments, its readers and its trimmer came next; left for the next step is
+its factory.
 
 **On a real disk**, the VM's syncs turn out to have been cheap: its disk sat on the
 host's write-back cache. The same benchmark, built from `main` after the spike merged,
