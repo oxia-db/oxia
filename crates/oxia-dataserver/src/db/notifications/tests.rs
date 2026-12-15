@@ -468,7 +468,7 @@ fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch()
         let mut reader = db.notifications_reader(0);
         let err = read_notifications(&db, &mut reader).await.unwrap_err();
         assert!(
-            matches!(&err, Error::CorruptedRecord { key, .. } if *key == batch_key(0)),
+            matches!(&err, DbError::CorruptedRecord { key, .. } if *key == batch_key(0)),
             "{err}"
         );
         db.close().await.unwrap();

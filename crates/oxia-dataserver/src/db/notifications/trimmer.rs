@@ -25,7 +25,7 @@ use oxia_proto::io::oxia::proto::v1::NotificationBatchView;
 use roble::Fs;
 
 use super::super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv};
-use super::super::{Db, Error, put_number};
+use super::super::{Db, DbError, put_number};
 use super::{
     LAST_NOTIFICATION_KEY, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, notification_key,
     offset_of,
@@ -54,7 +54,7 @@ impl<F: Fs> Db<F> {
         &mut self,
         now: SystemTime,
         retention: Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let Some((first, last, first_timestamp)) = first_and_last(&self.kv).await? else {
             return Ok(());
         };
@@ -88,7 +88,7 @@ impl<F: Fs> Db<F> {
 /// The offsets of the first and the last batches that `kv` stores, and the
 /// time of the first one, or `None` if it stores none, as Go's `getFirstLast`
 /// and `readFrom` read them.
-async fn first_and_last<F: Fs>(kv: &Kv<F>) -> Result<Option<(i64, i64, u64)>, Error> {
+async fn first_and_last<F: Fs>(kv: &Kv<F>) -> Result<Option<(i64, i64, u64)>, DbError> {
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let first = kv
         .range_scan(FIRST_NOTIFICATION_KEY, LAST_NOTIFICATION_KEY, opts)
@@ -116,7 +116,7 @@ async fn last_expired<F: Fs>(
     mut first: i64,
     mut last: i64,
     cutoff: SystemTime,
-) -> Result<i64, Error> {
+) -> Result<i64, DbError> {
     let mut key = Vec::new();
     let mut buf = GetBuf::new();
     while first < last {
@@ -140,7 +140,7 @@ async fn read_from<F: Fs>(
     offset: i64,
     key: &mut Vec<u8>,
     buf: &mut GetBuf,
-) -> Result<(i64, u64), Error> {
+) -> Result<(i64, u64), DbError> {
     notification_key(offset, key);
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     kv.get(key, Comparison::Ceiling, opts, buf).await?;
@@ -149,22 +149,22 @@ async fn read_from<F: Fs>(
 }
 
 /// The offset in `key`, the key of a batch, as [`notification_key`] writes it.
-fn batch_offset(key: &[u8]) -> Result<i64, Error> {
+fn batch_offset(key: &[u8]) -> Result<i64, DbError> {
     key.strip_prefix(NOTIFICATIONS_PREFIX)
         .and_then(offset_of)
-        .ok_or_else(|| Error::InvalidNotificationKey { key: key.to_vec() })
+        .ok_or_else(|| DbError::InvalidNotificationKey { key: key.to_vec() })
 }
 
 /// The time of the batch `value` at `key`, in milliseconds since the epoch,
 /// once the whole batch decodes, as Go's `UnmarshalVT` decodes it: with no
 /// limit on the notifications that it carries, which Go doesn't have either.
-fn batch_timestamp(key: &[u8], value: &[u8]) -> Result<u64, Error> {
+fn batch_timestamp(key: &[u8], value: &[u8]) -> Result<u64, DbError> {
     DecodeOptions::new()
         .with_element_memory_limit(usize::MAX)
         .with_unknown_field_limit(usize::MAX)
         .decode_view::<NotificationBatchView<'_>>(value)
         .map(|batch| batch.timestamp)
-        .map_err(|source| Error::CorruptedRecord {
+        .map_err(|source| DbError::CorruptedRecord {
             key: key.to_vec(),
             source,
         })

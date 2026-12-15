@@ -244,11 +244,11 @@ fn test_db_read_term_fails_on_corrupted_records() {
             let err = db.read_term().await.unwrap_err();
             let message = err.to_string();
             let expected = match &err {
-                Error::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",
-                Error::CorruptedRecord { key, .. } => {
+                DbError::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",
+                DbError::CorruptedRecord { key, .. } => {
                     name == "options-entry" && key == b"__oxia/term-options"
                 }
-                Error::InvalidTermOptions(_) => {
+                DbError::InvalidTermOptions(_) => {
                     name == "options-json"
                         && message.starts_with("the options of the term don't parse")
                         && std::error::Error::source(&err).is_some()

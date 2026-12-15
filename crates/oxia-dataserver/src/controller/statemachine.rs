@@ -55,7 +55,7 @@ pub async fn apply_log_entry<F: Fs>(
                     .process_write(write, entry.offset, entry.timestamp, callback, response)
                     .await;
                 match applied {
-                    Ok(()) | Err(db::Error::WriteRejected(_)) => {}
+                    Ok(()) | Err(db::DbError::WriteRejected(_)) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -77,7 +77,7 @@ pub enum Error {
     UnknownEntryType,
     /// The database failed to apply a request of the entry.
     #[error("{0}")]
-    Db(#[from] db::Error),
+    Db(#[from] db::DbError),
 }
 
 #[cfg(test)]

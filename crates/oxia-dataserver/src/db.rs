@@ -124,7 +124,7 @@ pub trait UpdateCallback {
         put: &PutRequestView<'_>,
         existing: Option<&StorageEntryView<'_>>,
         features: Features,
-    ) -> Result<Status, Error>;
+    ) -> Result<Status, DbError>;
 
     /// Writes to `batch` what the deletion of the record at `key`, whose entry
     /// is `entry`, does besides deleting it.
@@ -135,7 +135,7 @@ pub trait UpdateCallback {
         key: &[u8],
         entry: &StorageEntryView<'_>,
         features: Features,
-    ) -> Result<(), Error>;
+    ) -> Result<(), DbError>;
 }
 
 /// The callback of the writes that do nothing besides their records, as Go's
@@ -156,7 +156,7 @@ impl UpdateCallback for NoOpCallback {
         _: &PutRequestView<'_>,
         _: Option<&StorageEntryView<'_>>,
         _: Features,
-    ) -> Result<Status, Error> {
+    ) -> Result<Status, DbError> {
         Ok(Status::OK)
     }
 
@@ -167,7 +167,7 @@ impl UpdateCallback for NoOpCallback {
         _: &[u8],
         _: &StorageEntryView<'_>,
         _: Features,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         Ok(())
     }
 }
@@ -229,7 +229,7 @@ impl<F: Fs> Db<F> {
         namespace: &str,
         shard: i64,
         key_sorting: Option<Encoder>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, DbError> {
         // On a failure, dropping the store releases its lock, as the Go
         // database closes it: nothing is flushed or merged in it yet
         let kv = factory.new_kv(namespace, shard, key_sorting).await?;
@@ -254,7 +254,7 @@ impl<F: Fs> Db<F> {
                 )
                 .await?
             {
-                return Err(Error::SplitChild { key });
+                return Err(DbError::SplitChild { key });
             }
         }
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
@@ -277,7 +277,7 @@ impl<F: Fs> Db<F> {
     }
 
     /// Flushes the store, then closes it.
-    pub async fn close(self) -> Result<(), Error> {
+    pub async fn close(self) -> Result<(), DbError> {
         Ok(self.kv.close().await?)
     }
 
@@ -311,7 +311,7 @@ impl<F: Fs> Db<F> {
     /// batch of its own, and writes what it did to `response`.
     ///
     /// A request that is rejected has no effect: its batch only records the
-    /// offset, as applied, and it returns [`Error::WriteRejected`]. On any
+    /// offset, as applied, and it returns [`DbError::WriteRejected`]. On any
     /// other error, nothing is committed. Either way, the response says
     /// nothing.
     pub async fn process_write(
@@ -321,7 +321,7 @@ impl<F: Fs> Db<F> {
         timestamp: u64,
         callback: &mut impl UpdateCallback,
         response: &mut WriteResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let result = self
             .apply_write(request, commit_offset, timestamp, callback, response)
             .await;
@@ -342,7 +342,7 @@ impl<F: Fs> Db<F> {
         timestamp: u64,
         callback: &mut impl UpdateCallback,
         response: &mut WriteResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let mut batch = self.kv.write_batch();
         self.scratch.notifications.start(
             self.notifications_tracker.enabled(),
@@ -366,7 +366,7 @@ impl<F: Fs> Db<F> {
             self.notifications_tracker.records_deleted();
         }
         match applied {
-            Err(Error::WriteRejected(rejection)) => {
+            Err(DbError::WriteRejected(rejection)) => {
                 drop(batch);
                 return self.reject_write(rejection, commit_offset, timestamp).await;
             }
@@ -432,7 +432,7 @@ impl<F: Fs> Db<F> {
         rejection: Rejection,
         commit_offset: i64,
         timestamp: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let mut batch = self.kv.write_batch();
         put_number(
             &mut batch,
@@ -442,7 +442,7 @@ impl<F: Fs> Db<F> {
             timestamp,
         )?;
         batch.commit().await?;
-        Err(Error::WriteRejected(rejection))
+        Err(DbError::WriteRejected(rejection))
     }
 
     /// Applies the control request of the log entry at `commit_offset`, in a
@@ -457,18 +457,18 @@ impl<F: Fs> Db<F> {
         request: ControlRequestView<'_>,
         commit_offset: i64,
         timestamp: u64,
-    ) -> Result<Checksum, Error> {
+    ) -> Result<Checksum, DbError> {
         let features = match request.value {
             Some(control_request::Value::FeatureEnable(enable)) => enable.features,
             // The checksum that it records is the one returned
             Some(control_request::Value::RecordChecksum(_)) => RepeatedView::default(),
             Some(control_request::Value::SplitFilter(_)) | None => {
-                return Err(Error::UnsupportedControlRequest);
+                return Err(DbError::UnsupportedControlRequest);
             }
         };
         let unsupported = feature::unsupported(features.iter().copied());
         if !unsupported.is_empty() {
-            return Err(Error::UnsupportedFeatures(unsupported));
+            return Err(DbError::UnsupportedFeatures(unsupported));
         }
 
         let mut batch = self.kv.write_batch();
@@ -506,7 +506,7 @@ impl<F: Fs> Db<F> {
         request: &GetRequestView<'_>,
         buf: &mut GetBuf,
         response: &mut GetResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let comparison = match request.comparison_type.as_known() {
             Some(KeyComparisonType::EQUAL) => Comparison::Equal,
             Some(KeyComparisonType::FLOOR) => Comparison::Floor,
@@ -514,7 +514,7 @@ impl<F: Fs> Db<F> {
             Some(KeyComparisonType::LOWER) => Comparison::Lower,
             Some(KeyComparisonType::HIGHER) => Comparison::Higher,
             None => {
-                return Err(Error::UnsupportedComparison(
+                return Err(DbError::UnsupportedComparison(
                     request.comparison_type.to_i32(),
                 ));
             }
@@ -535,7 +535,7 @@ impl<F: Fs> Db<F> {
 
     /// The keys that `request` lists, with their values, positioned on the
     /// first.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeyIter<F>, Error> {
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeyIter<F>, DbError> {
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
@@ -552,7 +552,7 @@ impl<F: Fs> Db<F> {
     pub async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
-    ) -> Result<RangeScanIter<F>, Error> {
+    ) -> Result<RangeScanIter<F>, DbError> {
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
@@ -575,7 +575,7 @@ impl<F: Fs> Db<F> {
     ///
     /// The list of an index reads with it too, where Go makes another
     /// (`ListPrefix`), which differs only by its metrics.
-    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, Error> {
+    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
         Ok(PrefixIter {
             it: self.kv.key_prefix_iterator(prefix, end)?,
         })
@@ -583,7 +583,7 @@ impl<F: Fs> Db<F> {
 
     /// The offset of the last log entry that the database applied, or
     /// [`INVALID_OFFSET`] if it applied none.
-    pub async fn read_commit_offset(&self) -> Result<i64, Error> {
+    pub async fn read_commit_offset(&self) -> Result<i64, DbError> {
         let offset = read_number(&self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
         Ok(offset.unwrap_or(INVALID_OFFSET))
     }
@@ -591,7 +591,7 @@ impl<F: Fs> Db<F> {
     /// A waiter of the last key of `sequence`, as Go's `GetSequenceUpdates`:
     /// it gets the last key that the database holds, if any, then the key of
     /// every write that commits one.
-    pub async fn get_sequence_updates(&self, sequence: &[u8]) -> Result<SequenceWaiter, Error> {
+    pub async fn get_sequence_updates(&self, sequence: &[u8]) -> Result<SequenceWaiter, DbError> {
         // Registered before the read, as in Go: a write that commits during
         // the read gives the waiter its key, which the read's doesn't override
         let waiter = self.sequence_waiters.register(sequence);
@@ -620,13 +620,13 @@ impl<F: Fs> Db<F> {
     /// past the last batch committed: the reader waits for the next one,
     /// rather than reading again at once, busy-spinning.
     ///
-    /// Fails with [`Error::NotificationsTrimmed`] if the retention deleted
+    /// Fails with [`DbError::NotificationsTrimmed`] if the retention deleted
     /// batches from there on that the read would skip.
     pub async fn read_next_notifications(
         &self,
         reader: &mut NotificationsReader,
         batches: &mut NotificationBatches,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DbError> {
         self.notifications_tracker
             .read_next(&self.kv, reader, batches)
             .await
@@ -655,7 +655,7 @@ impl<F: Fs> RangeScanIter<F> {
     }
 
     /// Moves to the next record.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         Ok(self.it.next().await?)
     }
 
@@ -667,7 +667,7 @@ impl<F: Fs> RangeScanIter<F> {
     /// # Panics
     ///
     /// If the iterator is on no record.
-    pub fn record(&self, response: &mut GetResponse) -> Result<(), Error> {
+    pub fn record(&self, response: &mut GetResponse) -> Result<(), DbError> {
         let (key, value) = (self.it.key(), self.it.value());
         let entry = if key.starts_with(SCANNED_AS_STORED_PREFIX) {
             StorageEntryView {
@@ -703,22 +703,22 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Moves to the next key with the prefix.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         Ok(self.it.next().await?)
     }
 
     /// Moves to the previous key with the prefix.
-    pub async fn prev(&mut self) -> Result<bool, Error> {
+    pub async fn prev(&mut self) -> Result<bool, DbError> {
         Ok(self.it.prev().await?)
     }
 
     /// Moves to the first key with the prefix at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         Ok(self.it.seek_ge(key).await?)
     }
 
     /// Moves to the last key with the prefix before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
         Ok(self.it.seek_lt(key).await?)
     }
 
@@ -734,7 +734,7 @@ impl<F: Fs> PrefixIter<F> {
         secondary_key: &[u8],
         include_value: bool,
         response: &mut GetResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;
@@ -781,7 +781,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         &mut self,
         mut request: WriteRequestView<'_>,
         response: &mut WriteResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let puts = request.puts.as_mut_vec();
         let deletes = &request.deletes;
         let ranges = &request.delete_ranges;
@@ -826,7 +826,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         &mut self,
         mut put: PutRequestView<'_>,
         response: &mut PutResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let status = self.callback.validate_put(&put, self.features);
         if status != Status::OK {
             fail_put(response, status);
@@ -854,7 +854,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                     return Ok(());
                 }
                 Err(SequenceError::InvalidSequentialKey(reason)) => {
-                    return Err(Error::WriteRejected(Rejection::InvalidSequentialKey(
+                    return Err(DbError::WriteRejected(Rejection::InvalidSequentialKey(
                         reason,
                     )));
                 }
@@ -958,7 +958,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         &mut self,
         delete: &DeleteRequestView<'_>,
         response: &mut DeleteResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let existing = self.batch.get(delete.key).await?;
         let existing = existing
             .as_deref()
@@ -1003,7 +1003,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         &mut self,
         range: &DeleteRangeRequestView<'_>,
         response: &mut DeleteRangeResponse,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let start = range.start_inclusive;
         let mut end = range.end_exclusive;
         let mut internal_keys = false;
@@ -1173,7 +1173,7 @@ fn put_entry<F: Fs>(
     sizes: &mut SizeCache,
     key: &[u8],
     entry: &StorageEntryView<'_>,
-) -> Result<(), kvstore::Error> {
+) -> Result<(), kvstore::KvError> {
     sizes.clear();
     let len = entry.compute_size(sizes) as usize;
     batch.put_with(key, len, |mut buf| entry.write_to(sizes, &mut buf))
@@ -1187,7 +1187,7 @@ fn put_internal<F: Fs>(
     key: &[u8],
     value: &[u8],
     timestamp: u64,
-) -> Result<(), kvstore::Error> {
+) -> Result<(), kvstore::KvError> {
     let entry = StorageEntryView {
         value,
         version_id: INVALID_OFFSET,
@@ -1206,7 +1206,7 @@ fn put_number<F: Fs>(
     key: &[u8],
     number: i64,
     timestamp: u64,
-) -> Result<(), kvstore::Error> {
+) -> Result<(), kvstore::KvError> {
     // The longest is i64::MIN, of 20 bytes
     let mut ascii = [0; 20];
     let mut rest = &mut ascii[..];
@@ -1223,7 +1223,7 @@ async fn read_number<F: Fs>(
     kv: &Kv<F>,
     key: &'static [u8],
     buf: &mut GetBuf,
-) -> Result<Option<i64>, Error> {
+) -> Result<Option<i64>, DbError> {
     if !kv
         .get(key, Comparison::Equal, IteratorOpts::NO_INTERNAL_KEYS, buf)
         .await?
@@ -1234,7 +1234,7 @@ async fn read_number<F: Fs>(
     let number = std::str::from_utf8(entry.value)
         .ok()
         .and_then(|number| number.parse().ok());
-    number.map(Some).ok_or(Error::InvalidNumber { key })
+    number.map(Some).ok_or(DbError::InvalidNumber { key })
 }
 
 /// The features that the database records as enabled.
@@ -1243,7 +1243,7 @@ async fn read_number<F: Fs>(
 /// rolled back over a database that enabled a newer feature, or the database
 /// came from a snapshot: applying the entries with the feature off would
 /// silently diverge from the replicas that have it.
-async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, Error> {
+async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, DbError> {
     let mut features = Features::NONE;
     // A prefix break rather than an upper bound: the bound that is safe
     // differs between the key encodings
@@ -1251,11 +1251,11 @@ async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, Error> {
         .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorOpts::SHOW_INTERNAL_KEYS)
         .await?;
     while it.is_valid() && it.key().starts_with(FEATURE_FLAG_PREFIX) {
-        let feature = feature_of_flag(it.key()).ok_or_else(|| Error::InvalidFeatureFlagKey {
+        let feature = feature_of_flag(it.key()).ok_or_else(|| DbError::InvalidFeatureFlagKey {
             key: it.key().to_vec(),
         })?;
         let Some(supported) = feature::supported(feature) else {
-            return Err(Error::UnsupportedFeatures(vec![feature]));
+            return Err(DbError::UnsupportedFeatures(vec![feature]));
         };
         features.insert(supported);
         it.next().await?;
@@ -1295,8 +1295,11 @@ fn feature_of_flag(key: &[u8]) -> Option<EnumValue<Feature>> {
 }
 
 /// The entry of the record at `key`, which `value` holds.
-pub(crate) fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEntryView<'a>, Error> {
-    StorageEntryView::decode_view(value).map_err(|source| Error::CorruptedRecord {
+pub(crate) fn decode_entry<'a>(
+    key: &[u8],
+    value: &'a [u8],
+) -> Result<StorageEntryView<'a>, DbError> {
+    StorageEntryView::decode_view(value).map_err(|source| DbError::CorruptedRecord {
         key: key.to_vec(),
         source,
     })
@@ -1308,10 +1311,10 @@ pub(crate) fn decode_entry<'a>(key: &[u8], value: &'a [u8]) -> Result<StorageEnt
 pub(crate) fn decode_record<'a>(
     key: &[u8],
     value: &'a [u8],
-) -> Result<StorageEntryView<'a>, Error> {
+) -> Result<StorageEntryView<'a>, DbError> {
     decode_entry(key, value).map_err(|e| match e {
-        Error::CorruptedRecord { key, .. } if key.starts_with(NOTIFICATIONS_PREFIX) => {
-            Error::WriteRejected(Rejection::InvalidSystemRecord { key })
+        DbError::CorruptedRecord { key, .. } if key.starts_with(NOTIFICATIONS_PREFIX) => {
+            DbError::WriteRejected(Rejection::InvalidSystemRecord { key })
         }
         e => e,
     })
@@ -1354,10 +1357,10 @@ impl fmt::Display for Rejection {
 
 /// An error of the database.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum DbError {
     /// The store failed.
     #[error("{0}")]
-    Store(#[from] kvstore::Error),
+    Store(#[from] kvstore::KvError),
     /// The record at `key` doesn't decode: it is damaged.
     #[error("the record {} doesn't decode: {source}", key.escape_ascii())]
     CorruptedRecord {
