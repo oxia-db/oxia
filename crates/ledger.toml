@@ -568,6 +568,17 @@ TestReaderReadNext = { ported = "oxia_dataserver::wal::reader::tests::test_reade
 TestReadNextReturnsCrc = { ported = "oxia_dataserver::wal::reader::tests::test_reader_read_next_returns_crc" }
 TestReaderReadNextFailsWhenClosed = { ported = "oxia_dataserver::wal::reader::tests::test_reader_read_next_fails_when_closed" }
 TestReverseReaderReadNextFailsOnEmptyWal = { ported = "oxia_dataserver::wal::reader::tests::test_reverse_reader_read_next_fails_on_empty_wal" }
+TestTrim = { ported = "oxia_dataserver::wal::log::tests::test_wal_trim" }
+TestWalTrimInCurrentSegmentDeletesAllReadOnlySegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_trim_in_current_segment_deletes_all_read_only_segments" }
+TestWalTrimmerFlushesDatabaseBeforeDeletingSegments = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimmer_flushes_database_before_deleting_segments" }
+TestWalTrimmerDroppedEntries = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_dropped_entries" }
+TestWalTrimmer = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimmer" }
+TestWalTrimUpToCommitOffset = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimmer_trims_up_to_commit_offset" }
+TestTrimmerDoTrimSkipsEmptyWal = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_skips_empty_wal" }
+TestTrimmerDoTrimDeletesLastReadOnlySegmentUpToCommitOffset = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_deletes_last_read_only_segment_up_to_commit_offset" }
+TestTrimmerDoTrimFailsWhenFirstEntryIsUnreadable = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_fails_when_first_entry_is_unreadable" }
+TestTrimmerDoTrimFailsWhenBinarySearchHitsUnreadableEntry = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_fails_when_binary_search_hits_unreadable_entry" }
+TestTrimmerDoTrimFailsWhenBinarySearchEntryIsTrimmed = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimming_fails_when_binary_search_entry_is_trimmed" }
 TestWalReadAtIndexRetriesSegmentClosedByRollover = { not_applicable = "A read holds the segment it reads until it is done, and closes it if a sync moved it to the read-only segments meanwhile: it never finds it closed, and has nothing to retry. oxia_dataserver::wal::log::tests::test_wal_read_keeps_segment_that_sync_closes covers it." }
 TestWalTruncateLogWaitsForReads = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_waits_for_reads" }
 TestFactoryNewWalFailsWhenWalPathIsFile = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_directory_cannot_be_listed" }

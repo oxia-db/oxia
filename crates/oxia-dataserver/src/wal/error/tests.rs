@@ -15,13 +15,16 @@
 use std::error::Error as _;
 use std::io;
 
+use buffa::Message;
+use oxia_proto::replication::LogEntry;
+
 use super::*;
 use crate::wal::codec::{self, RecoveryError};
 
 #[test]
 fn test_error_display() {
     let io_error = || roble::Error::Io(io::Error::other("boom"));
-    let cases: [(Error, &str, bool); 12] = [
+    let cases: [(Error, &str, bool); 14] = [
         (
             Error::io("failed to open segment file", "wal/0.txnx", io_error()),
             "failed to open segment file wal/0.txnx: ",
@@ -98,6 +101,21 @@ fn test_error_display() {
             false,
         ),
         (Error::ReaderClosed, "reader: already closed", false),
+        (
+            Error::Decode {
+                offset: 4,
+                source: LogEntry::decode_from_slice(&[0xff]).unwrap_err(),
+            },
+            "failed to decode the wal entry 4: ",
+            true,
+        ),
+        (
+            Error::FlushDatabase {
+                source: "boom".into(),
+            },
+            "failed to flush the database: boom",
+            true,
+        ),
     ];
     for (error, message, has_source) in cases {
         assert!(error.to_string().starts_with(message), "{error}");
