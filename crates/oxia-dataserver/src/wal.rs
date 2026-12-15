@@ -15,7 +15,8 @@
 //! A shard's write-ahead log, as `oxiad/dataserver/wal` is in Go
 //! (`docs/rust/2-architecture.md` §4).
 //!
-//! [`Wal`] is the log. It has the format of the files, [`codec`], and the
+//! [`Wal`] is the log, and a [`Reader`] reads its entries in order. It has the
+//! format of the files, [`codec`], and the
 //! segments, which hold the entries of the log in those files:
 //! [`ReadWriteSegment`], the one that the log appends to, and
 //! [`ReadOnlySegment`], one that it no longer appends to. They read and write their files through roble's [`Fs`], where
@@ -28,14 +29,17 @@ mod error;
 mod file_io;
 mod log;
 mod options;
+mod reader;
 mod readonly_segment;
 mod readonly_segments;
 mod readwrite_segment;
+mod recent_entries;
 mod segment_config;
 
 pub use error::Error;
 pub use log::{CommitOffset, Wal};
 pub use options::Options;
+pub use reader::Reader;
 pub use readonly_segment::ReadOnlySegment;
 pub use readwrite_segment::ReadWriteSegment;
 

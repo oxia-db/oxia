@@ -21,7 +21,7 @@ use crate::wal::codec::{self, RecoveryError};
 #[test]
 fn test_error_display() {
     let io_error = || roble::Error::Io(io::Error::other("boom"));
-    let cases: [(Error, &str, bool); 10] = [
+    let cases: [(Error, &str, bool); 12] = [
         (
             Error::io("failed to open segment file", "wal/0.txnx", io_error()),
             "failed to open segment file wal/0.txnx: ",
@@ -89,6 +89,15 @@ fn test_error_display() {
             "invalid wal segment file name wal/x.txnx",
             false,
         ),
+        (
+            Error::Trimmed {
+                offset: 3,
+                first: 10,
+            },
+            "not found: entry 3 is before the first entry of the wal, 10",
+            false,
+        ),
+        (Error::ReaderClosed, "reader: already closed", false),
     ];
     for (error, message, has_source) in cases {
         assert!(error.to_string().starts_with(message), "{error}");

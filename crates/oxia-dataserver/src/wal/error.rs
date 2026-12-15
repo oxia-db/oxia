@@ -97,6 +97,16 @@ pub enum Error {
         /// The offset of the entry.
         offset: i64,
     },
+    /// A reader asked to start at an entry that the log no longer holds, as
+    /// `ErrNotFound` in Go.
+    Trimmed {
+        /// The first entry that the reader would read.
+        offset: i64,
+        /// The first entry of the log.
+        first: i64,
+    },
+    /// A read through a closed reader, as `ErrAlreadyClosed` in Go.
+    ReaderClosed,
 }
 
 impl Error {
@@ -164,6 +174,11 @@ impl fmt::Display for Error {
             Error::InvalidOffset { offset } => {
                 write!(f, "invalid next offset. {offset} should be > 0")
             }
+            Error::Trimmed { offset, first } => write!(
+                f,
+                "not found: entry {offset} is before the first entry of the wal, {first}"
+            ),
+            Error::ReaderClosed => f.write_str("reader: already closed"),
         }
     }
 }

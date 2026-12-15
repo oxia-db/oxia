@@ -264,6 +264,12 @@ writes them back. The Rust log writes them to the segment when the log would syn
 doesn't sync it, so that a crash of the process loses none: a crash of the machine may
 lose them, in both.
 
+**The recent entries** that the log appended, the last 1,024 or 4 MiB of them, as
+encoded, stay in memory, and reads of them don't go to the segments: the Go leader
+reads them from its mapping, and the Go follower keeps them for its applier
+(`appendedEntries`, which counts the values' bytes). A truncation or a clear drops
+them with the entries. Older entries are read from the segments, as in Go.
+
 **Clearing and deleting** remove the log's files and leave its directory, empty, where
 the Go log removes the directory: roble's filesystem doesn't remove one, as for the
 database. A clear then creates `0.txnx` in it, as in Go.

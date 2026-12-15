@@ -541,8 +541,8 @@ TestReadOnlySegmentsGroupGetEvictsExpiredSegments = { ported = "oxia_dataserver:
 TestReadOnlySegmentsGroupTrimSegmentsReportsUnremovableFiles = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unremovable_file" }
 TestReadOnlySegmentsGroupTrimSegmentsReportsUnstattableSegment = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_trim_reports_unlistable_segment" }
 TestReadOnlySegmentsGroupPollHighestSegmentFailsWhenTxnFileIsMissing = { ported = "oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_pop_highest_fails_when_file_is_missing" }
-# Owed: TestAppend, for its reverse reader and its reader that waits for new entries, which come with the readers. oxia_dataserver::wal::log::tests::test_wal_append checks the rest: the appends, the reads of the entries, and the append at a wrong offset.
-# Owed: TestAppendAsync, for its readers, which come with the readers. oxia_dataserver::wal::log::tests::test_wal_append_async checks the rest: the entries count as synced once a sync makes them durable.
+TestAppend = { ported = "oxia_dataserver::wal::reader::tests::test_reader_append" }
+TestAppendAsync = { ported = "oxia_dataserver::wal::reader::tests::test_reader_sees_only_synced_entries" }
 TestRollover = { ported = "oxia_dataserver::wal::log::tests::test_wal_rollover" }
 TestWalGolden = { ported = "oxia_dataserver::wal::log::tests::test_wal_golden" }
 TestTruncate = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate" }
@@ -563,6 +563,11 @@ TestWal_DiscardedEntriesNotResurrected = { ported = "oxia_dataserver::wal::log::
 TestWal_TruncateBelowAllSegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_below_all_segments" }
 TestWal_TruncateEvictsCachedSegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_evicts_cached_segments" }
 TestWalReadAtIndexDoesNotBlockAppends = { ported = "oxia_dataserver::wal::log::tests::test_wal_read_does_not_block_appends" }
+TestWalReadAtIndexConcurrentWithAppends = { ported = "oxia_dataserver::wal::reader::tests::test_reader_concurrent_with_appends" }
+TestReaderReadNext = { ported = "oxia_dataserver::wal::reader::tests::test_reader_read_next" }
+TestReadNextReturnsCrc = { ported = "oxia_dataserver::wal::reader::tests::test_reader_read_next_returns_crc" }
+TestReaderReadNextFailsWhenClosed = { ported = "oxia_dataserver::wal::reader::tests::test_reader_read_next_fails_when_closed" }
+TestReverseReaderReadNextFailsOnEmptyWal = { ported = "oxia_dataserver::wal::reader::tests::test_reverse_reader_read_next_fails_on_empty_wal" }
 TestWalReadAtIndexRetriesSegmentClosedByRollover = { not_applicable = "A read holds the segment it reads until it is done, and closes it if a sync moved it to the read-only segments meanwhile: it never finds it closed, and has nothing to retry. oxia_dataserver::wal::log::tests::test_wal_read_keeps_segment_that_sync_closes covers it." }
 TestWalTruncateLogWaitsForReads = { ported = "oxia_dataserver::wal::log::tests::test_wal_truncate_waits_for_reads" }
 TestFactoryNewWalFailsWhenWalPathIsFile = { ported = "oxia_dataserver::wal::log::tests::test_wal_open_fails_when_directory_cannot_be_listed" }
