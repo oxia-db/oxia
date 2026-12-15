@@ -103,8 +103,10 @@ impl fmt::Display for Code {
 }
 
 /// The status that a call ends with: its code, a message for the caller, and
-/// the messages that detail it.
-#[derive(Debug, Clone, PartialEq)]
+/// the messages that detail it. Its text is the one grpc-go writes for the
+/// error of a status.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("rpc error: code = {code} desc = {message}")]
 pub struct Status {
     code: Code,
     message: String,
@@ -147,15 +149,6 @@ impl Status {
         &self.details
     }
 }
-
-/// As grpc-go writes the error of a status.
-impl fmt::Display for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "rpc error: code = {} desc = {}", self.code, self.message)
-    }
-}
-
-impl std::error::Error for Status {}
 
 /// `message` as `grpc-message` carries it, as grpc-go's `encodeGrpcMessage`
 /// writes it: a byte outside the printable ASCII, or `%`, becomes `%` and its

@@ -37,7 +37,6 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::fmt;
 use std::future::poll_fn;
 use std::io::IoSlice;
 use std::mem;
@@ -258,32 +257,14 @@ where
 
 /// Why a connection failed: other than by its client closing it, or by a
 /// shutdown.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
     /// The client didn't send HTTP/2's preface within 120 s.
+    #[error("no HTTP/2 preface within {:?}", HANDSHAKE_TIMEOUT)]
     HandshakeTimeout,
     /// An error of HTTP/2's, or of the connection's IO, as h2 reports it.
-    Http2(h2::Error),
-}
-
-impl fmt::Display for ConnectionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ConnectionError::HandshakeTimeout => {
-                write!(f, "no HTTP/2 preface within {HANDSHAKE_TIMEOUT:?}")
-            }
-            ConnectionError::Http2(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for ConnectionError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            ConnectionError::HandshakeTimeout => None,
-            ConnectionError::Http2(error) => Some(error),
-        }
-    }
+    #[error("{0}")]
+    Http2(#[source] h2::Error),
 }
 
 /// Starts the call of `request` on a task of its own, or refuses it.
