@@ -227,6 +227,7 @@ fn test_client() {
                     method.name,
                     method.kind,
                     method.shard,
+                    method.lookup,
                     method.request,
                 )
             })
@@ -234,6 +235,19 @@ fn test_client() {
     };
     for table in &PUBLIC {
         assert_eq!(methods(&client(table[0].service)), methods(table));
+    }
+}
+
+/// A method looks up the shard of a call only if it has one: the services'
+/// tests check what each answers when the core doesn't run it.
+#[test]
+fn test_methods_look_up_a_shard_only_if_they_have_one() {
+    for method in PUBLIC.as_flattened().iter().chain(&INTERNAL) {
+        assert_eq!(
+            method.shard == ShardIn::None,
+            method.lookup == Lookup::None,
+            "{method:?}"
+        );
     }
 }
 

@@ -16,6 +16,9 @@
 //! ([routing](../../../../docs/rust/3-routing.md) §3, §7): it finds the shard
 //! that a call is for, and answers on the core that accepted the call what
 //! the Go server answers before it looks the shard up, in the same order.
+//! The routers of the two ports ([`service`]) then look the shard up in the
+//! table of the core ([`shards`]), and pass the call to it as a stream
+//! ([`stream`]).
 //!
 //! The call of a method whose request is one message is routed from that
 //! message, which the transport reads first, as grpc-go decodes it before the
@@ -25,6 +28,9 @@
 
 pub mod metadata;
 pub mod method;
+pub mod service;
+pub mod shards;
+pub mod stream;
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};

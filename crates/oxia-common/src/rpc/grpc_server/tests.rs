@@ -265,6 +265,20 @@ fn test_call_head() {
     });
 }
 
+/// The headers that a handler takes are the request's, which the call keeps
+/// none of.
+#[test]
+fn test_call_take_metadata_leaves_none() {
+    simulate(0, |runtime| async move {
+        let service = Echo::new(&runtime);
+        let connection = connect(&runtime, &service, pending()).await;
+        let request = grpc_request("/test.Echo/TakeMetadata", &[("x-test", "v")]);
+        let (response, _send) = start(&connection.requests, request, true).await;
+        assert_eq!(answer(response).await, (vec![], OK.to_owned()));
+        assert_eq!(service.events(), [r#"taken Some("v"), 0 left"#]);
+    });
+}
+
 /// A handler that doesn't read holds its client back after a window, h2's
 /// default of 65,535 bytes: the window of a message goes back when the
 /// handler takes it, and not before.
@@ -692,6 +706,14 @@ impl Echo {
                 let _ends = Ends(&self.events, "hang ended");
                 call.responses.send(Bytes::new()).await?;
                 pending().await
+            }
+            "/test.Echo/TakeMetadata" => {
+                let metadata = call.take_metadata();
+                let x_test = metadata.get("x-test");
+                let left = call.metadata().len();
+                let seen = format!("taken {x_test:?}, {left} left");
+                self.events.borrow_mut().push(seen);
+                Ok(())
             }
             method if method.starts_with("/test.Echo/Head") => {
                 let deadline = call
