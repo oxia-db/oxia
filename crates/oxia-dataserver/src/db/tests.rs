@@ -741,27 +741,31 @@ fn test_db_version_id() {
 }
 
 /// Two writes that start together apply one after the other, in the order
-/// they started: the second waits for the first to commit, and takes the
-/// version id after its own.
+/// they started: the second waits while the first's commit waits on the disk,
+/// and takes the version id after its own.
 #[test]
 fn test_db_concurrent_writes() {
-    simulate(async |stores| {
+    simulate_with_wal(async |stores| {
         let db = stores.open(Encoder::Natural).await;
+        // The first commit waits on the disk, while the second write starts
+        stores.fs.pause_at(1);
         let (first, second) = (puts(vec![put("a", "0")]), puts(vec![put("a", "1")]));
         let results = {
             let mut first = pin!(write(&db, &first, 0));
             let mut second = pin!(write(&db, &second, 1));
             let (mut first_done, mut second_done) = (None, None);
+            let mut second_waits = 0;
             poll_fn(|cx| {
                 if first_done.is_none()
                     && let Poll::Ready(result) = first.as_mut().poll(cx)
                 {
                     first_done = Some(result);
                 }
-                if second_done.is_none()
-                    && let Poll::Ready(result) = second.as_mut().poll(cx)
-                {
-                    second_done = Some(result);
+                if second_done.is_none() {
+                    match second.as_mut().poll(cx) {
+                        Poll::Ready(result) => second_done = Some(result),
+                        Poll::Pending => second_waits += 1,
+                    }
                 }
                 if first_done.is_some() && second_done.is_some() {
                     Poll::Ready(())
@@ -770,6 +774,7 @@ fn test_db_concurrent_writes() {
                 }
             })
             .await;
+            assert!(second_waits > 0, "the second write never waited");
             [first_done.unwrap().unwrap(), second_done.unwrap().unwrap()]
         };
         assert_eq!(put_results(&results[0]), [(Status::OK, Some((0, 0)))]);
