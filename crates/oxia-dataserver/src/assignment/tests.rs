@@ -483,6 +483,39 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
 }
 
 /// The assignments of `namespaces`, by name.
+/// The status of an error has the code and the reason of its protocol error,
+/// or for the authority, Go's code with no reason.
+#[test]
+fn test_error_status() {
+    for (error, protocol) in [
+        (Error::NotInitialized, ProtocolError::NotInitialized),
+        (Error::NamespaceNotFound, ProtocolError::NamespaceNotFound),
+    ] {
+        let status = Status::from(error.clone());
+        assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
+        assert_eq!(ProtocolError::from_status(&status), Some(protocol));
+    }
+
+    let status = Status::from(Error::Authority(authority::Error::NotIdentified));
+    assert_eq!(
+        status,
+        Status::new(Code::Internal, "oxia: authority not identified")
+    );
+    let invalid = authority::Error::Invalid {
+        address: "h".to_owned(),
+        problem: Problem::EmptyHost,
+    };
+    let status = Status::from(Error::Authority(invalid.clone()));
+    assert_eq!(
+        status,
+        Status::new(
+            Code::InvalidArgument,
+            format!("oxia: invalid authority address: {invalid}")
+        )
+    );
+    assert_eq!(ProtocolError::from_status(&status), None);
+}
+
 fn assignments(namespaces: Vec<(&str, NamespaceShardsAssignment)>) -> ShardAssignments {
     ShardAssignments {
         namespaces: namespaces

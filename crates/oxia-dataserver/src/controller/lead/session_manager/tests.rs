@@ -148,6 +148,24 @@ fn test_session_manager_stop() {
     );
 }
 
+/// The status of an error has the code and the reason of its protocol error,
+/// and the error's own text.
+#[test]
+fn test_error_status() {
+    for (error, protocol) in [
+        (
+            Error::InvalidSessionTimeout { timeout_ms: 1 },
+            ProtocolError::InvalidSessionTimeout,
+        ),
+        (Error::SessionNotFound, ProtocolError::SessionNotFound),
+        (Error::NodeIsNotLeader, ProtocolError::NodeIsNotLeader),
+    ] {
+        let status = grpc::Status::from(error);
+        assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
+        assert_eq!(ProtocolError::from_status(&status), Some(protocol));
+    }
+}
+
 /// A new leader restores the sessions whatever the key sorting of the shard,
 /// with their own timeout and client: with the natural sorting, the shadow
 /// keys of the ephemeral records sort among the keys of the sessions, and

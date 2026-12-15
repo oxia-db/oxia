@@ -26,13 +26,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use oxia_common::constant::DEFAULT_NAMESPACE;
+use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
 use oxia_common::rpc::authority;
+use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::sharding::generate_shards;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
@@ -325,34 +325,47 @@ impl Drop for ClientUpdates {
 }
 
 /// Why the dispatcher refuses the stream of a client.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The assignments haven't arrived yet, as Go's `ErrNotInitialized`:
     /// `UNAVAILABLE`, which the clients retry.
+    #[error("{}", ProtocolError::NotInitialized)]
     NotInitialized,
     /// The assignments have no such namespace, as Go's
     /// `ErrNamespaceNotFound`: `NOT_FOUND`.
+    #[error("{}", ProtocolError::NamespaceNotFound)]
     NamespaceNotFound,
     /// A standalone server can't tell the authority that the client connected
     /// to, which its assignments name as the leader: `INTERNAL` if the request
     /// has none, else `INVALID_ARGUMENT`, as in Go.
+    #[error("{}", authority_message(.0))]
     Authority(authority::Error),
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::NotInitialized => f.write_str("oxia: server not initialized yet"),
-            Error::NamespaceNotFound => f.write_str("oxia: namespace not found"),
-            Error::Authority(authority::Error::NotIdentified) => {
-                f.write_str("oxia: authority not identified")
-            }
-            Error::Authority(err) => write!(f, "oxia: invalid authority address: {err}"),
-        }
+fn authority_message(error: &authority::Error) -> String {
+    match error {
+        authority::Error::NotIdentified => "oxia: authority not identified".to_owned(),
+        error => format!("oxia: invalid authority address: {error}"),
     }
 }
 
-impl std::error::Error for Error {}
+/// The status of the error, as Go gives it: the code and the reason of its
+/// protocol error, or a status of its own, with no reason, for the authority.
+impl From<Error> for Status {
+    fn from(error: Error) -> Self {
+        let message = error.to_string();
+        match error {
+            Error::NotInitialized => ProtocolError::NotInitialized.status(message, None),
+            Error::NamespaceNotFound => ProtocolError::NamespaceNotFound.status(message, None),
+            Error::Authority(authority::Error::NotIdentified) => {
+                Status::new(Code::Internal, message)
+            }
+            Error::Authority(authority::Error::Invalid { .. }) => {
+                Status::new(Code::InvalidArgument, message)
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

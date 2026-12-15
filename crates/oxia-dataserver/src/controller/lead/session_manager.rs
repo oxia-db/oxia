@@ -26,13 +26,13 @@
 //! returns. Nor are its metrics.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::MessageView;
-use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
+use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT, ProtocolError};
 use oxia_common::feature::Features;
+use oxia_common::rpc::grpc;
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, ListRequestView, PutRequestView, Status,
@@ -114,35 +114,37 @@ fn shadow_keys_range(
 }
 
 /// Why a call to the session manager fails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The timeout of a new session is out of bounds, as Go's
     /// `ErrInvalidSessionTimeout`: `INVALID_ARGUMENT`.
+    #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
     InvalidSessionTimeout {
         /// The timeout that the client asked for, in milliseconds.
         timeout_ms: u32,
     },
     /// No live session has the id, as Go's `ErrSessionNotFound`: `NOT_FOUND`.
+    #[error("{}", ProtocolError::SessionNotFound)]
     SessionNotFound,
     /// The manager is stopped, by a new term or the close of the shard, as
     /// Go's `ErrNodeIsNotLeader`: `ABORTED`, which the clients retry on the
     /// leader of the shard.
+    #[error("{}", ProtocolError::NodeIsNotLeader)]
     NodeIsNotLeader,
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidSessionTimeout { timeout_ms } => {
-                write!(f, "timeoutMs={timeout_ms}: oxia: invalid session timeout")
-            }
-            Error::SessionNotFound => f.write_str("oxia: session not found"),
-            Error::NodeIsNotLeader => f.write_str("oxia: node is not leader"),
-        }
+/// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
+/// and the reason of its protocol error, with its own text.
+impl From<Error> for grpc::Status {
+    fn from(error: Error) -> Self {
+        let protocol = match error {
+            Error::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            Error::SessionNotFound => ProtocolError::SessionNotFound,
+            Error::NodeIsNotLeader => ProtocolError::NodeIsNotLeader,
+        };
+        protocol.status(error.to_string(), None)
     }
 }
-
-impl std::error::Error for Error {}
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.
