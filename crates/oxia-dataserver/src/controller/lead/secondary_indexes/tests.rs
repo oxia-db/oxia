@@ -2448,14 +2448,14 @@ async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
 /// store gives each at its commit, its first 8 bytes, set to 0.
 fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
     simulate_with_wal(async |stores| {
-        let mut db = Db::open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder))
+        let db = Db::open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder))
             .await
             .unwrap();
         let mut callback = WrapperUpdateCallback::default();
         let mut response = WriteResponse::default();
         for entry in entries {
             let entry = LogEntryView::decode_view(entry).unwrap();
-            apply_log_entry(&mut db, &entry, &mut callback, &mut response)
+            apply_log_entry(&db, &entry, &mut callback, &mut response)
                 .await
                 .unwrap();
         }

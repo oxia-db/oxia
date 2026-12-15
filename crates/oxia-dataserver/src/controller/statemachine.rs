@@ -36,7 +36,7 @@ use crate::db::{self, Db, UpdateCallback};
 /// answered the client with the error. `response` is the room of the
 /// responses of the writes, which only the leader returns to the clients.
 pub async fn apply_log_entry<F: Fs>(
-    db: &mut Db<F>,
+    db: &Db<F>,
     entry: &LogEntryView<'_>,
     callback: &mut impl UpdateCallback,
     response: &mut WriteResponse,
@@ -82,4 +82,4 @@ pub enum StateMachineError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

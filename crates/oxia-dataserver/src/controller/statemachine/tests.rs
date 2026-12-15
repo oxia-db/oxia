@@ -97,7 +97,7 @@ fn test_apply_log_entry_rejected_write() {
         let leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
             .await
             .unwrap();
-        let mut follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
+        let follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
             .await
             .unwrap();
         let mut response = WriteResponse::default();
@@ -120,7 +120,7 @@ fn test_apply_log_entry_rejected_write() {
             let entry = write_entry(offset, request).encode_to_vec();
             let entry = LogEntryView::decode_view(&entry).unwrap();
             let checksum =
-                apply_log_entry(&mut follower, &entry, &mut NoOpCallback, &mut response).await;
+                apply_log_entry(&follower, &entry, &mut NoOpCallback, &mut response).await;
             assert_eq!(checksum.unwrap(), None, "{offset}");
             // The rejected write says nothing, rather than what the write
             // before it said. Not in the Go test
@@ -287,7 +287,7 @@ fn test_apply_log_entry_allocations() {
         let entry = &entries[1];
         let (n, poll) = allocations(|| {
             poll_now(apply_log_entry(
-                &mut db,
+                &db,
                 entry,
                 &mut NoOpCallback,
                 &mut response,
@@ -326,7 +326,7 @@ async fn apply(
 }
 
 /// The log entry at `offset` of the write `request`, as the leader writes it.
-fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
+pub(crate) fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
     let requests = WriteRequests {
         writes: vec![request],
         ..Default::default()
@@ -341,7 +341,7 @@ fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
 }
 
 /// The log entry at `offset` of the control request `request`.
-fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
+pub(crate) fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
     log_entry(
         offset,
         LogEntryValue {
