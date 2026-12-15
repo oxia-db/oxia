@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The leader of a shard, as `leader_controller.go` is in Go: here only its
-//! life, from opening the shard to leading it with no followers, and closing
-//! it.
+//! The leader of a shard, as `leader_controller.go` is in Go: here its life,
+//! from opening the shard to leading it with no followers, and closing it, and
+//! its writes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -24,20 +24,25 @@ use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::{
     BecomeLeaderRequestView, EntryId, Feature, LogEntry, LogEntryView, NewTermRequestView,
     NewTermResponse, ServingStatus,
 };
-use oxia_runtime::Runtime;
+use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, oneshot};
 
 use super::WrapperUpdateCallback;
 use super::quorum_ack_tracker::{QuorumAckError, QuorumAckTracker};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
+
+mod applier;
+
+use self::applier::{Answer, Proposal, Proposals, apply_committed};
 
 /// The value of a log entry with no operation: a write request without any,
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
@@ -53,8 +58,13 @@ const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 /// past it: it is the only thing in a shard that plays the part of a lock
 /// (`docs/rust/2-architecture.md` §3.2).
 ///
-/// Not ported yet: the followers and the observers, the writes and the reads,
-/// the sessions, the features that a new leader enables, the notifications,
+/// Its writes are proposed one at a time: each takes the next offset, and is
+/// appended to the log and queued for the task that applies the committed
+/// entries, in their order, with no other proposal in between. The writer then
+/// syncs the log, and waits for its entry to be applied.
+///
+/// Not ported yet: the followers and the observers, the reads, the sessions,
+/// the retries of an entry that fails to apply, the notifications,
 /// the freeze and the splits, the checkpoints, the status and the deletion of
 /// the shard, and the metrics.
 #[derive(Debug)]
@@ -69,6 +79,9 @@ pub struct LeaderController<F: Fs> {
     applied_offset: Rc<Cell<i64>>,
     /// The gate of the changes of term and of role.
     role: RwLock<()>,
+    /// The turn of the proposals, which take their offsets and are appended to
+    /// the log one at a time, as Go's `proposeMu`.
+    proposing: Mutex<()>,
     /// What the changes of term and of role change. No borrow of it is held
     /// across a wait.
     state: RefCell<State>,
@@ -80,8 +93,16 @@ struct State {
     term: i64,
     term_options: TermOptions,
     replication_factor: u32,
-    /// The offsets of the log, while the shard leads its term.
-    tracker: Option<QuorumAckTracker>,
+    /// What leads the term, while the shard leads it.
+    leading: Option<Leading>,
+}
+
+#[derive(Debug)]
+struct Leading {
+    tracker: Rc<QuorumAckTracker>,
+    proposals: Rc<Proposals>,
+    /// The task that applies the committed entries.
+    applier: JoinHandle<()>,
 }
 
 impl<F: Fs + 'static> LeaderController<F> {
@@ -134,12 +155,13 @@ impl<F: Fs + 'static> LeaderController<F> {
             wal,
             applied_offset,
             role: RwLock::new(()),
+            proposing: Mutex::new(()),
             state: RefCell::new(State {
                 status,
                 term,
                 term_options,
                 replication_factor: 0,
-                tracker: None,
+                leading: None,
             }),
         })
     }
@@ -214,13 +236,13 @@ impl<F: Fs + 'static> LeaderController<F> {
             .await?;
         self.db
             .enable_notifications(term_options.notifications_enabled);
+        self.stop_leading().await;
         {
             let mut state = self.state.borrow_mut();
             state.term = term;
             state.term_options = term_options;
             state.status = ServingStatus::FENCED;
             state.replication_factor = 0;
-            state.tracker = None;
         }
 
         // The head is the last entry synced: wait for the syncs in progress,
@@ -280,24 +302,20 @@ impl<F: Fs + 'static> LeaderController<F> {
                 });
             }
         }
-        let result = self.lead(request).await;
-        let mut state = self.state.borrow_mut();
-        match result {
-            Ok(()) => {
-                state.status = ServingStatus::LEADER;
-                tracing::info!(
-                    namespace = self.namespace,
-                    shard = self.shard,
-                    term = state.term,
-                    "Started leading the shard"
-                );
-            }
-            Err(_) => {
-                state.replication_factor = 0;
-                state.tracker = None;
-            }
+        if let Err(error) = self.lead(request).await {
+            self.stop_leading().await;
+            let mut state = self.state.borrow_mut();
+            state.status = ServingStatus::FENCED;
+            state.replication_factor = 0;
+            return Err(error);
         }
-        result
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = request.term,
+            "Started leading the shard"
+        );
+        Ok(())
     }
 
     async fn lead(&self, request: &BecomeLeaderRequestView<'_>) -> Result<(), LeaderError> {
@@ -312,8 +330,11 @@ impl<F: Fs + 'static> LeaderController<F> {
         // A leader seeded from a snapshot has an empty log while its database
         // holds the entries up to the snapshot: its entries continue after them
         let head_offset = head.offset.max(db_commit_offset);
-        let tracker =
-            QuorumAckTracker::new(request.replication_factor, head_offset, db_commit_offset);
+        let tracker = Rc::new(QuorumAckTracker::new(
+            request.replication_factor,
+            head_offset,
+            db_commit_offset,
+        ));
         let mut waiter = tracker.waiter();
         let mut commit_offset = head.offset;
         if head_offset > db_commit_offset {
@@ -328,11 +349,6 @@ impl<F: Fs + 'static> LeaderController<F> {
                 })
                 .await?;
             tracker.advance_head_offset(commit_offset);
-        }
-        {
-            let mut state = self.state.borrow_mut();
-            state.replication_factor = request.replication_factor;
-            state.tracker = Some(tracker);
         }
         waiter.wait_for_commit_offset(commit_offset).await?;
         self.apply_all_entries(db_commit_offset).await?;
@@ -353,7 +369,142 @@ impl<F: Fs + 'static> LeaderController<F> {
                 features: missing,
             });
         }
+
+        let proposals = Rc::new(Proposals::default());
+        let applier = self.runtime.spawn(apply_committed(
+            self.namespace.clone(),
+            self.shard,
+            Rc::clone(&self.db),
+            Rc::clone(&proposals),
+            tracker.waiter(),
+            Rc::clone(&self.applied_offset),
+        ));
+        {
+            let mut state = self.state.borrow_mut();
+            state.replication_factor = request.replication_factor;
+            state.status = ServingStatus::LEADER;
+            state.leading = Some(Leading {
+                tracker,
+                proposals,
+                applier,
+            });
+        }
+        // The features are enabled ahead of every write of the term: its
+        // entries are applied with the same features throughout
+        let enabled = self.db.features();
+        let disabled: Vec<_> = request
+            .features_supported
+            .iter()
+            .copied()
+            .filter(|f| feature::supported(*f).is_some_and(|f| !enabled.contains(f)))
+            .collect();
+        if !disabled.is_empty() {
+            let enable = FeatureEnableRequest {
+                features: disabled,
+                ..FeatureEnableRequest::default()
+            };
+            let value = LogEntryValue {
+                value: ControlRequest {
+                    value: enable.into(),
+                    ..ControlRequest::default()
+                }
+                .into(),
+                ..LogEntryValue::default()
+            };
+            self.propose(value.encode_to_vec(), None).await?;
+            self.sync().await?;
+        }
         Ok(())
+    }
+
+    /// Writes `request`, as Go's `Write`: it appends it to the log, and
+    /// answers once it is applied to the database.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::EntryTooLarge`]: the write doesn't fit in a segment of
+    ///   the log.
+    /// - [`LeaderError::Db`] with [`DbError::WriteRejected`]: the write was
+    ///   rejected, and applied with no effect.
+    /// - [`LeaderError::NotApplied`]: the term ended, or an entry before it
+    ///   failed to apply, before it was applied: the next leader applies it.
+    /// - Those of the log, and of the database.
+    pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
+        let value = LogEntryValue {
+            value: WriteRequests {
+                writes: vec![request],
+                ..WriteRequests::default()
+            }
+            .into(),
+            ..LogEntryValue::default()
+        };
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            self.propose(value.encode_to_vec(), Some(answer)).await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+    }
+
+    /// Appends the entry of `value` to the log, and queues it to be applied,
+    /// as Go's `proposeLocked`. The caller holds the gate.
+    async fn propose(&self, value: Vec<u8>, answer: Option<Answer>) -> Result<i64, LeaderError> {
+        let _turn = self.proposing.lock().await;
+        let (entry, tracker, proposals) = {
+            let state = self.state.borrow();
+            let leading = state
+                .leading
+                .as_ref()
+                .filter(|_| state.status == ServingStatus::LEADER)
+                .ok_or(LeaderError::NotLeader)?;
+            let entry = LogEntry {
+                term: state.term,
+                offset: leading.tracker.peek_next_offset(),
+                value,
+                timestamp: self.now_millis(),
+                ..LogEntry::default()
+            };
+            (
+                entry,
+                Rc::clone(&leading.tracker),
+                Rc::clone(&leading.proposals),
+            )
+        };
+        let (size, max) = (entry.encoded_len() as usize, self.wal.max_entry_size());
+        if size > max {
+            return Err(LeaderError::EntryTooLarge { size, max });
+        }
+        self.wal.append_async(&entry, None).await?;
+        // Only once appended: an entry that fails to append takes no offset
+        let offset = tracker.next_offset();
+        proposals
+            .push(Proposal { entry, answer })
+            .map_err(|_| LeaderError::NotApplied { offset })?;
+        Ok(offset)
+    }
+
+    /// Syncs the log, and advances the head offset to the entries synced.
+    async fn sync(&self) -> Result<(), LeaderError> {
+        self.wal.sync().await?;
+        if let Some(leading) = &self.state.borrow().leading {
+            leading.tracker.advance_head_offset(self.wal.last_offset());
+        }
+        Ok(())
+    }
+
+    /// Stops leading the term: the entries not applied yet fail, and are left
+    /// to the next leader.
+    async fn stop_leading(&self) {
+        let leading = self.state.borrow_mut().leading.take();
+        if let Some(leading) = leading {
+            leading.proposals.close();
+            leading.tracker.close();
+            leading.applier.await;
+        }
     }
 
     /// Applies to the database the entries of the log after `commit_offset`,
@@ -421,7 +572,7 @@ impl<F: Fs + 'static> LeaderController<F> {
     /// even when the log fails to.
     pub async fn close(self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
-        self.state.borrow_mut().tracker = None;
+        self.stop_leading().await;
         let closed = self.wal.close().await;
         drop(self.wal);
         // The log's trimming held the database only weakly, and it ended
@@ -509,6 +660,29 @@ pub enum LeaderError {
         term: i64,
         /// The features.
         features: Vec<EnumValue<Feature>>,
+    },
+    /// The shard doesn't lead, as Go's `ErrNodeIsNotLeader`.
+    #[error("{}", ProtocolError::NodeIsNotLeader)]
+    NotLeader,
+    /// An entry larger than a segment of the log, as Go's wrapped
+    /// `ErrWALEntryTooLarge`.
+    #[error("{size} bytes, larger than {max}: invalid argument: entry too large")]
+    EntryTooLarge {
+        /// The size of the entry, encoded.
+        size: usize,
+        /// The size of the largest entry.
+        max: usize,
+    },
+    /// The entry was appended, but not applied by this term: it ended, or an
+    /// entry before it failed to apply. As Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error(
+        "oxia: the term ended before applying the entry {offset}: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    NotApplied {
+        /// The offset of the entry.
+        offset: i64,
     },
     /// A term with followers, which are not ported yet.
     #[error(

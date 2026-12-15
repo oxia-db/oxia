@@ -14,6 +14,7 @@
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, Status};
+use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::replication::{
     BecomeLeaderRequest, NewTermOptions, NewTermRequest, NewTermRequestView,
 };
@@ -36,6 +37,10 @@ fn test_leader_controller_not_initialized() {
         let lc = env.open().await;
         assert_eq!(lc.term(), INVALID_TERM);
         assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert_eq!(err.to_string(), "oxia: node is not leader");
+        lc.sync().await.unwrap();
         lc.close().await.unwrap();
     });
 }
@@ -254,7 +259,7 @@ fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
              but not supported by the whole ensemble: oxia: unsupported features"
         );
         assert_eq!(lc.status(), ServingStatus::FENCED);
-        assert!(lc.state.borrow().tracker.is_none());
+        assert!(lc.state.borrow().leading.is_none());
 
         become_leader(&lc, 1, 1, &[feature]).await.unwrap();
         assert_eq!(lc.status(), ServingStatus::LEADER);
@@ -413,8 +418,282 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
             "{err}"
         );
         assert_eq!(lc.status(), ServingStatus::FENCED);
-        assert!(lc.state.borrow().tracker.is_none());
+        assert!(lc.state.borrow().leading.is_none());
         lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_write() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+
+        for (key, version_id) in [("a", 0), ("b", 1)] {
+            let response = write(&lc, key).await.unwrap();
+            assert_eq!(response.puts.len(), 1);
+            let put = &response.puts[0];
+            assert_eq!(put.status, Status::OK);
+            let version = put.version.as_option().unwrap();
+            assert_eq!(version.version_id, version_id);
+            assert_ne!(version.created_timestamp, 0);
+            assert_eq!(version.created_timestamp, version.modified_timestamp);
+        }
+        for key in ["a", "b"] {
+            let found = get(&lc.db, key).await;
+            assert_eq!(found.status, Status::OK, "{key}");
+            assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
+        }
+        assert_eq!(lc.applied_offset.get(), 1);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 1));
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        let err = write(&lc, "c").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_rejected_write() {
+    simulate(async |env| {
+        let sequential_put = |deltas: &[u64]| {
+            let mut put = put("s", "s");
+            put.partition_key = Some("s".into());
+            put.sequence_key_delta = deltas.to_vec();
+            puts(vec![put])
+        };
+        // The log of a follower that has yet to apply any entry
+        for (offset, request) in [
+            sequential_put(&[1, 1]),
+            // Fewer deltas than the parts of the sequence
+            sequential_put(&[1]),
+            puts(vec![put("b", "b")]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            env.append(&write_entry(offset as i64, request)).await;
+        }
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        assert_eq!(get(&lc.db, "b").await.status, Status::OK);
+
+        let err = lc.write(sequential_put(&[1])).await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::WriteRejected(_))),
+            "{err}"
+        );
+        // After the 3 entries, the entry of term 2, then the rejected write
+        assert_eq!(lc.db.read_commit_offset().await.unwrap(), 4);
+        assert_eq!(lc.applied_offset.get(), 4);
+        write(&lc, "c").await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_write_larger_than_wal_segment() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let large = || puts(vec![put("large", vec![0; 256 * 1024])]);
+
+        for key in ["a", "b"] {
+            let err = lc.write(large()).await.unwrap_err();
+            assert!(
+                matches!(err, LeaderError::EntryTooLarge { max, .. } if max == lc.wal.max_entry_size()),
+                "{err}"
+            );
+            assert!(
+                err.to_string()
+                    .ends_with(": invalid argument: entry too large"),
+                "{err}"
+            );
+            assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
+        }
+        assert_eq!(get(&lc.db, "large").await.status, Status::KEY_NOT_FOUND);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 1));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_feature_enable_is_first_entry_of_term() {
+    simulate(async |env| {
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        write(&lc, "k1").await.unwrap();
+
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
+        write(&lc, "k2").await.unwrap();
+        assert!(lc.db.features().contains(checksum));
+
+        let response = new_term(&lc, 3).await.unwrap();
+        assert_eq!(response.features_enabled, [EnumValue::from(checksum)]);
+        become_leader(&lc, 3, 1, &[checksum]).await.unwrap();
+        write(&lc, "k3").await.unwrap();
+
+        let entries = entries(&lc).await;
+        let terms: Vec<_> = entries.iter().map(|entry| entry.term).collect();
+        assert_eq!(terms, [1, 2, 2, 3]);
+        let values: Vec<_> = entries
+            .iter()
+            .map(|entry| LogEntryValue::decode_from_slice(&entry.value).unwrap())
+            .collect();
+        assert!(matches!(
+            values[0].value,
+            Some(log_entry_value::Value::Requests(_))
+        ));
+        let Some(log_entry_value::Value::ControlRequest(control)) = &values[1].value else {
+            panic!("{:?}", values[1]);
+        };
+        let Some(control_request::Value::FeatureEnable(enable)) = &control.value else {
+            panic!("{control:?}");
+        };
+        assert_eq!(enable.features, [EnumValue::from(checksum)]);
+        assert!(matches!(
+            values[2].value,
+            Some(log_entry_value::Value::Requests(_))
+        ));
+        assert!(matches!(
+            values[3].value,
+            Some(log_entry_value::Value::Requests(_))
+        ));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_concurrent_write() {
+    simulate(async |env| {
+        let lc = Rc::new(env.open().await);
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let writes: Vec<_> = (0..10)
+            .map(|i| {
+                let lc = Rc::clone(&lc);
+                env.runtime.spawn(async move {
+                    let response = write(&lc, &format!("key-{i}")).await.unwrap();
+                    response.puts[0].version.version_id
+                })
+            })
+            .collect();
+        let mut versions = Vec::new();
+        for write in writes {
+            versions.push(write.await);
+        }
+        versions.sort_unstable();
+        assert_eq!(versions, (0..10).collect::<Vec<_>>());
+        assert_eq!(lc.applied_offset.get(), 9);
+        Rc::into_inner(lc).unwrap().close().await.unwrap();
+    });
+}
+
+/// An entry that fails to apply fails, and the term applies no entry after it:
+/// the next leader applies them, from the log.
+#[test]
+fn test_leader_controller_failed_apply_until_new_term() {
+    for value in [
+        // An unsupported feature, which the database refuses
+        LogEntryValue {
+            value: feature_enable_values(&[EnumValue::from(999)]).into(),
+            ..LogEntryValue::default()
+        }
+        .encode_to_vec(),
+        // No request
+        LogEntryValue::default().encode_to_vec(),
+        // Not a value
+        vec![0xff],
+    ] {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (failed, failure) = oneshot::channel();
+            let (next, next_failure) = oneshot::channel();
+            lc.propose(value.clone(), Some(failed)).await.unwrap();
+            let request = LogEntryValue {
+                value: WriteRequests {
+                    writes: vec![puts(vec![put("a", "0")])],
+                    ..WriteRequests::default()
+                }
+                .into(),
+                ..LogEntryValue::default()
+            };
+            lc.propose(request.encode_to_vec(), Some(next))
+                .await
+                .unwrap();
+            lc.sync().await.unwrap();
+
+            let err = failure.await.unwrap().unwrap_err();
+            assert!(
+                matches!(err, LeaderError::Db(_) | LeaderError::Apply(_)),
+                "{err}"
+            );
+            let err = next_failure.await.unwrap().unwrap_err();
+            assert!(
+                matches!(err, LeaderError::NotApplied { offset: 1 }),
+                "{err}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
+            );
+            let err = write(&lc, "b").await.unwrap_err();
+            assert!(
+                matches!(err, LeaderError::NotApplied { offset: 2 }),
+                "{err}"
+            );
+            assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_logs_a_failed_apply() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (failed, failure) = oneshot::channel();
+            lc.propose(LogEntryValue::default().encode_to_vec(), Some(failed))
+                .await
+                .unwrap();
+            lc.sync().await.unwrap();
+            failure.await.unwrap().unwrap_err();
+            lc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(|line| line
+            == "ERROR oxia_dataserver::controller::lead::leader_controller::applier: Failed to \
+                apply a committed entry: the term applies no other entry namespace=\"default\" \
+                shard=1 offset=0 error=unknown proposal type"),
+        "{logs:#?}"
+    );
+}
+
+/// A database that another holder keeps is left open by the close, for its
+/// holder to close.
+#[test]
+fn test_leader_controller_close_leaves_a_database_held_elsewhere() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let db = Rc::clone(&lc.db);
+        lc.close().await.unwrap();
+        Rc::into_inner(db).unwrap().close().await.unwrap();
     });
 }
 
@@ -594,6 +873,10 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: "wal".into(),
+            log: wal::Options {
+                segment_size: 128 * 1024,
+                sync_data: true,
+            },
             ..wal::FactoryOptions::default()
         },
     );
@@ -650,9 +933,10 @@ fn head(response: &NewTermResponse) -> (i64, i64) {
 fn next_offset(lc: &LeaderController<SimFs>) -> i64 {
     lc.state
         .borrow()
-        .tracker
+        .leading
         .as_ref()
         .unwrap()
+        .tracker
         .peek_next_offset()
 }
 
@@ -688,4 +972,30 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .filter(|line| line.contains(" oxia_dataserver::controller::lead::leader_controller"))
         .map(|line| line.trim_start().to_owned())
         .collect()
+}
+
+async fn write(lc: &LeaderController<SimFs>, key: &str) -> Result<WriteResponse, LeaderError> {
+    lc.write(puts(vec![put(key, key)])).await
+}
+
+async fn entries(lc: &LeaderController<SimFs>) -> Vec<LogEntry> {
+    let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
+    let mut buf = Vec::new();
+    let mut entries = Vec::new();
+    while reader.has_next() {
+        let record = reader.read_next(&mut buf).await.unwrap();
+        entries.push(LogEntry::decode_from_slice(record.payload).unwrap());
+    }
+    entries
+}
+
+fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
+    ControlRequest {
+        value: FeatureEnableRequest {
+            features: features.to_vec(),
+            ..FeatureEnableRequest::default()
+        }
+        .into(),
+        ..ControlRequest::default()
+    }
 }
