@@ -78,7 +78,7 @@ fn test_read_write_segment_non_zero() {
         for offset in [4, 8] {
             let err = rw.append(offset, b"entry").unwrap_err();
             assert!(
-                matches!(err, Error::InvalidNextOffset { expected: 7, .. }),
+                matches!(err, WalError::InvalidNextOffset { expected: 7, .. }),
                 "{err}"
             );
             assert_eq!(rw.base_offset(), 5);
@@ -143,7 +143,7 @@ fn test_read_write_segment_broken_data() {
                 .await;
                 if commit_offset == 2 {
                     let err = reopened.unwrap_err();
-                    let Error::Recovery { error, .. } = &err else {
+                    let WalError::Recovery { error, .. } = &err else {
                         panic!("{context}: {err}");
                     };
                     assert_eq!(error.entry_offset, 2, "{context}");
@@ -282,7 +282,7 @@ fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
                 break;
             }
             match opened.unwrap_err() {
-                Error::Io { context, .. } => contexts.push(context),
+                WalError::Io { context, .. } => contexts.push(context),
                 err => panic!("{err}"),
             }
         }
@@ -334,7 +334,7 @@ fn test_segment_append_should_not_panic() {
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..51);
         let err = rw.append(51, b"entry-51").unwrap_err();
-        assert!(matches!(err, Error::SegmentFull { size: 8 }), "{err}");
+        assert!(matches!(err, WalError::SegmentFull { size: 8 }), "{err}");
     });
 }
 
@@ -464,7 +464,7 @@ fn test_read_write_segment_flush_syncs_data() {
         assert!(
             matches!(
                 err,
-                Error::Io {
+                WalError::Io {
                     context: "failed to sync segment file",
                     ..
                 }
@@ -786,7 +786,7 @@ fn test_read_write_segment_open_fails_on_filesystem_errors() {
                     rw.close().await.unwrap();
                     break;
                 }
-                Err(Error::Io { context, .. }) => contexts.push(context),
+                Err(WalError::Io { context, .. }) => contexts.push(context),
                 Err(err) => panic!("{err}"),
             }
         }
@@ -815,7 +815,7 @@ fn test_read_write_segment_open_fails_on_filesystem_errors() {
                 break;
             }
             let err = opened.unwrap_err();
-            assert!(matches!(err, Error::Io { .. }), "{err}");
+            assert!(matches!(err, WalError::Io { .. }), "{err}");
             failures += 1;
         }
         assert!(failures >= 4, "{failures}");
@@ -836,7 +836,7 @@ fn test_read_write_segment_open_fails_when_segment_file_cannot_be_statted() {
         assert!(
             matches!(
                 err,
-                Error::Io {
+                WalError::Io {
                     context: "failed to stat segment file",
                     ..
                 }
@@ -860,9 +860,9 @@ fn test_read_write_segment_read_reports_corrupted_record() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 0,
-                    error: codec::Error::Corrupted { .. },
+                    error: codec::CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -885,8 +885,8 @@ fn test_read_write_segment_read_reports_empty_record() {
         assert!(
             matches!(
                 err,
-                Error::Record {
-                    error: codec::Error::EmptyPayload,
+                WalError::Record {
+                    error: codec::CodecError::EmptyPayload,
                     ..
                 }
             ),
@@ -907,7 +907,7 @@ fn test_read_write_segment_read_rejects_offset_outside_segment() {
             assert!(
                 matches!(
                     err,
-                    Error::OffsetOutOfRange {
+                    WalError::OffsetOutOfRange {
                         first: 10,
                         last: 10,
                         ..
@@ -941,7 +941,7 @@ fn test_read_write_segment_append_rejects_empty_payload() {
     simulate(async |fs| {
         let rw = open(&fs, 0, 1024, None).await;
         let err = rw.append(0, b"").unwrap_err();
-        assert!(matches!(err, Error::EmptyPayload), "{err}");
+        assert!(matches!(err, WalError::EmptyPayload), "{err}");
         assert_eq!(rw.last_offset(), INVALID_OFFSET);
     });
 }
@@ -979,7 +979,7 @@ fn test_read_write_segment_close_reports_index_write_failure() {
                 // its write
                 fs.fail_at(n);
                 let err = rw.close().await.unwrap_err();
-                assert!(matches!(err, Error::Io { .. }), "{codec:?}: {err}");
+                assert!(matches!(err, WalError::Io { .. }), "{codec:?}: {err}");
             });
         }
     }
@@ -992,7 +992,7 @@ fn test_read_write_segment_truncate_rejects_offset_outside_segment() {
         rw.append(10, b"entry-10").unwrap();
         for offset in [9, 11] {
             let err = rw.truncate(offset).await.unwrap_err();
-            assert!(matches!(err, Error::OffsetOutOfRange { .. }), "{err}");
+            assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
         assert_eq!(rw.last_offset(), 10);
     });
@@ -1010,8 +1010,8 @@ fn test_read_write_segment_truncate_fails_on_corrupted_record() {
         assert!(
             matches!(
                 err,
-                Error::Record {
-                    error: codec::Error::Corrupted { .. },
+                WalError::Record {
+                    error: codec::CodecError::Corrupted { .. },
                     ..
                 }
             ),

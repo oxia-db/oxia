@@ -54,7 +54,7 @@ pub struct Manifest<F: Fs> {
 impl<F: Fs> Manifest<F> {
     /// Opens the `MANIFEST` in `dir`, the database's directory. Without one, it
     /// creates the directory and an unbound `MANIFEST`, as Go's `NewManifest`.
-    pub async fn open(fs: F, dir: &Path) -> Result<Self, Error> {
+    pub async fn open(fs: F, dir: &Path) -> Result<Self, ManifestError> {
         let instance_id = match read(&fs, &dir.join(FILE_NAME)).await? {
             Some(instance_id) => instance_id,
             None => {
@@ -77,13 +77,13 @@ impl<F: Fs> Manifest<F> {
 
     /// Binds the server to the instance `id`, and returns whether this call
     /// bound it: binding it to its own id again does nothing, and to another id
-    /// fails with [`Error::OtherInstanceId`].
+    /// fails with [`ManifestError::OtherInstanceId`].
     ///
     /// The server stays unbound if the write fails, even when only the sync of
     /// the directory failed, and the new `MANIFEST` is in place, as in Go.
-    pub async fn set_instance_id(&mut self, id: &str) -> Result<bool, Error> {
+    pub async fn set_instance_id(&mut self, id: &str) -> Result<bool, ManifestError> {
         if id.is_empty() {
-            return Err(Error::EmptyInstanceId);
+            return Err(ManifestError::EmptyInstanceId);
         }
         match &self.instance_id {
             None => {
@@ -92,7 +92,7 @@ impl<F: Fs> Manifest<F> {
                 Ok(true)
             }
             Some(bound) if bound == id => Ok(false),
-            Some(bound) => Err(Error::OtherInstanceId {
+            Some(bound) => Err(ManifestError::OtherInstanceId {
                 id: id.to_owned(),
                 bound: bound.clone(),
             }),
@@ -103,13 +103,13 @@ impl<F: Fs> Manifest<F> {
 /// The id of the instance in the `MANIFEST` in `dir`, as Go's `ReadInstanceID`
 /// reads it: `None` without a `MANIFEST`, which it doesn't create, or before a
 /// cluster binds the server.
-pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, Error> {
+pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, ManifestError> {
     Ok(read(fs, &dir.join(FILE_NAME)).await?.flatten())
 }
 
 /// The instance id in the `MANIFEST` at `path`, or `None` if there is no file.
-async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, Error> {
-    let read_error = |source| Error::Read {
+async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, ManifestError> {
+    let read_error = |source| ManifestError::Read {
         path: path.to_path_buf(),
         source,
     };
@@ -121,10 +121,11 @@ async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, Erro
     let json = read_all(&disk).await;
     // Go's os.ReadFile doesn't look at the close of a file it read either
     let _ = disk.close().await;
-    let instance_id = decode(&json.map_err(read_error)?).map_err(|source| Error::Decode {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let instance_id =
+        decode(&json.map_err(read_error)?).map_err(|source| ManifestError::Decode {
+            path: path.to_path_buf(),
+            source,
+        })?;
     Ok(Some(instance_id))
 }
 
@@ -255,11 +256,11 @@ fn escape(s: &str, json: &mut Vec<u8>) {
 }
 
 /// Replaces the `MANIFEST` in `dir` with the one of `instance_id`.
-async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), Error> {
+async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), ManifestError> {
     let path = dir.join(FILE_NAME);
     replace(fs, dir, &path, encode(instance_id))
         .await
-        .map_err(|source| Error::Write { path, source })
+        .map_err(|source| ManifestError::Write { path, source })
 }
 
 /// Replaces the file at `path`, in `dir`, with `bytes`, as Go's
@@ -293,9 +294,10 @@ async fn replace<F: Fs>(fs: &F, dir: &Path, path: &Path, bytes: Vec<u8>) -> robl
 
 /// Why the `MANIFEST` couldn't be read or written, or the server couldn't be
 /// bound.
-#[derive(Debug)]
-pub enum Error {
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
     /// The `MANIFEST` couldn't be read.
+    #[error("failed to read {}: {source}", path.display())]
     Read {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -303,6 +305,7 @@ pub enum Error {
         source: roble::Error,
     },
     /// The `MANIFEST` isn't the JSON of its document.
+    #[error("failed to decode {}: {source}", path.display())]
     Decode {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -310,6 +313,7 @@ pub enum Error {
         source: serde_json::Error,
     },
     /// The `MANIFEST` couldn't be written.
+    #[error("failed to write {}: {source}", path.display())]
     Write {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -317,48 +321,17 @@ pub enum Error {
         source: roble::Error,
     },
     /// An empty instance id, which binds nothing.
+    #[error("instance id must not be empty")]
     EmptyInstanceId,
     /// The server is bound to another instance: Go's `ErrFailedPrecondition`,
     /// which `Handshake` answers with `MISMATCH`.
+    #[error("failed precondition: instance id {id:?}, bound to {bound:?}")]
     OtherInstanceId {
         /// The id it was asked to bind.
         id: String,
         /// The id it is bound to.
         bound: String,
     },
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Read { path, source } => {
-                write!(f, "failed to read {}: {source}", path.display())
-            }
-            Error::Decode { path, source } => {
-                write!(f, "failed to decode {}: {source}", path.display())
-            }
-            Error::Write { path, source } => {
-                write!(f, "failed to write {}: {source}", path.display())
-            }
-            Error::EmptyInstanceId => f.write_str("instance id must not be empty"),
-            Error::OtherInstanceId { id, bound } => {
-                write!(
-                    f,
-                    "failed precondition: instance id {id:?}, bound to {bound:?}"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Read { source, .. } | Error::Write { source, .. } => Some(source),
-            Error::Decode { source, .. } => Some(source),
-            Error::EmptyInstanceId | Error::OtherInstanceId { .. } => None,
-        }
-    }
 }
 
 #[cfg(test)]

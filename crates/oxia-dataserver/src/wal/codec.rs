@@ -26,8 +26,6 @@
 //! its payload from the segment's buffer, where Go copies it. It appends what
 //! it writes to the caller's vectors, which the caller reuses (D39).
 
-use std::fmt;
-
 use oxia_common::crc::Checksum;
 
 /// The format of a segment and of its index, which their files' extensions
@@ -89,15 +87,15 @@ impl Codec {
     ///
     /// # Errors
     ///
-    /// - [`Error::Overflow`]: the header or the payload runs past the end of
+    /// - [`CodecError::Overflow`]: the header or the payload runs past the end of
     ///   `buf`.
-    /// - [`Error::EmptyPayload`]: the length is zero, where the records end.
-    /// - [`Error::Corrupted`]: the CRC doesn't match.
-    pub fn read_record(self, buf: &[u8], offset: u32) -> Result<Record<'_>, Error> {
+    /// - [`CodecError::EmptyPayload`]: the length is zero, where the records end.
+    /// - [`CodecError::Corrupted`]: the CRC doesn't match.
+    pub fn read_record(self, buf: &[u8], offset: u32) -> Result<Record<'_>, CodecError> {
         let len = buf.len() as u64;
         let header_end = u64::from(offset) + u64::from(self.header_size());
         if header_end > len {
-            return Err(Error::Overflow {
+            return Err(CodecError::Overflow {
                 end: header_end,
                 len,
             });
@@ -105,11 +103,11 @@ impl Codec {
         let start = offset as usize;
         let size = read_u32(buf, start);
         if size == 0 {
-            return Err(Error::EmptyPayload);
+            return Err(CodecError::EmptyPayload);
         }
         let end = header_end + u64::from(size);
         if end > len {
-            return Err(Error::Overflow { end, len });
+            return Err(CodecError::Overflow { end, len });
         }
         // Both within buf, so within usize
         let payload = &buf[header_end as usize..end as usize];
@@ -120,7 +118,7 @@ impl Codec {
                 let payload_crc = read_u32(buf, start + 8);
                 let computed = Checksum(previous_crc).update(payload).value();
                 if computed != payload_crc {
-                    return Err(Error::Corrupted {
+                    return Err(CodecError::Corrupted {
                         stored: payload_crc,
                         computed,
                     });
@@ -203,7 +201,7 @@ impl Codec {
                     recovery.last_crc = record.payload_crc;
                     recovery.last_entry_offset += 1;
                 }
-                Err(Error::EmptyPayload) => break None,
+                Err(CodecError::EmptyPayload) => break None,
                 Err(error) => break Some(error),
             }
         };
@@ -236,19 +234,19 @@ impl Codec {
     ///
     /// # Errors
     ///
-    /// - [`Error::EmptyIndex`]: the file holds no position.
-    /// - [`Error::Corrupted`]: in V2, the CRC doesn't match the positions.
-    pub fn decode_index(self, file: &[u8]) -> Result<&[u8], Error> {
+    /// - [`CodecError::EmptyIndex`]: the file holds no position.
+    /// - [`CodecError::Corrupted`]: in V2, the CRC doesn't match the positions.
+    pub fn decode_index(self, file: &[u8]) -> Result<&[u8], CodecError> {
         let header_size = self.index_header_size() as usize;
         if file.len() <= header_size {
-            return Err(Error::EmptyIndex { len: file.len() });
+            return Err(CodecError::EmptyIndex { len: file.len() });
         }
         let (header, index) = file.split_at(header_size);
         if self == Self::V2 {
             let stored = read_u32(header, 0);
             let computed = Checksum(0).update(index).value();
             if computed != stored {
-                return Err(Error::Corrupted { stored, computed });
+                return Err(CodecError::Corrupted { stored, computed });
             }
         }
         Ok(index)
@@ -280,14 +278,15 @@ pub struct Recovery {
     pub last_entry_offset: i64,
     /// What was wrong with the V2 record at `end`, which the recovery
     /// discarded with everything after it, for the log to report.
-    pub discarded: Option<Error>,
+    pub discarded: Option<CodecError>,
 }
 
 /// What is wrong with a record, or with an index file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CodecError {
     /// The record, or its header, ends at `end`, past the end of the buffer,
     /// at `len`: the record is cut short, or its length is corrupted.
+    #[error("offset overflow: the record ends at {end}, past the end of the buffer at {len}")]
     Overflow {
         /// Where the record, or its header, ends.
         end: u64,
@@ -295,9 +294,11 @@ pub enum Error {
         len: u64,
     },
     /// The record's length is zero, which is where the records end.
+    #[error("empty payload")]
     EmptyPayload,
     /// The CRC stored doesn't match the one computed from the bytes it
     /// covers.
+    #[error("data corrupted: stored CRC {stored:#010x}, computed {computed:#010x}")]
     Corrupted {
         /// The CRC stored.
         stored: u32,
@@ -305,51 +306,23 @@ pub enum Error {
         computed: u32,
     },
     /// The index file holds no position.
+    #[error("data corrupted: an index file of {len} bytes has no entries")]
     EmptyIndex {
         /// The length of the file.
         len: usize,
     },
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Overflow { end, len } => write!(
-                f,
-                "offset overflow: the record ends at {end}, past the end of the buffer at {len}"
-            ),
-            Self::EmptyPayload => f.write_str("empty payload"),
-            Self::Corrupted { stored, computed } => write!(
-                f,
-                "data corrupted: stored CRC {stored:#010x}, computed {computed:#010x}"
-            ),
-            Self::EmptyIndex { len } => write!(
-                f,
-                "data corrupted: an index file of {len} bytes has no entries"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
 /// A V2 record that [`Codec::recover_index`] can't discard, since its entry
 /// may have been acknowledged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("entry {entry_offset}: {error}")]
 pub struct RecoveryError {
     /// The entry of the record.
     pub entry_offset: i64,
     /// What is wrong with the record.
-    pub error: Error,
+    pub error: CodecError,
 }
-
-impl fmt::Display for RecoveryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "entry {}: {}", self.entry_offset, self.error)
-    }
-}
-
-impl std::error::Error for RecoveryError {}
 
 /// The big-endian integer at `offset` in `buf`, as Go's `ReadInt`.
 fn read_u32(buf: &[u8], offset: usize) -> u32 {

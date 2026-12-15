@@ -31,7 +31,7 @@ use super::readwrite_segment::ReadWriteSegment;
 use super::recent_entries::RecentEntries;
 use super::segment_config::SegmentConfig;
 use super::trimmer::Trimmer;
-use super::{Error, INVALID_OFFSET};
+use super::{INVALID_OFFSET, WalError};
 
 /// The offset up to which the entries of the log are committed, as the Go
 /// log's `CommitOffsetProvider`: opening a segment asks it, so that the
@@ -98,17 +98,17 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Io`]: the filesystem failed.
-    /// - [`Error::InvalidSegmentName`]: a segment file isn't named after an
+    /// - [`WalError::Io`]: the filesystem failed.
+    /// - [`WalError::InvalidSegmentName`]: a segment file isn't named after an
     ///   offset.
-    /// - [`Error::Recovery`], [`Error::Record`]: a segment is corrupted.
+    /// - [`WalError::Recovery`], [`WalError::Record`]: a segment is corrupted.
     pub async fn open(
         fs: F,
         runtime: Runtime,
         path: &Path,
         options: Options,
         commit_offset: Option<CommitOffset>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, WalError> {
         let read_only = ReadOnlySegments::open(fs.clone(), runtime.clone(), path).await?;
         let wal = Wal {
             fs,
@@ -169,7 +169,7 @@ impl<F: Fs> Wal<F> {
     ///
     /// [`append_async`]: Self::append_async
     /// [`sync`]: Self::sync
-    pub async fn append(&self, entry: &LogEntry) -> Result<u32, Error> {
+    pub async fn append(&self, entry: &LogEntry) -> Result<u32, WalError> {
         let crc = self.append_async(entry, None).await?;
         self.sync().await?;
         Ok(crc)
@@ -186,14 +186,14 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Closed`]: the log is closed.
-    /// - [`Error::InvalidOffset`]: the offset is negative.
-    /// - [`Error::InvalidNextOffset`]: the offset isn't the one after the last
+    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::InvalidOffset`]: the offset is negative.
+    /// - [`WalError::InvalidNextOffset`]: the offset isn't the one after the last
     ///   entry.
-    /// - [`Error::EmptyPayload`]: the entry encodes to nothing.
-    /// - [`Error::SegmentFull`]: the entry is larger than
+    /// - [`WalError::EmptyPayload`]: the entry encodes to nothing.
+    /// - [`WalError::SegmentFull`]: the entry is larger than
     ///   [`max_entry_size`].
-    /// - [`Error::Io`]: rolling the segment over failed.
+    /// - [`WalError::Io`]: rolling the segment over failed.
     ///
     /// [`sync`]: Self::sync
     /// [`last_offset`]: Self::last_offset
@@ -202,7 +202,7 @@ impl<F: Fs> Wal<F> {
         &self,
         entry: &LogEntry,
         previous_crc: Option<u32>,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, WalError> {
         let _writes = self.writes.lock().await;
         self.check_next_offset(entry.offset)?;
         let mut payload = mem::take(&mut self.state.borrow_mut().payload);
@@ -225,22 +225,22 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Closed`]: the log is closed.
-    /// - [`Error::Io`]: a write or a sync failed. The next sync tries again.
+    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::Io`]: a write or a sync failed. The next sync tries again.
     ///
     /// [`last_offset`]: Self::last_offset
-    pub async fn sync(&self) -> Result<(), Error> {
+    pub async fn sync(&self) -> Result<(), WalError> {
         let _files = self.files.read().await;
         let _turn = self.syncs.lock().await;
         let (current, pending, last_appended) = {
             let state = self.state.borrow();
             if state.closed {
-                return Err(Error::Closed);
+                return Err(WalError::Closed);
             }
             if state.pending_close.is_empty() && state.last_synced == state.last_appended {
                 return Ok(());
             }
-            let current = state.current.clone().ok_or(Error::Closed)?;
+            let current = state.current.clone().ok_or(WalError::Closed)?;
             (current, state.pending_close.clone(), state.last_appended)
         };
         for segment in pending {
@@ -270,17 +270,21 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Closed`]: the log is closed.
-    /// - [`Error::SegmentNotFound`], [`Error::OffsetOutOfRange`]: the log
+    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::SegmentNotFound`], [`WalError::OffsetOutOfRange`]: the log
     ///   doesn't hold the entry.
-    /// - [`Error::Record`]: its record is corrupted.
-    /// - [`Error::Io`]: the filesystem failed.
-    pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+    /// - [`WalError::Record`]: its record is corrupted.
+    /// - [`WalError::Io`]: the filesystem failed.
+    pub async fn read<'b>(
+        &self,
+        offset: i64,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Record<'b>, WalError> {
         let _files = self.files.read().await;
         let (segment, read_only) = {
             let state = self.state.borrow();
             if state.closed {
-                return Err(Error::Closed);
+                return Err(WalError::Closed);
             }
             if let Some(crcs) = state.recent.read(offset, buf) {
                 return Ok(Record {
@@ -322,13 +326,13 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Closed`]: the log is closed.
-    /// - [`Error::OffsetOutOfRange`]: `last_safe_offset` is after the last
+    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::OffsetOutOfRange`]: `last_safe_offset` is after the last
     ///   entry.
-    /// - [`Error::Io`], [`Error::Record`]: the filesystem failed, or a segment
+    /// - [`WalError::Io`], [`WalError::Record`]: the filesystem failed, or a segment
     ///   is corrupted. The log may be left without a segment to append to:
     ///   then it can only be closed.
-    pub async fn truncate(&self, last_safe_offset: i64) -> Result<i64, Error> {
+    pub async fn truncate(&self, last_safe_offset: i64) -> Result<i64, WalError> {
         if last_safe_offset == INVALID_OFFSET {
             self.clear().await?;
             return Ok(self.last_offset());
@@ -380,14 +384,14 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::Closed`]: the log is closed.
-    /// - [`Error::Io`]: the filesystem failed. The log may be left without a
+    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::Io`]: the filesystem failed. The log may be left without a
     ///   segment to append to: then it can only be closed.
-    pub async fn clear(&self) -> Result<(), Error> {
+    pub async fn clear(&self) -> Result<(), WalError> {
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         if self.state.borrow().closed {
-            return Err(Error::Closed);
+            return Err(WalError::Closed);
         }
         self.clear_locked().await
     }
@@ -399,8 +403,8 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`]: the filesystem failed. The log is closed all the same.
-    pub async fn close(&self) -> Result<(), Error> {
+    /// [`WalError::Io`]: the filesystem failed. The log is closed all the same.
+    pub async fn close(&self) -> Result<(), WalError> {
         let trimmer = self.trimmer.borrow_mut().take();
         if let Some(trimmer) = trimmer {
             trimmer.close().await;
@@ -425,8 +429,8 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`]: the filesystem failed.
-    pub async fn delete(&self) -> Result<(), Error> {
+    /// [`WalError::Io`]: the filesystem failed.
+    pub async fn delete(&self) -> Result<(), WalError> {
         self.close().await?;
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
@@ -456,18 +460,22 @@ impl<F: Fs> Wal<F> {
         &self,
         first_offset: i64,
         generation: u64,
-        before_delete: impl AsyncFnOnce() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        before_delete: impl AsyncFnOnce() -> Result<(), WalError>,
+    ) -> Result<(), WalError> {
         let _files = self.files.read().await;
         let (read_only, current) = {
             let state = self.state.borrow();
             if state.closed {
-                return Err(Error::Closed);
+                return Err(WalError::Closed);
             }
             if state.generation != generation || first_offset <= state.first_offset {
                 return Ok(());
             }
-            let current = state.current.as_ref().ok_or(Error::Closed)?.base_offset();
+            let current = state
+                .current
+                .as_ref()
+                .ok_or(WalError::Closed)?
+                .base_offset();
             (state.read_only.clone(), current)
         };
         read_only.trim(first_offset, current, before_delete).await?;
@@ -475,7 +483,7 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    async fn recover(&self) -> Result<(), Error> {
+    async fn recover(&self) -> Result<(), WalError> {
         let mut segments = list_segments(&self.fs, &self.path).await?;
         let mut last_crc = 0;
         while let [.., previous, last] = segments[..] {
@@ -484,7 +492,7 @@ impl<F: Fs> Wal<F> {
                     last_crc = crc;
                     break;
                 }
-                Err(Error::EmptySegment { .. }) => {}
+                Err(WalError::EmptySegment { .. }) => {}
                 Err(e) => return Err(e),
             }
             self.discard_trailing_segment(last).await?;
@@ -508,7 +516,7 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    async fn discard_trailing_segment(&self, base_offset: i64) -> Result<(), Error> {
+    async fn discard_trailing_segment(&self, base_offset: i64) -> Result<(), WalError> {
         tracing::warn!(
             wal_path = %self.path.display(),
             base_offset,
@@ -522,23 +530,23 @@ impl<F: Fs> Wal<F> {
         self.reopen_read_only().await
     }
 
-    async fn reopen_read_only(&self) -> Result<(), Error> {
+    async fn reopen_read_only(&self) -> Result<(), WalError> {
         let read_only =
             ReadOnlySegments::open(self.fs.clone(), self.runtime.clone(), &self.path).await?;
         self.state.borrow_mut().read_only = Rc::new(read_only);
         Ok(())
     }
 
-    fn check_next_offset(&self, offset: i64) -> Result<(), Error> {
+    fn check_next_offset(&self, offset: i64) -> Result<(), WalError> {
         let state = self.state.borrow();
         if state.closed {
-            return Err(Error::Closed);
+            return Err(WalError::Closed);
         }
         if offset < 0 {
-            return Err(Error::InvalidOffset { offset });
+            return Err(WalError::InvalidOffset { offset });
         }
         if state.last_appended != INVALID_OFFSET && offset != state.last_appended + 1 {
-            return Err(Error::InvalidNextOffset {
+            return Err(WalError::InvalidNextOffset {
                 offset,
                 expected: state.last_appended + 1,
             });
@@ -551,7 +559,7 @@ impl<F: Fs> Wal<F> {
         offset: i64,
         payload: &[u8],
         previous_crc: Option<u32>,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, WalError> {
         let restart = {
             let state = self.state.borrow();
             state.last_appended == INVALID_OFFSET
@@ -565,7 +573,7 @@ impl<F: Fs> Wal<F> {
         let previous_crc = current.last_crc();
         match current.append(offset, payload) {
             Ok(()) => {}
-            Err(Error::SegmentFull { .. }) => {
+            Err(WalError::SegmentFull { .. }) => {
                 current = self.roll_over(current).await?;
                 current.append(offset, payload)?;
             }
@@ -583,7 +591,7 @@ impl<F: Fs> Wal<F> {
         Ok(payload_crc)
     }
 
-    async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), Error> {
+    async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), WalError> {
         let _files = self.files.write().await;
         let current = {
             let mut state = self.state.borrow_mut();
@@ -601,7 +609,7 @@ impl<F: Fs> Wal<F> {
     async fn roll_over(
         &self,
         rolled: Rc<ReadWriteSegment<F>>,
-    ) -> Result<Rc<ReadWriteSegment<F>>, Error> {
+    ) -> Result<Rc<ReadWriteSegment<F>>, WalError> {
         let base_offset = self.state.borrow().last_appended + 1;
         let next = Rc::new(self.open_segment(base_offset, rolled.last_crc()).await?);
         self.state.borrow_mut().current = Some(next.clone());
@@ -616,7 +624,7 @@ impl<F: Fs> Wal<F> {
         Ok(next)
     }
 
-    async fn drain_pending(&self) -> Result<(), Error> {
+    async fn drain_pending(&self) -> Result<(), WalError> {
         let pending = mem::take(&mut self.state.borrow_mut().pending_close);
         let mut result = Ok(());
         for segment in pending {
@@ -630,7 +638,7 @@ impl<F: Fs> Wal<F> {
         result
     }
 
-    async fn clear_locked(&self) -> Result<(), Error> {
+    async fn clear_locked(&self) -> Result<(), WalError> {
         {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
@@ -656,7 +664,7 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    async fn remove_files(&self) -> Result<(), Error> {
+    async fn remove_files(&self) -> Result<(), WalError> {
         let files = self.fs.list(&self.path).await.map_err(io_error(
             "failed to list files in wal directory",
             &self.path,
@@ -678,7 +686,7 @@ impl<F: Fs> Wal<F> {
         &self,
         base_offset: i64,
         last_crc: u32,
-    ) -> Result<ReadWriteSegment<F>, Error> {
+    ) -> Result<ReadWriteSegment<F>, WalError> {
         let commit_offset = self.commit_offset.as_ref().map(|offset| offset());
         ReadWriteSegment::open(
             self.fs.clone(),
@@ -691,8 +699,8 @@ impl<F: Fs> Wal<F> {
         .await
     }
 
-    fn current(&self) -> Result<Rc<ReadWriteSegment<F>>, Error> {
-        self.state.borrow().current.clone().ok_or(Error::Closed)
+    fn current(&self) -> Result<Rc<ReadWriteSegment<F>>, WalError> {
+        self.state.borrow().current.clone().ok_or(WalError::Closed)
     }
 
     fn read_only(&self) -> Rc<ReadOnlySegments<F>> {
@@ -700,7 +708,7 @@ impl<F: Fs> Wal<F> {
     }
 }
 
-async fn release<F: Fs>(segment: Rc<ReadWriteSegment<F>>) -> Result<(), Error> {
+async fn release<F: Fs>(segment: Rc<ReadWriteSegment<F>>) -> Result<(), WalError> {
     match Rc::try_unwrap(segment) {
         Ok(segment) => segment.close().await,
         Err(_) => Ok(()),

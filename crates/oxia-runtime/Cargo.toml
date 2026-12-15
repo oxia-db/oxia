@@ -24,6 +24,7 @@ publish.workspace = true
 
 [dependencies]
 compio = { workspace = true, features = ["time"] }
+thiserror.workspace = true
 
 [dev-dependencies]
 compio = { workspace = true, features = ["macros"] }

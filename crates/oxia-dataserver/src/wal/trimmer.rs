@@ -21,7 +21,7 @@ use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::Notify;
 
-use super::{Error, INVALID_OFFSET, Wal};
+use super::{INVALID_OFFSET, Wal, WalError};
 
 /// How long the entries stay in the log by default, as `DefaultRetention` in
 /// Go.
@@ -158,7 +158,7 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
         }
     }
 
-    pub(super) async fn trim(&self) -> Result<(), Error> {
+    pub(super) async fn trim(&self) -> Result<(), WalError> {
         let generation = self.wal.generation();
         let last = self.wal.last_offset();
         if last == INVALID_OFFSET {
@@ -186,7 +186,7 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
                 self.provider
                     .flush_database()
                     .await
-                    .map_err(|source| Error::FlushDatabase { source })
+                    .map_err(|source| WalError::FlushDatabase { source })
             })
             .await
     }
@@ -197,7 +197,7 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
         mut last: i64,
         cutoff: i128,
         buf: &mut Vec<u8>,
-    ) -> Result<i64, Error> {
+    ) -> Result<i64, WalError> {
         while first < last {
             let middle = (first + last) / 2 + (first + last) % 2;
             if cutoff < self.timestamp(middle, buf).await? {
@@ -209,11 +209,11 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
         Ok(first)
     }
 
-    async fn timestamp(&self, offset: i64, buf: &mut Vec<u8>) -> Result<i128, Error> {
+    async fn timestamp(&self, offset: i64, buf: &mut Vec<u8>) -> Result<i128, WalError> {
         let mut reader = self.wal.reader(offset - 1)?;
         let record = reader.read_next(buf).await?;
         let entry = LogEntry::decode_from_slice(record.payload)
-            .map_err(|source| Error::Decode { offset, source })?;
+            .map_err(|source| WalError::Decode { offset, source })?;
         Ok(i128::from(entry.timestamp))
     }
 }

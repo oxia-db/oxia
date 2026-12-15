@@ -48,7 +48,7 @@ fn test_reader_append() {
         waiting.close();
 
         let err = wal.append(&entry(88, "E")).await.unwrap_err();
-        assert!(matches!(err, Error::InvalidNextOffset { .. }), "{err}");
+        assert!(matches!(err, WalError::InvalidNextOffset { .. }), "{err}");
         wal.close().await.unwrap();
     });
 }
@@ -87,7 +87,7 @@ fn test_reader_read_next() {
         assert_eq!((entry.term, entry.offset), (1, 99));
         assert_eq!(entry.value, b"entry-99");
         let err = reader.read_next(&mut buf).await.unwrap_err();
-        assert!(matches!(err, Error::OffsetOutOfRange { .. }), "{err}");
+        assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         assert!(!reader.has_next());
     });
 }
@@ -122,7 +122,7 @@ fn test_reader_read_next_fails_when_closed() {
             reader.close();
             assert!(!reader.has_next());
             let err = reader.read_next(&mut Vec::new()).await.unwrap_err();
-            assert!(matches!(err, Error::ReaderClosed), "{err}");
+            assert!(matches!(err, WalError::ReaderClosed), "{err}");
         }
     });
 }
@@ -134,7 +134,7 @@ fn test_reverse_reader_read_next_fails_on_empty_wal() {
         let mut reader = wal.reverse_reader();
         assert!(!reader.has_next());
         let err = reader.read_next(&mut Vec::new()).await.unwrap_err();
-        assert!(matches!(err, Error::SegmentNotFound { .. }), "{err}");
+        assert!(matches!(err, WalError::SegmentNotFound { .. }), "{err}");
     });
 }
 
@@ -149,7 +149,7 @@ fn test_reader_fails_before_first_entry() {
         assert!(
             matches!(
                 err,
-                Error::Trimmed {
+                WalError::Trimmed {
                     offset: 6,
                     first: 10
                 }

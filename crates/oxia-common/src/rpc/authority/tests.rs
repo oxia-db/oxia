@@ -133,21 +133,24 @@ fn test_get_authority() {
     let err = from_header(Some("tls://host:6648")).unwrap_err();
     assert_eq!(
         err,
-        Error::Invalid {
+        AuthorityError::Invalid {
             address: "tls://host:6648".to_owned(),
             problem: Problem::Scheme,
         }
     );
 
     // A request without the authority in its metadata, or without metadata
-    assert_eq!(from_header(None), Err(Error::NotIdentified));
+    assert_eq!(from_header(None), Err(AuthorityError::NotIdentified));
     // An empty authority is one, which is not a host:port pair, as Go's lookup
     // finds a value
     let err = from_header(Some("")).unwrap_err();
     let problem = Problem::NotHostPort("missing port in address");
     let address = String::new();
-    assert_eq!(err, Error::Invalid { address, problem });
-    assert_eq!(Error::NotIdentified.to_string(), "authority not identified");
+    assert_eq!(err, AuthorityError::Invalid { address, problem });
+    assert_eq!(
+        AuthorityError::NotIdentified.to_string(),
+        "authority not identified"
+    );
 }
 
 #[test]

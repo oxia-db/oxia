@@ -189,7 +189,7 @@ fn test_read_hash_range_needs_both_bounds() {
 
 #[test]
 fn test_error_status() {
-    let status = Status::from(Error::Missing(METADATA_SHARD_ID));
+    let status = Status::from(MetadataError::Missing(METADATA_SHARD_ID));
 
     // grpc-go answers an error that isn't a status as `Unknown`
     assert_eq!(status.code(), Code::Unknown);

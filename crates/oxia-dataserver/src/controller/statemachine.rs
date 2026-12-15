@@ -19,8 +19,6 @@
 //! Not ported yet: the proposals of the leader, and the split filters, with
 //! which a split child applies the entries of its parent.
 
-use std::fmt;
-
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
@@ -42,8 +40,9 @@ pub async fn apply_log_entry<F: Fs>(
     entry: &LogEntryView<'_>,
     callback: &mut impl UpdateCallback,
     response: &mut WriteResponse,
-) -> Result<Option<Checksum>, Error> {
-    let value = LogEntryValueView::decode_view(entry.value).map_err(Error::InvalidEntry)?;
+) -> Result<Option<Checksum>, StateMachineError> {
+    let value =
+        LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
     match value.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
@@ -57,52 +56,29 @@ pub async fn apply_log_entry<F: Fs>(
                     .process_write(write, entry.offset, entry.timestamp, callback, response)
                     .await;
                 match applied {
-                    Ok(()) | Err(db::Error::WriteRejected(_)) => {}
+                    Ok(()) | Err(db::DbError::WriteRejected(_)) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
             Ok(None)
         }
-        None => Err(Error::UnknownEntryType),
+        None => Err(StateMachineError::UnknownEntryType),
     }
 }
 
 /// Why a log entry doesn't apply.
-#[derive(Debug)]
-pub enum Error {
+#[derive(Debug, thiserror::Error)]
+pub enum StateMachineError {
     /// The value of the entry doesn't decode.
-    InvalidEntry(DecodeError),
+    #[error("invalid log entry: {0}")]
+    InvalidEntry(#[source] DecodeError),
     /// The value of the entry holds no request that this version knows.
+    // Go's message
+    #[error("unknown proposal type")]
     UnknownEntryType,
     /// The database failed to apply a request of the entry.
-    Db(db::Error),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidEntry(e) => write!(f, "invalid log entry: {e}"),
-            // Go's message
-            Error::UnknownEntryType => f.write_str("unknown proposal type"),
-            Error::Db(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::InvalidEntry(e) => Some(e),
-            Error::UnknownEntryType => None,
-            Error::Db(e) => Some(e),
-        }
-    }
-}
-
-impl From<db::Error> for Error {
-    fn from(e: db::Error) -> Self {
-        Error::Db(e)
-    }
+    #[error("{0}")]
+    Db(#[from] db::DbError),
 }
 
 #[cfg(test)]

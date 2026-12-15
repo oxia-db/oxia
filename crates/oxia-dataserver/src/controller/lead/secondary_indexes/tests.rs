@@ -36,7 +36,7 @@ use crate::controller::lead::tests::{
 };
 use crate::controller::statemachine::apply_log_entry;
 use crate::db::Db;
-use crate::db::kvstore::{self, IteratorOpts, Kv};
+use crate::db::kvstore::{IteratorOpts, Kv};
 use crate::db::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, feature_enable, get, go_batches, index, list, poll_now,
     put, put_statuses, puts, range_scan, simulate, simulate_with_wal, status, text, write_with,
@@ -481,7 +481,7 @@ fn test_wrapper_update_callback_allocations() {
         let mut callback = WrapperUpdateCallback::default();
 
         let raw_put =
-            async |batch: &mut WriteBatch<'_, SimFs>, skip: bool| -> Result<(), kvstore::Error> {
+            async |batch: &mut WriteBatch<'_, SimFs>, skip: bool| -> Result<(), DbError> {
                 batch.get(&session).await?;
                 batch.delete(&shadow)?;
                 batch.put(&shadow, &[])?;
@@ -519,7 +519,7 @@ fn test_wrapper_update_callback_allocations() {
             assert_eq!(batch.checksum(Checksum(0)), raw.checksum(Checksum(0)));
         }
 
-        let raw_delete = |batch: &mut WriteBatch<'_, SimFs>| -> Result<(), kvstore::Error> {
+        let raw_delete = |batch: &mut WriteBatch<'_, SimFs>| -> Result<(), DbError> {
             batch.delete(&shadow)?;
             batch.delete(&x)?;
             batch.delete(&y)
@@ -667,7 +667,7 @@ fn test_parse_secondary_index_key_rejects_malformed_key() {
 
     let entry = b"__oxia/idx/index/secondary\x01%zz";
     let err = parse_secondary_index_key(entry, &mut key).unwrap_err();
-    assert!(matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry));
+    assert!(matches!(&err, DbError::InvalidIndexEntryKey { key } if key == entry));
     assert_eq!(
         err.to_string(),
         r"invalid secondary index key __oxia/idx/index/secondary\x01%zz"
@@ -1401,14 +1401,14 @@ fn test_secondary_index_list_fails_on_malformed_entry() {
             let context = format!("[{start}, {end})");
             let (at, err) = try_list_index(&db, &list(start, end)).await.unwrap_err();
             assert_eq!(at, failed_at, "{context}");
-            let invalid = matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry);
+            let invalid = matches!(&err, DbError::InvalidIndexEntryKey { key } if key == entry);
             assert!(invalid, "{context}: {err}");
         }
         // A range scan reads the entries as a list does
         let scan = scan_request(Some("idx"), "s", "t", false);
         let (at, err) = try_scan_index(&db, &scan).await.unwrap_err();
         assert_eq!(at, FailedAt::Start);
-        assert!(matches!(err, Error::InvalidIndexEntryKey { .. }), "{err}");
+        assert!(matches!(err, DbError::InvalidIndexEntryKey { .. }), "{err}");
         db.close().await.unwrap();
     });
 }
@@ -2146,7 +2146,7 @@ fn test_secondary_index_get_unsupported_comparison_type() {
             ..get_request(name, "0", KeyComparisonType::EQUAL)
         };
         let err = get_index(&db, &unknown("my-idx")).await.unwrap_err();
-        assert!(matches!(err, Error::UnsupportedComparison(999)), "{err}");
+        assert!(matches!(err, DbError::UnsupportedComparison(999)), "{err}");
         let response = get_index(&db, &unknown("missing")).await.unwrap();
         assert_eq!(got(&response), None);
         db.close().await.unwrap();
@@ -2172,7 +2172,7 @@ fn test_secondary_index_get_fails_on_malformed_primary_key() {
         ] {
             let request = get_request("idx", requested, comparison);
             let err = get_index(&db, &request).await.unwrap_err();
-            let invalid = matches!(&err, Error::InvalidIndexEntryKey { key } if key == entry);
+            let invalid = matches!(&err, DbError::InvalidIndexEntryKey { key } if key == entry);
             assert!(invalid, "{comparison:?}: {err}");
         }
         db.close().await.unwrap();
@@ -2397,7 +2397,7 @@ async fn callback_on_put(
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
-) -> Result<Status, Error> {
+) -> Result<Status, DbError> {
     let bytes = put.encode_to_vec();
     let view = PutRequestView::decode_view(&bytes).unwrap();
     let existing = existing.map(|entry| entry.encode_to_vec());
@@ -2570,7 +2570,7 @@ async fn list_index(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
 async fn try_list_index(
     db: &Db<SimFs>,
     request: &ListRequest,
-) -> Result<Vec<String>, (FailedAt, Error)> {
+) -> Result<Vec<String>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
     let mut it = secondary_index_list(db, &view)
@@ -2597,7 +2597,7 @@ async fn scan_index(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetRespon
 async fn try_scan_index(
     db: &Db<SimFs>,
     request: &RangeScanRequest,
-) -> Result<Vec<GetResponse>, (FailedAt, Error)> {
+) -> Result<Vec<GetResponse>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
     let mut it = secondary_index_range_scan(db, &view)
@@ -2679,7 +2679,7 @@ async fn open_cold(stores: &Stores) -> Db<SimFs> {
 /// failed run failed.
 async fn read_failures<T: PartialEq + std::fmt::Debug>(
     stores: &Stores,
-    mut read: impl AsyncFnMut(&Db<SimFs>) -> Result<T, (FailedAt, Error)>,
+    mut read: impl AsyncFnMut(&Db<SimFs>) -> Result<T, (FailedAt, DbError)>,
 ) -> Vec<FailedAt> {
     let db = open_cold(stores).await;
     let expected = read(&db).await.unwrap();
@@ -2730,14 +2730,14 @@ async fn get_into(
     request: &GetRequest,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     secondary_index_get(db, &view, buf, response).await
 }
 
 /// The record that `request` gets through its index.
-async fn get_index(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, Error> {
+async fn get_index(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, DbError> {
     let mut response = GetResponse::default();
     get_into(db, request, &mut IndexGetBuf::default(), &mut response).await?;
     Ok(response)

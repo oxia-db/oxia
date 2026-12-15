@@ -1085,6 +1085,7 @@ dependencies = [
  "oxia-runtime",
  "rustix",
  "socket2",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1111,6 +1112,7 @@ dependencies = [
  "roble",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1133,6 +1135,7 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "oxia-alloc-counter",
+ "thiserror",
 ]
 
 [[package]]

@@ -98,7 +98,7 @@ fn test_get_key_encoder_fails_on_unknown_marker() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"unknown-format").await;
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
-        assert!(matches!(err, Error::UnknownKeyEncoding { .. }), "{err}");
+        assert!(matches!(err, DbError::UnknownKeyEncoding { .. }), "{err}");
         assert_eq!(
             err.to_string(),
             "unknown key encoding \"unknown-format\" in the marker of the store in \
@@ -134,7 +134,7 @@ fn test_prepare_refuses_legacy_encoding() {
         fs.create(&dir.join("000001.sst")).await.unwrap();
         for key_sorting in [None, Some(Encoder::Natural)] {
             let err = factory.new_kv(NAMESPACE, 0, key_sorting).await.unwrap_err();
-            assert!(matches!(err, Error::LegacyEncoding { .. }), "{err}");
+            assert!(matches!(err, DbError::LegacyEncoding { .. }), "{err}");
             assert!(
                 err.to_string().contains("has no key encoding marker"),
                 "{err}"
@@ -198,7 +198,7 @@ fn test_prepare_refuses_unfinished_conversion() {
         fs.mkdir_all(&backup).await.unwrap();
         fs.create(&backup.join("000001.sst")).await.unwrap();
         let err = factory.new_kv(NAMESPACE, 1, None).await.unwrap_err();
-        assert!(matches!(err, Error::UnfinishedConversion { .. }), "{err}");
+        assert!(matches!(err, DbError::UnfinishedConversion { .. }), "{err}");
     });
 }
 

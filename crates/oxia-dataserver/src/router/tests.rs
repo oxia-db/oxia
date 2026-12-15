@@ -50,7 +50,7 @@ fn test_validate_authority_returns_not_initialized_before_assignments_ready() {
     let status = validate_authority(true, &assignments, Some(AUTHORITY)).unwrap_err();
 
     assert_eq!(status.code(), Code::Unavailable);
-    assert_eq!(status, Status::from(Error::NotInitialized));
+    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
 }
 
 #[test]

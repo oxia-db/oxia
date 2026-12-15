@@ -17,8 +17,6 @@
 //! that name, so a name must stay inside the data directory, and not take the
 //! name of what the data server keeps beside the namespaces.
 
-use std::fmt;
-
 /// The file a data server keeps its manifest in.
 pub const KEYWORD_NAMESPACE_MANIFEST: &str = "MANIFEST";
 
@@ -58,7 +56,8 @@ fn has_valid_characters(namespace: &str) -> bool {
 }
 
 /// A namespace that can't name a directory of the data directory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}", .reason.message(.namespace))]
 pub struct InvalidNamespace {
     namespace: String,
     reason: Reason,
@@ -74,36 +73,30 @@ enum Reason {
     ReservedSnapshots,
 }
 
-/// The messages of the Go errors, which say what the name collides with.
-impl fmt::Display for InvalidNamespace {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let namespace = &self.namespace;
-        match self.reason {
-            Reason::Empty => write!(f, "namespace must not be empty"),
-            Reason::PathTraversal => write!(
-                f,
-                "namespace {namespace:?} contains invalid path traversal sequence"
-            ),
+impl Reason {
+    /// The messages of the Go errors, which say what the name collides with.
+    fn message(self, namespace: &str) -> String {
+        match self {
+            Reason::Empty => "namespace must not be empty".to_owned(),
+            Reason::PathTraversal => {
+                format!("namespace {namespace:?} contains invalid path traversal sequence")
+            }
             Reason::PathSeparator => {
-                write!(f, "namespace {namespace:?} contains invalid path separator")
+                format!("namespace {namespace:?} contains invalid path separator")
             }
             Reason::InvalidCharacters => {
-                write!(f, "namespace {namespace:?} contains invalid characters")
+                format!("namespace {namespace:?} contains invalid characters")
             }
-            Reason::ReservedManifest => write!(
-                f,
+            Reason::ReservedManifest => format!(
                 "namespace {namespace:?} is reserved: it collides with the data server manifest file"
             ),
-            Reason::ReservedSnapshots => write!(
-                f,
+            Reason::ReservedSnapshots => format!(
                 "namespace {namespace:?} is reserved: it collides with the data server snapshots \
                  directory"
             ),
         }
     }
 }
-
-impl std::error::Error for InvalidNamespace {}
 
 /// Whether `part` is a value of a sequence key, as the data server writes it:
 /// exactly 20 ASCII digits, zero-padded.

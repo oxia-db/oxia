@@ -22,8 +22,6 @@
 //! underscores between digits, and anything after it. A leading `0` makes it
 //! octal, so `010` is 8.
 
-use std::fmt;
-
 use http::HeaderMap;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -34,26 +32,29 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 
 /// The value of the header `key`, which `metadata` must have once, as Go's
 /// `readHeader`.
-pub fn read_header<'a>(metadata: &'a HeaderMap, key: &'static str) -> Result<&'a [u8], Error> {
+pub fn read_header<'a>(
+    metadata: &'a HeaderMap,
+    key: &'static str,
+) -> Result<&'a [u8], MetadataError> {
     let mut values = metadata.get_all(key).iter();
     match (values.next(), values.next()) {
-        (None, _) => Err(Error::Missing(key)),
+        (None, _) => Err(MetadataError::Missing(key)),
         (Some(value), None) => Ok(value.as_bytes()),
-        (Some(_), Some(_)) => Err(Error::Repeated(key)),
+        (Some(_), Some(_)) => Err(MetadataError::Repeated(key)),
     }
 }
 
 /// The integer in the header `key`, which `metadata` must have once, as Go's
 /// `ReadHeaderInt64`.
-pub fn read_header_int64(metadata: &HeaderMap, key: &'static str) -> Result<i64, Error> {
+pub fn read_header_int64(metadata: &HeaderMap, key: &'static str) -> Result<i64, MetadataError> {
     let value = read_header(metadata, key)?;
-    scan_int64(value).map_err(Error::Integer)
+    scan_int64(value).map_err(MetadataError::Integer)
 }
 
 /// The term of a replication stream, as Go's `readTerm`: -1 when `metadata`
 /// has none, as from a leader of a version before the header, which the
 /// follower takes without checking it.
-pub fn read_term(metadata: &HeaderMap) -> Result<i64, Error> {
+pub fn read_term(metadata: &HeaderMap) -> Result<i64, MetadataError> {
     if !metadata.contains_key(METADATA_TERM) {
         return Ok(-1);
     }
@@ -62,7 +63,7 @@ pub fn read_term(metadata: &HeaderMap) -> Result<i64, Error> {
 
 /// The hash range that a split child keeps, as Go's `readSplitHashRange`:
 /// None when the stream doesn't come from a split.
-pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, Error> {
+pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, MetadataError> {
     read_hash_range(
         metadata,
         "split hash range",
@@ -73,7 +74,9 @@ pub fn read_split_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, 
 
 /// The hash range of the parent of a split child, as Go's
 /// `readSplitParentHashRange`: None from a coordinator that predates it.
-pub fn read_split_parent_hash_range(metadata: &HeaderMap) -> Result<Option<HashRange>, Error> {
+pub fn read_split_parent_hash_range(
+    metadata: &HeaderMap,
+) -> Result<Option<HashRange>, MetadataError> {
     read_hash_range(
         metadata,
         "split parent hash range",
@@ -90,12 +93,12 @@ fn read_hash_range(
     name: &'static str,
     min_key: &'static str,
     max_key: &'static str,
-) -> Result<Option<HashRange>, Error> {
+) -> Result<Option<HashRange>, MetadataError> {
     let (Some(min), Some(max)) = (metadata.get(min_key), metadata.get(max_key)) else {
         return Ok(None);
     };
     let bound = |which, value: &[u8]| {
-        scan_uint32(value).map_err(|source| Error::HashRangeBound {
+        scan_uint32(value).map_err(|source| MetadataError::HashRangeBound {
             name,
             which,
             value: String::from_utf8_lossy(value).into_owned(),
@@ -105,7 +108,7 @@ fn read_hash_range(
     let min = bound("min", min.as_bytes())?;
     let max = bound("max", max.as_bytes())?;
     if min > max {
-        return Err(Error::ReversedHashRange { name, min, max });
+        return Err(MetadataError::ReversedHashRange { name, min, max });
     }
     Ok(Some(HashRange {
         min,
@@ -119,15 +122,19 @@ fn read_hash_range(
 /// The messages are Go's, but for the quoting of a header's value: Go's `%q`
 /// and Rust's `{:?}` quote a printable value alike, and escape the others each
 /// their own way.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Error {
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MetadataError {
     /// The header is missing.
+    #[error("Request must include '{0}' metadata field")]
     Missing(&'static str),
     /// The header comes more than once.
+    #[error("Request must include '{0}' metadata field only once")]
     Repeated(&'static str),
     /// The header isn't an integer.
+    #[error("{0}")]
     Integer(ScanError),
     /// A bound of a hash range isn't a 32-bit unsigned integer.
+    #[error("invalid {name} {which} {value:?}: {source}")]
     HashRangeBound {
         /// The hash range.
         name: &'static str,
@@ -139,6 +146,7 @@ pub enum Error {
         source: ScanError,
     },
     /// The lowest hash of a hash range is above its highest.
+    #[error("invalid {name}: min {min} is greater than max {max}")]
     ReversedHashRange {
         /// The hash range.
         name: &'static str,
@@ -149,46 +157,26 @@ pub enum Error {
     },
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Missing(key) => write!(f, "Request must include '{key}' metadata field"),
-            Error::Repeated(key) => {
-                write!(f, "Request must include '{key}' metadata field only once")
-            }
-            Error::Integer(error) => write!(f, "{error}"),
-            Error::HashRangeBound {
-                name,
-                which,
-                value,
-                source,
-            } => write!(f, "invalid {name} {which} {value:?}: {source}"),
-            Error::ReversedHashRange { name, min, max } => {
-                write!(f, "invalid {name}: min {min} is greater than max {max}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<Error> for Status {
+impl From<MetadataError> for Status {
     /// The status that grpc-go answers a handler's error with, which is no
     /// gRPC status: `Unknown`, with its message, and no details.
-    fn from(error: Error) -> Self {
+    fn from(error: MetadataError) -> Self {
         Status::new(Code::Unknown, error.to_string())
     }
 }
 
 /// Why Go's `fmt.Sscan` reads no integer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScanError {
     /// Nothing but spaces, or a sign: Go's `io.EOF`.
+    #[error("EOF")]
     Eof,
     /// No digit where the integer starts.
+    #[error("expected integer")]
     ExpectedInteger,
     /// The digits aren't an integer, as Go's `strconv` says, of the function
     /// that parsed them.
+    #[error("strconv.{function}: parsing {token:?}: invalid syntax")]
     Syntax {
         /// `ParseInt` or `ParseUint`.
         function: &'static str,
@@ -196,6 +184,7 @@ pub enum ScanError {
         token: String,
     },
     /// The integer is outside the 64 bits of the function that parsed it.
+    #[error("strconv.{function}: parsing {token:?}: value out of range")]
     Range {
         /// `ParseInt` or `ParseUint`.
         function: &'static str,
@@ -203,31 +192,9 @@ pub enum ScanError {
         token: String,
     },
     /// The integer is outside the 32 bits of a `uint32`.
+    #[error("unsigned integer overflow on token {0}")]
     UnsignedOverflow(String),
 }
-
-impl fmt::Display for ScanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ScanError::Eof => f.write_str("EOF"),
-            ScanError::ExpectedInteger => f.write_str("expected integer"),
-            ScanError::Syntax { function, token } => {
-                write!(f, "strconv.{function}: parsing {token:?}: invalid syntax")
-            }
-            ScanError::Range { function, token } => {
-                write!(
-                    f,
-                    "strconv.{function}: parsing {token:?}: value out of range"
-                )
-            }
-            ScanError::UnsignedOverflow(token) => {
-                write!(f, "unsigned integer overflow on token {token}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ScanError {}
 
 /// The `int64` at the start of `value`, as Go's `fmt.Sscan` reads one.
 fn scan_int64(value: &[u8]) -> Result<i64, ScanError> {

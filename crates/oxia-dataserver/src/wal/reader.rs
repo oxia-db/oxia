@@ -15,7 +15,7 @@
 use roble::Fs;
 
 use super::codec::Record;
-use super::{Error, INVALID_OFFSET, Wal};
+use super::{INVALID_OFFSET, Wal, WalError};
 
 /// Reads the entries of a [`Wal`] one after the other, as the readers of
 /// `wal_reader.go` do in Go: forward from an offset, or backward from the
@@ -47,13 +47,13 @@ impl<F: Fs> Wal<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Trimmed`]: the entry after `after` is before the first entry
+    /// [`WalError::Trimmed`]: the entry after `after` is before the first entry
     /// of the log.
-    pub fn reader(&self, after: i64) -> Result<Reader<'_, F>, Error> {
+    pub fn reader(&self, after: i64) -> Result<Reader<'_, F>, WalError> {
         let next_offset = after + 1;
         let first = self.first_offset();
         if next_offset < first {
-            return Err(Error::Trimmed {
+            return Err(WalError::Trimmed {
                 offset: next_offset,
                 first,
             });
@@ -99,13 +99,13 @@ impl<F: Fs> Reader<'_, F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::ReaderClosed`]: the reader is closed.
+    /// - [`WalError::ReaderClosed`]: the reader is closed.
     /// - Those of [`Wal::read`]: past the end of the log, or before its first
-    ///   entry, [`Error::OffsetOutOfRange`] or [`Error::SegmentNotFound`].
+    ///   entry, [`WalError::OffsetOutOfRange`] or [`WalError::SegmentNotFound`].
     ///   The reader doesn't move.
-    pub async fn read_next<'b>(&mut self, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+    pub async fn read_next<'b>(&mut self, buf: &'b mut Vec<u8>) -> Result<Record<'b>, WalError> {
         if self.closed {
-            return Err(Error::ReaderClosed);
+            return Err(WalError::ReaderClosed);
         }
         let record = self.wal.read(self.next_offset, buf).await?;
         match self.direction {
