@@ -94,7 +94,7 @@ fn test_validate_session_timeout() {
     }
     for timeout_ms in [0, 1_999, 300_001, 3_600_000] {
         let err = validate_session_timeout(timeout_ms).unwrap_err();
-        assert_eq!(err, Error::InvalidSessionTimeout { timeout_ms });
+        assert_eq!(err, SessionError::InvalidSessionTimeout { timeout_ms });
         assert_eq!(
             err.to_string(),
             format!("timeoutMs={timeout_ms}: oxia: invalid session timeout")
@@ -110,10 +110,13 @@ fn test_session_manager_close_session() {
     manager.start_session(2, 10_000, b"client", at(0));
 
     manager.close_session(1).unwrap();
-    assert_eq!(manager.keep_alive(1, at(1)), Err(Error::SessionNotFound));
-    assert_eq!(manager.close_session(1), Err(Error::SessionNotFound));
     assert_eq!(
-        Error::SessionNotFound.to_string(),
+        manager.keep_alive(1, at(1)),
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(manager.close_session(1), Err(SessionError::SessionNotFound));
+    assert_eq!(
+        SessionError::SessionNotFound.to_string(),
         "oxia: session not found"
     );
     assert_eq!(manager.sessions.keys().collect::<Vec<_>>(), [&2]);
@@ -140,10 +143,13 @@ fn test_session_manager_stop() {
     manager.stop();
     assert!(manager.sessions.is_empty());
     assert!(manager.queue.is_empty());
-    assert_eq!(manager.keep_alive(1, at(1)), Err(Error::NodeIsNotLeader));
-    assert_eq!(manager.close_session(1), Err(Error::NodeIsNotLeader));
     assert_eq!(
-        Error::NodeIsNotLeader.to_string(),
+        manager.keep_alive(1, at(1)),
+        Err(SessionError::NodeIsNotLeader)
+    );
+    assert_eq!(manager.close_session(1), Err(SessionError::NodeIsNotLeader));
+    assert_eq!(
+        SessionError::NodeIsNotLeader.to_string(),
         "oxia: node is not leader"
     );
 }
@@ -154,11 +160,17 @@ fn test_session_manager_stop() {
 fn test_error_status() {
     for (error, protocol) in [
         (
-            Error::InvalidSessionTimeout { timeout_ms: 1 },
+            SessionError::InvalidSessionTimeout { timeout_ms: 1 },
             ProtocolError::InvalidSessionTimeout,
         ),
-        (Error::SessionNotFound, ProtocolError::SessionNotFound),
-        (Error::NodeIsNotLeader, ProtocolError::NodeIsNotLeader),
+        (
+            SessionError::SessionNotFound,
+            ProtocolError::SessionNotFound,
+        ),
+        (
+            SessionError::NodeIsNotLeader,
+            ProtocolError::NodeIsNotLeader,
+        ),
     ] {
         let status = grpc::Status::from(error);
         assert_eq!(status, protocol.status(error.to_string(), None), "{error}");

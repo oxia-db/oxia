@@ -40,8 +40,9 @@ pub async fn apply_log_entry<F: Fs>(
     entry: &LogEntryView<'_>,
     callback: &mut impl UpdateCallback,
     response: &mut WriteResponse,
-) -> Result<Option<Checksum>, Error> {
-    let value = LogEntryValueView::decode_view(entry.value).map_err(Error::InvalidEntry)?;
+) -> Result<Option<Checksum>, StateMachineError> {
+    let value =
+        LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
     match value.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
@@ -61,13 +62,13 @@ pub async fn apply_log_entry<F: Fs>(
             }
             Ok(None)
         }
-        None => Err(Error::UnknownEntryType),
+        None => Err(StateMachineError::UnknownEntryType),
     }
 }
 
 /// Why a log entry doesn't apply.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum StateMachineError {
     /// The value of the entry doesn't decode.
     #[error("invalid log entry: {0}")]
     InvalidEntry(#[source] DecodeError),

@@ -115,7 +115,7 @@ fn shadow_keys_range(
 
 /// Why a call to the session manager fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum SessionError {
     /// The timeout of a new session is out of bounds, as Go's
     /// `ErrInvalidSessionTimeout`: `INVALID_ARGUMENT`.
     #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
@@ -135,12 +135,12 @@ pub enum Error {
 
 /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
 /// and the reason of its protocol error, with its own text.
-impl From<Error> for grpc::Status {
-    fn from(error: Error) -> Self {
+impl From<SessionError> for grpc::Status {
+    fn from(error: SessionError) -> Self {
         let protocol = match error {
-            Error::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
-            Error::SessionNotFound => ProtocolError::SessionNotFound,
-            Error::NodeIsNotLeader => ProtocolError::NodeIsNotLeader,
+            SessionError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            SessionError::SessionNotFound => ProtocolError::SessionNotFound,
+            SessionError::NodeIsNotLeader => ProtocolError::NodeIsNotLeader,
         };
         protocol.status(error.to_string(), None)
     }
@@ -148,10 +148,10 @@ impl From<Error> for grpc::Status {
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.
-pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), Error> {
+pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), SessionError> {
     let timeout = Duration::from_millis(u64::from(timeout_ms));
     if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
-        return Err(Error::InvalidSessionTimeout { timeout_ms });
+        return Err(SessionError::InvalidSessionTimeout { timeout_ms });
     }
     Ok(())
 }
@@ -181,14 +181,14 @@ impl SessionManager {
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
     /// plus its timeout. Allocates nothing.
-    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), Error> {
+    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), SessionError> {
         self.get_session(id)?.heartbeat(now);
         Ok(())
     }
 
     /// Ends the session `id`, which its client closes. The leader then
     /// deletes its key, which deletes its ephemeral records.
-    pub fn close_session(&mut self, id: i64) -> Result<(), Error> {
+    pub fn close_session(&mut self, id: i64) -> Result<(), SessionError> {
         let session = Rc::clone(self.get_session(id)?);
         self.remove_session(id);
         tracing::debug!(
@@ -211,7 +211,7 @@ impl SessionManager {
     /// Stops the manager, when the term ends or the shard closes: it drops
     /// the sessions, which the leader of the next term restores from the
     /// database, and fails the calls that come after with
-    /// [`Error::NodeIsNotLeader`].
+    /// [`SessionError::NodeIsNotLeader`].
     pub fn stop(&mut self) {
         self.stopped = true;
         self.sessions.clear();
@@ -229,13 +229,13 @@ impl SessionManager {
     }
 
     /// The live session `id`.
-    fn get_session(&self, id: i64) -> Result<&Rc<Session>, Error> {
+    fn get_session(&self, id: i64) -> Result<&Rc<Session>, SessionError> {
         if self.stopped {
-            return Err(Error::NodeIsNotLeader);
+            return Err(SessionError::NodeIsNotLeader);
         }
         self.sessions.get(&id).ok_or_else(|| {
             tracing::warn!(session_id = id, "Session not found");
-            Error::SessionNotFound
+            SessionError::SessionNotFound
         })
     }
 }
