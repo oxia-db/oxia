@@ -19,7 +19,7 @@ use oxia_common::validation::validate_namespace;
 use oxia_runtime::Runtime;
 use roble::Fs;
 
-use super::{CommitOffsetProvider, Error, Options, Trimmer, TrimmerOptions, Wal};
+use super::{CommitOffsetProvider, Options, Trimmer, TrimmerOptions, Wal, WalError};
 
 /// Where and how a [`Factory`] opens the logs of the shards, as
 /// `FactoryOptions` in Go.
@@ -74,18 +74,18 @@ impl<F: Fs + 'static> Factory<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`WalError::InvalidNamespace`]: `namespace` can't name a directory.
     /// - Those of [`Wal::open`].
     pub async fn new_wal<P>(
         &self,
         namespace: &str,
         shard: i64,
         provider: P,
-    ) -> Result<Rc<Wal<F>>, Error>
+    ) -> Result<Rc<Wal<F>>, WalError>
     where
         P: CommitOffsetProvider + 'static,
     {
-        validate_namespace(namespace).map_err(|source| Error::InvalidNamespace { source })?;
+        validate_namespace(namespace).map_err(|source| WalError::InvalidNamespace { source })?;
         let provider = Rc::new(provider);
         let commit_offset = {
             let provider = provider.clone();

@@ -19,7 +19,7 @@ use std::path::Path;
 
 use roble::{Access, Disk, Fs};
 
-use super::Error;
+use super::WalError;
 use super::codec::Record;
 use super::file_io::{io_error, read_exact};
 use super::segment_config::SegmentConfig;
@@ -52,12 +52,12 @@ impl<F: Fs> ReadOnlySegment<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::EmptySegment`]: the segment holds no record. The log
+    /// - [`WalError::EmptySegment`]: the segment holds no record. The log
     ///   discards such a segment at its end: a crash lost its records before
     ///   they were synced, and acknowledged.
-    /// - [`Error::Recovery`]: the rebuilt index found a corrupted record.
-    /// - [`Error::Record`]: the last record is corrupted.
-    pub async fn open(fs: F, base_path: &Path, base_offset: i64) -> Result<Self, Error> {
+    /// - [`WalError::Recovery`]: the rebuilt index found a corrupted record.
+    /// - [`WalError::Record`]: the last record is corrupted.
+    pub async fn open(fs: F, base_path: &Path, base_offset: i64) -> Result<Self, WalError> {
         let config = SegmentConfig::new(&fs, base_path, base_offset).await?;
         let disk = fs
             .open(&config.txn_path, Access::ReadOnly)
@@ -88,7 +88,7 @@ impl<F: Fs> ReadOnlySegment<F> {
         fs: &F,
         config: &SegmentConfig,
         disk: &F::Disk,
-    ) -> Result<(Vec<u8>, u32, u64, i64, u32), Error> {
+    ) -> Result<(Vec<u8>, u32, u64, i64, u32), WalError> {
         let path = &config.txn_path;
         let file_len = disk
             .len()
@@ -122,7 +122,7 @@ impl<F: Fs> ReadOnlySegment<F> {
             }
         };
         if index.is_empty() {
-            return Err(Error::EmptySegment { path: path.clone() });
+            return Err(WalError::EmptySegment { path: path.clone() });
         }
         let last_offset = config.base_offset + (index.len() / 4) as i64 - 1;
 
@@ -165,10 +165,14 @@ impl<F: Fs> ReadOnlySegment<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::OffsetOutOfRange`]: the entry isn't in the segment.
-    /// - [`Error::Record`]: its record is corrupted.
-    /// - [`Error::Io`]: the file couldn't be read.
-    pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+    /// - [`WalError::OffsetOutOfRange`]: the entry isn't in the segment.
+    /// - [`WalError::Record`]: its record is corrupted.
+    /// - [`WalError::Io`]: the file couldn't be read.
+    pub async fn read<'b>(
+        &self,
+        offset: i64,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Record<'b>, WalError> {
         self.config.check_offset(offset, self.last_offset)?;
         let (position, len) = self.config.span(&self.index, self.end, offset);
         let len = len.min(self.config.available(position, self.file_len, offset)?);
@@ -178,7 +182,7 @@ impl<F: Fs> ReadOnlySegment<F> {
     }
 
     /// Closes the file.
-    pub async fn close(self) -> Result<(), Error> {
+    pub async fn close(self) -> Result<(), WalError> {
         self.disk.close().await.map_err(io_error(
             "failed to close segment txn file",
             &self.config.txn_path,
@@ -186,7 +190,7 @@ impl<F: Fs> ReadOnlySegment<F> {
     }
 
     /// Closes the segment, and removes its files, index first.
-    pub async fn delete(self) -> Result<(), Error> {
+    pub async fn delete(self) -> Result<(), WalError> {
         let fs = self.fs.clone();
         let config = self.config.clone();
         let closed = self.close().await;

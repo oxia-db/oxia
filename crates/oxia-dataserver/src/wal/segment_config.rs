@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Disk, Fs};
 
-use super::Error;
+use super::WalError;
 use super::codec::{self, Codec, Record, Recovery, RecoveryError};
 use super::file_io::{io_error, is_not_found, read_buf, read_exact, read_file, write_file};
 
@@ -51,12 +51,18 @@ impl SegmentConfig {
         fs: &F,
         base_path: &Path,
         base_offset: i64,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, WalError> {
         let base = segment_path(base_path, base_offset);
         let files = match fs.list(base_path).await {
             Ok(files) => files,
             Err(e) if is_not_found(&e) => Vec::new(),
-            Err(e) => return Err(Error::io("failed to look for segment file", base_path, e)),
+            Err(e) => {
+                return Err(WalError::io(
+                    "failed to look for segment file",
+                    base_path,
+                    e,
+                ));
+            }
         };
         let name = base_offset.to_string();
         let found = Codec::SUPPORTED.into_iter().find(|codec| {
@@ -93,7 +99,7 @@ impl SegmentConfig {
         len: u32,
         offset: i64,
         buf: &'b mut Vec<u8>,
-    ) -> Result<Record<'b>, Error> {
+    ) -> Result<Record<'b>, WalError> {
         let read = mem::take(buf);
         let (result, read) = disk
             .read(read_buf(read, len), u64::from(position), Default::default())
@@ -124,10 +130,14 @@ impl SegmentConfig {
     }
 
     /// The record of entry `offset`, which `buf` holds from its start.
-    pub(super) fn check_record<'b>(&self, buf: &'b [u8], offset: i64) -> Result<Record<'b>, Error> {
+    pub(super) fn check_record<'b>(
+        &self,
+        buf: &'b [u8],
+        offset: i64,
+    ) -> Result<Record<'b>, WalError> {
         self.codec
             .read_record(buf, 0)
-            .map_err(|error| Error::Record {
+            .map_err(|error| WalError::Record {
                 path: self.txn_path.clone(),
                 offset,
                 error,
@@ -135,9 +145,9 @@ impl SegmentConfig {
     }
 
     /// Checks that `offset` is an entry from the first one to `last`.
-    pub(super) fn check_offset(&self, offset: i64, last: i64) -> Result<(), Error> {
+    pub(super) fn check_offset(&self, offset: i64, last: i64) -> Result<(), WalError> {
         if offset < self.base_offset || offset > last {
-            return Err(Error::OffsetOutOfRange {
+            return Err(WalError::OffsetOutOfRange {
                 offset,
                 first: self.base_offset,
                 last,
@@ -155,20 +165,20 @@ impl SegmentConfig {
     ///
     /// # Errors
     ///
-    /// - [`Error::Record`]: the record's header runs past the file.
+    /// - [`WalError::Record`]: the record's header runs past the file.
     pub(super) fn available(
         &self,
         position: u32,
         file_len: u64,
         offset: i64,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, WalError> {
         let available = file_len.saturating_sub(u64::from(position));
         let header_size = u64::from(self.codec.header_size());
         if available < header_size {
-            return Err(Error::Record {
+            return Err(WalError::Record {
                 path: self.txn_path.clone(),
                 offset,
-                error: codec::Error::Overflow {
+                error: codec::CodecError::Overflow {
                     end: header_size,
                     len: available,
                 },
@@ -187,7 +197,7 @@ impl SegmentConfig {
         len: u64,
         commit_offset: Option<i64>,
         index: &mut Vec<u8>,
-    ) -> Result<Recovery, Error> {
+    ) -> Result<Recovery, WalError> {
         let header_size = u64::from(self.codec.header_size());
         let mut window = Vec::new();
         let mut window_start = 0u64;
@@ -212,7 +222,7 @@ impl SegmentConfig {
                     recovery.last_crc = record.payload_crc;
                     recovery.last_entry_offset += 1;
                 }
-                Err(codec::Error::Overflow { end, .. })
+                Err(codec::CodecError::Overflow { end, .. })
                     if window_start + (window.len() as u64) < len =>
                 {
                     // The record goes on past the window: read on, from
@@ -228,7 +238,7 @@ impl SegmentConfig {
                         .map_err(io_error("failed to read segment file", &self.txn_path))?;
                     window.extend_from_slice(&more);
                 }
-                Err(codec::Error::EmptyPayload) => break None,
+                Err(codec::CodecError::EmptyPayload) => break None,
                 Err(error) => break Some(error),
             }
         };
@@ -237,7 +247,7 @@ impl SegmentConfig {
         {
             let entry_offset = recovery.last_entry_offset + 1;
             if !commit_offset.is_some_and(|commit_offset| entry_offset > commit_offset) {
-                return Err(Error::Recovery {
+                return Err(WalError::Recovery {
                     path: self.txn_path.clone(),
                     error: RecoveryError {
                         entry_offset,
@@ -252,7 +262,7 @@ impl SegmentConfig {
 
     /// The positions of the records, from the segment's index file, or `None`
     /// when the file is missing or corrupted, and the index is to be rebuilt.
-    pub(super) async fn read_index<F: Fs>(&self, fs: &F) -> Result<Option<Vec<u8>>, Error> {
+    pub(super) async fn read_index<F: Fs>(&self, fs: &F) -> Result<Option<Vec<u8>>, WalError> {
         let error = io_error("failed to decode segment index file", &self.idx_path);
         let disk = match fs.open(&self.idx_path, Access::ReadOnly).await {
             Ok(disk) => disk,
@@ -271,7 +281,7 @@ impl SegmentConfig {
 
     /// Writes the segment's index file, holding `index`, without syncing it:
     /// a missing or stale index is rebuilt from the segment.
-    pub(super) async fn write_index<F: Fs>(&self, fs: &F, index: &[u8]) -> Result<(), Error> {
+    pub(super) async fn write_index<F: Fs>(&self, fs: &F, index: &[u8]) -> Result<(), WalError> {
         let mut file = Vec::with_capacity(index.len() + self.codec.index_header_size() as usize);
         self.codec.encode_index(index, &mut file);
         write_file(fs, &self.idx_path, file)
@@ -281,7 +291,7 @@ impl SegmentConfig {
 
     /// Removes the segment's files, index first, those that are there, and
     /// syncs their directory (D22).
-    pub(super) async fn remove_files<F: Fs>(&self, fs: &F) -> Result<(), Error> {
+    pub(super) async fn remove_files<F: Fs>(&self, fs: &F) -> Result<(), WalError> {
         for path in [&self.idx_path, &self.txn_path] {
             match fs.remove(path).await {
                 Ok(()) => {}

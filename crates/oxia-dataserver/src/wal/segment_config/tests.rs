@@ -139,14 +139,14 @@ fn test_segment_config_recover_index_record_past_file_end() {
         assert_eq!(recovery.last_entry_offset, 1);
         assert!(matches!(
             recovery.discarded,
-            Some(codec::Error::Overflow { .. })
+            Some(codec::CodecError::Overflow { .. })
         ));
         let err = config
             .recover_index(&disk, len, Some(2), &mut Vec::new())
             .await
             .unwrap_err();
         assert!(
-            matches!(err, Error::Recovery { ref error, .. } if error.entry_offset == 2),
+            matches!(err, WalError::Recovery { ref error, .. } if error.entry_offset == 2),
             "{err}"
         );
     });

@@ -20,7 +20,7 @@ use std::path::Path;
 
 use roble::{Disk, Fs, ReadBuf, WriteBuf};
 
-use super::Error;
+use super::WalError;
 
 /// `buf`, `len` bytes long, to read into: it keeps its capacity.
 pub(super) fn read_buf(mut buf: Vec<u8>, len: u32) -> ReadBuf {
@@ -59,8 +59,8 @@ pub(super) async fn write_file<F: Fs>(fs: &F, path: &Path, bytes: Vec<u8>) -> ro
 pub(super) fn io_error<'a>(
     context: &'static str,
     path: &'a Path,
-) -> impl FnOnce(roble::Error) -> Error + 'a {
-    move |source| Error::io(context, path, source)
+) -> impl FnOnce(roble::Error) -> WalError + 'a {
+    move |source| WalError::io(context, path, source)
 }
 
 pub(super) fn is_not_found(e: &roble::Error) -> bool {

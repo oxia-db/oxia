@@ -21,7 +21,7 @@ use std::time::Duration;
 use oxia_runtime::{Instant, Runtime};
 use roble::Fs;
 
-use super::Error;
+use super::WalError;
 use super::codec::Codec;
 use super::file_io::{io_error, is_not_found};
 use super::readonly_segment::ReadOnlySegment;
@@ -55,7 +55,7 @@ impl<F: Fs> std::fmt::Debug for ReadOnlySegments<F> {
 }
 
 impl<F: Fs> ReadOnlySegments<F> {
-    pub(super) async fn open(fs: F, runtime: Runtime, base_path: &Path) -> Result<Self, Error> {
+    pub(super) async fn open(fs: F, runtime: Runtime, base_path: &Path) -> Result<Self, WalError> {
         let mut all = list_segments(&fs, base_path).await?;
         all.pop();
         Ok(ReadOnlySegments {
@@ -73,7 +73,7 @@ impl<F: Fs> ReadOnlySegments<F> {
         self.state.borrow_mut().all.insert(base_offset);
     }
 
-    pub(super) async fn get(&self, offset: i64) -> Result<Rc<ReadOnlySegment<F>>, Error> {
+    pub(super) async fn get(&self, offset: i64) -> Result<Rc<ReadOnlySegment<F>>, WalError> {
         let base_offset = {
             let state = self.state.borrow();
             let open = state.open.range(..=offset).next_back();
@@ -84,10 +84,10 @@ impl<F: Fs> ReadOnlySegments<F> {
             }
             match state.all.range(..=offset).next_back() {
                 Some(base_offset) if open.is_some_and(|(open, _)| open == base_offset) => {
-                    return Err(Error::SegmentNotFound { offset });
+                    return Err(WalError::SegmentNotFound { offset });
                 }
                 Some(&base_offset) => base_offset,
-                None => return Err(Error::SegmentNotFound { offset }),
+                None => return Err(WalError::SegmentNotFound { offset }),
             }
         };
 
@@ -114,7 +114,7 @@ impl<F: Fs> ReadOnlySegments<F> {
         holding(segment, offset)
     }
 
-    pub(super) async fn last_crc(&self, base_offset: i64) -> Result<u32, Error> {
+    pub(super) async fn last_crc(&self, base_offset: i64) -> Result<u32, WalError> {
         let segment = self.get(base_offset).await?;
         let last_crc = segment.last_crc();
         release(segment).await?;
@@ -125,8 +125,8 @@ impl<F: Fs> ReadOnlySegments<F> {
         &self,
         offset: i64,
         current: i64,
-        before_delete: impl AsyncFnOnce() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        before_delete: impl AsyncFnOnce() -> Result<(), WalError>,
+    ) -> Result<(), WalError> {
         let Some(cutoff) = self.cutoff(offset, current) else {
             return Ok(());
         };
@@ -167,7 +167,7 @@ impl<F: Fs> ReadOnlySegments<F> {
         state.all.range(..kept).next_back().copied()
     }
 
-    async fn remove_files(&self, base_offset: i64) -> Result<(), Error> {
+    async fn remove_files(&self, base_offset: i64) -> Result<(), WalError> {
         let config = SegmentConfig::new(&self.fs, &self.base_path, base_offset).await?;
         let mut result = Ok(());
         for path in [&config.idx_path, &config.txn_path] {
@@ -182,7 +182,7 @@ impl<F: Fs> ReadOnlySegments<F> {
         result
     }
 
-    pub(super) async fn pop_highest(&self) -> Result<Option<Rc<ReadOnlySegment<F>>>, Error> {
+    pub(super) async fn pop_highest(&self) -> Result<Option<Rc<ReadOnlySegment<F>>>, WalError> {
         let (base_offset, open) = {
             let mut state = self.state.borrow_mut();
             let Some(base_offset) = state.all.pop_last() else {
@@ -198,7 +198,7 @@ impl<F: Fs> ReadOnlySegments<F> {
         }
     }
 
-    pub(super) async fn close(&self) -> Result<(), Error> {
+    pub(super) async fn close(&self) -> Result<(), WalError> {
         let open = {
             let mut state = self.state.borrow_mut();
             state.all.clear();
@@ -224,21 +224,21 @@ impl<F: Fs> ReadOnlySegments<F> {
 fn holding<F: Fs>(
     segment: Rc<ReadOnlySegment<F>>,
     offset: i64,
-) -> Result<Rc<ReadOnlySegment<F>>, Error> {
+) -> Result<Rc<ReadOnlySegment<F>>, WalError> {
     if offset > segment.last_offset() {
-        return Err(Error::SegmentNotFound { offset });
+        return Err(WalError::SegmentNotFound { offset });
     }
     Ok(segment)
 }
 
-pub(super) async fn release<F: Fs>(segment: Rc<ReadOnlySegment<F>>) -> Result<(), Error> {
+pub(super) async fn release<F: Fs>(segment: Rc<ReadOnlySegment<F>>) -> Result<(), WalError> {
     match Rc::try_unwrap(segment) {
         Ok(segment) => segment.close().await,
         Err(_) => Ok(()),
     }
 }
 
-async fn release_all<F: Fs>(segments: Vec<Rc<ReadOnlySegment<F>>>) -> Result<(), Error> {
+async fn release_all<F: Fs>(segments: Vec<Rc<ReadOnlySegment<F>>>) -> Result<(), WalError> {
     let mut result = Ok(());
     for segment in segments {
         let released = release(segment).await;
@@ -247,7 +247,7 @@ async fn release_all<F: Fs>(segments: Vec<Rc<ReadOnlySegment<F>>>) -> Result<(),
     result
 }
 
-pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec<i64>, Error> {
+pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec<i64>, WalError> {
     let files = match fs.list(base_path).await {
         Ok(files) => files,
         Err(e) if is_not_found(&e) => return Ok(Vec::new()),
@@ -260,7 +260,7 @@ pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec
         let name = file.name.to_string_lossy();
         for codec in Codec::SUPPORTED {
             if let Some(offset) = name.strip_suffix(codec.txn_extension()) {
-                let offset = offset.parse().map_err(|_| Error::InvalidSegmentName {
+                let offset = offset.parse().map_err(|_| WalError::InvalidSegmentName {
                     path: base_path.join(&file.name),
                 })?;
                 segments.push(offset);

@@ -24,14 +24,14 @@ use crate::wal::codec::{self, RecoveryError};
 #[test]
 fn test_error_display() {
     let io_error = || roble::Error::Io(io::Error::other("boom"));
-    let cases: [(Error, &str, bool); 15] = [
+    let cases: [(WalError, &str, bool); 15] = [
         (
-            Error::io("failed to open segment file", "wal/0.txnx", io_error()),
+            WalError::io("failed to open segment file", "wal/0.txnx", io_error()),
             "failed to open segment file wal/0.txnx: ",
             true,
         ),
         (
-            Error::OffsetOutOfRange {
+            WalError::OffsetOutOfRange {
                 offset: 9,
                 first: 10,
                 last: 12,
@@ -40,7 +40,7 @@ fn test_error_display() {
             false,
         ),
         (
-            Error::InvalidNextOffset {
+            WalError::InvalidNextOffset {
                 offset: 8,
                 expected: 7,
             },
@@ -48,61 +48,61 @@ fn test_error_display() {
             false,
         ),
         (
-            Error::SegmentFull { size: 100 },
+            WalError::SegmentFull { size: 100 },
             "wal segment full: no room for an entry of 100 bytes",
             false,
         ),
-        (Error::EmptyPayload, "empty payload", false),
+        (WalError::EmptyPayload, "empty payload", false),
         (
-            Error::Record {
+            WalError::Record {
                 path: "wal/0.txnx".into(),
                 offset: 3,
-                error: codec::Error::EmptyPayload,
+                error: codec::CodecError::EmptyPayload,
             },
             "read record failed in wal/0.txnx. entryOffset: 3: empty payload",
             true,
         ),
         (
-            Error::Recovery {
+            WalError::Recovery {
                 path: "wal/0.txnx".into(),
                 error: RecoveryError {
                     entry_offset: 2,
-                    error: codec::Error::EmptyPayload,
+                    error: codec::CodecError::EmptyPayload,
                 },
             },
             "failed to rebuild the index of segment file wal/0.txnx: entry 2: empty payload",
             true,
         ),
         (
-            Error::EmptySegment {
+            WalError::EmptySegment {
                 path: "wal/0.txnx".into(),
             },
             "wal segment wal/0.txnx holds no entry",
             false,
         ),
         (
-            Error::SegmentNotFound { offset: 7 },
+            WalError::SegmentNotFound { offset: 7 },
             "offset overflow: no wal segment holds entry 7",
             false,
         ),
         (
-            Error::InvalidSegmentName {
+            WalError::InvalidSegmentName {
                 path: "wal/x.txnx".into(),
             },
             "invalid wal segment file name wal/x.txnx",
             false,
         ),
         (
-            Error::Trimmed {
+            WalError::Trimmed {
                 offset: 3,
                 first: 10,
             },
             "not found: entry 3 is before the first entry of the wal, 10",
             false,
         ),
-        (Error::ReaderClosed, "reader: already closed", false),
+        (WalError::ReaderClosed, "reader: already closed", false),
         (
-            Error::Decode {
+            WalError::Decode {
                 offset: 4,
                 source: LogEntry::decode_from_slice(&[0xff]).unwrap_err(),
             },
@@ -110,14 +110,14 @@ fn test_error_display() {
             true,
         ),
         (
-            Error::FlushDatabase {
+            WalError::FlushDatabase {
                 source: "boom".into(),
             },
             "failed to flush the database: boom",
             true,
         ),
         (
-            Error::InvalidNamespace {
+            WalError::InvalidNamespace {
                 source: oxia_common::validation::validate_namespace("../x").unwrap_err(),
             },
             "namespace \"../x\" contains invalid path traversal sequence",
