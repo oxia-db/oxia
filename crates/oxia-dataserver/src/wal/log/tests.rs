@@ -27,7 +27,7 @@ use crate::wal::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, capture_logs, copy_go_log, create_file, file_bytes,
 };
 
-const OPTIONS: Options = Options {
+pub(in crate::wal) const OPTIONS: Options = Options {
     segment_size: 4096,
     sync_data: true,
 };
@@ -585,6 +585,7 @@ fn test_wal_truncate_evicts_cached_segments() {
         };
         let wal = open(&fs, &runtime, options).await;
         append_entries(&wal, 0..100, "old").await;
+        forget_recent(&wal);
         value(&wal, 0).await;
         value(&wal, 50).await;
         assert_eq!(
@@ -607,6 +608,7 @@ fn test_wal_read_does_not_block_appends() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;
         append_entries(&wal, 0..100, PAYLOAD).await;
+        forget_recent(&wal);
         let mut buf = Vec::new();
         let mut read = pin!(wal.read(0, &mut buf));
         fs.pause_at(1);
@@ -633,6 +635,7 @@ fn test_wal_read_keeps_segment_that_sync_closes() {
                 .unwrap();
             offset += 1;
         }
+        forget_recent(&wal);
         let mut buf = Vec::new();
         let mut read = pin!(wal.read(base_offset, &mut buf));
         fs.pause_at(1);
@@ -653,6 +656,7 @@ fn test_wal_truncate_waits_for_reads() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;
         append_entries(&wal, 0..100, PAYLOAD).await;
+        forget_recent(&wal);
         let mut buf = Vec::new();
         let mut read = pin!(wal.read(0, &mut buf));
         fs.pause_at(1);
@@ -1114,10 +1118,36 @@ fn test_wal_read_returns_undecodable_payload() {
 }
 
 #[test]
+fn test_wal_read_serves_recent_entries_from_memory() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, SMALL).await;
+        append_entries(&wal, 0..20, "v").await;
+        fs.remove(&txn_path(0)).await.unwrap();
+        assert_eq!(value(&wal, 0).await, "v-0");
+        forget_recent(&wal);
+        let err = wal.read(0, &mut Vec::new()).await.unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err}");
+    });
+}
+
+#[test]
+fn test_wal_recent_entries_match_the_segments() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        append_entries(&wal, 0..100, PAYLOAD).await;
+        let from_memory = (crcs(&wal, 0..100).await, values(&wal, 0..100).await);
+        forget_recent(&wal);
+        let from_files = (crcs(&wal, 0..100).await, values(&wal, 0..100).await);
+        assert_eq!(from_memory, from_files);
+    });
+}
+
+#[test]
 fn test_wal_read_fails_when_segment_file_is_missing() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, SMALL).await;
         append_entries(&wal, 0..20, "v").await;
+        forget_recent(&wal);
         fs.remove(&txn_path(0)).await.unwrap();
         let err = wal.read(0, &mut Vec::new()).await.unwrap_err();
         assert!(matches!(err, Error::Io { .. }), "{err}");
@@ -1130,6 +1160,7 @@ fn test_wal_read_reports_release_failure() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;
         append_rolled_over(&wal).await;
+        forget_recent(&wal);
         let mut buf = Vec::new();
         let mut read = pin!(wal.read(0, &mut buf));
         fs.pause_at(1);
@@ -1426,19 +1457,19 @@ fn test_wal_debug() {
     });
 }
 
-fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
+pub(in crate::wal) fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
     simulation.block_on(test(SimFs::new(), runtime))
 }
 
-async fn open(fs: &SimFs, runtime: &Runtime, options: Options) -> Wal<SimFs> {
+pub(in crate::wal) async fn open(fs: &SimFs, runtime: &Runtime, options: Options) -> Wal<SimFs> {
     Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), options, None)
         .await
         .unwrap()
 }
 
-fn entry(offset: i64, value: &str) -> LogEntry {
+pub(in crate::wal) fn entry(offset: i64, value: &str) -> LogEntry {
     LogEntry {
         term: 1,
         offset,
@@ -1447,7 +1478,11 @@ fn entry(offset: i64, value: &str) -> LogEntry {
     }
 }
 
-async fn append_entries<F: Fs>(wal: &Wal<F>, offsets: Range<i64>, payload: &str) {
+pub(in crate::wal) async fn append_entries<F: Fs>(
+    wal: &Wal<F>,
+    offsets: Range<i64>,
+    payload: &str,
+) {
     for i in offsets {
         wal.append(&entry(i, &format!("{payload}-{i}")))
             .await
@@ -1465,7 +1500,7 @@ async fn append_rolled_over(wal: &Wal<SimFs>) {
     assert_eq!(wal.state.borrow().pending_close.len(), 1);
 }
 
-fn expected(offsets: Range<i64>, payload: &str) -> Vec<String> {
+pub(in crate::wal) fn expected(offsets: Range<i64>, payload: &str) -> Vec<String> {
     offsets.map(|i| format!("{payload}-{i}")).collect()
 }
 
@@ -1475,6 +1510,10 @@ async fn value<F: Fs>(wal: &Wal<F>, offset: i64) -> String {
     let entry = LogEntry::decode_from_slice(record.payload).unwrap();
     assert_eq!(entry.offset, offset);
     String::from_utf8(entry.value).unwrap()
+}
+
+fn forget_recent<F: Fs>(wal: &Wal<F>) {
+    wal.state.borrow_mut().recent.clear();
 }
 
 async fn values<F: Fs>(wal: &Wal<F>, offsets: Range<i64>) -> Vec<String> {

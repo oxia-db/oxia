@@ -28,6 +28,7 @@ use super::file_io::io_error;
 use super::options::Options;
 use super::readonly_segments::{self, ReadOnlySegments, list_segments};
 use super::readwrite_segment::ReadWriteSegment;
+use super::recent_entries::RecentEntries;
 use super::segment_config::SegmentConfig;
 use super::{Error, INVALID_OFFSET};
 
@@ -66,6 +67,7 @@ struct State<F: Fs> {
     last_synced: i64,
     closed: bool,
     payload: Vec<u8>,
+    recent: RecentEntries,
 }
 
 impl<F: Fs> std::fmt::Debug for Wal<F> {
@@ -123,6 +125,7 @@ impl<F: Fs> Wal<F> {
                 last_synced: INVALID_OFFSET,
                 closed: false,
                 payload: Vec::new(),
+                recent: RecentEntries::default(),
             }),
         };
         match wal.recover().await {
@@ -255,7 +258,8 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    /// Reads the record of the entry at `offset` into `buf`: its payload is
+    /// Reads the record of the entry at `offset` into `buf`, from memory for the
+    /// recent entries, and from the segments for older ones: its payload is
     /// the entry, encoded. It reads the entries appended and not synced yet
     /// too.
     ///
@@ -272,6 +276,13 @@ impl<F: Fs> Wal<F> {
             let state = self.state.borrow();
             if state.closed {
                 return Err(Error::Closed);
+            }
+            if let Some(crcs) = state.recent.read(offset, buf) {
+                return Ok(Record {
+                    payload: buf,
+                    previous_crc: crcs.previous_crc,
+                    payload_crc: crcs.payload_crc,
+                });
             }
             let segment = match &state.current {
                 Some(current) if offset >= current.base_offset() => Some(current.clone()),
@@ -320,6 +331,7 @@ impl<F: Fs> Wal<F> {
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         let current = self.current()?;
+        self.state.borrow_mut().recent.truncate(last_safe_offset);
         self.drain_pending().await?;
         if self.state.borrow().last_appended == INVALID_OFFSET {
             return Ok(INVALID_OFFSET);
@@ -494,6 +506,7 @@ impl<F: Fs> Wal<F> {
             self.restart_at(offset, previous_crc.unwrap_or(0)).await?;
         }
         let mut current = self.current()?;
+        let previous_crc = current.last_crc();
         match current.append(offset, payload) {
             Ok(()) => {}
             Err(Error::SegmentFull { .. }) => {
@@ -502,17 +515,25 @@ impl<F: Fs> Wal<F> {
             }
             Err(e) => return Err(e),
         }
+        let payload_crc = current.last_crc();
         let mut state = self.state.borrow_mut();
         state.last_appended = offset;
         if state.first_offset == INVALID_OFFSET {
             state.first_offset = offset;
         }
-        Ok(current.last_crc())
+        state
+            .recent
+            .push(offset, payload, previous_crc, payload_crc);
+        Ok(payload_crc)
     }
 
     async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), Error> {
         let _files = self.files.write().await;
-        let current = self.state.borrow_mut().current.take();
+        let current = {
+            let mut state = self.state.borrow_mut();
+            state.recent.clear();
+            state.current.take()
+        };
         if let Some(current) = current {
             unique(current).delete().await?;
         }
@@ -554,6 +575,7 @@ impl<F: Fs> Wal<F> {
     }
 
     async fn clear_locked(&self) -> Result<(), Error> {
+        self.state.borrow_mut().recent.clear();
         let drained = self.drain_pending().await;
         let current = self.state.borrow_mut().current.take();
         let closed = match current {
@@ -630,4 +652,4 @@ fn unique<T>(segment: Rc<T>) -> T {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
