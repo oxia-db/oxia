@@ -36,7 +36,7 @@ use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 
 use super::method::{self, Lookup, Method, Port};
 use super::shards::{Shard, Shards};
-use super::stream::{self, CallerEnd, Open, ToCaller};
+use super::stream::{self, CallerEnd, Open, ToCaller, credit_of};
 use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
 
@@ -257,16 +257,17 @@ async fn relay_requests(
 }
 
 /// Sends the response messages of the shard of a call to its client, and
-/// grants the shard credit for another as each goes, until the shard ends the
-/// call: returns its status, or that of a send that failed.
+/// grants the shard the credit of each back as it goes, until the shard ends
+/// the call: returns its status, or that of a send that failed.
 async fn relay_responses(caller: &CallerEnd, responses: &mut Responses<'_>) -> Status {
     loop {
         match caller.next().await {
             ToCaller::Message(message) => {
+                let credit = credit_of(&message);
                 if let Err(status) = responses.send(message).await {
                     return status;
                 }
-                caller.grant(1);
+                caller.grant(credit);
             }
             ToCaller::Close(status) => return status,
         }

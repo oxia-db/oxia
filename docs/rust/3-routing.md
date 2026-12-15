@@ -103,7 +103,7 @@ Frames of a stream, in both directions:
 
 | To the shard's core | |
 |---|---|
-| `Open` | The method, the request's metadata (term, namespace, the split headers), the deadline, the caller's identity from authentication, and the credit the shard may use for its responses. |
+| `Open` | The method, the request's metadata (term, namespace, the split headers), the deadline, and the caller's identity from authentication. |
 | `Message` | One gRPC message, as the bytes that arrived. |
 | `HalfClose` | The client finished sending. |
 | `Cancel` | The client reset the stream, disconnected, or its deadline passed. |
@@ -238,7 +238,11 @@ They must be the ones the Go server gives, with the same codes and details
 - **Responses.** A scan or a notification stream must not outrun a slow client. The
   router grants credit as HTTP/2 lets it send, and the task that produces the responses
   on the shard's core waits for it, holding its snapshot or its position meanwhile, as
-  a blocked `Send` does in Go.
+  a blocked `Send` does in Go. The credit is in bytes, and is grpc-go's: a stream starts
+  with 64 KiB, and a message goes while some is left, however large it is. Counted in
+  messages, a credit of one would have each small response between two cores wait for a
+  round trip, and a larger one would let a scan have several batches of 2 MiB on their
+  way to one client.
 
 **Why the router reads the frames.** Leaving them unread in `h2` would hold the client
 back too, but since 0.4.16, `h2` counts the DATA frames of less than 256 bytes that wait

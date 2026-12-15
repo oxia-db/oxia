@@ -15,7 +15,7 @@
 //! The routers serve their calls through the transport, from h2's client, to
 //! fake shards.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use base64::Engine;
@@ -115,6 +115,30 @@ fn test_public_router_call_passes_requests_as_the_shard_grants_credit() {
                 "half-close"
             ]
         );
+    });
+}
+
+/// A client that doesn't read the responses holds its shard back, once it has
+/// sent as many as grpc-go's `Send` would: those that fill the window of the
+/// client, 65,535 bytes, and as many for the credit. The client gets them all
+/// once it reads.
+#[test]
+fn test_public_router_call_holds_the_shard_back_for_a_slow_client() {
+    simulate(|runtime| async move {
+        let sent = Rc::new(Cell::new(0));
+        let core = Core::new({
+            let (runtime, sent) = (runtime.clone(), Rc::clone(&sent));
+            move |_, end| runtime.spawn(send_twelve(sent.clone(), end)).detach()
+        });
+        core.shards.get_or_open(0);
+        let client = connect(&runtime, core.public(false)).await;
+        let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
+        runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(sent.get(), 8);
+        let messages: Vec<_> = (0..12).map(sixteen_kib).collect();
+        let messages: Vec<_> = messages.iter().map(|message| &message[..]).collect();
+        let ok = Status::new(Code::Ok, "");
+        assert_eq!(answer(response).await, expected(&messages, &ok));
     });
 }
 
@@ -668,6 +692,21 @@ async fn answer_three(end: ShardEnd, status: Status) {
             .unwrap();
     }
     end.close(status);
+}
+
+/// Answers a call with the messages [`sixteen_kib`] of 0 to 11, counting in
+/// `sent` those that it has sent.
+async fn send_twelve(sent: Rc<Cell<u8>>, end: ShardEnd) {
+    for i in 0..12 {
+        end.send(sixteen_kib(i)).await.unwrap();
+        sent.set(i + 1);
+    }
+    end.close(Status::new(Code::Ok, ""));
+}
+
+/// The response message `i` of several: 16 KiB with its prefix of 5 bytes.
+fn sixteen_kib(i: u8) -> Bytes {
+    Bytes::from(vec![i; 16 * 1024 - 5])
 }
 
 /// Sends a response message over the limit of the transport, and another,

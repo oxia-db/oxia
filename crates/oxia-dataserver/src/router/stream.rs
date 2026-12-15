@@ -26,11 +26,11 @@
 //! between them.
 //!
 //! The credit bounds what a stream holds. The router reads a request message
-//! from the client only with the credit of the shard, so that the others keep
-//! their window in HTTP/2 and hold the client back. The shard sends a
-//! response only with the credit of the router, which grants it as HTTP/2
-//! takes the responses: no message is copied, and no queue grows past the
-//! credit.
+//! from the client only with the credit of the shard, in messages, so that
+//! the others keep their window in HTTP/2 and hold the client back. The shard
+//! sends a response only with the credit of the router, in bytes, which the
+//! router grants as HTTP/2 takes the responses: no message is copied, and no
+//! queue grows past the credit by more than a message.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -40,7 +40,7 @@ use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_common::rpc::grpc::{Code, PREFIX_LEN, Status};
 use oxia_runtime::Instant;
 
 use super::method::Method;
@@ -48,10 +48,17 @@ use super::method::Method;
 #[cfg(test)]
 mod tests;
 
-/// The credit that a stream starts with for its responses: one message on its
-/// way to the client besides those that HTTP/2 holds, as with grpc-go's
-/// `Send`, which blocks until HTTP/2 has room.
-pub const RESPONSE_CREDIT: u32 = 1;
+/// The credit that a stream starts with for its responses, in bytes: what
+/// grpc-go lets the `Send`s of a stream have on their way to the connection,
+/// its `defaultWriteQuota`. As there, a message of any size goes while some
+/// credit is left.
+pub const RESPONSE_CREDIT: i64 = 64 * 1024;
+
+/// The credit that the response `message` takes, as grpc-go counts it: its
+/// length, with gRPC's prefix.
+pub fn credit_of(message: &Bytes) -> i64 {
+    (PREFIX_LEN + message.len()) as i64
+}
 
 /// The head of a stream: what the shard serves the call by.
 #[derive(Debug)]
@@ -148,8 +155,9 @@ struct Stream {
     responses: VecDeque<Bytes>,
     /// The status that the stream ended with, until the router reads it.
     status: Option<Status>,
-    /// The response messages that the shard may still send.
-    response_credit: u32,
+    /// The bytes of the responses that the shard may still send: below zero
+    /// after a message that took more than was left.
+    response_credit: i64,
     /// The waker of the router's task, which waits for a frame or for credit.
     caller: Option<Waker>,
 }
@@ -219,11 +227,14 @@ impl CallerEnd {
         .await
     }
 
-    /// Grants the shard `credit` more response messages.
-    pub fn grant(&self, credit: u32) {
+    /// Grants the shard `credit` more for its responses: that of the messages
+    /// that HTTP/2 has taken ([`credit_of`]).
+    pub fn grant(&self, credit: i64) {
         let mut state = self.state.borrow_mut();
         state.response_credit += credit;
-        wake(&mut state.sender);
+        if state.response_credit > 0 {
+            wake(&mut state.sender);
+        }
     }
 }
 
@@ -280,22 +291,23 @@ impl ShardEnd {
         wake(&mut state.caller);
     }
 
-    /// Sends a response message, once the router has granted credit for it.
+    /// Sends a response message, once some of the router's credit is left,
+    /// however little: the message takes all of its own.
     pub async fn send(&self, message: Bytes) -> Result<(), Cancelled> {
         poll_fn(|cx| {
             let mut state = self.state.borrow_mut();
             if state.cancelled {
                 return Poll::Ready(Err(Cancelled));
             }
-            if state.response_credit == 0 {
+            if state.response_credit <= 0 {
                 register(&mut state.sender, cx);
                 return Poll::Pending;
             }
-            state.response_credit -= 1;
             Poll::Ready(Ok(()))
         })
         .await?;
         let mut state = self.state.borrow_mut();
+        state.response_credit -= credit_of(&message);
         state.responses.push_back(message);
         wake(&mut state.caller);
         Ok(())
