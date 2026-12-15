@@ -22,8 +22,6 @@
 //! underscores between digits, and anything after it. A leading `0` makes it
 //! octal, so `010` is 8.
 
-use std::fmt;
-
 use http::HeaderMap;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -119,15 +117,19 @@ fn read_hash_range(
 /// The messages are Go's, but for the quoting of a header's value: Go's `%q`
 /// and Rust's `{:?}` quote a printable value alike, and escape the others each
 /// their own way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The header is missing.
+    #[error("Request must include '{0}' metadata field")]
     Missing(&'static str),
     /// The header comes more than once.
+    #[error("Request must include '{0}' metadata field only once")]
     Repeated(&'static str),
     /// The header isn't an integer.
+    #[error("{0}")]
     Integer(ScanError),
     /// A bound of a hash range isn't a 32-bit unsigned integer.
+    #[error("invalid {name} {which} {value:?}: {source}")]
     HashRangeBound {
         /// The hash range.
         name: &'static str,
@@ -139,6 +141,7 @@ pub enum Error {
         source: ScanError,
     },
     /// The lowest hash of a hash range is above its highest.
+    #[error("invalid {name}: min {min} is greater than max {max}")]
     ReversedHashRange {
         /// The hash range.
         name: &'static str,
@@ -149,29 +152,6 @@ pub enum Error {
     },
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Missing(key) => write!(f, "Request must include '{key}' metadata field"),
-            Error::Repeated(key) => {
-                write!(f, "Request must include '{key}' metadata field only once")
-            }
-            Error::Integer(error) => write!(f, "{error}"),
-            Error::HashRangeBound {
-                name,
-                which,
-                value,
-                source,
-            } => write!(f, "invalid {name} {which} {value:?}: {source}"),
-            Error::ReversedHashRange { name, min, max } => {
-                write!(f, "invalid {name}: min {min} is greater than max {max}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
 impl From<Error> for Status {
     /// The status that grpc-go answers a handler's error with, which is no
     /// gRPC status: `Unknown`, with its message, and no details.
@@ -181,14 +161,17 @@ impl From<Error> for Status {
 }
 
 /// Why Go's `fmt.Sscan` reads no integer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScanError {
     /// Nothing but spaces, or a sign: Go's `io.EOF`.
+    #[error("EOF")]
     Eof,
     /// No digit where the integer starts.
+    #[error("expected integer")]
     ExpectedInteger,
     /// The digits aren't an integer, as Go's `strconv` says, of the function
     /// that parsed them.
+    #[error("strconv.{function}: parsing {token:?}: invalid syntax")]
     Syntax {
         /// `ParseInt` or `ParseUint`.
         function: &'static str,
@@ -196,6 +179,7 @@ pub enum ScanError {
         token: String,
     },
     /// The integer is outside the 64 bits of the function that parsed it.
+    #[error("strconv.{function}: parsing {token:?}: value out of range")]
     Range {
         /// `ParseInt` or `ParseUint`.
         function: &'static str,
@@ -203,31 +187,9 @@ pub enum ScanError {
         token: String,
     },
     /// The integer is outside the 32 bits of a `uint32`.
+    #[error("unsigned integer overflow on token {0}")]
     UnsignedOverflow(String),
 }
-
-impl fmt::Display for ScanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ScanError::Eof => f.write_str("EOF"),
-            ScanError::ExpectedInteger => f.write_str("expected integer"),
-            ScanError::Syntax { function, token } => {
-                write!(f, "strconv.{function}: parsing {token:?}: invalid syntax")
-            }
-            ScanError::Range { function, token } => {
-                write!(
-                    f,
-                    "strconv.{function}: parsing {token:?}: value out of range"
-                )
-            }
-            ScanError::UnsignedOverflow(token) => {
-                write!(f, "unsigned integer overflow on token {token}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ScanError {}
 
 /// The `int64` at the start of `value`, as Go's `fmt.Sscan` reads one.
 fn scan_int64(value: &[u8]) -> Result<i64, ScanError> {
