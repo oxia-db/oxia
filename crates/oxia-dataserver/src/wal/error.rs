@@ -120,6 +120,11 @@ pub enum Error {
         /// Why.
         source: Box<dyn std::error::Error>,
     },
+    /// A namespace that can't name the directory of its logs.
+    InvalidNamespace {
+        /// Why.
+        source: oxia_common::validation::InvalidNamespace,
+    },
 }
 
 impl Error {
@@ -198,6 +203,7 @@ impl fmt::Display for Error {
             Error::FlushDatabase { source } => {
                 write!(f, "failed to flush the database: {source}")
             }
+            Error::InvalidNamespace { source } => write!(f, "{source}"),
         }
     }
 }
@@ -210,6 +216,7 @@ impl std::error::Error for Error {
             Error::Recovery { error, .. } => Some(error),
             Error::Decode { source, .. } => Some(source),
             Error::FlushDatabase { source } => Some(source.as_ref()),
+            Error::InvalidNamespace { source } => Some(source),
             _ => None,
         }
     }

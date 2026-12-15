@@ -44,6 +44,16 @@ pub trait CommitOffsetProvider {
     fn flush_database(&self) -> impl Future<Output = Result<(), Box<dyn std::error::Error>>>;
 }
 
+impl<P: CommitOffsetProvider + ?Sized> CommitOffsetProvider for Rc<P> {
+    fn commit_offset(&self) -> i64 {
+        (**self).commit_offset()
+    }
+
+    fn flush_database(&self) -> impl Future<Output = Result<(), Box<dyn std::error::Error>>> {
+        (**self).flush_database()
+    }
+}
+
 /// How a [`Trimmer`] trims its log, as the trimming options of the Go log's
 /// `FactoryOptions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,4 +219,4 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

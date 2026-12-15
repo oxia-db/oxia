@@ -30,6 +30,7 @@ use super::readonly_segments::{self, ReadOnlySegments, list_segments};
 use super::readwrite_segment::ReadWriteSegment;
 use super::recent_entries::RecentEntries;
 use super::segment_config::SegmentConfig;
+use super::trimmer::Trimmer;
 use super::{Error, INVALID_OFFSET};
 
 /// The offset up to which the entries of the log are committed, as the Go
@@ -56,6 +57,7 @@ pub struct Wal<F: Fs> {
     files: RwLock<()>,
     syncs: Mutex<()>,
     state: RefCell<State<F>>,
+    trimmer: RefCell<Option<Trimmer>>,
 }
 
 struct State<F: Fs> {
@@ -129,6 +131,7 @@ impl<F: Fs> Wal<F> {
                 recent: RecentEntries::default(),
                 generation: 0,
             }),
+            trimmer: RefCell::new(None),
         };
         match wal.recover().await {
             Ok(()) => Ok(wal),
@@ -389,7 +392,8 @@ impl<F: Fs> Wal<F> {
         self.clear_locked().await
     }
 
-    /// Syncs and closes the segments rolled over, and closes the others,
+    /// Stops its [`Trimmer`], if a [`Factory`](super::Factory) started one,
+    /// then syncs and closes the segments rolled over, and closes the others,
     /// without syncing the one that appends go to, as the Go log leaves its
     /// mapping's pages to the kernel. Closing it again does nothing.
     ///
@@ -397,6 +401,10 @@ impl<F: Fs> Wal<F> {
     ///
     /// [`Error::Io`]: the filesystem failed. The log is closed all the same.
     pub async fn close(&self) -> Result<(), Error> {
+        let trimmer = self.trimmer.borrow_mut().take();
+        if let Some(trimmer) = trimmer {
+            trimmer.close().await;
+        }
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         if mem::replace(&mut self.state.borrow_mut().closed, true) {
@@ -423,6 +431,10 @@ impl<F: Fs> Wal<F> {
         let _writes = self.writes.lock().await;
         let _files = self.files.write().await;
         self.remove_files().await
+    }
+
+    pub(super) fn set_trimmer(&self, trimmer: Trimmer) {
+        *self.trimmer.borrow_mut() = Some(trimmer);
     }
 
     pub(super) fn path(&self) -> &Path {
