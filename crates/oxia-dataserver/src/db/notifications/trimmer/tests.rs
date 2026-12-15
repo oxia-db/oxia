@@ -62,7 +62,7 @@ fn test_notifications_trimmer() {
             let err = read_notifications(&db, &mut reader).await.unwrap_err();
             let trimmed = matches!(
                 err,
-                Error::NotificationsTrimmed {
+                DbError::NotificationsTrimmed {
                     trimmed: 99,
                     start: 0
                 }
@@ -126,7 +126,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch(
 
         let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
         assert!(
-            matches!(&trimmed, Err(Error::CorruptedRecord { key, .. }) if *key == batch_key(0)),
+            matches!(&trimmed, Err(DbError::CorruptedRecord { key, .. }) if *key == batch_key(0)),
             "{trimmed:?}"
         );
         assert_untrimmed(&db, "").await;
@@ -146,7 +146,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
 
         let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
         assert!(
-            matches!(&trimmed, Err(Error::CorruptedRecord { key, .. }) if *key == batch_key(2)),
+            matches!(&trimmed, Err(DbError::CorruptedRecord { key, .. }) if *key == batch_key(2)),
             "{trimmed:?}"
         );
         assert_untrimmed(&db, "").await;
@@ -180,7 +180,8 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
             let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
             let name = format!("{:?}, {value:?}", String::from_utf8_lossy(&key));
             assert!(
-                matches!(&trimmed, Err(Error::CorruptedRecord { key: found, .. }) if *found == key),
+                matches!(&trimmed, Err(DbError::CorruptedRecord { key: found, .. })
+                    if *found == key),
                 "{name}: {trimmed:?}"
             );
             assert_untrimmed(&db, &name).await;
@@ -285,7 +286,8 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
             let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
             let expected = [NOTIFICATIONS_PREFIX, invalid].concat();
             assert!(
-                matches!(&trimmed, Err(Error::InvalidNotificationKey { key }) if *key == expected),
+                matches!(&trimmed, Err(DbError::InvalidNotificationKey { key })
+                    if *key == expected),
                 "{name}: {trimmed:?}"
             );
             assert_eq!(db.trimmed_notifications_offset(), -1, "{name}");
@@ -401,8 +403,8 @@ async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
     for start in [-1, 0, 4] {
         let mut reader = db.notifications_reader(start);
         let err = read_notifications(db, &mut reader).await.unwrap_err();
-        let trimmed =
-            matches!(err, Error::NotificationsTrimmed { trimmed: 4, start: from } if from == start);
+        let trimmed = matches!(err, DbError::NotificationsTrimmed { trimmed: 4, start: from }
+            if from == start);
         assert!(trimmed, "{name}, {start}: {err}");
         let expected = format!(
             "the retention deleted the notifications up to offset 4, reading from offset {start}"

@@ -257,7 +257,7 @@ pub struct StoredSessions {
 ///
 /// The metadata of a session is read with its key, where Go reads it again
 /// with a get.
-pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::Error> {
+pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::DbError> {
     let request = ListRequestView {
         start_inclusive: b"__oxia/session/",
         // Not "__oxia/session//": with the natural key sorting, '/' sorts
@@ -324,7 +324,7 @@ async fn read_orphaned_records<F: Fs>(
     db: &Db<F>,
     session_keys: &HashSet<&[u8]>,
     shadow_keys: &[Vec<u8>],
-) -> Result<Vec<Vec<u8>>, db::Error> {
+) -> Result<Vec<Vec<u8>>, db::DbError> {
     let mut orphaned = Vec::new();
     let mut key = Vec::new();
     let mut buf = GetBuf::new();
@@ -375,7 +375,7 @@ pub(super) async fn on_put<F: Fs>(
     existing: Option<&StorageEntryView<'_>>,
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<Status, db::Error> {
+) -> Result<Status, db::DbError> {
     let Some(session_id) = put.session_id else {
         delete_shadow_key(batch, key, existing, buf)?;
         return Ok(Status::OK);
@@ -412,7 +412,7 @@ pub(super) async fn on_delete<F: Fs>(
     features: Features,
     buf: &mut Vec<u8>,
     record: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     delete_shadow_key(batch, key, Some(entry), buf)?;
     let Some(session_key) = as_session_key(key) else {
         return Ok(());
@@ -424,7 +424,7 @@ pub(super) async fn on_delete<F: Fs>(
         batch.delete(shadow_key)?;
         record.clear();
         path_unescape(&shadow_key[start.len()..], record).ok_or_else(|| {
-            db::Error::InvalidShadowKey {
+            db::DbError::InvalidShadowKey {
                 key: shadow_key.to_vec(),
             }
         })?;
@@ -443,7 +443,7 @@ fn delete_shadow_key<F: Fs>(
     key: &[u8],
     entry: Option<&StorageEntryView<'_>>,
     buf: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     if let Some(session_id) = entry.and_then(|entry| entry.session_id) {
         shadow_key(session_id, key, buf);
         batch.delete(buf)?;
@@ -460,7 +460,7 @@ async fn delete_ephemeral_record<F: Fs>(
     key: &[u8],
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     if features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
         && let Some(value) = batch.get(key).await?
     {

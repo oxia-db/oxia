@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::kvstore::{Comparison, GetBuf, IteratorOpts};
-use super::{Db, Error, decode_entry, put_internal, put_number, read_number};
+use super::{Db, DbError, decode_entry, put_internal, put_number, read_number};
 
 /// The term of a database that never recorded one, as Go's `wal.InvalidTerm`.
 pub const INVALID_TERM: i64 = -1;
@@ -127,7 +127,7 @@ impl<F: Fs> Db<F> {
         term: i64,
         options: &TermOptions,
         timestamp: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let mut batch = self.kv.write_batch();
         let sizes = &mut self.scratch.sizes;
         put_number(&mut batch, sizes, TERM_KEY, term, timestamp)?;
@@ -140,7 +140,7 @@ impl<F: Fs> Db<F> {
     /// The term that the database recorded, with its options, or
     /// [`INVALID_TERM`] if it recorded none. A term recorded without options,
     /// as the releases before them left it, has the default ones.
-    pub async fn read_term(&self) -> Result<(i64, TermOptions), Error> {
+    pub async fn read_term(&self) -> Result<(i64, TermOptions), DbError> {
         let mut buf = GetBuf::new();
         let Some(term) = read_number(&self.kv, TERM_KEY, &mut buf).await? else {
             return Ok((INVALID_TERM, TermOptions::default()));
@@ -158,7 +158,7 @@ impl<F: Fs> Db<F> {
             return Ok((term, TermOptions::default()));
         }
         let entry = decode_entry(TERM_OPTIONS_KEY, buf.value())?;
-        let options = TermOptions::from_json(entry.value).map_err(Error::InvalidTermOptions)?;
+        let options = TermOptions::from_json(entry.value).map_err(DbError::InvalidTermOptions)?;
         Ok((term, options))
     }
 }

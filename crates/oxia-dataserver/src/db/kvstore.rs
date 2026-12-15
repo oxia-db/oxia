@@ -197,7 +197,7 @@ impl<F: Fs> Factory<F> {
         namespace: &str,
         shard: i64,
         key_sorting: Option<Encoder>,
-    ) -> Result<Kv<F>, Error> {
+    ) -> Result<Kv<F>, KvError> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
         let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
@@ -214,7 +214,7 @@ impl<F: Fs> Factory<F> {
         }
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv { db, encoder }),
-            Err(source) => Err(Error::Open { dir, source }),
+            Err(source) => Err(KvError::Open { dir, source }),
         }
     }
 }
@@ -299,7 +299,7 @@ impl<F: Fs> Kv<F> {
         comparison: Comparison,
         opts: IteratorOpts,
         buf: &mut GetBuf,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, KvError> {
         let GetBuf {
             read,
             encoded,
@@ -390,7 +390,7 @@ impl<F: Fs> Kv<F> {
         lower: &[u8],
         upper: &[u8],
         opts: IteratorOpts,
-    ) -> Result<KeyIter<F>, Error> {
+    ) -> Result<KeyIter<F>, KvError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
             None
@@ -422,7 +422,7 @@ impl<F: Fs> Kv<F> {
         lower: &[u8],
         upper: &[u8],
         opts: IteratorOpts,
-    ) -> Result<KeyIter<F>, Error> {
+    ) -> Result<KeyIter<F>, KvError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
             None
@@ -444,7 +444,7 @@ impl<F: Fs> Kv<F> {
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now: the iterator is positioned with `seek_ge` or `seek_lt`, and its
     /// lookups read the other keys at the same point in time.
-    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, Error> {
+    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, KvError> {
         let ranges = self.encoder.prefix_ranges(prefix);
         let mut buf = Vec::new();
         let (lower, mut upper) = ranges.bounds();
@@ -474,7 +474,7 @@ impl<F: Fs> Kv<F> {
     /// `comparison`, which can't be `Equal`, moving away from `key`: with
     /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
     /// `Lower`.
-    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, Error> {
+    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, KvError> {
         let mut buf = Vec::new();
         let k = self.encoder.encode(key, &mut buf);
         let successor;
@@ -486,7 +486,7 @@ impl<F: Fs> Kv<F> {
             }
             // Below the empty key, which leaves no key
             Comparison::Lower => (None, Some(k)),
-            Comparison::Equal => return Err(Error::UnsupportedComparison(comparison)),
+            Comparison::Equal => return Err(KvError::UnsupportedComparison(comparison)),
         };
         let opts = IteratorOpts::NO_INTERNAL_KEYS;
         let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
@@ -509,7 +509,7 @@ impl<F: Fs> Kv<F> {
     /// to start the next scan from, right after the last key visited, or
     /// `None` if that was the last key. A stored key keeps its position, which
     /// the key decoded from it can lose (see [`Encoder::decode`]).
-    pub async fn scan<E: From<Error>>(
+    pub async fn scan<E: From<KvError>>(
         &self,
         start: &[u8],
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
@@ -517,7 +517,7 @@ impl<F: Fs> Kv<F> {
         let opts = IteratorOpts::NO_INTERNAL_KEYS;
         let scan = self
             .bounded_scan(Some(start), None, opts)
-            .map_err(Error::from)?;
+            .map_err(KvError::from)?;
         let mut it = KeyIter::new(scan, self.encoder, opts);
         let mut valid = it.first().await?;
         while valid {
@@ -545,13 +545,13 @@ impl<F: Fs> Kv<F> {
     }
 
     /// Writes what the memtable holds to a table.
-    pub async fn flush(&self) -> Result<(), Error> {
+    pub async fn flush(&self) -> Result<(), KvError> {
         self.db.flush().await?;
         Ok(())
     }
 
     /// Flushes the store, then closes it, even when the flush fails.
-    pub async fn close(self) -> Result<(), Error> {
+    pub async fn close(self) -> Result<(), KvError> {
         let flushed = self.db.flush().await;
         self.db.close().await?;
         flushed?;
@@ -560,13 +560,13 @@ impl<F: Fs> Kv<F> {
 
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
-    pub async fn delete(self) -> Result<(), Error> {
+    pub async fn delete(self) -> Result<(), KvError> {
         self.db.destroy().await?;
         Ok(())
     }
 
     /// The bytes that the files of the store take.
-    pub async fn disk_usage(&self) -> Result<u64, Error> {
+    pub async fn disk_usage(&self) -> Result<u64, KvError> {
         Ok(self.db.disk_usage().await?)
     }
 
@@ -721,21 +721,21 @@ impl<F: Fs> KeyIter<F> {
     }
 
     /// Moves to the next key.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, KvError> {
         self.scan.next().await?;
         self.skipper.forward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
     /// Moves to the previous key.
-    pub async fn prev(&mut self) -> Result<bool, Error> {
+    pub async fn prev(&mut self) -> Result<bool, KvError> {
         self.scan.prev().await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
     /// Moves to the first key at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, KvError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_ge(encoded).await?;
         self.skipper.forward(&mut self.scan).await?;
@@ -743,20 +743,20 @@ impl<F: Fs> KeyIter<F> {
     }
 
     /// Moves to the last key before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, KvError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_lt(encoded).await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
-    async fn first(&mut self) -> Result<bool, Error> {
+    async fn first(&mut self) -> Result<bool, KvError> {
         self.scan.first().await?;
         self.skipper.forward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
-    async fn last(&mut self) -> Result<bool, Error> {
+    async fn last(&mut self) -> Result<bool, KvError> {
         self.scan.last().await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
@@ -807,26 +807,26 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Moves to the next key with the prefix.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, KvError> {
         self.scan.next().await?;
         self.forward().await
     }
 
     /// Moves to the previous key with the prefix.
-    pub async fn prev(&mut self) -> Result<bool, Error> {
+    pub async fn prev(&mut self) -> Result<bool, KvError> {
         self.scan.prev().await?;
         self.backward().await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, KvError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_ge(encoded).await?;
         self.forward().await
     }
 
     /// Moves to the last key with the prefix before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, Error> {
+    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, KvError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_lt(encoded).await?;
         self.backward().await
@@ -836,7 +836,7 @@ impl<F: Fs> PrefixIter<F> {
     /// iterator was made, or `None` if it held none. The iterator stays where
     /// it is. Once the buffers of the lookups have grown and the blocks they
     /// read are in the cache, a lookup allocates nothing (D39).
-    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, Error> {
+    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, KvError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         let found = self
             .snapshot
@@ -847,7 +847,7 @@ impl<F: Fs> PrefixIter<F> {
 
     /// Moves the scan from a key between two ranges to the start of the next
     /// one, which there is: the scan ends where the last range does.
-    async fn forward(&mut self) -> Result<bool, Error> {
+    async fn forward(&mut self) -> Result<bool, KvError> {
         while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
             let start = self
                 .ranges
@@ -861,7 +861,7 @@ impl<F: Fs> PrefixIter<F> {
     /// Moves the scan from a key between two ranges to the end of the
     /// previous one, which there is: the scan starts where the first range
     /// does.
-    async fn backward(&mut self) -> Result<bool, Error> {
+    async fn backward(&mut self) -> Result<bool, KvError> {
         while self.scan.is_valid() && !self.ranges.contains(self.scan.key()) {
             let end = self
                 .ranges
@@ -900,7 +900,7 @@ pub struct WriteBatch<'a, F: Fs = FileFs> {
 
 impl<F: Fs> WriteBatch<'_, F> {
     /// Puts `value` in `key`.
-    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error> {
+    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), KvError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.put(key, value)?)
     }
@@ -913,13 +913,13 @@ impl<F: Fs> WriteBatch<'_, F> {
         key: &[u8],
         len: usize,
         fill: impl FnOnce(&mut [u8]),
-    ) -> Result<(), Error> {
+    ) -> Result<(), KvError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.put_with(key, len, fill)?)
     }
 
     /// Deletes `key`.
-    pub fn delete(&mut self, key: &[u8]) -> Result<(), Error> {
+    pub fn delete(&mut self, key: &[u8]) -> Result<(), KvError> {
         let key = self.encoder.encode(key, &mut self.key);
         Ok(self.batch.delete(key)?)
     }
@@ -927,7 +927,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
     /// encodes below `upper`: roble refuses the other ranges, which Pebble
     /// takes as nothing to delete (`docs/rust/2-architecture.md` §5).
-    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), Error> {
+    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), KvError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);
         Ok(self.batch.delete_range(lower, upper)?)
@@ -935,7 +935,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The value of `key`, with the writes of the batch applied, or `None` if
     /// it has none.
-    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, KvError> {
         let key = self.encoder.encode(key, &mut self.key);
         let found = self.batch.get(key, Comparison::Equal).await?;
         Ok(found.map(|found| found.value))
@@ -943,7 +943,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The greatest key below `key`, internal keys included, with the writes
     /// of the batch applied, or `None` if there is none.
-    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, KvError> {
         let key = self.encoder.encode(key, &mut self.key);
         let Some(found) = self.batch.get(key, Comparison::Lower).await? else {
             return Ok(None);
@@ -956,7 +956,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// The keys from `lower` up to `upper`, internal keys included, with their
     /// values, and with the writes of the batch as they are now, positioned on
     /// the first. An upper bound that encodes to the empty key is no bound.
-    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, Error> {
+    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, KvError> {
         let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
         let scan = self.batch.range((Bound::Included(lower), bound(upper)))?;
         let mut it = KeyIter::new(scan, self.encoder, IteratorOpts::SHOW_INTERNAL_KEYS);
@@ -1004,7 +1004,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     }
 
     /// Applies the writes to the store.
-    pub async fn commit(self) -> Result<(), Error> {
+    pub async fn commit(self) -> Result<(), KvError> {
         Ok(self.batch.commit().await?)
     }
 }
@@ -1026,7 +1026,7 @@ fn scan_bounds<'a>(
 
 /// An error of a store.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum KvError {
     /// The namespace can't name a directory of the data directory.
     #[error("{0}")]
     InvalidNamespace(#[from] InvalidNamespace),

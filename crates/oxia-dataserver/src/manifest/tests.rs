@@ -61,7 +61,7 @@ fn test_manifest_open_corrupted_file() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Decode { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, ManifestError::Decode { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -80,7 +80,7 @@ fn test_manifest_open_unreadable_file() {
     on_disk(async {
         let error = Manifest::open(FileFs, &temp.0).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Read { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, ManifestError::Read { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -98,7 +98,7 @@ fn test_manifest_open_fails_to_create_file() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&error, Error::Write { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
         });
@@ -129,7 +129,7 @@ fn test_manifest_set_instance_id_empty() {
     simulate(async |fs| {
         let mut manifest = open(&fs).await;
         let error = manifest.set_instance_id("").await.unwrap_err();
-        assert!(matches!(error, Error::EmptyInstanceId));
+        assert!(matches!(error, ManifestError::EmptyInstanceId));
         assert_eq!(error.to_string(), "instance id must not be empty");
         assert_eq!(manifest.instance_id(), None);
     });
@@ -143,7 +143,8 @@ fn test_manifest_set_instance_id_mismatch() {
 
         let error = manifest.set_instance_id("instance-2").await.unwrap_err();
         assert!(
-            matches!(&error, Error::OtherInstanceId { id, bound } if id == "instance-2" && bound == "instance-1")
+            matches!(&error, ManifestError::OtherInstanceId { id, bound }
+                if id == "instance-2" && bound == "instance-1")
         );
         assert_eq!(
             error.to_string(),
@@ -163,7 +164,7 @@ fn test_manifest_set_instance_id_write_error() {
             let (bound, mut manifest) = bind_failing_at(&fs, op).await;
             let error = bound.unwrap_err();
             assert!(
-                matches!(&error, Error::Write { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
             assert_eq!(manifest.instance_id(), None, "{op}");
@@ -203,7 +204,7 @@ fn test_read_instance_id_corrupted_file() {
         put(&fs, FILE_NAME, b"{not-json").await;
         let error = read_instance_id(&fs, Path::new(DIR)).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Decode { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, ManifestError::Decode { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -293,7 +294,7 @@ fn test_write_fails_to_write_sync_or_close() {
         let mut manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
         let error = manifest.set_instance_id("instance-1").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Write { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
         assert_eq!(manifest.instance_id(), None);
@@ -432,12 +433,12 @@ fn test_manifest_decode() {
 #[test]
 fn test_error_display() {
     let path = PathBuf::from("db/MANIFEST");
-    let read = Error::Read {
+    let read = ManifestError::Read {
         path: path.clone(),
         source: roble::Error::Io(io::Error::other("disk")),
     };
     assert_eq!(read.to_string(), "failed to read db/MANIFEST: disk");
-    let decode = Error::Decode {
+    let decode = ManifestError::Decode {
         path: path.clone(),
         source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
     };
@@ -445,7 +446,7 @@ fn test_error_display() {
         decode.to_string(),
         "failed to decode db/MANIFEST: EOF while parsing an object at line 1 column 1"
     );
-    let write = Error::Write {
+    let write = ManifestError::Write {
         path,
         source: roble::Error::Io(io::Error::other("disk")),
     };
@@ -455,23 +456,23 @@ fn test_error_display() {
 #[test]
 fn test_error_source() {
     let path = PathBuf::from("db/MANIFEST");
-    let read = Error::Read {
+    let read = ManifestError::Read {
         path: path.clone(),
         source: roble::Error::Io(io::Error::other("disk")),
     };
-    let decode = Error::Decode {
+    let decode = ManifestError::Decode {
         path: path.clone(),
         source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
     };
-    let write = Error::Write {
+    let write = ManifestError::Write {
         path,
         source: roble::Error::Io(io::Error::other("disk")),
     };
-    let other = Error::OtherInstanceId {
+    let other = ManifestError::OtherInstanceId {
         id: "instance-2".to_owned(),
         bound: "instance-1".to_owned(),
     };
-    let sources = [read, decode, write, Error::EmptyInstanceId, other]
+    let sources = [read, decode, write, ManifestError::EmptyInstanceId, other]
         .map(|error| std::error::Error::source(&error).map(ToString::to_string));
     assert_eq!(
         sources,
@@ -503,7 +504,7 @@ async fn open(fs: &SimFs) -> Manifest<SimFs> {
 
 /// Binds a new manifest to "instance-1" with the operation `op` of the write
 /// failing, and returns what the bind returned, and the manifest.
-async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<bool, Error>, Manifest<SimFs>) {
+async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<bool, ManifestError>, Manifest<SimFs>) {
     let mut manifest = open(fs).await;
     fs.fail_at(op);
     let bound = manifest.set_instance_id("instance-1").await;

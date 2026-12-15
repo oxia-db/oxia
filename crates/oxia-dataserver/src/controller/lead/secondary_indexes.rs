@@ -40,7 +40,7 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 
 use crate::db::kvstore::WriteBatch;
-use crate::db::{Db, Error, Notifications, PrefixIter, UpdateCallback, set_not_found};
+use crate::db::{Db, DbError, Notifications, PrefixIter, UpdateCallback, set_not_found};
 
 use super::session_manager;
 
@@ -107,7 +107,7 @@ impl UpdateCallback for WrapperUpdateCallback {
         put: &PutRequestView<'_>,
         existing: Option<&StorageEntryView<'_>>,
         features: Features,
-    ) -> Result<Status, Error> {
+    ) -> Result<Status, DbError> {
         let status =
             session_manager::on_put(batch, key, put, existing, features, &mut self.key).await?;
         if status != Status::OK {
@@ -139,7 +139,7 @@ impl UpdateCallback for WrapperUpdateCallback {
         key: &[u8],
         entry: &StorageEntryView<'_>,
         features: Features,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         session_manager::on_delete(
             batch,
             notifications,
@@ -166,7 +166,7 @@ impl WrapperUpdateCallback {
         key: &[u8],
         existing: &[SecondaryIndexView<'_>],
         updated: &[SecondaryIndexView<'_>],
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         let same = |a: &SecondaryIndexView<'_>, b: &SecondaryIndexView<'_>| {
             a.index_name == b.index_name && a.secondary_key == b.secondary_key
         };
@@ -253,7 +253,7 @@ fn write_entries<F: Fs>(
     key: &[u8],
     indexes: &[SecondaryIndexView<'_>],
     buf: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     for index in indexes {
         index_key(key, index, buf);
         batch.put(buf, &[])?;
@@ -267,7 +267,7 @@ pub(super) fn delete_entries<F: Fs>(
     key: &[u8],
     indexes: &[SecondaryIndexView<'_>],
     buf: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     for index in indexes {
         index_key(key, index, buf);
         batch.delete(buf)?;
@@ -288,7 +288,7 @@ pub(super) fn delete_entries<F: Fs>(
 fn parse_secondary_index_key<'a>(
     key: &'a [u8],
     primary_key: &mut Vec<u8>,
-) -> Result<Option<&'a [u8]>, Error> {
+) -> Result<Option<&'a [u8]>, DbError> {
     let Some(entry) = key.strip_prefix(INDEX_KEY_PREFIX) else {
         return Ok(None);
     };
@@ -302,7 +302,7 @@ fn parse_secondary_index_key<'a>(
     }
     primary_key.clear();
     if path_unescape(&entry[separator + 1..], primary_key).is_none() {
-        return Err(Error::InvalidIndexEntryKey { key: key.to_vec() });
+        return Err(DbError::InvalidIndexEntryKey { key: key.to_vec() });
     }
     Ok(Some(&entry[name_end + 1..separator]))
 }
@@ -314,7 +314,7 @@ fn parse_secondary_index_key<'a>(
 pub async fn secondary_index_list<F: Fs>(
     db: &Db<F>,
     request: &ListRequestView<'_>,
-) -> Result<IndexListIter<F>, Error> {
+) -> Result<IndexListIter<F>, DbError> {
     IndexListIter::new(
         db,
         request.secondary_index_name.unwrap_or_default(),
@@ -331,7 +331,7 @@ pub async fn secondary_index_list<F: Fs>(
 pub async fn secondary_index_range_scan<F: Fs>(
     db: &Db<F>,
     request: &RangeScanRequestView<'_>,
-) -> Result<IndexRangeScanIter<F>, Error> {
+) -> Result<IndexRangeScanIter<F>, DbError> {
     let list = IndexListIter::new(
         db,
         request.secondary_index_name.unwrap_or_default(),
@@ -391,7 +391,7 @@ impl<F: Fs> IndexListIter<F> {
         start: &[u8],
         end: &[u8],
         end_inclusive: bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, DbError> {
         let encoder = db.encoder();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         // The iterator only visits the entries of the index. With the
@@ -441,7 +441,7 @@ impl<F: Fs> IndexListIter<F> {
     }
 
     /// Moves to the next entry.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         self.valid = false;
         self.it.next().await?;
         self.read_key().await
@@ -450,7 +450,7 @@ impl<F: Fs> IndexListIter<F> {
     /// Reads the keys of the entry that the iterator is on, if any, and
     /// returns whether it is on one. With an inclusive end, it goes from the
     /// range without its end to the entries of the end key.
-    async fn read_key(&mut self) -> Result<bool, Error> {
+    async fn read_key(&mut self) -> Result<bool, DbError> {
         while self.it.is_valid() {
             if self.end_key_entries.is_empty() {
                 return self.read_entry();
@@ -479,10 +479,10 @@ impl<F: Fs> IndexListIter<F> {
     }
 
     /// Reads the keys of the entry that the iterator is on.
-    fn read_entry(&mut self) -> Result<bool, Error> {
+    fn read_entry(&mut self) -> Result<bool, DbError> {
         let key = self.it.key();
         let Some(secondary_key) = parse_secondary_index_key(key, &mut self.primary_key)? else {
-            return Err(Error::InvalidIndexEntryKey { key: key.to_vec() });
+            return Err(DbError::InvalidIndexEntryKey { key: key.to_vec() });
         };
         self.secondary_key.clear();
         self.secondary_key.extend_from_slice(secondary_key);
@@ -525,7 +525,7 @@ impl<F: Fs> IndexRangeScanIter<F> {
     }
 
     /// Moves to the next record.
-    pub async fn next(&mut self) -> Result<bool, Error> {
+    pub async fn next(&mut self) -> Result<bool, DbError> {
         self.list.next().await?;
         self.read_record().await
     }
@@ -533,7 +533,7 @@ impl<F: Fs> IndexRangeScanIter<F> {
     /// Reads the record of the entry that the iterator is on, moving to the
     /// next entry while the record is not found, and returns whether it is on
     /// an entry.
-    async fn read_record(&mut self) -> Result<bool, Error> {
+    async fn read_record(&mut self) -> Result<bool, DbError> {
         while self.list.is_valid() {
             let list = &mut self.list;
             let (key, secondary_key) = (&list.primary_key, &list.secondary_key);
@@ -563,7 +563,7 @@ pub async fn secondary_index_get<F: Fs>(
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
     // hierarchical key sorting groups by level (see `IndexListIter::new`)
@@ -624,7 +624,7 @@ async fn get_from<F: Fs>(
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     // The entries are the prefix, the secondary key, the separator and the
     // escaped key of the record. With the separator, the search key sorts
     // right before the entries of the requested key in either key sorting.
@@ -668,7 +668,7 @@ async fn seek_search_key<F: Fs>(
     it: &mut PrefixIter<F>,
     comparison: Option<KeyComparisonType>,
     buf: &mut IndexGetBuf,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     match comparison {
         Some(KeyComparisonType::LOWER) => {
             it.seek_lt(&buf.search_key).await?;
@@ -694,7 +694,7 @@ async fn seek_search_key<F: Fs>(
 async fn seek_nul_extensions<F: Fs>(
     it: &mut PrefixIter<F>,
     buf: &mut IndexGetBuf,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     let IndexGetBuf {
         search_key,
         skip_to,
@@ -727,7 +727,7 @@ fn is_entry_of_key<F: Fs>(it: &PrefixIter<F>, search_key: &[u8]) -> bool {
 async fn skip_longer_secondary_keys<F: Fs>(
     it: &mut PrefixIter<F>,
     buf: &mut IndexGetBuf,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     let mut skipped = false;
     while it.is_valid() {
         let key = it.key();
@@ -763,7 +763,7 @@ async fn find_entry<F: Fs>(
     encoder: Encoder,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
-) -> Result<bool, Error> {
+) -> Result<bool, DbError> {
     let IndexGetBuf {
         prefix,
         search_key,
@@ -811,7 +811,7 @@ async fn find_entry<F: Fs>(
             }
             None => {
                 let comparison = request.comparison_type.to_i32();
-                return Err(Error::UnsupportedComparison(comparison));
+                return Err(DbError::UnsupportedComparison(comparison));
             }
         }
     }
@@ -831,7 +831,7 @@ fn read_keys(
     key: &[u8],
     primary_key: &mut Vec<u8>,
     secondary_key: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     secondary_key.clear();
     match parse_secondary_index_key(key, primary_key)? {
         Some(key) => secondary_key.extend_from_slice(key),
@@ -882,7 +882,7 @@ async fn last_entry_of_shorter_key<F: Fs>(
     encoder: Encoder,
     after_entry: bool,
     buf: &mut IndexGetBuf,
-) -> Result<bool, Error> {
+) -> Result<bool, DbError> {
     let IndexGetBuf {
         prefix,
         search_key,
@@ -940,7 +940,7 @@ async fn seek_last_entry_of<F: Fs>(
     it: &mut PrefixIter<F>,
     search_key: &[u8],
     skip_to: &mut Vec<u8>,
-) -> Result<bool, Error> {
+) -> Result<bool, DbError> {
     // Its entries sort before the key followed by the byte after the separator
     skip_to.clear();
     skip_to.extend_from_slice(&search_key[..search_key.len() - 1]);

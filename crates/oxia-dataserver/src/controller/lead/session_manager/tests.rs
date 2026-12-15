@@ -293,7 +293,8 @@ fn test_read_sessions_fails_on_damaged_record() {
         put_raw(&db, &session_of(SESSION_ID), &[0xff]).await;
         let err = read_sessions(&db).await.unwrap_err();
         assert!(
-            matches!(&err, db::Error::CorruptedRecord { key, .. } if *key == session_of(SESSION_ID)),
+            matches!(&err, db::DbError::CorruptedRecord { key, .. }
+                if *key == session_of(SESSION_ID)),
             "{err}"
         );
         db.close().await.unwrap();
@@ -980,7 +981,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, db::Error::InvalidShadowKey { key } if *key == shadow),
+            matches!(&err, db::DbError::InvalidShadowKey { key } if *key == shadow),
             "{err}"
         );
         let expected = format!("invalid shadow key {}", shadow.escape_ascii());
@@ -1058,7 +1059,7 @@ async fn session_on_put(
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
-) -> Result<Status, db::Error> {
+) -> Result<Status, db::DbError> {
     let bytes = put.encode_to_vec();
     let view = PutRequestView::decode_view(&bytes).unwrap();
     let existing = existing.map(|entry| entry.encode_to_vec());
@@ -1083,7 +1084,7 @@ async fn session_on_delete(
     key: &[u8],
     entry: &StorageEntry,
     features: Features,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     let bytes = entry.encode_to_vec();
     let view = StorageEntryView::decode_view(&bytes).unwrap();
     let notifications = &mut Notifications::default();

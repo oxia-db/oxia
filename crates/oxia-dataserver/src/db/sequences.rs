@@ -37,7 +37,7 @@ pub(super) enum SequenceError {
     /// The put, or the last key of its sequence, gives no key: why.
     InvalidSequentialKey(&'static str),
     /// The store failed.
-    Store(kvstore::Error),
+    Store(kvstore::KvError),
 }
 
 /// Generates into `key` the key of the sequential put `put`: its prefix, then
@@ -121,7 +121,7 @@ pub(super) async fn read_last_key<F: Fs>(
     kv: &Kv<F>,
     sequence: &[u8],
     key: &mut Vec<u8>,
-) -> Result<bool, kvstore::Error> {
+) -> Result<bool, kvstore::KvError> {
     let mut lower = sequence.to_vec();
     push_value(&mut lower, 0);
     let mut upper = sequence.to_vec();
