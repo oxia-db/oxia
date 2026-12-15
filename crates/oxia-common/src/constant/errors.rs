@@ -21,8 +21,6 @@
 //! followers. Go's `IsRetryable` and the getters of the metadata are the
 //! clients', and the hint of the coordinator's leader is the coordinator's.
 
-use std::fmt;
-
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use oxia_proto::google::rpc::ErrorInfo;
@@ -40,35 +38,49 @@ const REASON_UNKNOWN: &str = "UNKNOWN";
 
 /// One of Oxia's errors, as Go's `ErrXxx` of `common/constant`: its text, and
 /// the code and the reason of its status, are Go's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// `ErrAborted`.
+    #[error("oxia: operation was aborted")]
     Aborted,
     /// `ErrInvalidSessionTimeout`.
+    #[error("oxia: invalid session timeout")]
     InvalidSessionTimeout,
     /// `ErrSessionNotFound`.
+    #[error("oxia: session not found")]
     SessionNotFound,
     /// `ErrNamespaceNotFound`.
+    #[error("oxia: namespace not found")]
     NamespaceNotFound,
     /// `ErrShardNotFound`.
+    #[error("oxia: shard not found")]
     ShardNotFound,
     /// `ErrInvalidTerm`.
+    #[error("oxia: invalid term")]
     InvalidTerm,
     /// `ErrInvalidStatus`.
+    #[error("oxia: invalid status")]
     InvalidStatus,
     /// `ErrNotificationsNotEnabled`.
+    #[error("oxia: notifications not enabled on namespace")]
     NotificationsNotEnabled,
     /// `ErrNodeIsNotMember`.
+    #[error("oxia: node is not a member")]
     NodeIsNotMember,
     /// `ErrNodeIsNotLeader`.
+    #[error("oxia: node is not leader")]
     NodeIsNotLeader,
     /// `ErrNotInitialized`.
+    #[error("oxia: server not initialized yet")]
     NotInitialized,
     /// `ErrResourceConflict`.
+    #[error("oxia: resource conflict")]
     ResourceConflict,
     /// `ErrResourceUnavailable`.
+    #[error("oxia: resource unavailable")]
     ResourceUnavailable,
     /// `ErrUnsupportedFeatures`.
+    #[error("oxia: unsupported features")]
     UnsupportedFeatures,
 }
 
@@ -150,29 +162,6 @@ impl Error {
         }
     }
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Error::Aborted => "oxia: operation was aborted",
-            Error::InvalidSessionTimeout => "oxia: invalid session timeout",
-            Error::SessionNotFound => "oxia: session not found",
-            Error::NamespaceNotFound => "oxia: namespace not found",
-            Error::ShardNotFound => "oxia: shard not found",
-            Error::InvalidTerm => "oxia: invalid term",
-            Error::InvalidStatus => "oxia: invalid status",
-            Error::NotificationsNotEnabled => "oxia: notifications not enabled on namespace",
-            Error::NodeIsNotMember => "oxia: node is not a member",
-            Error::NodeIsNotLeader => "oxia: node is not leader",
-            Error::NotInitialized => "oxia: server not initialized yet",
-            Error::ResourceConflict => "oxia: resource conflict",
-            Error::ResourceUnavailable => "oxia: resource unavailable",
-            Error::UnsupportedFeatures => "oxia: unsupported features",
-        })
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// The status of the error, with its own text.
 impl From<Error> for Status {

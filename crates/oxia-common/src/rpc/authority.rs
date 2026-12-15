@@ -16,8 +16,6 @@
 //! `host:port` pair, that the client sent its request to, which the request
 //! carries as its `:authority`.
 
-use std::fmt;
-
 /// The authority of a request whose `:authority` is `header`, as Go's
 /// `GetAuthority`, which reads it from the metadata of the request: here the
 /// transport reads it.
@@ -105,11 +103,13 @@ fn split_host(address: &str) -> Result<&str, &'static str> {
 /// The messages are Go's, but for the quoting of the address: Go's `%q` and
 /// Rust's `{:?}` quote a printable address alike, and escape the others each
 /// their own way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The request has no `:authority`.
+    #[error("authority not identified")]
     NotIdentified,
     /// The authority is not a `host:port` pair.
+    #[error("{}", .problem.message(.address))]
     Invalid {
         /// The authority.
         address: String,
@@ -135,37 +135,29 @@ pub enum Problem {
     EmptyHost,
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (address, problem) = match self {
-            Error::NotIdentified => return f.write_str("authority not identified"),
-            Error::Invalid { address, problem } => (address, problem),
-        };
-        let what = match problem {
+impl Problem {
+    fn message(self, address: &str) -> String {
+        let what = match self {
             Problem::Scheme => "must not contain a scheme",
             Problem::Path => "must not contain a path",
             Problem::Query => "must not contain a query string",
             Problem::Fragment => "must not contain a fragment",
             // As Go's `net.AddrError`, which names the address unless empty
             Problem::NotHostPort(reason) if address.is_empty() => {
-                return write!(
-                    f,
+                return format!(
                     "authority address {address:?} is not a valid host:port pair: {reason}"
                 );
             }
             Problem::NotHostPort(reason) => {
-                return write!(
-                    f,
+                return format!(
                     "authority address {address:?} is not a valid host:port pair: address {address}: {reason}"
                 );
             }
             Problem::EmptyHost => "has an empty host",
         };
-        write!(f, "authority address {address:?} {what}")
+        format!("authority address {address:?} {what}")
     }
 }
-
-impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests;

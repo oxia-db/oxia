@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::error::Error;
-use std::fmt;
 use std::ops::{Add, Sub};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -57,16 +55,9 @@ impl Sub for Instant {
 
 /// What [`Runtime::timeout`](crate::Runtime::timeout) returns when its future
 /// doesn't finish in time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("deadline elapsed")]
 pub struct Elapsed;
-
-impl fmt::Display for Elapsed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("deadline elapsed")
-    }
-}
-
-impl Error for Elapsed {}
 
 #[cfg(test)]
 mod tests;

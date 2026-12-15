@@ -26,7 +26,6 @@
 //! the next, and a call whose result is the key it was given returns that key,
 //! without copying it.
 
-use std::fmt;
 use std::ops::Range;
 
 use crate::constant::INTERNAL_KEY_PREFIX;
@@ -200,16 +199,9 @@ impl Encoder {
 }
 
 /// The error of [`Encoder::from_name`] for a name that no encoder has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown encoder {0}")]
 pub struct UnknownEncoder(String);
-
-impl fmt::Display for UnknownEncoder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown encoder {}", self.0)
-    }
-}
-
-impl std::error::Error for UnknownEncoder {}
 
 fn append_hierarchical(dst: &mut Vec<u8>, key: &[u8]) {
     let start = dst.len();

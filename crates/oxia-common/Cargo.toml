@@ -39,6 +39,7 @@ oxia-runtime.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
