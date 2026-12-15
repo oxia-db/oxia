@@ -36,10 +36,11 @@ const DOMAIN: &str = "oxia.io";
 /// The reason that Go gives a gRPC status that a call passes on.
 const REASON_UNKNOWN: &str = "UNKNOWN";
 
-/// One of Oxia's errors, as Go's `ErrXxx` of `common/constant`: its text, and
-/// the code and the reason of its status, are Go's.
+/// One of Oxia's protocol errors, as Go's `ErrXxx` of `common/constant`: the
+/// errors that a client tells apart, by the reason in the status of a call.
+/// Their text, and the code and the reason of their status, are Go's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
+pub enum ProtocolError {
     /// `ErrAborted`.
     #[error("oxia: operation was aborted")]
     Aborted,
@@ -84,22 +85,22 @@ pub enum Error {
     UnsupportedFeatures,
 }
 
-impl Error {
-    const ALL: [Error; 14] = [
-        Error::Aborted,
-        Error::InvalidSessionTimeout,
-        Error::SessionNotFound,
-        Error::NamespaceNotFound,
-        Error::ShardNotFound,
-        Error::InvalidTerm,
-        Error::InvalidStatus,
-        Error::NotificationsNotEnabled,
-        Error::NodeIsNotMember,
-        Error::NodeIsNotLeader,
-        Error::NotInitialized,
-        Error::ResourceConflict,
-        Error::ResourceUnavailable,
-        Error::UnsupportedFeatures,
+impl ProtocolError {
+    const ALL: [ProtocolError; 14] = [
+        ProtocolError::Aborted,
+        ProtocolError::InvalidSessionTimeout,
+        ProtocolError::SessionNotFound,
+        ProtocolError::NamespaceNotFound,
+        ProtocolError::ShardNotFound,
+        ProtocolError::InvalidTerm,
+        ProtocolError::InvalidStatus,
+        ProtocolError::NotificationsNotEnabled,
+        ProtocolError::NodeIsNotMember,
+        ProtocolError::NodeIsNotLeader,
+        ProtocolError::NotInitialized,
+        ProtocolError::ResourceConflict,
+        ProtocolError::ResourceUnavailable,
+        ProtocolError::UnsupportedFeatures,
     ];
 
     /// The status of an error that is this one, or wraps it, whose text is
@@ -116,56 +117,58 @@ impl Error {
     /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
     /// of the first `ErrorInfo` of Oxia's in its details. None if it has none,
     /// or if that one's reason is none of these errors', as `UNKNOWN` is.
-    pub fn from_status(status: &Status) -> Option<Error> {
+    pub fn from_status(status: &Status) -> Option<ProtocolError> {
         let info = status
             .details()
             .iter()
             .filter_map(error_info)
             .find(|info| info.domain == DOMAIN)?;
-        Error::ALL
+        ProtocolError::ALL
             .into_iter()
             .find(|error| error.reason() == info.reason)
     }
 
     fn code(self) -> Code {
         match self {
-            Error::Aborted | Error::NodeIsNotMember | Error::NodeIsNotLeader => Code::Aborted,
-            Error::InvalidSessionTimeout => Code::InvalidArgument,
-            Error::SessionNotFound | Error::NamespaceNotFound | Error::ShardNotFound => {
-                Code::NotFound
-            }
-            Error::InvalidTerm
-            | Error::InvalidStatus
-            | Error::NotificationsNotEnabled
-            | Error::ResourceConflict
-            | Error::UnsupportedFeatures => Code::FailedPrecondition,
-            Error::NotInitialized | Error::ResourceUnavailable => Code::Unavailable,
+            ProtocolError::Aborted
+            | ProtocolError::NodeIsNotMember
+            | ProtocolError::NodeIsNotLeader => Code::Aborted,
+            ProtocolError::InvalidSessionTimeout => Code::InvalidArgument,
+            ProtocolError::SessionNotFound
+            | ProtocolError::NamespaceNotFound
+            | ProtocolError::ShardNotFound => Code::NotFound,
+            ProtocolError::InvalidTerm
+            | ProtocolError::InvalidStatus
+            | ProtocolError::NotificationsNotEnabled
+            | ProtocolError::ResourceConflict
+            | ProtocolError::UnsupportedFeatures => Code::FailedPrecondition,
+            ProtocolError::NotInitialized | ProtocolError::ResourceUnavailable => Code::Unavailable,
         }
     }
 
     fn reason(self) -> &'static str {
         match self {
-            Error::Aborted => "ABORTED",
-            Error::InvalidSessionTimeout => "INVALID_SESSION_TIMEOUT",
-            Error::SessionNotFound => "SESSION_NOT_FOUND",
-            Error::NamespaceNotFound => "NAMESPACE_NOT_FOUND",
-            Error::ShardNotFound => "SHARD_NOT_FOUND",
-            Error::InvalidTerm => "INVALID_TERM",
-            Error::InvalidStatus => "INVALID_STATUS",
-            Error::NotificationsNotEnabled => "NOTIFICATIONS_NOT_ENABLED",
-            Error::NodeIsNotMember => "NODE_IS_NOT_MEMBER",
-            Error::NodeIsNotLeader => "NODE_IS_NOT_LEADER",
-            Error::NotInitialized => "NOT_INITIALIZED",
-            Error::ResourceConflict => "RESOURCE_CONFLICT",
-            Error::ResourceUnavailable => "RESOURCE_UNAVAILABLE",
-            Error::UnsupportedFeatures => "UNSUPPORTED_FEATURES",
+            ProtocolError::Aborted => "ABORTED",
+            ProtocolError::InvalidSessionTimeout => "INVALID_SESSION_TIMEOUT",
+            ProtocolError::SessionNotFound => "SESSION_NOT_FOUND",
+            ProtocolError::NamespaceNotFound => "NAMESPACE_NOT_FOUND",
+            ProtocolError::ShardNotFound => "SHARD_NOT_FOUND",
+            ProtocolError::InvalidTerm => "INVALID_TERM",
+            ProtocolError::InvalidStatus => "INVALID_STATUS",
+            ProtocolError::NotificationsNotEnabled => "NOTIFICATIONS_NOT_ENABLED",
+            ProtocolError::NodeIsNotMember => "NODE_IS_NOT_MEMBER",
+            ProtocolError::NodeIsNotLeader => "NODE_IS_NOT_LEADER",
+            ProtocolError::NotInitialized => "NOT_INITIALIZED",
+            ProtocolError::ResourceConflict => "RESOURCE_CONFLICT",
+            ProtocolError::ResourceUnavailable => "RESOURCE_UNAVAILABLE",
+            ProtocolError::UnsupportedFeatures => "UNSUPPORTED_FEATURES",
         }
     }
 }
 
 /// The status of the error, with its own text.
-impl From<Error> for Status {
-    fn from(error: Error) -> Self {
+impl From<ProtocolError> for Status {
+    fn from(error: ProtocolError) -> Self {
         error.status(error.to_string(), None)
     }
 }

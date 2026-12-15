@@ -675,11 +675,11 @@ impl Echo {
                 call.responses.send(message).await?;
                 Err(Status::new(Code::Aborted, "late"))
             }
-            "/test.Echo/NotInitialized" => Err(constant::Error::NotInitialized.into()),
+            "/test.Echo/NotInitialized" => Err(constant::ProtocolError::NotInitialized.into()),
             "/test.Echo/NotInitializedLate" => {
                 let message = call.requests.single().await?;
                 call.responses.send(message).await?;
-                Err(constant::Error::NotInitialized.into())
+                Err(constant::ProtocolError::NotInitialized.into())
             }
             "/test.Echo/Bidi" => {
                 while let Some(message) = call.requests.next().await? {

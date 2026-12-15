@@ -20,7 +20,7 @@
 
 use http::HeaderMap;
 
-use crate::constant::{Error, METADATA_INSTANCE_ID};
+use crate::constant::{METADATA_INSTANCE_ID, ProtocolError};
 use crate::rpc::grpc::{Code, Status};
 
 /// The methods, by service and name, that a call names without an instance
@@ -51,7 +51,7 @@ pub fn check(
         return Ok(());
     }
     let Some(bound) = bound.filter(|bound| !bound.is_empty()) else {
-        return Err(Error::NotInitialized.into());
+        return Err(ProtocolError::NotInitialized.into());
     };
     let mut ids = metadata.get_all(METADATA_INSTANCE_ID).iter();
     let id = match (ids.next(), ids.next()) {
