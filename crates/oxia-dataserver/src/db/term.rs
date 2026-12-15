@@ -134,7 +134,7 @@ impl<F: Fs> Db<F> {
         let json = options.to_json();
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;
         batch.commit().await?;
-        Ok(self.kv.flush().await?)
+        self.kv.flush().await
     }
 
     /// The term that the database recorded, with its options, or

@@ -362,7 +362,7 @@ fn test_kv_double_open() {
         assert!(
             matches!(
                 err,
-                KvError::Open {
+                DbError::Open {
                     source: roble::Error::Locked,
                     ..
                 }
@@ -1473,7 +1473,7 @@ fn test_kv_scan() {
                 loop {
                     let mut count = 0;
                     let next = kv
-                        .scan::<KvError>(&start, |key, value| {
+                        .scan::<DbError>(&start, |key, value| {
                             assert!(value.starts_with(b"v-"));
                             visited.push(text(key));
                             count += 1;
@@ -1520,7 +1520,7 @@ fn test_kv_scan_read_failure() {
             assert_read_failures(&factory, &fs, async |kv: &Kv<SimFs>| {
                 let mut visited = Vec::new();
                 let next = kv
-                    .scan::<KvError>(b"", |key, _| {
+                    .scan::<DbError>(b"", |key, _| {
                         visited.push(text(key));
                         Ok(more)
                     })
@@ -2407,7 +2407,7 @@ async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
 async fn assert_read_failures<T: PartialEq + Debug>(
     factory: &Factory<SimFs>,
     fs: &SimFs,
-    read: impl AsyncFn(&Kv<SimFs>) -> Result<T, KvError>,
+    read: impl AsyncFn(&Kv<SimFs>) -> Result<T, DbError>,
 ) {
     let open = async || {
         let cold = Factory::new(factory.env.clone(), factory.options.clone());
@@ -2524,8 +2524,8 @@ enum VisitError {
     Store,
 }
 
-impl From<KvError> for VisitError {
-    fn from(_: KvError) -> Self {
+impl From<DbError> for VisitError {
+    fn from(_: DbError) -> Self {
         VisitError::Store
     }
 }

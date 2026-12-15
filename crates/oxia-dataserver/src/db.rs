@@ -28,6 +28,7 @@
 
 use std::fmt;
 use std::io::Write as _;
+use std::path::PathBuf;
 
 use buffa::{
     DecodeError, EnumValue, Message, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
@@ -36,6 +37,7 @@ use oxia_common::compare::Encoder;
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
 use oxia_common::feature::{self, Features};
+use oxia_common::validation::InvalidNamespace;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, GetRequestView,
     GetResponse, KeyComparisonType, ListRequestView, PutRequestView, PutResponse,
@@ -278,7 +280,7 @@ impl<F: Fs> Db<F> {
 
     /// Flushes the store, then closes it.
     pub async fn close(self) -> Result<(), DbError> {
-        Ok(self.kv.close().await?)
+        self.kv.close().await
     }
 
     /// Enables or disables the notifications, which the writes record, and
@@ -540,10 +542,9 @@ impl<F: Fs> Db<F> {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        Ok(self
-            .kv
+        self.kv
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
-            .await?)
+            .await
     }
 
     /// The records that `request` scans, positioned on the first, as the
@@ -656,7 +657,7 @@ impl<F: Fs> RangeScanIter<F> {
 
     /// Moves to the next record.
     pub async fn next(&mut self) -> Result<bool, DbError> {
-        Ok(self.it.next().await?)
+        self.it.next().await
     }
 
     /// Writes the record it is on to `response`: its key, its version, and
@@ -704,22 +705,22 @@ impl<F: Fs> PrefixIter<F> {
 
     /// Moves to the next key with the prefix.
     pub async fn next(&mut self) -> Result<bool, DbError> {
-        Ok(self.it.next().await?)
+        self.it.next().await
     }
 
     /// Moves to the previous key with the prefix.
     pub async fn prev(&mut self) -> Result<bool, DbError> {
-        Ok(self.it.prev().await?)
+        self.it.prev().await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
     pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        Ok(self.it.seek_ge(key).await?)
+        self.it.seek_ge(key).await
     }
 
     /// Moves to the last key with the prefix before `key`.
     pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        Ok(self.it.seek_lt(key).await?)
+        self.it.seek_lt(key).await
     }
 
     /// Writes to `response` the record at `key`, wherever it sorts, as a get
@@ -858,7 +859,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                         reason,
                     )));
                 }
-                Err(SequenceError::Store(e)) => return Err(e.into()),
+                Err(SequenceError::Store(e)) => return Err(e),
             }
         } else {
             self.batch.get(put.key).await?
@@ -1173,7 +1174,7 @@ fn put_entry<F: Fs>(
     sizes: &mut SizeCache,
     key: &[u8],
     entry: &StorageEntryView<'_>,
-) -> Result<(), kvstore::KvError> {
+) -> Result<(), DbError> {
     sizes.clear();
     let len = entry.compute_size(sizes) as usize;
     batch.put_with(key, len, |mut buf| entry.write_to(sizes, &mut buf))
@@ -1187,7 +1188,7 @@ fn put_internal<F: Fs>(
     key: &[u8],
     value: &[u8],
     timestamp: u64,
-) -> Result<(), kvstore::KvError> {
+) -> Result<(), DbError> {
     let entry = StorageEntryView {
         value,
         version_id: INVALID_OFFSET,
@@ -1206,7 +1207,7 @@ fn put_number<F: Fs>(
     key: &[u8],
     number: i64,
     timestamp: u64,
-) -> Result<(), kvstore::KvError> {
+) -> Result<(), DbError> {
     // The longest is i64::MIN, of 20 bytes
     let mut ascii = [0; 20];
     let mut rest = &mut ascii[..];
@@ -1358,9 +1359,74 @@ impl fmt::Display for Rejection {
 /// An error of the database.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
+    /// The namespace can't name a directory of the data directory.
+    #[error("{0}")]
+    InvalidNamespace(#[from] InvalidNamespace),
+    /// The marker of the store names no key encoding.
+    #[error("unknown key encoding {name:?} in the marker of the store in {}", dir.display())]
+    UnknownKeyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The name in the marker.
+        name: String,
+    },
+    /// The store has another key encoding than the one asked for. Go converts
+    /// it, which is not ported yet.
+    #[error(
+        "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
+        dir.display(),
+        found.name(),
+        wanted.name()
+    )]
+    OtherKeyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The encoding of the store.
+        found: Encoder,
+        /// The encoding asked for.
+        wanted: Encoder,
+    },
+    /// The store has no marker of its key encoding: it is in the encoding
+    /// before them, which roble can't read. A Go server of 0.15 or later
+    /// converts it when it opens it (D20).
+    #[error(
+        "the store in {} has no key encoding marker: it is in the encoding before 0.15, which a \
+         Go server of 0.15 or later converts when it opens it",
+        dir.display()
+    )]
+    LegacyEncoding {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+    /// A conversion of the store by the Go server didn't finish: it left a
+    /// backup of the store's directory, which the Go server puts back, or
+    /// removes, when it opens the store again (`formats`).
+    #[error(
+        "the store in {} has a backup in {}, from a conversion of the Go server that didn't \
+         finish: open the shard with the Go server, which puts the backup back or removes it",
+        dir.display(),
+        backup.display()
+    )]
+    UnfinishedConversion {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The directory of the backup.
+        backup: PathBuf,
+    },
+    /// The store couldn't be opened.
+    #[error("failed to open the store in {}: {source}", dir.display())]
+    Open {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
     /// The store failed.
     #[error("{0}")]
-    Store(#[from] kvstore::KvError),
+    Store(#[from] roble::Error),
+    /// [`Kv::seek`] with a comparison it doesn't take.
+    #[error("unsupported comparison type: {0:?}")]
+    UnsupportedSeek(Comparison),
     /// The record at `key` doesn't decode: it is damaged.
     #[error("the record {} doesn't decode: {source}", key.escape_ascii())]
     CorruptedRecord {
