@@ -293,9 +293,10 @@ async fn replace<F: Fs>(fs: &F, dir: &Path, path: &Path, bytes: Vec<u8>) -> robl
 
 /// Why the `MANIFEST` couldn't be read or written, or the server couldn't be
 /// bound.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The `MANIFEST` couldn't be read.
+    #[error("failed to read {}: {source}", path.display())]
     Read {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -303,6 +304,7 @@ pub enum Error {
         source: roble::Error,
     },
     /// The `MANIFEST` isn't the JSON of its document.
+    #[error("failed to decode {}: {source}", path.display())]
     Decode {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -310,6 +312,7 @@ pub enum Error {
         source: serde_json::Error,
     },
     /// The `MANIFEST` couldn't be written.
+    #[error("failed to write {}: {source}", path.display())]
     Write {
         /// The `MANIFEST`.
         path: PathBuf,
@@ -317,48 +320,17 @@ pub enum Error {
         source: roble::Error,
     },
     /// An empty instance id, which binds nothing.
+    #[error("instance id must not be empty")]
     EmptyInstanceId,
     /// The server is bound to another instance: Go's `ErrFailedPrecondition`,
     /// which `Handshake` answers with `MISMATCH`.
+    #[error("failed precondition: instance id {id:?}, bound to {bound:?}")]
     OtherInstanceId {
         /// The id it was asked to bind.
         id: String,
         /// The id it is bound to.
         bound: String,
     },
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Read { path, source } => {
-                write!(f, "failed to read {}: {source}", path.display())
-            }
-            Error::Decode { path, source } => {
-                write!(f, "failed to decode {}: {source}", path.display())
-            }
-            Error::Write { path, source } => {
-                write!(f, "failed to write {}: {source}", path.display())
-            }
-            Error::EmptyInstanceId => f.write_str("instance id must not be empty"),
-            Error::OtherInstanceId { id, bound } => {
-                write!(
-                    f,
-                    "failed precondition: instance id {id:?}, bound to {bound:?}"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Read { source, .. } | Error::Write { source, .. } => Some(source),
-            Error::Decode { source, .. } => Some(source),
-            Error::EmptyInstanceId | Error::OtherInstanceId { .. } => None,
-        }
-    }
 }
 
 #[cfg(test)]
