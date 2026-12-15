@@ -24,7 +24,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fmt;
 use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -140,7 +139,8 @@ impl GrpcServer {
 }
 
 /// Why a server couldn't start: its address couldn't be bound.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("failed to start the {name} gRPC server on {bind_address}: {source}")]
 pub struct StartError {
     /// The name of the server.
     pub name: String,
@@ -148,22 +148,6 @@ pub struct StartError {
     pub bind_address: String,
     /// Why: the address isn't one, or the system refused it.
     pub source: io::Error,
-}
-
-impl fmt::Display for StartError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "failed to start the {} gRPC server on {}: {}",
-            self.name, self.bind_address, self.source
-        )
-    }
-}
-
-impl std::error::Error for StartError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
-    }
 }
 
 /// Accepts the connections of `listener`, and serves each on a task of its

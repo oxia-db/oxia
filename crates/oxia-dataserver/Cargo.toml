@@ -36,6 +36,7 @@ serde.workspace = true
 serde_json.workspace = true
 slotmap.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

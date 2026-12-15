@@ -42,7 +42,7 @@ fn test_read_only_segment() {
         let mut buf = Vec::new();
         for offset in [100, -1] {
             let err = ro.read(offset, &mut buf).await.unwrap_err();
-            assert!(matches!(err, Error::OffsetOutOfRange { .. }), "{err}");
+            assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
         ro.close().await.unwrap();
     });
@@ -82,7 +82,7 @@ fn test_ro_empty_segment() {
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::EmptySegment { .. }), "{err}");
+        assert!(matches!(err, WalError::EmptySegment { .. }), "{err}");
     });
 }
 
@@ -102,7 +102,7 @@ fn test_ro_auto_recover_broken_index() {
         let mut buf = Vec::new();
         for offset in [100, -1] {
             let err = ro.read(offset, &mut buf).await.unwrap_err();
-            assert!(matches!(err, Error::OffsetOutOfRange { .. }), "{err}");
+            assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
     });
 }
@@ -113,7 +113,7 @@ fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
             .unwrap_err();
-        let Error::Io {
+        let WalError::Io {
             context, source, ..
         } = &err
         else {
@@ -137,7 +137,7 @@ fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
         assert!(
             matches!(
                 err,
-                Error::Io {
+                WalError::Io {
                     context: "failed to stat segment txn file",
                     ..
                 }
@@ -157,7 +157,7 @@ fn test_read_only_segment_new_fails_when_txn_file_is_empty() {
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::EmptySegment { .. }), "{err}");
+        assert!(matches!(err, WalError::EmptySegment { .. }), "{err}");
     });
 }
 
@@ -191,7 +191,7 @@ fn test_read_only_segment_new_fails_on_filesystem_errors() {
                         assert!(!with_index);
                         ro.close().await.unwrap();
                     }
-                    Err(Error::Io { context, .. }) => contexts.push(context),
+                    Err(WalError::Io { context, .. }) => contexts.push(context),
                     Err(err) => panic!("{err}"),
                 }
             }
@@ -227,7 +227,7 @@ fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
             assert!(
                 matches!(
                     &err,
-                    Error::Io {
+                    WalError::Io {
                         context: "failed to close segment index file",
                         path,
                         ..
@@ -257,8 +257,9 @@ fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Recovery { error, .. }
-                if error.entry_offset == 1 && matches!(error.error, codec::Error::Corrupted { .. })),
+            matches!(&err, WalError::Recovery { error, .. }
+                if error.entry_offset == 1
+                    && matches!(error.error, codec::CodecError::Corrupted { .. })),
             "{err}"
         );
         assert!(err.to_string().starts_with("failed to rebuild"), "{err}");
@@ -345,7 +346,7 @@ fn test_read_only_segment_new_reads_header_that_ends_the_file() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Recovery { error, .. } if error.entry_offset == 1),
+            matches!(&err, WalError::Recovery { error, .. } if error.entry_offset == 1),
             "{err}"
         );
     });
@@ -411,9 +412,9 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 2,
-                    error: codec::Error::Corrupted { .. },
+                    error: codec::CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -440,9 +441,9 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 2,
-                    error: codec::Error::Overflow { end, len },
+                    error: codec::CodecError::Overflow { end, len },
                     ..
                 } if end == 12 + (1 << 20) && len == u64::from(1025 - position)
             ),
@@ -459,9 +460,9 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 2,
-                    error: codec::Error::Overflow { end: 12, len: 0 },
+                    error: codec::CodecError::Overflow { end: 12, len: 0 },
                     ..
                 }
             ),
@@ -488,9 +489,9 @@ fn test_read_only_segment_read_reports_corrupted_record() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 1,
-                    error: codec::Error::Corrupted { .. },
+                    error: codec::CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -514,8 +515,8 @@ fn test_read_only_segment_read_reports_empty_record() {
         assert!(
             matches!(
                 err,
-                Error::Record {
-                    error: codec::Error::EmptyPayload,
+                WalError::Record {
+                    error: codec::CodecError::EmptyPayload,
                     ..
                 }
             ),
@@ -543,9 +544,9 @@ fn test_read_only_segment_read_bounds_records_by_the_file() {
         assert!(
             matches!(
                 err,
-                Error::Record {
+                WalError::Record {
                     offset: 1,
-                    error: codec::Error::Overflow { end: 12, len: 0 },
+                    error: codec::CodecError::Overflow { end: 12, len: 0 },
                     ..
                 }
             ),

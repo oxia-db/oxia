@@ -140,7 +140,7 @@ fn test_quorum_ack_tracker_max_cursors() {
     let err = tracker.new_cursor_acker(INVALID_OFFSET).unwrap_err();
     assert_eq!(
         err,
-        Error::TooManyCursors {
+        QuorumAckError::TooManyCursors {
             replication_factor: 3
         }
     );
@@ -279,7 +279,7 @@ fn test_quorum_ack_tracker_adding_cursors_rf3() {
     let err = tracker.new_cursor_acker(11).unwrap_err();
     assert_eq!(
         err,
-        Error::AckOffsetPastHead {
+        QuorumAckError::AckOffsetPastHead {
             ack_offset: 11,
             head_offset: 10
         }
@@ -305,7 +305,10 @@ fn test_quorum_ack_tracker_adding_cursors_rf5() {
     assert_eq!(tracker.commit_offset(), 5);
 
     let err = tracker.new_cursor_acker(11).unwrap_err();
-    assert!(matches!(err, Error::AckOffsetPastHead { .. }), "{err}");
+    assert!(
+        matches!(err, QuorumAckError::AckOffsetPastHead { .. }),
+        "{err}"
+    );
 
     let _c1 = tracker.new_cursor_acker(7).unwrap();
     assert_eq!(tracker.head_offset(), 10);
@@ -327,9 +330,12 @@ fn test_quorum_ack_tracker_clear_pending() {
 
     tracker.close();
     assert_eq!(wakes.count(), 1);
-    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Err(Error::Closed)));
     assert_eq!(
-        Error::Closed.to_string(),
+        wait.as_mut().poll(&mut cx),
+        Poll::Ready(Err(QuorumAckError::Closed))
+    );
+    assert_eq!(
+        QuorumAckError::Closed.to_string(),
         "the tracker of the acknowledgments is closed"
     );
 }
@@ -351,7 +357,7 @@ fn test_quorum_ack_tracker_close_fails_the_waits() {
 
     tracker.close();
     assert_eq!(wakes.count(), 2);
-    let closed = Poll::Ready(Err(Error::Closed));
+    let closed = Poll::Ready(Err(QuorumAckError::Closed));
     assert_eq!(head_wait.as_mut().poll(&mut cx), closed);
     assert_eq!(head_or_commit_wait.as_mut().poll(&mut cx), closed);
 
@@ -379,7 +385,10 @@ fn test_quorum_ack_tracker_drop_fails_the_waits() {
 
     drop(tracker);
     assert_eq!(wakes.count(), 1);
-    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Err(Error::Closed)));
+    assert_eq!(
+        wait.as_mut().poll(&mut cx),
+        Poll::Ready(Err(QuorumAckError::Closed))
+    );
     acker.ack(1);
 }
 

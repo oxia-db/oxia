@@ -26,13 +26,13 @@
 //! returns. Nor are its metrics.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::MessageView;
-use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
+use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT, ProtocolError};
 use oxia_common::feature::Features;
+use oxia_common::rpc::grpc;
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, ListRequestView, PutRequestView, Status,
@@ -114,42 +114,44 @@ fn shadow_keys_range(
 }
 
 /// Why a call to the session manager fails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
     /// The timeout of a new session is out of bounds, as Go's
     /// `ErrInvalidSessionTimeout`: `INVALID_ARGUMENT`.
+    #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
     InvalidSessionTimeout {
         /// The timeout that the client asked for, in milliseconds.
         timeout_ms: u32,
     },
     /// No live session has the id, as Go's `ErrSessionNotFound`: `NOT_FOUND`.
+    #[error("{}", ProtocolError::SessionNotFound)]
     SessionNotFound,
     /// The manager is stopped, by a new term or the close of the shard, as
     /// Go's `ErrNodeIsNotLeader`: `ABORTED`, which the clients retry on the
     /// leader of the shard.
+    #[error("{}", ProtocolError::NodeIsNotLeader)]
     NodeIsNotLeader,
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidSessionTimeout { timeout_ms } => {
-                write!(f, "timeoutMs={timeout_ms}: oxia: invalid session timeout")
-            }
-            Error::SessionNotFound => f.write_str("oxia: session not found"),
-            Error::NodeIsNotLeader => f.write_str("oxia: node is not leader"),
-        }
+/// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
+/// and the reason of its protocol error, with its own text.
+impl From<SessionError> for grpc::Status {
+    fn from(error: SessionError) -> Self {
+        let protocol = match error {
+            SessionError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            SessionError::SessionNotFound => ProtocolError::SessionNotFound,
+            SessionError::NodeIsNotLeader => ProtocolError::NodeIsNotLeader,
+        };
+        protocol.status(error.to_string(), None)
     }
 }
 
-impl std::error::Error for Error {}
-
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.
-pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), Error> {
+pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), SessionError> {
     let timeout = Duration::from_millis(u64::from(timeout_ms));
     if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
-        return Err(Error::InvalidSessionTimeout { timeout_ms });
+        return Err(SessionError::InvalidSessionTimeout { timeout_ms });
     }
     Ok(())
 }
@@ -179,14 +181,14 @@ impl SessionManager {
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
     /// plus its timeout. Allocates nothing.
-    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), Error> {
+    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), SessionError> {
         self.get_session(id)?.heartbeat(now);
         Ok(())
     }
 
     /// Ends the session `id`, which its client closes. The leader then
     /// deletes its key, which deletes its ephemeral records.
-    pub fn close_session(&mut self, id: i64) -> Result<(), Error> {
+    pub fn close_session(&mut self, id: i64) -> Result<(), SessionError> {
         let session = Rc::clone(self.get_session(id)?);
         self.remove_session(id);
         tracing::debug!(
@@ -209,7 +211,7 @@ impl SessionManager {
     /// Stops the manager, when the term ends or the shard closes: it drops
     /// the sessions, which the leader of the next term restores from the
     /// database, and fails the calls that come after with
-    /// [`Error::NodeIsNotLeader`].
+    /// [`SessionError::NodeIsNotLeader`].
     pub fn stop(&mut self) {
         self.stopped = true;
         self.sessions.clear();
@@ -227,13 +229,13 @@ impl SessionManager {
     }
 
     /// The live session `id`.
-    fn get_session(&self, id: i64) -> Result<&Rc<Session>, Error> {
+    fn get_session(&self, id: i64) -> Result<&Rc<Session>, SessionError> {
         if self.stopped {
-            return Err(Error::NodeIsNotLeader);
+            return Err(SessionError::NodeIsNotLeader);
         }
         self.sessions.get(&id).ok_or_else(|| {
             tracing::warn!(session_id = id, "Session not found");
-            Error::SessionNotFound
+            SessionError::SessionNotFound
         })
     }
 }
@@ -255,7 +257,7 @@ pub struct StoredSessions {
 ///
 /// The metadata of a session is read with its key, where Go reads it again
 /// with a get.
-pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::Error> {
+pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::DbError> {
     let request = ListRequestView {
         start_inclusive: b"__oxia/session/",
         // Not "__oxia/session//": with the natural key sorting, '/' sorts
@@ -322,7 +324,7 @@ async fn read_orphaned_records<F: Fs>(
     db: &Db<F>,
     session_keys: &HashSet<&[u8]>,
     shadow_keys: &[Vec<u8>],
-) -> Result<Vec<Vec<u8>>, db::Error> {
+) -> Result<Vec<Vec<u8>>, db::DbError> {
     let mut orphaned = Vec::new();
     let mut key = Vec::new();
     let mut buf = GetBuf::new();
@@ -373,7 +375,7 @@ pub(super) async fn on_put<F: Fs>(
     existing: Option<&StorageEntryView<'_>>,
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<Status, db::Error> {
+) -> Result<Status, db::DbError> {
     let Some(session_id) = put.session_id else {
         delete_shadow_key(batch, key, existing, buf)?;
         return Ok(Status::OK);
@@ -410,7 +412,7 @@ pub(super) async fn on_delete<F: Fs>(
     features: Features,
     buf: &mut Vec<u8>,
     record: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     delete_shadow_key(batch, key, Some(entry), buf)?;
     let Some(session_key) = as_session_key(key) else {
         return Ok(());
@@ -422,7 +424,7 @@ pub(super) async fn on_delete<F: Fs>(
         batch.delete(shadow_key)?;
         record.clear();
         path_unescape(&shadow_key[start.len()..], record).ok_or_else(|| {
-            db::Error::InvalidShadowKey {
+            db::DbError::InvalidShadowKey {
                 key: shadow_key.to_vec(),
             }
         })?;
@@ -441,7 +443,7 @@ fn delete_shadow_key<F: Fs>(
     key: &[u8],
     entry: Option<&StorageEntryView<'_>>,
     buf: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     if let Some(session_id) = entry.and_then(|entry| entry.session_id) {
         shadow_key(session_id, key, buf);
         batch.delete(buf)?;
@@ -458,7 +460,7 @@ async fn delete_ephemeral_record<F: Fs>(
     key: &[u8],
     features: Features,
     buf: &mut Vec<u8>,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     if features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
         && let Some(value) = batch.get(key).await?
     {

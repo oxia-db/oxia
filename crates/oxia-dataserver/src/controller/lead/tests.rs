@@ -21,7 +21,7 @@ use roble::sim::SimFs;
 
 use crate::db::kvstore::{Kv, WriteBatch};
 use crate::db::tests::{NAMESPACE, Stores, dump, text};
-use crate::db::{Db, Error};
+use crate::db::{Db, DbError};
 
 /// A write that a callback adds to a batch.
 #[derive(Debug)]
@@ -77,7 +77,7 @@ pub(super) fn assert_writes(
 /// simulated failure. Returns how many failed.
 pub(super) async fn count_read_failures(
     stores: &Stores,
-    mut run: impl AsyncFnMut(&Kv<SimFs>) -> Result<(), Error>,
+    mut run: impl AsyncFnMut(&Kv<SimFs>) -> Result<(), DbError>,
 ) -> usize {
     let mut failures = 0;
     let mut n = 0;

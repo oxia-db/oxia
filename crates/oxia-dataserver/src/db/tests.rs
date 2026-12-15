@@ -337,7 +337,7 @@ fn test_db_open_refuses_split_child() {
             );
             assert_eq!(err.to_string(), expected);
             assert!(
-                matches!(err, Error::SplitChild { key: found } if found == key),
+                matches!(err, DbError::SplitChild { key: found } if found == key),
                 "{err}"
             );
             let kv = stores
@@ -469,7 +469,8 @@ fn test_db_recover_feature_flags_rejects_unsupported_feature() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::UnsupportedFeatures(features) if *features == [EnumValue::from(999)]),
+            matches!(&err, DbError::UnsupportedFeatures(features)
+                if *features == [EnumValue::from(999)]),
             "{err}"
         );
 
@@ -1031,7 +1032,7 @@ fn test_db_rejected_write() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&err, Error::WriteRejected(found) if *found == cause),
+                matches!(&err, DbError::WriteRejected(found) if *found == cause),
                 "{name}: {err}"
             );
             assert_eq!(err.to_string(), message, "{name}");
@@ -1102,7 +1103,8 @@ fn test_db_failed_write_is_not_rejected() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&err, Error::CorruptedRecord { key, .. } if key == failed_key.as_bytes()),
+                matches!(&err, DbError::CorruptedRecord { key, .. }
+                    if key == failed_key.as_bytes()),
                 "{name}: {err}"
             );
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{name}");
@@ -1370,7 +1372,7 @@ fn test_db_sequence_key_validation() {
             let err = write(&mut db, &request, 1).await.unwrap_err();
             let rejection = Rejection::InvalidSequentialKey(reason);
             assert!(
-                matches!(&err, Error::WriteRejected(found) if *found == rejection),
+                matches!(&err, DbError::WriteRejected(found) if *found == rejection),
                 "{name}: {err}"
             );
             assert_eq!(list_all(&db).await, keys, "{name}");
@@ -1471,7 +1473,7 @@ fn test_db_sequential_keys_notification_rejected_write() {
         ];
         for (offset, request) in (1..).zip(&requests) {
             let err = write(&mut db, request, offset).await.unwrap_err();
-            assert!(matches!(err, Error::WriteRejected(_)), "{offset}: {err}");
+            assert!(matches!(err, DbError::WriteRejected(_)), "{offset}: {err}");
             assert_eq!(list_all(&db).await, [seq_key("a", &[1, 1])], "{offset}");
             assert_eq!(receive_now(&mut waiter), Poll::Pending, "{offset}");
         }
@@ -1626,7 +1628,7 @@ fn test_db_delete_range_error_closes_iterator() {
         let err = write(&mut db, &request, 1).await.unwrap_err();
         let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
         assert!(
-            matches!(&err, Error::WriteRejected(found) if *found == rejection),
+            matches!(&err, DbError::WriteRejected(found) if *found == rejection),
             "{err}"
         );
         db.close().await.unwrap();
@@ -1678,7 +1680,7 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
             .await
             .unwrap_err();
         let failed =
-            matches!(&err, Error::CorruptedRecord { key, .. } if key == FAILURE_KEY.as_bytes());
+            matches!(&err, DbError::CorruptedRecord { key, .. } if key == FAILURE_KEY.as_bytes());
         assert!(failed, "{err}");
         assert_eq!(status_of(&db, FAILURE_KEY).await, Status::OK);
         db.close().await.unwrap();
@@ -1756,8 +1758,8 @@ fn test_db_delete_range_without_end() {
                         (false, Encoder::Natural) => {
                             let err = written.unwrap_err();
                             let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
-                            let rejected =
-                                matches!(&err, Error::WriteRejected(found) if *found == rejection);
+                            let rejected = matches!(&err, DbError::WriteRejected(found)
+                                if *found == rejection);
                             assert!(rejected, "{name}: {err}");
                         }
                         _ => {
@@ -1806,8 +1808,8 @@ fn test_db_delete_range_without_end_past_threshold() {
             ..Default::default()
         };
         let err = write(&mut db, &request, 1).await.unwrap_err();
-        let refused = matches!(err, Error::Store(kvstore::Error::Store(_)))
-            && err.to_string().contains("is not below its end");
+        let refused =
+            matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");
         assert!(std::error::Error::source(&err).is_some());
         assert_eq!(db.read_commit_offset().await.unwrap(), 0);
@@ -1910,7 +1912,7 @@ fn test_db_notifications_disabled() {
         assert!(notification_batch(&db, 0).await.is_none());
         let mut reader = db.notifications_reader(0);
         let err = read_notifications(&db, &mut reader).await.unwrap_err();
-        assert!(matches!(err, Error::NotificationsDisabled), "{err}");
+        assert!(matches!(err, DbError::NotificationsDisabled), "{err}");
         assert_eq!(err.to_string(), "notifications disabled");
         db.close().await.unwrap();
     });
@@ -1981,12 +1983,12 @@ fn test_db_notifications_close_before_waiter_parks() {
         assert_eq!(wakes.count(), 1);
         assert!(matches!(
             wait.poll(&mut cx),
-            Poll::Ready(Err(Error::Closed))
+            Poll::Ready(Err(DbError::Closed))
         ));
         let Poll::Ready(Err(err)) = poll_now(committed.wait()) else {
             panic!("a reader of a closed database doesn't fail");
         };
-        assert!(matches!(err, Error::Closed), "{err}");
+        assert!(matches!(err, DbError::Closed), "{err}");
         assert_eq!(err.to_string(), "the database is closed");
     });
 }
@@ -2168,7 +2170,7 @@ fn test_db_delete_range_notification_records() {
                     let err = written.unwrap_err();
                     let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
                     let rejected =
-                        matches!(&err, Error::WriteRejected(found) if *found == rejection);
+                        matches!(&err, DbError::WriteRejected(found) if *found == rejection);
                     assert!(rejected, "{name}: {err}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                 }
@@ -2425,7 +2427,7 @@ fn test_db_notifications_delete_range_internal_keys() {
                         let err = written.unwrap_err();
                         let rejected = matches!(
                             err,
-                            Error::WriteRejected(Rejection::InvalidSystemRecord { .. })
+                            DbError::WriteRejected(Rejection::InvalidSystemRecord { .. })
                         );
                         assert!(rejected, "{name}: {err}");
                         assert!(batch.is_none(), "{name}");
@@ -2524,7 +2526,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let err = written.unwrap_err();
-            let errored = !matches!(err, Error::WriteRejected(_));
+            let errored = !matches!(err, DbError::WriteRejected(_));
             if errored {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert_eq!(
@@ -2533,7 +2535,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
                     "{n}"
                 );
                 let err = write(&mut db, &request, 0).await.unwrap_err();
-                assert!(matches!(err, Error::WriteRejected(_)), "{n}: {err}");
+                assert!(matches!(err, DbError::WriteRejected(_)), "{n}: {err}");
             }
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
             db.close().await.unwrap();
@@ -2793,7 +2795,7 @@ fn test_db_process_write_allocations() {
         for key in keys {
             values.push(stored_value(&db, key).await.unwrap());
         }
-        let raw_write = async || -> Result<(), kvstore::Error> {
+        let raw_write = async || -> Result<(), DbError> {
             let put = |batch: &mut WriteBatch<'_, SimFs>, i: usize| {
                 let value: &[u8] = &values[i];
                 batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
@@ -2945,7 +2947,7 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
         };
         let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
         let rejected =
-            matches!(&err, Error::UnsupportedFeatures(features) if *features == [unknown]);
+            matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unknown]);
         assert!(rejected, "{err}");
         let expected = "features not supported by this binary: [Unknown(999)]";
         assert_eq!(err.to_string(), expected);
@@ -2971,7 +2973,7 @@ fn test_db_process_control_request_rejects_unknown_type() {
         simulate(async |stores| {
             let mut db = stores.open(Encoder::Natural).await;
             let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
-            assert!(matches!(err, Error::UnsupportedControlRequest), "{err}");
+            assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
             assert_eq!(err.to_string(), "unsupported control request");
             assert!(std::error::Error::source(&err).is_none());
             assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
@@ -3093,7 +3095,7 @@ fn test_db_get_unsupported_comparison_type() {
             ..get_value("a")
         };
         let err = get(&db, &request).await.unwrap_err();
-        assert!(matches!(err, Error::UnsupportedComparison(99)), "{err}");
+        assert!(matches!(err, DbError::UnsupportedComparison(99)), "{err}");
         assert_eq!(err.to_string(), "unsupported comparison type: 99");
         db.close().await.unwrap();
     });
@@ -3108,7 +3110,7 @@ fn test_db_get_fails_on_corrupted_record() {
 
         let err = get(&db, &get_value("a")).await.unwrap_err();
         assert!(
-            matches!(&err, Error::CorruptedRecord { key, .. } if key == b"a"),
+            matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"a"),
             "{err}"
         );
         assert!(std::error::Error::source(&err).is_some());
@@ -3437,7 +3439,7 @@ fn test_db_range_scan_fails_on_corrupted_record() {
         assert!(it.is_valid());
         let err = it.record(&mut GetResponse::default()).unwrap_err();
         assert!(
-            matches!(&err, Error::CorruptedRecord { key, .. } if key == b"a"),
+            matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"a"),
             "{err}"
         );
         db.close().await.unwrap();
@@ -3769,7 +3771,7 @@ pub(crate) async fn write_with(
     offset: i64,
     timestamp: u64,
     callback: &mut impl UpdateCallback,
-) -> Result<WriteResponse, Error> {
+) -> Result<WriteResponse, DbError> {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
@@ -3783,7 +3785,7 @@ pub(crate) async fn write(
     db: &mut Db<SimFs>,
     request: &WriteRequest,
     offset: i64,
-) -> Result<WriteResponse, Error> {
+) -> Result<WriteResponse, DbError> {
     write_with(db, request, offset, 0, &mut NoOpCallback).await
 }
 
@@ -3793,7 +3795,7 @@ async fn control_at(
     request: &ControlRequest,
     offset: i64,
     timestamp: u64,
-) -> Result<Checksum, Error> {
+) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
     db.process_control_request(view, offset, timestamp).await
@@ -3804,7 +3806,7 @@ async fn enable_features(
     db: &mut Db<SimFs>,
     features: &[Feature],
     offset: i64,
-) -> Result<Checksum, Error> {
+) -> Result<Checksum, DbError> {
     control_at(db, &feature_enable(features), offset, 0).await
 }
 
@@ -3822,7 +3824,7 @@ pub(crate) fn feature_enable(features: &[Feature]) -> ControlRequest {
 }
 
 /// Reads what `request` asks for.
-pub(crate) async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, Error> {
+pub(crate) async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();
@@ -3904,7 +3906,7 @@ pub(crate) async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Ve
 async fn scan_keys(
     db: &Db<SimFs>,
     request: &RangeScanRequestView<'_>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<String>, DbError> {
     let mut it = db.range_scan(request).await?;
     let mut record = GetResponse::default();
     let mut keys = Vec::new();
@@ -4012,7 +4014,7 @@ async fn sequential_key(
             assert_eq!(status(response.puts[0].status), Status::OK);
             Ok(text(response.puts[0].key.as_deref().unwrap()))
         }
-        Err(Error::WriteRejected(rejection)) => Err(rejection),
+        Err(DbError::WriteRejected(rejection)) => Err(rejection),
         Err(err) => panic!("{err}"),
     }
 }
@@ -4175,7 +4177,7 @@ pub(crate) async fn first_notification(db: &Db<SimFs>) -> i64 {
 pub(crate) async fn read_notifications(
     db: &Db<SimFs>,
     reader: &mut NotificationsReader,
-) -> Result<Option<Vec<NotificationBatch>>, Error> {
+) -> Result<Option<Vec<NotificationBatch>>, DbError> {
     let mut batches = NotificationBatches::default();
     loop {
         match poll_now(reader.wait()) {
@@ -4231,8 +4233,8 @@ fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<&'a 
 /// the no-op callback.
 pub(crate) struct FakeCallback {
     validate_put: fn(&PutRequestView<'_>, Features) -> Status,
-    on_put: fn(&[u8]) -> Result<Status, Error>,
-    on_delete: fn(&[u8]) -> Result<(), Error>,
+    on_put: fn(&[u8]) -> Result<Status, DbError>,
+    on_delete: fn(&[u8]) -> Result<(), DbError>,
     /// How many deletions it ran on.
     deletes: usize,
 }
@@ -4295,7 +4297,7 @@ impl UpdateCallback for FakeCallback {
         _: &PutRequestView<'_>,
         _: Option<&StorageEntryView<'_>>,
         _: Features,
-    ) -> Result<Status, Error> {
+    ) -> Result<Status, DbError> {
         (self.on_put)(key)
     }
 
@@ -4306,7 +4308,7 @@ impl UpdateCallback for FakeCallback {
         key: &[u8],
         _: &StorageEntryView<'_>,
         _: Features,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DbError> {
         self.deletes += 1;
         (self.on_delete)(key)
     }
@@ -4352,9 +4354,9 @@ impl Wake for WakeCounter {
 
 /// The error that the fake callback injects: a record that it reads, at
 /// `key`, is damaged, as the callbacks of the leader find one.
-fn injected_failure(key: &[u8]) -> Error {
+fn injected_failure(key: &[u8]) -> DbError {
     let source = StorageEntryView::decode_view(&[0xff]).unwrap_err();
-    Error::CorruptedRecord {
+    DbError::CorruptedRecord {
         key: key.to_vec(),
         source,
     }

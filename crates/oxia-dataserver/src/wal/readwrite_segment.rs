@@ -23,7 +23,7 @@ use std::task::{Poll, Waker};
 
 use roble::{Access, Disk, Fs, WriteBuf};
 
-use super::Error;
+use super::WalError;
 use super::codec::Record;
 use super::file_io::{io_error, is_not_found, read_exact};
 use super::segment_config::{SCAN_CHUNK, SegmentConfig};
@@ -103,7 +103,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         segment_size: u32,
         last_crc: u32,
         commit_offset: Option<i64>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, WalError> {
         fs.mkdir_all(base_path)
             .await
             .map_err(io_error("failed to create wal directory", base_path))?;
@@ -141,7 +141,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         }
     }
 
-    async fn recover(&mut self, commit_offset: Option<i64>) -> Result<(), Error> {
+    async fn recover(&mut self, commit_offset: Option<i64>) -> Result<(), WalError> {
         let path = &self.config.txn_path;
         let full = u64::from(self.segment_size) + 1;
         let len = self
@@ -217,7 +217,7 @@ impl<F: Fs> ReadWriteSegment<F> {
     /// would go unnoticed, but finding them takes reading the whole segment
     /// at each open. Only the non-zero bytes are written, so that the pages
     /// that never held a record stay out of the sparse file.
-    async fn zero_discarded_tail(&self, len: u64) -> Result<bool, Error> {
+    async fn zero_discarded_tail(&self, len: u64) -> Result<bool, WalError> {
         let path = &self.config.txn_path;
         let read = |offset, len| async move {
             read_exact(&self.disk, offset, len)
@@ -291,22 +291,22 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::EmptyPayload`]: `payload` is empty.
-    /// - [`Error::SegmentFull`]: `payload` doesn't fit.
-    /// - [`Error::InvalidNextOffset`]: `offset` isn't after the last entry.
-    pub fn append(&self, offset: i64, payload: &[u8]) -> Result<(), Error> {
+    /// - [`WalError::EmptyPayload`]: `payload` is empty.
+    /// - [`WalError::SegmentFull`]: `payload` doesn't fit.
+    /// - [`WalError::InvalidNextOffset`]: `offset` isn't after the last entry.
+    pub fn append(&self, offset: i64, payload: &[u8]) -> Result<(), WalError> {
         let codec = self.config.codec;
         let mut state = self.state.borrow_mut();
         if payload.is_empty() {
-            return Err(Error::EmptyPayload);
+            return Err(WalError::EmptyPayload);
         }
         if !state.has_space(codec.header_size(), self.segment_size, payload.len()) {
-            return Err(Error::SegmentFull {
+            return Err(WalError::SegmentFull {
                 size: payload.len(),
             });
         }
         if offset != state.last_offset + 1 {
-            return Err(Error::InvalidNextOffset {
+            return Err(WalError::InvalidNextOffset {
                 offset,
                 expected: state.last_offset + 1,
             });
@@ -330,10 +330,14 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::OffsetOutOfRange`]: the entry isn't in the segment.
-    /// - [`Error::Record`]: its record is corrupted.
-    /// - [`Error::Io`]: the file couldn't be read.
-    pub async fn read<'b>(&self, offset: i64, buf: &'b mut Vec<u8>) -> Result<Record<'b>, Error> {
+    /// - [`WalError::OffsetOutOfRange`]: the entry isn't in the segment.
+    /// - [`WalError::Record`]: its record is corrupted.
+    /// - [`WalError::Io`]: the file couldn't be read.
+    pub async fn read<'b>(
+        &self,
+        offset: i64,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Record<'b>, WalError> {
         let (position, len) = {
             let state = self.state.borrow();
             self.config.check_offset(offset, state.last_offset)?;
@@ -361,13 +365,13 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`]: the write or the sync failed. The records stay in memory
+    /// [`WalError::Io`]: the write or the sync failed. The records stay in memory
     /// until a sync succeeds, and the next flush writes them again before it
     /// syncs: after a failed sync, Linux may have marked the pages it couldn't
     /// write as clean, so a sync alone would succeed with the records not on
     /// the disk. Go's segment only syncs its mapping again, so its sync can
     /// succeed with the records lost.
-    pub async fn flush(&self) -> Result<(), Error> {
+    pub async fn flush(&self) -> Result<(), WalError> {
         let _turn = self.flush_turn().await;
         self.flush_locked().await
     }
@@ -378,11 +382,11 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`]: the write failed. The records stay in memory, and the
+    /// [`WalError::Io`]: the write failed. The records stay in memory, and the
     /// next write or flush writes them again.
     ///
     /// [`flush`]: Self::flush
-    pub async fn write(&self) -> Result<(), Error> {
+    pub async fn write(&self) -> Result<(), WalError> {
         let _turn = self.flush_turn().await;
         if !self.state.borrow().has_writes() {
             return Ok(());
@@ -392,7 +396,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         Ok(())
     }
 
-    async fn flush_locked(&self) -> Result<(), Error> {
+    async fn flush_locked(&self) -> Result<(), WalError> {
         {
             let state = self.state.borrow();
             if !state.has_writes() && !state.dirty {
@@ -412,7 +416,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         Ok(())
     }
 
-    async fn write_locked(&self) -> Result<(u32, u32), Error> {
+    async fn write_locked(&self) -> Result<(u32, u32), WalError> {
         let path = &self.config.txn_path;
         let (buf, from, to, zero_to) = {
             let mut state = self.state.borrow_mut();
@@ -459,7 +463,7 @@ impl<F: Fs> ReadWriteSegment<F> {
     /// (D22). The log calls it before it acknowledges the first entries of the
     /// segment: creating the segment happens on the path of an append, and
     /// doesn't wait for the syncs.
-    pub async fn sync_file_if_needed(&self) -> Result<(), Error> {
+    pub async fn sync_file_if_needed(&self) -> Result<(), WalError> {
         if !self.state.borrow().pending_file_sync {
             return Ok(());
         }
@@ -487,11 +491,11 @@ impl<F: Fs> ReadWriteSegment<F> {
     ///
     /// # Errors
     ///
-    /// - [`Error::OffsetOutOfRange`]: `last_safe_offset` isn't in the segment.
-    /// - [`Error::Record`]: its record is corrupted.
-    /// - [`Error::Io`]: the zeroing or its sync failed. The entries are dropped
+    /// - [`WalError::OffsetOutOfRange`]: `last_safe_offset` isn't in the segment.
+    /// - [`WalError::Record`]: its record is corrupted.
+    /// - [`WalError::Io`]: the zeroing or its sync failed. The entries are dropped
     ///   all the same, and the next flush zeroes their records again.
-    pub async fn truncate(&self, last_safe_offset: i64) -> Result<(), Error> {
+    pub async fn truncate(&self, last_safe_offset: i64) -> Result<(), WalError> {
         let _turn = self.flush_turn().await;
         self.config
             .check_offset(last_safe_offset, self.last_offset())?;
@@ -526,7 +530,7 @@ impl<F: Fs> ReadWriteSegment<F> {
     /// segment leaves its mapping's pages to the kernel, then the index file,
     /// and closes the file. That includes the zeroes of a truncation whose
     /// flush failed, so its entries don't come back on the next open.
-    pub async fn close(self) -> Result<(), Error> {
+    pub async fn close(self) -> Result<(), WalError> {
         let path = &self.config.txn_path;
         let mut state = self.state.into_inner();
         if state.write_high > state.end {
@@ -543,7 +547,7 @@ impl<F: Fs> ReadWriteSegment<F> {
     }
 
     /// Closes the segment, and removes its files.
-    pub async fn delete(self) -> Result<(), Error> {
+    pub async fn delete(self) -> Result<(), WalError> {
         let fs = self.fs.clone();
         let config = self.config.clone();
         let closed = self.close().await;

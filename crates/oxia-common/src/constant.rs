@@ -18,7 +18,7 @@ use std::time::Duration;
 
 mod errors;
 
-pub use errors::{Error, LeaderHint, with_unknown_reason};
+pub use errors::{LeaderHint, ProtocolError, with_unknown_reason};
 
 /// The prefix of the keys that Oxia keeps for itself.
 pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";

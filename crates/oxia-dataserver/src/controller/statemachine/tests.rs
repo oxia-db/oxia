@@ -74,7 +74,7 @@ fn test_apply_log_entry_invalid_bytes() {
             ..Default::default()
         };
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, Error::InvalidEntry(_)), "{err}");
+        assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
         assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
         assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
@@ -111,7 +111,9 @@ fn test_apply_log_entry_rejected_write() {
             match offset {
                 1 => assert!(matches!(
                     applied,
-                    Err(db::Error::WriteRejected(Rejection::InvalidSequentialKey(_)))
+                    Err(db::DbError::WriteRejected(Rejection::InvalidSequentialKey(
+                        _
+                    )))
                 )),
                 _ => assert!(applied.is_ok()),
             }
@@ -200,7 +202,8 @@ fn test_apply_log_entry_control_request_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Db(db::Error::UnsupportedFeatures(features)) if *features == [unsupported]),
+            matches!(&err, StateMachineError::Db(db::DbError::UnsupportedFeatures(features))
+                if *features == [unsupported]),
             "{err}"
         );
         assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
@@ -218,7 +221,8 @@ fn test_apply_log_entry_write_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Db(db::Error::CorruptedRecord { key, .. }) if key == FAILURE_KEY.as_bytes()),
+            matches!(&err, StateMachineError::Db(db::DbError::CorruptedRecord { key, .. })
+                if key == FAILURE_KEY.as_bytes()),
             "{err}"
         );
         // The error of the database, as it is
@@ -239,7 +243,7 @@ fn test_apply_log_entry_unknown_type() {
             ..Default::default()
         };
         let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, Error::UnknownEntryType));
+        assert!(matches!(err, StateMachineError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
         db.close().await.unwrap();
@@ -290,7 +294,7 @@ fn test_apply_log_entry_allocations() {
             ))
         });
         assert!(matches!(poll, Poll::Ready(Ok(None))));
-        let mut raw_apply = async || -> Result<(), db::Error> {
+        let mut raw_apply = async || -> Result<(), db::DbError> {
             let value = LogEntryValueView::decode_view(entry.value).unwrap();
             let Some(log_entry_value::Value::Requests(requests)) = value.value else {
                 unreachable!("a write entry");
@@ -315,7 +319,7 @@ async fn apply(
     db: &mut Db<SimFs>,
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
-) -> Result<Option<Checksum>, Error> {
+) -> Result<Option<Checksum>, StateMachineError> {
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry(db, &view, callback, &mut WriteResponse::default()).await

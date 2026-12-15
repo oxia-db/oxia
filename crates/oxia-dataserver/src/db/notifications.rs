@@ -37,8 +37,8 @@ use oxia_proto::io::oxia::proto::v1::NotificationType;
 use roble::Fs;
 
 use self::cache::Cache;
-use super::kvstore::{self, Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
-use super::{Error, INVALID_OFFSET, push_hex16};
+use super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use super::{DbError, INVALID_OFFSET, push_hex16};
 
 mod cache;
 mod trimmer;
@@ -166,10 +166,7 @@ impl Notifications {
     /// tracker caches once the write commits (see [`Tracker::committed`]):
     /// encoded into `batch`, roble would copy it out for the index of the
     /// batch, into a buffer that it allocates.
-    pub(super) fn write<F: Fs>(
-        &mut self,
-        batch: &mut WriteBatch<'_, F>,
-    ) -> Result<(), kvstore::Error> {
+    pub(super) fn write<F: Fs>(&mut self, batch: &mut WriteBatch<'_, F>) -> Result<(), DbError> {
         if !self.enabled {
             return Ok(());
         }
@@ -313,7 +310,7 @@ pub(super) fn parse_notification_batch(mut data: &[u8]) -> Result<(i64, usize), 
 
 /// The offset of the last notification batch that `kv` stores, or -1 if it
 /// stores none.
-pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<i64, Error> {
+pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<i64, DbError> {
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     if !kv
         .get(LAST_NOTIFICATION_KEY, Comparison::Floor, opts, buf)
@@ -324,7 +321,7 @@ pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
     let Some(digits) = buf.key().strip_prefix(NOTIFICATIONS_PREFIX) else {
         return Ok(INVALID_OFFSET);
     };
-    offset_of(digits).ok_or_else(|| Error::InvalidNotificationKey {
+    offset_of(digits).ok_or_else(|| DbError::InvalidNotificationKey {
         key: buf.key().to_vec(),
     })
 }
@@ -539,7 +536,7 @@ impl Tracker {
         kv: &Kv<F>,
         reader: &mut NotificationsReader,
         batches: &mut NotificationBatches,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DbError> {
         batches.clear();
         let start = reader.next;
         // Loaded before the scan: a write gives the tracker its batch once
@@ -557,7 +554,7 @@ impl Tracker {
             let trimmed = self.trimmed_offset.get();
             if trimmed >= start.max(0) && batches.first_offset().is_none_or(|first| first > trimmed)
             {
-                return Err(Error::NotificationsTrimmed { trimmed, start });
+                return Err(DbError::NotificationsTrimmed { trimmed, start });
             }
         }
         match batches.last_offset() {
@@ -590,14 +587,14 @@ async fn scan<F: Fs>(
     start: i64,
     key: &mut Vec<u8>,
     batches: &mut NotificationBatches,
-) -> Result<(), Error> {
+) -> Result<(), DbError> {
     notification_key(start, key);
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let mut it = kv.range_scan(key, LAST_NOTIFICATION_KEY, opts).await?;
     while batches.len() < MAX_READ_BATCHES && it.is_valid() {
         let value = it.value();
         let (offset, notifications) =
-            parse_notification_batch(value).map_err(|source| Error::CorruptedRecord {
+            parse_notification_batch(value).map_err(|source| DbError::CorruptedRecord {
                 key: it.key().to_vec(),
                 source,
             })?;
@@ -633,13 +630,13 @@ impl NotificationsReader {
     ///
     /// Fails if the notifications are disabled, or once the database is
     /// closed.
-    pub async fn wait(&mut self) -> Result<(), Error> {
+    pub async fn wait(&mut self) -> Result<(), DbError> {
         if !self.shared.enabled.get() {
-            return Err(Error::NotificationsDisabled);
+            return Err(DbError::NotificationsDisabled);
         }
         poll_fn(|cx| {
             if self.shared.closed.get() {
-                return Poll::Ready(Err(Error::Closed));
+                return Poll::Ready(Err(DbError::Closed));
             }
             let last_offset = self.shared.last_offset.get();
             if self.next <= last_offset {

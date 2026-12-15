@@ -59,7 +59,7 @@ fn test_wal_append() {
         let err = wal.append(&entry(88, "E")).await.unwrap_err();
         assert!(matches!(
             err,
-            Error::InvalidNextOffset {
+            WalError::InvalidNextOffset {
                 offset: 88,
                 expected: 3
             }
@@ -177,7 +177,7 @@ fn test_wal_truncate() {
         assert_eq!(values(&wal, 0..3).await, input[..3]);
         assert!(matches!(
             wal.read(3, &mut Vec::new()).await,
-            Err(Error::OffsetOutOfRange { offset: 3, .. })
+            Err(WalError::OffsetOutOfRange { offset: 3, .. })
         ));
     });
 }
@@ -261,7 +261,7 @@ fn test_wal_clear() {
         }
         assert!(matches!(
             wal.read(249, &mut Vec::new()).await,
-            Err(Error::SegmentNotFound { offset: 249 })
+            Err(WalError::SegmentNotFound { offset: 249 })
         ));
         wal.close().await.unwrap();
 
@@ -750,7 +750,7 @@ fn test_wal_open_fails_on_malformed_segment_name() {
         let err = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), OPTIONS, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::InvalidSegmentName { .. }), "{err}");
+        assert!(matches!(err, WalError::InvalidSegmentName { .. }), "{err}");
     });
 }
 
@@ -768,7 +768,7 @@ fn test_wal_open_fails_when_preceding_segment_is_corrupted() {
         let err = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), SMALL, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Record { .. }), "{err}");
+        assert!(matches!(err, WalError::Record { .. }), "{err}");
     });
 }
 
@@ -837,7 +837,7 @@ fn test_wal_append_rejects_negative_offset() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;
         let err = wal.append_async(&entry(-1, "v"), None).await.unwrap_err();
-        assert!(matches!(err, Error::InvalidOffset { offset: -1 }));
+        assert!(matches!(err, WalError::InvalidOffset { offset: -1 }));
         assert_eq!(err.to_string(), "invalid next offset. -1 should be > 0");
         assert_eq!(wal.last_offset(), INVALID_OFFSET);
     });
@@ -851,7 +851,7 @@ fn test_wal_append_rejects_empty_entry() {
             .append_async(&LogEntry::default(), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::EmptyPayload), "{err}");
+        assert!(matches!(err, WalError::EmptyPayload), "{err}");
         assert_eq!(wal.last_offset(), INVALID_OFFSET);
     });
 }
@@ -862,7 +862,7 @@ fn test_wal_append_rejects_entry_larger_than_segment() {
         let wal = open(&fs, &runtime, SMALL).await;
         wal.append(&entry(0, "v")).await.unwrap();
         let err = wal.append(&entry(1, &"v".repeat(256))).await.unwrap_err();
-        assert!(matches!(err, Error::SegmentFull { .. }), "{err}");
+        assert!(matches!(err, WalError::SegmentFull { .. }), "{err}");
         assert_eq!(wal.last_offset(), 0);
     });
 }
@@ -998,7 +998,7 @@ fn test_wal_append_async_with_previous_crc_rejects_wrong_offset() {
         let err = wal.append_async(&entry(5, "v"), Some(1)).await.unwrap_err();
         assert!(matches!(
             err,
-            Error::InvalidNextOffset {
+            WalError::InvalidNextOffset {
                 offset: 5,
                 expected: 1
             }
@@ -1141,7 +1141,7 @@ fn test_wal_trim() {
         assert!(
             matches!(
                 err,
-                Error::Trimmed {
+                WalError::Trimmed {
                     offset: 49,
                     first: 50
                 }
@@ -1210,7 +1210,7 @@ fn test_wal_trim_skips_older_generation_and_first_offset() {
         wal.close().await.unwrap();
 
         let err = wal.trim(50, wal.generation(), flush).await.unwrap_err();
-        assert!(matches!(err, Error::Closed), "{err}");
+        assert!(matches!(err, WalError::Closed), "{err}");
     });
 }
 
@@ -1224,7 +1224,7 @@ fn test_wal_trim_fails_without_segment_to_append_to() {
             .trim(5, wal.generation(), async || Ok(()))
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Closed), "{err}");
+        assert!(matches!(err, WalError::Closed), "{err}");
     });
 }
 
@@ -1237,7 +1237,7 @@ fn test_wal_read_serves_recent_entries_from_memory() {
         assert_eq!(value(&wal, 0).await, "v-0");
         forget_recent(&wal);
         let err = wal.read(0, &mut Vec::new()).await.unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
     });
 }
 
@@ -1261,7 +1261,7 @@ fn test_wal_read_fails_when_segment_file_is_missing() {
         forget_recent(&wal);
         fs.remove(&txn_path(0)).await.unwrap();
         let err = wal.read(0, &mut Vec::new()).await.unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
         assert_eq!(value(&wal, 19).await, "v-19");
     });
 }
@@ -1291,7 +1291,7 @@ fn test_wal_truncate_rejects_offset_past_last_entry() {
         append_entries(&wal, 0..10, "v").await;
         let err = wal.truncate(20).await.unwrap_err();
         assert!(
-            matches!(err, Error::OffsetOutOfRange { offset: 20, .. }),
+            matches!(err, WalError::OffsetOutOfRange { offset: 20, .. }),
             "{err}"
         );
         assert_eq!(wal.last_offset(), 9);
@@ -1307,7 +1307,7 @@ fn test_wal_truncate_fails_when_segment_file_is_missing() {
         let highest_read_only = segments[segments.len() - 2];
         fs.remove(&txn_path(highest_read_only)).await.unwrap();
         let err = wal.truncate(highest_read_only).await.unwrap_err();
-        assert!(matches!(err, Error::Io { .. }), "{err}");
+        assert!(matches!(err, WalError::Io { .. }), "{err}");
         wal.close().await.unwrap();
     });
 }
@@ -1337,7 +1337,7 @@ fn test_wal_truncate_fails_when_current_segment_cannot_be_deleted() {
         );
         assert!(matches!(
             wal.append(&entry(20, "v")).await,
-            Err(Error::Closed)
+            Err(WalError::Closed)
         ));
         wal.close().await.unwrap();
     });
@@ -1433,12 +1433,12 @@ fn test_wal_clear_after_failure_restarts() {
             }
             assert!(matches!(
                 wal.read(0, &mut Vec::new()).await,
-                Err(Error::SegmentNotFound { offset: 0 })
+                Err(WalError::SegmentNotFound { offset: 0 })
             ));
             wal.sync().await.unwrap();
             assert!(matches!(
                 wal.append(&entry(3, "v-3")).await,
-                Err(Error::Closed)
+                Err(WalError::Closed)
             ));
             wal.clear().await.unwrap();
             wal.append(&entry(7, "v-7")).await.unwrap();
@@ -1511,18 +1511,18 @@ fn test_wal_fails_when_closed() {
         wal.close().await.unwrap();
         wal.close().await.unwrap();
         let err = wal.append_async(&entry(1, "v"), Some(1)).await.unwrap_err();
-        assert!(matches!(err, Error::Closed));
+        assert!(matches!(err, WalError::Closed));
         assert_eq!(err.to_string(), "the wal is closed");
-        assert!(matches!(wal.sync().await, Err(Error::Closed)));
+        assert!(matches!(wal.sync().await, Err(WalError::Closed)));
         assert!(matches!(
             wal.read(0, &mut Vec::new()).await,
-            Err(Error::Closed)
+            Err(WalError::Closed)
         ));
-        assert!(matches!(wal.truncate(0).await, Err(Error::Closed)));
-        assert!(matches!(wal.clear().await, Err(Error::Closed)));
+        assert!(matches!(wal.truncate(0).await, Err(WalError::Closed)));
+        assert!(matches!(wal.clear().await, Err(WalError::Closed)));
         assert!(matches!(
             wal.truncate(INVALID_OFFSET).await,
-            Err(Error::Closed)
+            Err(WalError::Closed)
         ));
         assert_eq!(wal.last_offset(), 0);
     });
@@ -1551,7 +1551,7 @@ fn test_wal_max_entry_size() {
             .append(&entry_of_size(3, wal.max_entry_size() + 1))
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::SegmentFull { .. }), "{err}");
+        assert!(matches!(err, WalError::SegmentFull { .. }), "{err}");
         assert_eq!(wal.last_offset(), 2);
     });
 }

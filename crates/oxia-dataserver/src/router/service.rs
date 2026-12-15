@@ -30,7 +30,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_common::constant::{Error, LeaderHint};
+use oxia_common::constant::{LeaderHint, ProtocolError};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 
@@ -191,7 +191,9 @@ fn find_shard<S>(
     };
     let shard = match method.lookup {
         Lookup::Open => Ok(shards.get_or_open(id)),
-        Lookup::Member => shards.get(id).ok_or_else(|| Error::NodeIsNotMember.into()),
+        Lookup::Member => shards
+            .get(id)
+            .ok_or_else(|| ProtocolError::NodeIsNotMember.into()),
         // `None` is a method for no shard, which `route` sends to none
         Lookup::Leader | Lookup::None => shards.get(id).ok_or_else(|| not_leader(id, assignments)),
     }?;
@@ -202,7 +204,7 @@ fn find_shard<S>(
 /// name, if any, as Go's `resolveLeader` gives it on the public port.
 fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> Status {
     let Some(assignments) = assignments else {
-        return Error::NodeIsNotLeader.into();
+        return ProtocolError::NodeIsNotLeader.into();
     };
     let leader = assignments.leader(shard).unwrap_or_default();
     let leader = String::from_utf8_lossy(&leader);
@@ -210,7 +212,7 @@ fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> S
         shard,
         leader: &leader,
     };
-    Error::NodeIsNotLeader.status(Error::NodeIsNotLeader.to_string(), Some(hint))
+    ProtocolError::NodeIsNotLeader.status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint))
 }
 
 /// Passes `call` to `method` to the shard of `target` as one of the core's

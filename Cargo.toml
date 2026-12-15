@@ -101,6 +101,8 @@ slotmap = "1.1.1"
 # version, with the features that compio turns on: `all` adds the count of the
 # keep-alive probes.
 socket2 = { version = "0.6", features = ["all"] }
+# The `Display` and `Error` impls of the error types, derived.
+thiserror = "2"
 # The traits of the IO that h2 reads and writes, the locks of the log, and the
 # queues between the cores, with none of tokio's runtime: its default features
 # are none.

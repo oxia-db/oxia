@@ -64,7 +64,7 @@ fn test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods() {
 fn test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server() {
     let status = check(SERVICE, METHOD, None, &with_instance_ids(&["instance-1"])).unwrap_err();
 
-    assert_eq!(status, Status::from(Error::NotInitialized));
+    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn test_check_empty_bound_instance_id_binds_nothing() {
     // An empty id in the MANIFEST, which Go never writes, is no instance
     let status = check(SERVICE, METHOD, Some(""), &with_instance_ids(&[""])).unwrap_err();
 
-    assert_eq!(status, Status::from(Error::NotInitialized));
+    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
 }
 
 #[test]

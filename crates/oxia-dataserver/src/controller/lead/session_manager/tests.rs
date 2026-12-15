@@ -94,7 +94,7 @@ fn test_validate_session_timeout() {
     }
     for timeout_ms in [0, 1_999, 300_001, 3_600_000] {
         let err = validate_session_timeout(timeout_ms).unwrap_err();
-        assert_eq!(err, Error::InvalidSessionTimeout { timeout_ms });
+        assert_eq!(err, SessionError::InvalidSessionTimeout { timeout_ms });
         assert_eq!(
             err.to_string(),
             format!("timeoutMs={timeout_ms}: oxia: invalid session timeout")
@@ -110,10 +110,13 @@ fn test_session_manager_close_session() {
     manager.start_session(2, 10_000, b"client", at(0));
 
     manager.close_session(1).unwrap();
-    assert_eq!(manager.keep_alive(1, at(1)), Err(Error::SessionNotFound));
-    assert_eq!(manager.close_session(1), Err(Error::SessionNotFound));
     assert_eq!(
-        Error::SessionNotFound.to_string(),
+        manager.keep_alive(1, at(1)),
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(manager.close_session(1), Err(SessionError::SessionNotFound));
+    assert_eq!(
+        SessionError::SessionNotFound.to_string(),
         "oxia: session not found"
     );
     assert_eq!(manager.sessions.keys().collect::<Vec<_>>(), [&2]);
@@ -140,12 +143,39 @@ fn test_session_manager_stop() {
     manager.stop();
     assert!(manager.sessions.is_empty());
     assert!(manager.queue.is_empty());
-    assert_eq!(manager.keep_alive(1, at(1)), Err(Error::NodeIsNotLeader));
-    assert_eq!(manager.close_session(1), Err(Error::NodeIsNotLeader));
     assert_eq!(
-        Error::NodeIsNotLeader.to_string(),
+        manager.keep_alive(1, at(1)),
+        Err(SessionError::NodeIsNotLeader)
+    );
+    assert_eq!(manager.close_session(1), Err(SessionError::NodeIsNotLeader));
+    assert_eq!(
+        SessionError::NodeIsNotLeader.to_string(),
         "oxia: node is not leader"
     );
+}
+
+/// The status of an error has the code and the reason of its protocol error,
+/// and the error's own text.
+#[test]
+fn test_error_status() {
+    for (error, protocol) in [
+        (
+            SessionError::InvalidSessionTimeout { timeout_ms: 1 },
+            ProtocolError::InvalidSessionTimeout,
+        ),
+        (
+            SessionError::SessionNotFound,
+            ProtocolError::SessionNotFound,
+        ),
+        (
+            SessionError::NodeIsNotLeader,
+            ProtocolError::NodeIsNotLeader,
+        ),
+    ] {
+        let status = grpc::Status::from(error);
+        assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
+        assert_eq!(ProtocolError::from_status(&status), Some(protocol));
+    }
 }
 
 /// A new leader restores the sessions whatever the key sorting of the shard,
@@ -275,7 +305,8 @@ fn test_read_sessions_fails_on_damaged_record() {
         put_raw(&db, &session_of(SESSION_ID), &[0xff]).await;
         let err = read_sessions(&db).await.unwrap_err();
         assert!(
-            matches!(&err, db::Error::CorruptedRecord { key, .. } if *key == session_of(SESSION_ID)),
+            matches!(&err, db::DbError::CorruptedRecord { key, .. }
+                if *key == session_of(SESSION_ID)),
             "{err}"
         );
         db.close().await.unwrap();
@@ -962,7 +993,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, db::Error::InvalidShadowKey { key } if *key == shadow),
+            matches!(&err, db::DbError::InvalidShadowKey { key } if *key == shadow),
             "{err}"
         );
         let expected = format!("invalid shadow key {}", shadow.escape_ascii());
@@ -1040,7 +1071,7 @@ async fn session_on_put(
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
-) -> Result<Status, db::Error> {
+) -> Result<Status, db::DbError> {
     let bytes = put.encode_to_vec();
     let view = PutRequestView::decode_view(&bytes).unwrap();
     let existing = existing.map(|entry| entry.encode_to_vec());
@@ -1065,7 +1096,7 @@ async fn session_on_delete(
     key: &[u8],
     entry: &StorageEntry,
     features: Features,
-) -> Result<(), db::Error> {
+) -> Result<(), db::DbError> {
     let bytes = entry.encode_to_vec();
     let view = StorageEntryView::decode_view(&bytes).unwrap();
     let notifications = &mut Notifications::default();
