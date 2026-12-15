@@ -125,9 +125,12 @@ TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
 
 ["oxiad/dataserver"]
-# Owed: TestInternalGetInfoRejectedWhileUninitialized, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_get_info_rejected_while_uninitialized checks the rest: the router's answer.
-# Owed: TestInternalProtectedRpcRejectedWhileUninitialized, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_protected_rpc_rejected_while_uninitialized checks the rest: the router's answer.
-# Owed: TestInternalReplicateRejectsWrongInstanceID, for its run through a gRPC server, which comes with the serving of the internal port. test_internal_replicate_rejects_wrong_instance_id checks the rest: the router's answer.
+TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::test_internal_get_info_rejected_while_uninitialized" }
+TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::test_internal_protected_rpc_rejected_while_uninitialized" }
+TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::router::service::tests::test_internal_replicate_rejects_wrong_instance_id" }
+TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::test_internal_freeze_shard_get_leader_error" }
+TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
+# Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
 # Owed: TestInternalPushShardAssignmentsAcceptsMatchingInstanceID, for its run through a gRPC server, and the push of the assignments, which come with the serving of the internal port and the control thread. test_internal_push_shard_assignments_accepts_matching_instance_id checks the rest: the router lets the call through.
 # Owed: TestInternalGetInfoAcceptsMatchingInstanceID, for its run through a gRPC server, and the answer of GetInfo, which come with the serving of the internal port and the control thread. test_internal_get_info_accepts_matching_instance_id checks the rest: the router lets the call through.
 TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }

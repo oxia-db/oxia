@@ -40,6 +40,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::future::poll_fn;
 use std::io::IoSlice;
+use std::mem;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::str;
@@ -106,6 +107,13 @@ impl Call<'_> {
     /// The headers of the request: the metadata of the call, and gRPC's own.
     pub fn metadata(&self) -> &HeaderMap {
         &self.head.headers
+    }
+
+    /// Takes the headers of the request, to hand them on without a copy:
+    /// [`metadata`](Self::metadata) has none after, and
+    /// [`authority`](Self::authority) no longer finds a `host`.
+    pub fn take_metadata(&mut self) -> HeaderMap {
+        mem::take(&mut self.head.headers)
     }
 
     /// The authority that the client sent the request to, as grpc-go reads

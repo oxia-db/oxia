@@ -78,6 +78,25 @@ pub enum ShardIn {
     Header,
 }
 
+/// How the Go server's handler of a method finds the shard of a call in its
+/// shards director, which decides what the call gets when the core doesn't
+/// run the shard ([routing](../../../../../docs/rust/3-routing.md) §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// None: the method is for no shard.
+    None,
+    /// `GetLeader`: a shard that the core doesn't run gets
+    /// `ErrNodeIsNotLeader`, with, on the public port, the leader that the
+    /// assignments name, as `resolveLeader` gives it.
+    Leader,
+    /// `GetFollower`, then `GetLeader`, as `GetStatus` does:
+    /// `ErrNodeIsNotMember`.
+    Member,
+    /// `GetOrCreateLeader`, `GetOrCreateFollower`, or `DeleteShard`: the call
+    /// opens the shard.
+    Open,
+}
+
 /// A method that a port serves.
 #[derive(Debug)]
 pub struct Method {
@@ -89,6 +108,8 @@ pub struct Method {
     pub kind: Kind,
     /// Where the shard of a call to it is.
     pub shard: ShardIn,
+    /// What a call to it gets when the core doesn't run its shard.
+    pub lookup: Lookup,
     /// The full name of its request message, as
     /// `io.oxia.proto.v1.WriteRequest`.
     pub request: &'static str,
@@ -101,12 +122,14 @@ impl Method {
         name: &'static str,
         kind: Kind,
         shard: ShardIn,
+        lookup: Lookup,
     ) -> Self {
         Method {
             service,
             name,
             kind,
             shard,
+            lookup,
             request: M::FULL_NAME,
             decode: decode::<M>,
         }
@@ -174,6 +197,7 @@ static PUBLIC: [[Method; 11]; 2] = [
 /// The methods of `OxiaClient`, under the name `service`.
 const fn client(service: &'static str) -> [Method; 11] {
     use Kind::*;
+    use Lookup::Leader;
     const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {
         number: 1,
         optional: true,
@@ -188,22 +212,42 @@ const fn client(service: &'static str) -> [Method; 11] {
             "GetShardAssignments",
             ServerStreaming,
             ShardIn::None,
+            Lookup::None,
         ),
-        Method::new::<WriteRequest>(service, "Write", Unary, OPTIONAL_FIELD_1),
-        Method::new::<WriteRequest>(service, "WriteStream", BidiStreaming, ShardIn::Header),
-        Method::new::<ReadRequest>(service, "Read", ServerStreaming, OPTIONAL_FIELD_1),
-        Method::new::<ListRequest>(service, "List", ServerStreaming, OPTIONAL_FIELD_1),
-        Method::new::<RangeScanRequest>(service, "RangeScan", ServerStreaming, OPTIONAL_FIELD_1),
+        Method::new::<WriteRequest>(service, "Write", Unary, OPTIONAL_FIELD_1, Leader),
+        Method::new::<WriteRequest>(
+            service,
+            "WriteStream",
+            BidiStreaming,
+            ShardIn::Header,
+            Leader,
+        ),
+        Method::new::<ReadRequest>(service, "Read", ServerStreaming, OPTIONAL_FIELD_1, Leader),
+        Method::new::<ListRequest>(service, "List", ServerStreaming, OPTIONAL_FIELD_1, Leader),
+        Method::new::<RangeScanRequest>(
+            service,
+            "RangeScan",
+            ServerStreaming,
+            OPTIONAL_FIELD_1,
+            Leader,
+        ),
         Method::new::<GetSequenceUpdatesRequest>(
             service,
             "GetSequenceUpdates",
             ServerStreaming,
             FIELD_1,
+            Leader,
         ),
-        Method::new::<NotificationsRequest>(service, "GetNotifications", ServerStreaming, FIELD_1),
-        Method::new::<CreateSessionRequest>(service, "CreateSession", Unary, FIELD_1),
-        Method::new::<SessionHeartbeat>(service, "KeepAlive", Unary, FIELD_1),
-        Method::new::<CloseSessionRequest>(service, "CloseSession", Unary, FIELD_1),
+        Method::new::<NotificationsRequest>(
+            service,
+            "GetNotifications",
+            ServerStreaming,
+            FIELD_1,
+            Leader,
+        ),
+        Method::new::<CreateSessionRequest>(service, "CreateSession", Unary, FIELD_1, Leader),
+        Method::new::<SessionHeartbeat>(service, "KeepAlive", Unary, FIELD_1, Leader),
+        Method::new::<CloseSessionRequest>(service, "CloseSession", Unary, FIELD_1, Leader),
     ]
 }
 
@@ -211,6 +255,7 @@ const fn client(service: &'static str) -> [Method; 11] {
 /// coordinator calls, and of `OxiaLogReplication`, which the leaders call.
 static INTERNAL: [Method; 13] = {
     use Kind::*;
+    use Lookup::{Leader, Member, Open};
     const COORDINATION: &str = "replication.OxiaCoordination";
     const REPLICATION: &str = "replication.OxiaLogReplication";
     const FIELD_1: ShardIn = ShardIn::Field {
@@ -227,23 +272,43 @@ static INTERNAL: [Method; 13] = {
             "PushShardAssignments",
             ClientStreaming,
             ShardIn::None,
+            Lookup::None,
         ),
-        Method::new::<NewTermRequest>(COORDINATION, "NewTerm", Unary, FIELD_2),
-        Method::new::<BecomeLeaderRequest>(COORDINATION, "BecomeLeader", Unary, FIELD_2),
-        Method::new::<AddFollowerRequest>(COORDINATION, "AddFollower", Unary, FIELD_2),
-        Method::new::<GetStatusRequest>(COORDINATION, "GetStatus", Unary, FIELD_1),
-        Method::new::<DeleteShardRequest>(COORDINATION, "DeleteShard", Unary, FIELD_2),
-        Method::new::<HandshakeRequest>(COORDINATION, "Handshake", Unary, ShardIn::None),
-        Method::new::<GetInfoRequest>(COORDINATION, "GetInfo", Unary, ShardIn::None),
-        Method::new::<RemoveObserverRequest>(COORDINATION, "RemoveObserver", Unary, FIELD_2),
-        Method::new::<FreezeShardRequest>(COORDINATION, "FreezeShard", Unary, FIELD_2),
-        Method::new::<TruncateRequest>(REPLICATION, "Truncate", Unary, FIELD_2),
-        Method::new::<Append>(REPLICATION, "Replicate", BidiStreaming, ShardIn::Header),
+        Method::new::<NewTermRequest>(COORDINATION, "NewTerm", Unary, FIELD_2, Open),
+        Method::new::<BecomeLeaderRequest>(COORDINATION, "BecomeLeader", Unary, FIELD_2, Open),
+        Method::new::<AddFollowerRequest>(COORDINATION, "AddFollower", Unary, FIELD_2, Leader),
+        Method::new::<GetStatusRequest>(COORDINATION, "GetStatus", Unary, FIELD_1, Member),
+        Method::new::<DeleteShardRequest>(COORDINATION, "DeleteShard", Unary, FIELD_2, Open),
+        Method::new::<HandshakeRequest>(
+            COORDINATION,
+            "Handshake",
+            Unary,
+            ShardIn::None,
+            Lookup::None,
+        ),
+        Method::new::<GetInfoRequest>(COORDINATION, "GetInfo", Unary, ShardIn::None, Lookup::None),
+        Method::new::<RemoveObserverRequest>(
+            COORDINATION,
+            "RemoveObserver",
+            Unary,
+            FIELD_2,
+            Leader,
+        ),
+        Method::new::<FreezeShardRequest>(COORDINATION, "FreezeShard", Unary, FIELD_2, Leader),
+        Method::new::<TruncateRequest>(REPLICATION, "Truncate", Unary, FIELD_2, Open),
+        Method::new::<Append>(
+            REPLICATION,
+            "Replicate",
+            BidiStreaming,
+            ShardIn::Header,
+            Open,
+        ),
         Method::new::<SnapshotChunk>(
             REPLICATION,
             "SendSnapshot",
             ClientStreaming,
             ShardIn::Header,
+            Open,
         ),
     ]
 };

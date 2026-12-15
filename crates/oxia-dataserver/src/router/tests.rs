@@ -189,30 +189,6 @@ fn test_internal_send_snapshot_invalid_metadata() {
 }
 
 #[test]
-fn test_internal_protected_rpc_rejected_while_uninitialized() {
-    let no_headers = HeaderMap::new();
-    let route = route_internal(internal("PushShardAssignments"), &no_headers, None, None);
-
-    assert_eq!(route.unwrap_err().code(), Code::Unavailable);
-}
-
-#[test]
-fn test_internal_replicate_rejects_wrong_instance_id() {
-    let metadata = pairs(&[(METADATA_INSTANCE_ID, "cluster-b")]);
-    let route = route_internal(internal("Replicate"), &metadata, None, Some(INSTANCE));
-
-    assert_eq!(route.unwrap_err().code(), Code::PermissionDenied);
-}
-
-#[test]
-fn test_internal_get_info_rejected_while_uninitialized() {
-    let no_headers = HeaderMap::new();
-    let route = route_internal(internal("GetInfo"), &no_headers, Some(&[]), None);
-
-    assert_eq!(route.unwrap_err().code(), Code::Unavailable);
-}
-
-#[test]
 fn test_internal_get_info_accepts_matching_instance_id() {
     let metadata = pairs(&[(METADATA_INSTANCE_ID, INSTANCE)]);
     let route = route_internal(internal("GetInfo"), &metadata, Some(&[]), Some(INSTANCE));
