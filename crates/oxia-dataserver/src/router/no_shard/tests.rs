@@ -665,7 +665,8 @@ fn test_serve_coordinator_binds_the_cores_in_turn() {
 }
 
 /// What the server logs of these calls, with Go's messages. At the debug level,
-/// a new version of the assignments shows its leaders and its authorities.
+/// a new version of the assignments shows its leaders and its authorities. Go's
+/// log shows the version before it too, which has a line of its own.
 #[test]
 fn test_calls_log() {
     let version = ShardAssignments {

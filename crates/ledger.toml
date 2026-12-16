@@ -168,8 +168,8 @@ TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dataserver::router
 TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_busy_client_gets_latest_assignments" }
 TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
-TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { ported = "oxia_dataserver::assignment::tests::test_client_updates_dropped_leaves_the_clients" }
-TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_client_gone" }
+TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
+TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
 TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dataserver::router::no_shard::tests::test_calls_log" }
 TestValidateAuthorityAddress = { ported = "oxia_common::rpc::authority::tests::test_validate_authority_address" }
