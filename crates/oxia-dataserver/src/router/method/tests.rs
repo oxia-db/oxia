@@ -105,6 +105,18 @@ fn test_find_allocations() {
     assert_eq!(n, 0);
 }
 
+/// A method equals itself only: the same one under the former name of the
+/// service is another.
+#[test]
+fn test_method_eq() {
+    let methods: Vec<_> = PUBLIC.as_flattened().iter().chain(&INTERNAL).collect();
+    for (i, method) in methods.iter().enumerate() {
+        for (j, other) in methods.iter().enumerate() {
+            assert_eq!(method == other, i == j, "{method:?}, {other:?}");
+        }
+    }
+}
+
 /// The table of each port has the methods of the services that the Go server
 /// registers on it, as `common/proto` declares them: their streams, their
 /// requests, and the `int64 shard` field of the request, which locates a

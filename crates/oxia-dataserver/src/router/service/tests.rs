@@ -13,9 +13,15 @@
 // limitations under the License.
 
 //! The routers serve their calls through the transport, from h2's client, to
-//! fake shards.
+//! fake shards, on the same core and on others.
 
 use std::cell::{Cell, RefCell};
+use std::iter;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Waker};
+use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
@@ -35,19 +41,26 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_runtime::{Runtime, Simulation};
 use tokio::io::duplex;
+use tokio::sync::Barrier;
 
 use super::*;
-use crate::router::inbox::inbox;
+use crate::router::inbox::{Sender, inbox};
+use crate::router::shards::Entry;
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, ToShard};
+use crate::router::table::{ShardTable, ToControl};
 
-/// A call to a shard that the core runs reaches it with its head, and the
-/// shard's answer comes back.
+/// A call to a shard reaches it with its head, and the shard's answer comes
+/// back.
 #[test]
 fn test_public_router_call_passes_a_call_to_its_shard() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new(echoing(&runtime, &log, Status::new(Code::Ok, "")));
-        core.shards.get_or_open(3);
+        let core = Core::new(
+            &runtime,
+            cores,
+            echoing(&runtime, &log, Status::new(Code::Ok, "")),
+        );
+        core.open(3).await;
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("x-test", "v"), ("grpc-timeout", "5S")];
         let (response, _send) = start(&client, WRITE, &fields, &[b"\x08\x03"]).await;
@@ -68,14 +81,14 @@ fn test_public_router_call_passes_a_call_to_its_shard() {
 /// details, after the response messages.
 #[test]
 fn test_public_router_call_relays_the_responses_and_the_status() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let status = Status::from(ProtocolError::SessionNotFound);
-        let core = Core::new({
+        let core = Core::new(&runtime, cores, {
             let runtime = runtime.clone();
             let status = status.clone();
             move |_, end| runtime.spawn(answer_three(end, status.clone())).detach()
         });
-        core.shards.get_or_open(0);
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let messages: [&[u8]; 3] = [b"1", b"2", b"3"];
@@ -87,16 +100,16 @@ fn test_public_router_call_relays_the_responses_and_the_status() {
 /// others wait in the transport.
 #[test]
 fn test_public_router_call_passes_requests_as_the_shard_grants_credit() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new({
+        let core = Core::new(&runtime, cores, {
             let (runtime, log) = (runtime.clone(), log.clone());
             move |_, end| {
                 let slow = slow(runtime.clone(), log.clone(), end);
                 runtime.spawn(slow).detach();
             }
         });
-        core.shards.get_or_open(4);
+        core.open(4).await;
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("shard-id", "4"), ("namespace", "default")];
         let messages: [&[u8]; 4] = [b"a", b"b", b"c", b"d"];
@@ -125,13 +138,13 @@ fn test_public_router_call_passes_requests_as_the_shard_grants_credit() {
 /// once it reads.
 #[test]
 fn test_public_router_call_holds_the_shard_back_for_a_slow_client() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let sent = Rc::new(Cell::new(0));
-        let core = Core::new({
+        let core = Core::new(&runtime, cores, {
             let (runtime, sent) = (runtime.clone(), Rc::clone(&sent));
             move |_, end| runtime.spawn(send_twelve(sent.clone(), end)).detach()
         });
-        core.shards.get_or_open(0);
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
@@ -146,10 +159,10 @@ fn test_public_router_call_holds_the_shard_back_for_a_slow_client() {
 /// A client that resets its call cancels the stream of the shard.
 #[test]
 fn test_public_router_call_cancels_the_stream_when_the_client_resets() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new(hanging(&runtime, &log));
-        core.shards.get_or_open(0);
+        let core = Core::new(&runtime, cores, hanging(&runtime, &log));
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (_response, mut send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
@@ -171,10 +184,10 @@ fn test_public_router_call_cancels_the_stream_when_the_client_resets() {
 /// the deadline from the head of the call.
 #[test]
 fn test_public_router_call_cancels_the_stream_when_the_deadline_passes() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new(hanging(&runtime, &log));
-        core.shards.get_or_open(0);
+        let core = Core::new(&runtime, cores, hanging(&runtime, &log));
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("grpc-timeout", "2S")];
         let (response, _send) = start(&client, READ, &fields, &[b"\x08\x00"]).await;
@@ -197,10 +210,10 @@ fn test_public_router_call_cancels_the_stream_when_the_deadline_passes() {
 /// status, and cancels the stream of the shard.
 #[test]
 fn test_public_router_call_ends_a_call_whose_request_fails_to_read() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new(hanging(&runtime, &log));
-        core.shards.get_or_open(4);
+        let core = Core::new(&runtime, cores, hanging(&runtime, &log));
+        core.open(4).await;
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("shard-id", "4"), ("namespace", "default")];
         let (response, mut send) = start_open(&client, WRITE_STREAM, &fields).await;
@@ -219,13 +232,13 @@ fn test_public_router_call_ends_a_call_whose_request_fails_to_read() {
 /// status, and cancels the stream of the shard.
 #[test]
 fn test_public_router_call_ends_a_call_whose_response_fails_to_send() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new({
+        let core = Core::new(&runtime, cores, {
             let (runtime, log) = (runtime.clone(), log.clone());
             move |_, end| runtime.spawn(send_huge(log.clone(), end)).detach()
         });
-        core.shards.get_or_open(0);
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let message = "message of 2147483643 bytes is over the limit of 2147483642 bytes";
@@ -239,9 +252,9 @@ fn test_public_router_call_ends_a_call_whose_response_fails_to_send() {
 /// A shard that drops a call without a status ends it with `Internal`.
 #[test]
 fn test_public_router_call_ends_a_call_that_its_shard_drops() {
-    simulate(|runtime| async move {
-        let core = Core::new(drop_call);
-        core.shards.get_or_open(0);
+    on_one_core_and_two(|runtime, cores| async move {
+        let core = Core::new(&runtime, cores, drop_call);
+        core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let status = Status::new(Code::Internal, "the shard ended the call without a status");
@@ -249,14 +262,14 @@ fn test_public_router_call_ends_a_call_that_its_shard_drops() {
     });
 }
 
-/// A call for a shard that the core doesn't run gets `ErrNodeIsNotLeader`,
-/// with the leader that the assignments name, from every method of the
+/// A call for a shard that no core runs gets `ErrNodeIsNotLeader`, with the
+/// leader that the assignments name, from every method of the
 /// public port, under both names of the service, as Go's `resolveLeader`
 /// answers.
 #[test]
 fn test_public_router_call_refuses_a_shard_not_run_here() {
-    simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+    on_one_core_and_two(|runtime, cores| async move {
+        let core = Core::new(&runtime, cores, drop_call);
         core.assignments.update(leading(5, "leader:6648"));
         let client = connect(&runtime, core.public(false)).await;
         let hint = LeaderHint {
@@ -283,14 +296,18 @@ fn test_public_router_call_refuses_a_shard_not_run_here() {
     });
 }
 
-/// A call for a shard that the core doesn't run is answered as Go's handler
-/// answers it, from what it asks its shards director: the methods that open
-/// the shard open it.
+/// A call for a shard that no core runs is answered as Go's handler answers
+/// it, from what it asks its shards director: the methods that open the shard
+/// open it.
 #[test]
 fn test_internal_router_call_answers_a_shard_not_run_here_as_go() {
-    simulate(|runtime| async move {
+    on_one_core_and_two(|runtime, cores| async move {
         let log = Log::default();
-        let core = Core::new(echoing(&runtime, &log, Status::new(Code::Ok, "")));
+        let core = Core::new(
+            &runtime,
+            cores,
+            echoing(&runtime, &log, Status::new(Code::Ok, "")),
+        );
         let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
         let id = ("instance-id", "cluster-a");
         let not_leader = Status::from(ProtocolError::NodeIsNotLeader);
@@ -357,12 +374,12 @@ fn test_internal_router_call_answers_a_shard_not_run_here_as_go() {
     });
 }
 
-/// A call whose shard the core doesn't run, and whose message doesn't decode,
-/// gets `Internal`, as Go decodes the message before its handler.
+/// A call whose shard no core runs, and whose message doesn't decode, gets
+/// `Internal`, as Go decodes the message before its handler.
 #[test]
 fn test_router_call_decodes_the_message_before_the_shard() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let public = connect(&runtime, core.public(false)).await;
         let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
         let id = [("instance-id", "cluster-a")];
@@ -386,7 +403,7 @@ fn test_router_call_decodes_the_message_before_the_shard() {
 #[test]
 fn test_router_call_answers_the_failures_before_the_shard() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let public = connect(&runtime, core.public(false)).await;
         let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
         let id = [("instance-id", "cluster-a")];
@@ -423,7 +440,7 @@ fn test_router_call_answers_the_failures_before_the_shard() {
 #[test]
 fn test_router_call_refuses_the_calls_for_no_shard() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let public = connect(&runtime, core.public(false)).await;
         let path = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
         let (response, _send) = start(&public, path, &[], &[b""]).await;
@@ -444,10 +461,166 @@ fn test_router_call_refuses_the_calls_for_no_shard() {
     });
 }
 
+/// A call whose shard has left the core that the router's copy names, and runs
+/// on another, finds it there, whole: that core sends the call back, and the
+/// control thread says where the shard is.
+#[test]
+fn test_router_call_follows_a_shard_that_moved() {
+    let stream = [("shard-id", "5"), ("namespace", "default")];
+    let calls: [(_, &[_], &[&[u8]]); 2] = [
+        (READ, &[], &[b"\x08\x05"]),
+        (WRITE_STREAM, &stream, &[b"a", b"b"]),
+    ];
+    for (path, fields, messages) in calls {
+        simulate(|runtime| async move {
+            let log = Log::default();
+            let ok = Status::new(Code::Ok, "");
+            let (cores, held) = server_behind(&runtime, echoing(&runtime, &log, ok.clone())).await;
+            // Another shard takes its place, which has it go to the third core
+            for shard in [6, 5] {
+                cores[1].shards.ask(shard, true).await.unwrap();
+            }
+            let client = connect(&runtime, cores[0].public(false)).await;
+            let (response, _send) = start(&client, path, fields, messages).await;
+            runtime.sleep(Duration::from_secs(1)).await;
+            assert!(log.take().is_empty());
+
+            runtime.spawn(held).detach();
+            assert_eq!(answer(response).await, expected(messages, &ok));
+            let logged = log.take();
+            assert!(logged[0].contains("of 5: shard 5, term None"), "{logged:?}");
+            assert_eq!(logged.len(), 1 + messages.len() + 1);
+            assert!(cores[2].shards.running(5).is_some());
+        });
+    }
+}
+
+/// A call whose shard has left the core that the router's copy names, and runs
+/// on none, gets what Go answers.
+#[test]
+fn test_router_call_refuses_a_shard_that_left() {
+    simulate(|runtime| async move {
+        let (cores, held) = server_behind(&runtime, drop_call).await;
+        let client = connect(&runtime, cores[0].internal(Some("cluster-a"))).await;
+        let id = [("instance-id", "cluster-a")];
+        let (response, _send) = start(&client, GET_STATUS, &id, &[b"\x08\x05"]).await;
+        runtime.sleep(Duration::from_secs(1)).await;
+        runtime.spawn(held).detach();
+        let status = Status::from(ProtocolError::NodeIsNotMember);
+        assert_eq!(answer(response).await, expected(&[], &status));
+    });
+}
+
+/// A call to a shard that runs needs no control thread. One that has to ask
+/// gets `ErrResourceUnavailable` without it, as the server is closing then,
+/// whether it asked before or asks after.
+#[test]
+fn test_router_call_without_a_control_thread() {
+    simulate(|runtime| async move {
+        let ok = Status::new(Code::Ok, "");
+        let (cores, mut tasks) = server(1, {
+            let ok = ok.clone();
+            serving(move |_, end| end.close(ok.clone()))
+        });
+        let mut control = tasks.pop().unwrap();
+        spawn_all(&runtime, tasks);
+        {
+            let mut opened = pin!(cores[0].shards.ask(3, true));
+            let opened = poll_fn(|cx| {
+                assert!(control.as_mut().poll(cx).is_pending());
+                opened.as_mut().poll(cx)
+            });
+            assert!(opened.await.unwrap().is_some());
+        }
+        let client = connect(&runtime, cores[0].internal(Some("cluster-a"))).await;
+        let id = [("instance-id", "cluster-a")];
+        let (before, _send) = start(&client, NEW_TERM, &id, &[b"\x10\x05"]).await;
+        runtime.sleep(Duration::from_secs(1)).await;
+        drop(control);
+        let (after, _send) = start(&client, GET_STATUS, &id, &[b"\x08\x05"]).await;
+        let unavailable = Status::from(ProtocolError::ResourceUnavailable);
+        for response in [before, after] {
+            assert_eq!(answer(response).await, expected(&[], &unavailable));
+        }
+        let (response, _send) = start(&client, GET_STATUS, &id, &[b"\x08\x03"]).await;
+        assert_eq!(answer(response).await, expected(&[], &ok));
+    });
+}
+
+/// Calls from three cores to a few shards, which open them, ask for them and
+/// delete them, whatever the order that the tasks run in, and however late
+/// each thread reads its inbox: no shard runs twice at once; a call is refused
+/// only if its shard was gone at some moment of the call; none is answered by
+/// a shard that had left before it; and every core ends up knowing where each
+/// shard runs.
+#[test]
+fn test_router_call_finds_the_shards_that_come_and_go() {
+    for seed in 0..300 {
+        let simulation = Simulation::new(seed);
+        let runtime = simulation.runtime();
+        let calls = come_and_go(runtime.clone(), seed);
+        let ended = simulation.block_on(runtime.timeout(Duration::from_secs(60), calls));
+        assert!(ended.is_ok(), "seed {seed}: a call doesn't end");
+    }
+}
+
+/// Two cores and the control thread, each on a thread of its own that compio
+/// runs, where a lost wake would leave a call waiting: their clients open, ask
+/// for and delete the same shards, and none runs twice at once.
+#[test]
+fn test_router_call_between_threads() {
+    let running: Arc<[AtomicBool; 2]> = Arc::default();
+    let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();
+    let (control, questions) = inbox();
+    let table = thread::spawn({
+        let senders = senders.clone();
+        move || run_compio(control_task(senders, questions))
+    });
+    let done = Arc::new(Barrier::new(2));
+    let cores = iter::zip(0.., inboxes).map(|(core, inbox)| {
+        let (senders, control) = (senders.clone(), control.clone());
+        let (running, done) = (Arc::clone(&running), Arc::clone(&done));
+        thread::spawn(move || {
+            run_compio(async move {
+                let runtime = Runtime::compio();
+                let serve = serving(deleting(&running));
+                let (core, mut task) =
+                    Core::with_inbox(core, inbox, senders, control, move |id, entry| {
+                        let twice =
+                            running[usize::try_from(id).unwrap()].swap(true, Ordering::Relaxed);
+                        assert!(!twice, "shard {id} runs twice");
+                        serve(id, entry)
+                    });
+                let mut calls = pin!(async {
+                    let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
+                    let calls = || runtime.spawn(open_and_delete(client.clone()));
+                    let calls: Vec<_> = iter::repeat_with(calls).take(4).collect();
+                    for call in calls {
+                        call.await;
+                    }
+                    // The other core's calls, which need this one
+                    let limit = Duration::from_secs(60);
+                    runtime.timeout(limit, done.wait()).await.unwrap();
+                });
+                poll_fn(|cx| {
+                    assert!(task.as_mut().poll(cx).is_pending());
+                    calls.as_mut().poll(cx)
+                })
+                .await;
+            });
+        })
+    });
+    let cores: Vec<_> = cores.collect();
+    drop(control);
+    for thread in cores.into_iter().chain([table]) {
+        thread.join().unwrap();
+    }
+}
+
 #[test]
 fn test_internal_get_info_rejected_while_uninitialized() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.internal(None)).await;
         let (response, _send) = start(&client, GET_INFO, &[], &[b""]).await;
         let (_, (code, _, _)) = answer(response).await;
@@ -458,7 +631,7 @@ fn test_internal_get_info_rejected_while_uninitialized() {
 #[test]
 fn test_internal_protected_rpc_rejected_while_uninitialized() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.internal(None)).await;
         let path = "/replication.OxiaCoordination/PushShardAssignments";
         let (response, _send) = start(&client, path, &[], &[]).await;
@@ -470,7 +643,7 @@ fn test_internal_protected_rpc_rejected_while_uninitialized() {
 #[test]
 fn test_internal_replicate_rejects_wrong_instance_id() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
         // The client doesn't end its request: the router answers first
         let (response, _send) =
@@ -483,7 +656,7 @@ fn test_internal_replicate_rejects_wrong_instance_id() {
 #[test]
 fn test_internal_freeze_shard_get_leader_error() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
         let id = ("instance-id", "cluster-a");
         // FreezeShardRequest{Shard: 1, Term: 1}
@@ -496,7 +669,7 @@ fn test_internal_freeze_shard_get_leader_error() {
 #[test]
 fn test_public_rpc_server_get_notifications_not_leader() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.public(false)).await;
         let path = "/io.oxia.proto.v1.OxiaClient/GetNotifications";
         let (response, _send) = start(&client, path, &[], &[b""]).await;
@@ -508,7 +681,7 @@ fn test_public_rpc_server_get_notifications_not_leader() {
 #[test]
 fn test_public_rpc_server_sessions_not_leader() {
     simulate(|runtime| async move {
-        let core = Core::new(drop_call);
+        let core = Core::new(&runtime, 1, drop_call);
         let client = connect(&runtime, core.public(false)).await;
         let status = Status::from(ProtocolError::NodeIsNotLeader);
         let calls: [(&str, &[u8]); 3] = [
@@ -557,34 +730,87 @@ const PUBLIC_ROUTED: [&str; 10] = [
 /// A shard that serves its calls with a hook of the test's.
 struct FakeShard {
     id: i64,
-    serve: Rc<dyn Fn(i64, ShardEnd)>,
+    /// What the shard leaves by, until it does.
+    entry: Cell<Option<Entry<FakeShard>>>,
+    serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)>,
 }
 
 impl Shard for FakeShard {
     fn open(self: Rc<Self>, stream: ShardEnd) {
-        (self.serve)(self.id, stream);
+        let serve = Rc::clone(&self.serve);
+        serve(self, stream);
     }
 }
 
-/// A core whose shards serve their calls with a hook of the test's.
+/// Makes the shards that serve their calls with the hook `serve`.
+fn serving(
+    serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    let serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)> = Rc::new(serve);
+    move |id, entry| FakeShard {
+        id,
+        entry: Cell::new(Some(entry)),
+        serve: Rc::clone(&serve),
+    }
+}
+
+/// A core of a server.
 struct Core {
     shards: Rc<Shards<FakeShard>>,
     streams: Rc<Streams>,
     assignments: Rc<ShardAssignmentsDispatcher>,
+    /// How many cores the server has.
+    cores: usize,
 }
 
+/// The task that serves an inbox.
+type Task = Pin<Box<dyn Future<Output = ()>>>;
+
 impl Core {
-    fn new(serve: impl Fn(i64, ShardEnd) + 'static) -> Self {
-        let serve: Rc<dyn Fn(i64, ShardEnd)> = Rc::new(serve);
-        let shards = Shards::new(move |id| FakeShard {
-            id,
-            serve: Rc::clone(&serve),
-        });
-        Core {
-            shards: Rc::new(shards),
-            streams: Streams::new(CoreId(0), vec![inbox().0]),
+    /// The first core of a server of `cores`, whose shards serve their calls
+    /// with the hook `serve`.
+    fn new(
+        runtime: &Runtime,
+        cores: usize,
+        serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
+    ) -> Self {
+        let (mut cores, tasks) = server(cores, serving(serve));
+        spawn_all(runtime, tasks);
+        cores.swap_remove(0)
+    }
+
+    /// The core `core`, with its `inbox`, of the server that has the
+    /// `inboxes` and the `control` thread, and makes its shards with
+    /// `new_shard`: with the task that serves its inbox.
+    fn with_inbox(
+        core: usize,
+        inbox: Inbox<ToCore>,
+        inboxes: Vec<Sender<ToCore>>,
+        control: Sender<ToControl>,
+        new_shard: impl Fn(i64, Entry<FakeShard>) -> FakeShard + 'static,
+    ) -> (Self, Task) {
+        let core = CoreId(core);
+        let cores = inboxes.len();
+        let shards = Shards::new(core, control, new_shard);
+        let streams = Streams::new(core, inboxes);
+        let task = serve_inbox(inbox, Rc::clone(&shards), Rc::clone(&streams));
+        let core = Core {
+            shards,
+            streams,
             assignments: Rc::new(ShardAssignmentsDispatcher::new()),
+            cores,
+        };
+        (core, Box::pin(task))
+    }
+
+    /// Opens `shard` on the last core of the server, whose others get a shard
+    /// first.
+    async fn open(&self, shard: i64) {
+        for shard in (1000..).take(self.cores - 1).chain([shard]) {
+            self.shards.ask(shard, true).await.unwrap();
         }
+        let here = self.shards.running(shard).is_some();
+        assert_eq!(here, self.cores == 1);
     }
 
     fn public(&self, validate_authority: bool) -> Rc<PublicRouter<FakeShard>> {
@@ -603,6 +829,261 @@ impl Core {
     }
 }
 
+/// The `n` cores of a server, which makes its shards with `new_shard`, and the
+/// tasks that serve its inboxes: that of each core, and that of the control
+/// thread, the last.
+fn server(
+    n: usize,
+    new_shard: impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static,
+) -> (Vec<Core>, Vec<Task>) {
+    let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(n).unzip();
+    let (control, questions) = inbox();
+    let cores = iter::zip(0.., inboxes).map(|(core, inbox)| {
+        let (senders, control) = (senders.clone(), control.clone());
+        Core::with_inbox(core, inbox, senders, control, new_shard.clone())
+    });
+    let (cores, mut tasks): (Vec<_>, Vec<_>) = cores.unzip();
+    tasks.push(Box::pin(control_task(senders, questions)));
+    (cores, tasks)
+}
+
+/// Serves the inbox of the control thread, with the `questions` of the cores,
+/// whose inboxes have the `senders`.
+async fn control_task(senders: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) {
+    let mut table = ShardTable::new(senders);
+    questions.run(|letter| table.take(letter)).await;
+}
+
+fn spawn_all(runtime: &Runtime, tasks: Vec<Task>) {
+    for task in tasks {
+        runtime.spawn(task).detach();
+    }
+}
+
+/// The cores of a server, whose shards serve their calls with the hook
+/// `serve`, and whose first core still has the shard 5 on the second, which it
+/// has left. With the task that serves the inbox of the first core, which
+/// tells it, and doesn't run yet.
+async fn server_behind(
+    runtime: &Runtime,
+    serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
+) -> (Vec<Core>, Task) {
+    let (cores, mut tasks) = server(3, serving(serve));
+    let mut held = tasks.remove(0);
+    spawn_all(runtime, tasks);
+    for shard in [4, 5] {
+        cores[1].shards.ask(shard, true).await.unwrap();
+    }
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(held.as_mut().poll(&mut cx).is_pending());
+    let shard = cores[1].shards.running(5).unwrap();
+    shard.entry.take().unwrap().leave();
+    runtime.sleep(Duration::from_secs(1)).await;
+    assert!(matches!(
+        cores[0].shards.get(5),
+        Some(Place::There(CoreId(1)))
+    ));
+    (cores, held)
+}
+
+/// How many times a shard was made, and how many times it has left.
+#[derive(Debug, Clone, Copy, Default)]
+struct Life {
+    made: u8,
+    left: u8,
+}
+
+/// The lives of the shards of a server: those of 0 to 2.
+type Lives = Rc<[Cell<Life>; 3]>;
+
+/// Calls from three clients of each of three cores, whose threads read their
+/// inboxes late, as that of the control thread does.
+async fn come_and_go(runtime: Runtime, seed: u64) {
+    let lives = Lives::default();
+    let new_shard = {
+        let (runtime, lives) = (runtime.clone(), Rc::clone(&lives));
+        move |id: i64, entry| {
+            let life = &lives[usize::try_from(id).unwrap()];
+            let Life { made, left } = life.get();
+            assert_eq!(made, left, "seed {seed}: shard {id} runs twice");
+            let number = made + 1;
+            life.set(Life { made: number, left });
+            let (runtime, lives) = (runtime.clone(), Rc::clone(&lives));
+            let serve = move |shard, end| {
+                let live = live(runtime.clone(), Rc::clone(&lives), number, shard, end);
+                runtime.spawn(live).detach();
+            };
+            serving(serve)(id, entry)
+        }
+    };
+    let (cores, tasks) = server(3, new_shard);
+    for task in tasks {
+        runtime.spawn(now_and_then(runtime.clone(), task)).detach();
+    }
+    let mut clients = Vec::new();
+    for core in &cores {
+        let public = connect(&runtime, core.public(false)).await;
+        let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
+        clients.extend((0..3).map(|_| {
+            let (public, internal) = (public.clone(), internal.clone());
+            let calls = call_any(runtime.clone(), public, internal, Rc::clone(&lives), seed);
+            runtime.spawn(calls)
+        }));
+    }
+    for client in clients {
+        client.await;
+    }
+    // The last letters arrive
+    runtime.sleep(Duration::from_secs(1)).await;
+    for (shard, life) in iter::zip(0.., &*lives) {
+        let running = cores
+            .iter()
+            .position(|core| core.shards.running(shard).is_some());
+        let Life { made, left } = life.get();
+        assert_eq!(running.is_some(), made > left, "seed {seed}");
+        for (at, core) in cores.iter().enumerate() {
+            let place = core.shards.get(shard).map(|place| match place {
+                Place::Here(_) => at,
+                Place::There(CoreId(core)) => core,
+            });
+            assert_eq!(place, running, "seed {seed}: shard {shard} on core {at}");
+        }
+    }
+}
+
+/// Serves a call to `shard`, the one that was made as the `number`th of its
+/// id: answers it with the number once its request ends. A call that deletes
+/// the shard has it leave, unless another one does.
+async fn live(runtime: Runtime, lives: Lives, number: u8, shard: Rc<FakeShard>, end: ShardEnd) {
+    end.grant(1);
+    while let ToShard::Message(_) = end.next().await {
+        end.grant(1);
+    }
+    pause(&runtime).await;
+    if end.head().method.name == "DeleteShard" {
+        let Some(entry) = shard.entry.take() else {
+            return end.close(Status::new(Code::AlreadyExists, "another call deletes it"));
+        };
+        pause(&runtime).await;
+        lives[usize::try_from(shard.id).unwrap()].update(|life| Life {
+            left: number,
+            ..life
+        });
+        entry.leave();
+    }
+    // Unless the client is gone
+    let _ = end.send(Bytes::from(vec![number])).await;
+    end.close(Status::new(Code::Ok, ""));
+}
+
+/// Makes a few calls, one after the other, each to any method and any shard,
+/// and checks each answer against the `lives` of the shard.
+async fn call_any(
+    runtime: Runtime,
+    public: SendRequest<Bytes>,
+    internal: SendRequest<Bytes>,
+    lives: Lives,
+    seed: u64,
+) {
+    let not_leader = ProtocolError::NodeIsNotLeader;
+    for _ in 0..5 {
+        let shard = u8::try_from(runtime.random_below(3)).unwrap();
+        let (first, second) = ([0x08, shard], [0x10, shard]);
+        let (client, path, messages, refusal): (_, _, &[&[u8]], _) = match runtime.random_below(6) {
+            0 => (&internal, NEW_TERM, &[&second], None),
+            1 => (&internal, DELETE_SHARD, &[&second], None),
+            2 => (&internal, REPLICATE, &[b"a", b"b"], None),
+            3 => {
+                let refusal = ProtocolError::NodeIsNotMember;
+                (&internal, GET_STATUS, &[&first], Some(refusal))
+            }
+            4 => (&public, WRITE_STREAM, &[b"a"], Some(not_leader)),
+            _ => (&public, READ, &[&first], Some(not_leader)),
+        };
+        let id = shard.to_string();
+        let fields = [
+            ("instance-id", "cluster-a"),
+            ("shard-id", &*id),
+            ("namespace", "default"),
+            ("term", "1"),
+        ];
+        let life = &lives[usize::from(shard)];
+        let before = life.get();
+        let (response, mut send) = start(client, path, &fields, messages).await;
+        if runtime.random_below(8) == 0 {
+            pause(&runtime).await;
+            send.send_reset(Reason::CANCEL);
+            continue;
+        }
+        let (responses, (code, message, _)) = answer(response).await;
+        let after = life.get();
+        let call = format!("seed {seed}: {path} of {shard}, from {before:?} to {after:?}");
+        match code.as_str() {
+            "0" => {
+                let number = responses[0][0];
+                assert!(before.left < number && number <= after.made, "{call}");
+            }
+            // `AlreadyExists`
+            "6" => assert_eq!(path, DELETE_SHARD, "{call}"),
+            _ => {
+                let refusal = Status::from(refusal.expect(&call));
+                let expected = expected(&[], &refusal).1;
+                assert_eq!((code, message), (expected.0, expected.1), "{call}");
+                let gone = before.made == before.left || before.left < after.left;
+                assert!(gone, "{call}");
+            }
+        }
+    }
+}
+
+/// Serves an inbox with its `task`, as a thread that has other work does:
+/// from time to time.
+async fn now_and_then(runtime: Runtime, mut task: Task) {
+    loop {
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(task.as_mut().poll(&mut cx).is_pending());
+        pause(&runtime).await;
+    }
+}
+
+/// Leaves the other tasks some time, or none.
+async fn pause(runtime: &Runtime) {
+    let pause = Duration::from_millis(runtime.random_below(4));
+    runtime.sleep(pause).await;
+}
+
+/// A hook that ends each call with `Ok`, once a call that deletes the shard has
+/// had it leave, and the `running` shards no longer have it.
+fn deleting(running: &Arc<[AtomicBool; 2]>) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {
+    let running = Arc::clone(running);
+    move |shard, end| {
+        if end.head().method.name == "DeleteShard"
+            && let Some(entry) = shard.entry.take()
+        {
+            running[usize::try_from(shard.id).unwrap()].store(false, Ordering::Relaxed);
+            entry.leave();
+        }
+        end.close(Status::new(Code::Ok, ""));
+    }
+}
+
+/// Opens, asks for and deletes two shards, again and again.
+async fn open_and_delete(client: SendRequest<Bytes>) {
+    let ok = expected(&[], &Status::new(Code::Ok, ""));
+    let gone = expected(&[], &ProtocolError::NodeIsNotMember.into());
+    for i in 0..200 {
+        let shard = i % 2;
+        for (path, field) in [(NEW_TERM, 0x10), (GET_STATUS, 0x08), (DELETE_SHARD, 0x10)] {
+            let id = [("instance-id", "cluster-a")];
+            let (response, _send) = start(&client, path, &id, &[&[field, shard]]).await;
+            let answer = answer(response).await;
+            if path != GET_STATUS || answer != gone {
+                assert_eq!(answer, ok, "{path}");
+            }
+        }
+    }
+}
+
 /// What the fake shards did, in order.
 #[derive(Debug, Clone, Default)]
 struct Log(Rc<RefCell<Vec<String>>>);
@@ -618,10 +1099,14 @@ impl Log {
 }
 
 /// A hook that serves each call with [`echo`].
-fn echoing(runtime: &Runtime, log: &Log, status: Status) -> impl Fn(i64, ShardEnd) + 'static {
+fn echoing(
+    runtime: &Runtime,
+    log: &Log,
+    status: Status,
+) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {
     let (runtime, log) = (runtime.clone(), log.clone());
-    move |id, end| {
-        let echo = echo(log.clone(), id, end, status.clone());
+    move |shard, end| {
+        let echo = echo(log.clone(), shard.id, end, status.clone());
         runtime.spawn(echo).detach();
     }
 }
@@ -658,7 +1143,7 @@ async fn echo(log: Log, id: i64, end: ShardEnd, status: Status) {
 }
 
 /// A hook that serves each call with [`hang`].
-fn hanging(runtime: &Runtime, log: &Log) -> impl Fn(i64, ShardEnd) + 'static {
+fn hanging(runtime: &Runtime, log: &Log) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {
     let (runtime, log) = (runtime.clone(), log.clone());
     move |_, end| {
         let hang = hang(runtime.clone(), log.clone(), end);
@@ -686,7 +1171,7 @@ async fn hang(runtime: Runtime, log: Log, end: ShardEnd) {
 
 /// A hook that drops each call, which the shard then ends with `Internal`, or
 /// that the router doesn't reach.
-fn drop_call(_: i64, end: ShardEnd) {
+fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
     drop(end);
 }
 
@@ -775,6 +1260,20 @@ fn leading(shard: i64, leader: &str) -> ShardAssignments {
 fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
     let simulation = Simulation::new(0);
     simulation.block_on(test(simulation.runtime()))
+}
+
+/// Runs `test` in a simulation, with a server of one core, and then of two:
+/// the shards that [`Core::open`] opens are on the router's core, and then on
+/// the other.
+fn on_one_core_and_two<F: Future<Output = ()>>(test: impl Fn(Runtime, usize) -> F) {
+    for cores in [1, 2] {
+        simulate(|runtime| test(runtime, cores));
+    }
+}
+
+/// Runs `future` on this thread, in a runtime of compio's.
+fn run_compio<F: Future>(future: F) -> F::Output {
+    compio::runtime::Runtime::new().unwrap().block_on(future)
 }
 
 /// A connection of h2's client to a server of `service`.

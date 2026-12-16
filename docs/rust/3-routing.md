@@ -113,6 +113,7 @@ Frames of a stream, in both directions:
 |---|---|
 | `Message` | One response, already encoded. |
 | `Close` | The status, its details and trailers. |
+| `NotHere` | The core doesn't run the shard: the call comes back whole, its `Open` and its request (§6). |
 | `Credit` | Room for more requests (§8). |
 
 **Requests are decoded on the shard's core.** A message crosses as one reference-counted
@@ -156,7 +157,9 @@ phase 0 measured it, with two cores and with up to five senders
   sending to one, in the spike, the receiver's CPU per request rose about as much with a
   queue per sender as with the inbox. And the inbox is simpler: one queue and one waker
   per core, where the pairs grow with the square of the cores, and nothing to keep fair
-  between senders.
+  between senders. It also gives one order to what different threads send: a frame comes
+  behind every one that led to it, whichever thread sent that. The table of shards
+  counts on it (§6).
 - **Not the HTTP/2 library's own handles.** A shard's core could be handed a stream's
   body and read it directly, if the library's handles can cross threads. But `h2` keeps
   the state of all the streams of a connection behind one mutex (`Arc<Mutex<Inner>>` in
@@ -191,16 +194,21 @@ by shard id behind a read-write lock.
   removes an entry.
 - **Copies.** Each core keeps its own copy, which the control thread updates with a
   message when an entry is added or removed. A lookup that hits the copy costs nothing
-  shared.
+  shared. The core of a new shard hears of it before the others, so it runs the shard by
+  the time one of them sends it a call.
 - **Placement.** A shard gets its core when it is first opened in the process. As in
   the Go server, that is on the first RPC that opens it (the last column of §3), not at
   startup: a data server doesn't scan its disk, and learns its shards from the
   coordinator's calls. A standalone server opens its own at startup. The control thread
-  picks the core with the fewest shards, and
-  two requests that race for a new shard both get the one answer. The shard keeps that
-  core until the process stops (D11), through every change of role: where the Go server
-  closes a follower controller and builds a leader controller, the shard does the same
-  on the core it already has ([architecture](2-architecture.md) §3.3).
+  picks the core with the fewest shards, the first one of them, and two requests that
+  race for a new shard both get the one answer. The shard keeps that core until the
+  process stops (D11), through every change of role: where the Go server closes a
+  follower controller and builds a leader controller, the shard does the same on the core
+  it already has ([architecture](2-architecture.md) §3.3).
+- **Leaving.** A shard that was deleted, or that failed to open, leaves the table once it
+  has closed its log and its database. Its core drops it, and tells the control thread,
+  which removes the entry and tells the other cores. From then on, a call that opens the
+  shard opens a new one, on any core.
 - **Nothing persisted.** A shard's directories are its own, not a core's, so placement
   starts afresh at every start, and the number of cores can change between two runs.
 
@@ -211,15 +219,35 @@ another core, while some core's copy still names the first. So:
 
 1. **A hit is a hint.** The router sends the stream to the core its copy names.
 2. **Only the control thread says no.** A core that receives a stream for a shard it
-   doesn't run answers the router, not the client. The router then asks the control
-   thread, which either names the core that runs the shard now, or says that no core
-   does.
+   doesn't run answers the router, not the client: it sends the call back (`NotHere`,
+   §4), so the router keeps no copy of a call that it passes on. It comes back whole, as
+   the router sends no request message before the shard grants credit for it (§8). The
+   router then asks the control thread, which either names the core that runs the shard
+   now, or says that no core does.
 3. **A miss asks too.** A router whose copy has no entry asks the control thread
    before answering, and for an RPC that opens the shard, the control thread places it.
 4. **Then the answer is Go's** (§7).
 
 The control thread is asked only for shards that are new, gone or moved by a deletion,
 never on the path of a request for a shard that is running.
+
+**The order of the inboxes makes it right** (§5).
+
+- An answer of the control thread names no core: it only has to arrive. It comes through
+  the inbox of the core that asked, behind every change that the table had gone through
+  when the control thread took the question. So by then the copy is as new as the
+  question, and the router looks there again.
+- A shard leaves the table before its core sends a call for it back. So the question
+  that follows finds the table without it, and the router sends the call to the same core
+  again only if the shard was opened there again.
+- Each call asks for itself. If it waited for the answer to the question of an earlier
+  call, the answer could be older than the call, and say that a shard isn't there which
+  was opened before the call came.
+
+**Any call can be the first.** A shard's core makes it when the control thread places it
+there, before the call that opens it arrives. Another call can arrive earlier, and that
+one may never do, when its client goes away meanwhile. So a shard that no call has opened
+yet answers the others as the router does for a shard that no core runs.
 
 ## 7. Answers that don't reach a shard
 

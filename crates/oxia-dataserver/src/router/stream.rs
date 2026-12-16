@@ -29,6 +29,10 @@
 //! which then does the same. So the two cases run the same code, and the
 //! cores share nothing but their inboxes.
 //!
+//! A router can be behind on where a shard runs
+//! ([`shards`](super::shards)): a core that gets a call for a shard that it
+//! doesn't run opens no end for it, and sends the call back.
+//!
 //! The credit bounds what a stream holds, in its halves and in the inboxes.
 //! The router reads a request message from the client only with the credit of
 //! the shard, in messages, so that the others keep their window in HTTP/2 and
@@ -50,7 +54,7 @@ use oxia_common::rpc::grpc::{Code, PREFIX_LEN, Status};
 use oxia_runtime::Instant;
 use slotmap::{SecondaryMap, SlotMap, new_key_type};
 
-use super::inbox::Sender;
+use super::inbox::{Sender, ToCore};
 use super::method::Method;
 
 #[cfg(test)]
@@ -69,7 +73,7 @@ pub fn credit_of(message: &Bytes) -> i64 {
 }
 
 /// The head of a stream: what the shard serves the call by.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Open {
     /// The method that the call names.
     pub method: &'static Method,
@@ -106,6 +110,10 @@ pub enum ToCaller {
     Message(Bytes),
     /// The status that the call ends with, after the response messages.
     Close(Status),
+    /// The core that the router named doesn't run the shard: the call comes
+    /// back as the router opened it, its head and its request, and the stream
+    /// ends with nothing else.
+    NotHere(Box<(Open, Option<Bytes>)>),
 }
 
 /// The shard's end of a stream was cancelled: the client is gone.
@@ -161,7 +169,7 @@ pub struct Streams {
     core: CoreId,
     /// The senders to the inboxes of all the cores, in order. A core sends
     /// nothing to its own.
-    inboxes: Vec<Sender<Letter>>,
+    inboxes: Vec<Sender<ToCore>>,
     /// The halves, by the core of the other end.
     halves: Vec<RefCell<Halves>>,
 }
@@ -169,7 +177,7 @@ pub struct Streams {
 impl Streams {
     /// The streams of `core`, which has none yet, with the senders to the
     /// `inboxes` of all the cores, in order.
-    pub fn new(core: CoreId, inboxes: Vec<Sender<Letter>>) -> Rc<Self> {
+    pub fn new(core: CoreId, inboxes: Vec<Sender<ToCore>>) -> Rc<Self> {
         let halves = inboxes.iter().map(|_| RefCell::default()).collect();
         Rc::new(Streams {
             core,
@@ -190,23 +198,38 @@ impl Streams {
 
     /// Opens a stream for the call of `head` to a shard of `core`, another
     /// one, with its `request` as [`open_here`](Self::open_here) has it. The
-    /// shard's end comes out of the [`take`](Self::take) of that core.
+    /// shard's end comes out of the [`take`](Self::take) of that core, if it
+    /// runs the shard, and else the call comes back
+    /// ([`NotHere`](ToCaller::NotHere)).
     pub fn open_on(self: &Rc<Self>, core: CoreId, head: Open, request: Option<Bytes>) -> CallerEnd {
         let caller = self.caller_end(core);
         self.send(core, caller.stream, Content::Open(head, request));
         caller
     }
 
-    /// Takes a letter of another core: returns the shard's end of the stream
-    /// that it opens, if it opens one, for the shard that its head names.
-    pub fn take(self: &Rc<Self>, letter: Letter) -> Option<ShardEnd> {
+    /// Takes a letter of another core. If it opens a stream, returns the
+    /// shard of the call, which `running` gives by its id, and the shard's
+    /// end. A call for a shard that the core doesn't run, for which `running`
+    /// gives none, goes back to its router.
+    pub fn take<S>(
+        self: &Rc<Self>,
+        letter: Letter,
+        running: impl FnOnce(i64) -> Option<S>,
+    ) -> Option<(S, ShardEnd)> {
         let Letter {
             from,
             stream,
             content,
         } = letter;
         match content {
-            Content::Open(head, request) => Some(self.shard_end(from, stream, head, request)),
+            Content::Open(head, request) => {
+                let Some(shard) = running(head.shard) else {
+                    let call = Box::new((head, request));
+                    self.pass(from, stream, Passed::ToCaller(ToCaller::NotHere(call)));
+                    return None;
+                };
+                Some((shard, self.shard_end(from, stream, head, request)))
+            }
             Content::Passed(passed) => {
                 self.halves(from).take(stream, passed);
                 None
@@ -261,11 +284,11 @@ impl Streams {
     }
 
     fn send(&self, core: CoreId, stream: StreamId, content: Content) {
-        self.inboxes[core.0].send(Letter {
+        self.inboxes[core.0].send(ToCore::Stream(Letter {
             from: self.core,
             stream,
             content,
-        });
+        }));
     }
 
     fn halves(&self, core: CoreId) -> RefMut<'_, Halves> {
@@ -289,7 +312,8 @@ struct Halves {
 #[derive(Debug, Default)]
 struct CallerHalf {
     frames: VecDeque<ToCaller>,
-    /// Whether the status has come, read or not: the shard's end is gone.
+    /// Whether the last frame has come, read or not: the status, or the call
+    /// that came back. The shard has no end then.
     closed: bool,
     /// The request messages that the router may still pass on.
     credit: u32,
@@ -340,7 +364,7 @@ impl Halves {
             }
             Passed::ToCaller(frame) => {
                 if let Some(half) = self.callers.get_mut(stream) {
-                    half.closed = matches!(frame, ToCaller::Close(_));
+                    half.closed = !matches!(frame, ToCaller::Message(_));
                     half.frames.push_back(frame);
                     wake(&mut half.waker);
                 }
@@ -392,7 +416,8 @@ impl CallerEnd {
     }
 
     /// The next frame of the shard: a response message, or the status that
-    /// ends the call.
+    /// ends the call. Or the call itself, which its core sent back, as the
+    /// only one.
     pub async fn next(&self) -> ToCaller {
         poll_fn(|cx| {
             let mut half = self.half();

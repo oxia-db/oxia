@@ -116,6 +116,13 @@ pub struct Method {
     decode: fn(&[u8]) -> Result<(), DecodeError>,
 }
 
+impl PartialEq for Method {
+    /// By the name: there is one method of each.
+    fn eq(&self, other: &Self) -> bool {
+        (self.service, self.name) == (other.service, other.name)
+    }
+}
+
 impl Method {
     const fn new<M: Message + MessageName>(
         service: &'static str,
