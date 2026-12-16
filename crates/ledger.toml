@@ -131,8 +131,14 @@ TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::route
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::test_internal_freeze_shard_get_leader_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
 # Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
-# Owed: TestInternalPushShardAssignmentsAcceptsMatchingInstanceID, for its run through a gRPC server, and the push of the assignments, which come with the serving of the internal port and the control thread. test_internal_push_shard_assignments_accepts_matching_instance_id checks the rest: the router lets the call through.
-# Owed: TestInternalGetInfoAcceptsMatchingInstanceID, for its run through a gRPC server, and the answer of GetInfo, which come with the serving of the internal port and the control thread. test_internal_get_info_accepts_matching_instance_id checks the rest: the router lets the call through.
+TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
+TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_get_info_accepts_matching_instance_id" }
+TestInternalHandshakeBindsInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_binds_instance_id" }
+TestInternalHandshakeReturnsMismatchForDifferentInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_returns_mismatch_for_different_instance_id" }
+TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_rejects_empty_instance_id" }
+TestInternalHandshakeAlreadyBound = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_already_bound" }
+TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_fails_to_bind_instance_id" }
+TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_error" }
 TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_parent_hash_range" }
 # Owed: TestInternalReplicateInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_replicate_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
@@ -145,27 +151,35 @@ TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dataserver::router
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dataserver::router::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
 TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_dataserver::router::tests::test_validate_authority_skipped_when_disabled" }
 TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_dataserver::router::tests::test_get_shard_assignments_validates_authority" }
-# Owed: TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled, for the registration of the client's stream, which comes with the serving of GetShardAssignments. test_get_shard_assignments_skips_authority_validation_when_disabled checks the rest: the router lets the call through.
+TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_skips_authority_validation_when_disabled" }
+TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_converts_register_error" }
 TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataserver::router::tests::test_resolve_leader_validates_authority_before_leader_lookup" }
 TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dataserver::router::tests::test_validate_authority_rejects_missing_authority" }
 TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_public_rpc_server_write_stream_invalid_metadata" }
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }
-# Owed: TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority, for the gRPC code of the error, INTERNAL, which comes with the gRPC server. test_shard_assignment_dispatcher_standalone_register_without_authority checks the rest: the error, its message, and that the client is not registered.
-# Owed: TestShardAssignmentDispatcher_Initialized, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_initialized checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_AddClient, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_add_client checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_MultipleNamespaces, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_multiple_namespaces checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_GetLeader, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_get_leader checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_HasAuthority, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_has_authority checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities, for its run through PushShardAssignments, which comes with the control thread. test_shard_assignment_dispatcher_client_assignments_do_not_include_authorities checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments, for its run through PushShardAssignments and the sends of the client's stream, which come with the control thread and the gRPC server. test_shard_assignment_dispatcher_busy_client_gets_latest_assignments checks the rest, with the assignments that the control thread applies to the core.
-# Owed: TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority, for the gRPC code of the error, INVALID_ARGUMENT, which comes with the gRPC server. test_shard_assignment_dispatcher_register_for_updates_invalid_authority checks the rest: the error and its message.
-# Owed: TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError, for the send of the first assignments, and the error that ends the stream when it fails, which come with the gRPC server. test_client_updates_dropped_leaves_the_clients checks that a stream that ends leaves the clients.
-# Owed: TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError, for the sends of the updates, the error that ends the stream when one fails, and its warning, which come with the gRPC server. test_client_updates_dropped_leaves_the_clients checks that a stream that ends leaves the clients, and that the others get the updates.
+TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
+TestShardAssignmentDispatcher_Initialized = { ported = "oxia_dataserver::router::no_shard::tests::test_push_shard_assignments_reaches_every_core" }
+TestShardAssignmentDispatcher_AddClient = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_sends_each_version" }
+TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_of_a_namespace" }
+TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_dataserver::router::no_shard::tests::test_push_shard_assignments_reaches_every_core" }
+TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dataserver::router::no_shard::tests::test_push_shard_assignments_reaches_every_core" }
+TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_of_a_namespace" }
+TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_busy_client_gets_latest_assignments" }
+TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
+TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { ported = "oxia_dataserver::assignment::tests::test_client_updates_dropped_leaves_the_clients" }
+TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { ported = "oxia_dataserver::router::no_shard::tests::test_get_shard_assignments_client_gone" }
 TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
+TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dataserver::router::no_shard::tests::test_calls_log" }
 TestValidateAuthorityAddress = { ported = "oxia_common::rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { ported = "oxia_common::rpc::authority::tests::test_strip_authority_scheme" }
+TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
+TestStreamReaderRunReturnsRecvError = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_error" }
+TestStreamReaderRunReturnsHandlerError = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_error" }
+TestStreamReaderRunLeavesNoReaderBehindOnContextDone = { not_applicable = "Go's stream reader receives in a goroutine of its own, which outlives Run when the server closes, until its Recv fails. The Rust server receives in the future of the call, which ends with it: there is no reader to leave behind. test_push_shard_assignments_ends_when_the_server_closes checks that the close ends the call." }
+TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
+TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 
 ["oxiad/dataserver/controller/lead"]
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }

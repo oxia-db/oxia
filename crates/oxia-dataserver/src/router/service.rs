@@ -18,13 +18,9 @@
 //! the shard of a call, in Go's order, and the core that runs it, and passes
 //! the call to it as a stream, whose frames it relays until the shard ends
 //! the call. [`serve_inbox`] is the other side of it, on the core of the
-//! shard.
-//!
-//! Not served yet: the calls for no shard (§9), which are refused with
-//! `Unimplemented` once their checks pass. `GetShardAssignments` comes with
-//! its stream of the assignments, and `PushShardAssignments`, `Handshake` and
-//! `GetInfo`, with the control thread.
+//! shard. The calls for no shard stay on the core ([`no_shard`]).
 
+use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::future::{pending, poll_fn};
 use std::ops::ControlFlow;
@@ -37,41 +33,49 @@ use oxia_common::constant::{LeaderHint, ProtocolError};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 
-use super::inbox::{Inbox, ToCore};
+use super::inbox::{Inbox, Sender, ToCore};
 use super::method::{self, Lookup, Method, Port};
+use super::no_shard::{self, CoordinatorRequest};
 use super::shards::{Place, Shard, Shards};
 use super::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+/// What a core has of the server, for the calls that it accepts.
+///
+/// The core owns it. What comes into its inbox changes it ([`serve_inbox`]),
+/// and its two routers read it.
+#[derive(Debug)]
+pub struct CoreState<S> {
+    /// The shards of the server, as the core knows them.
+    pub shards: Rc<Shards<S>>,
+    /// The streams between this core and the others.
+    pub streams: Rc<Streams>,
+    /// The core's copy of the assignments.
+    pub assignments: ShardAssignmentsDispatcher,
+    /// The id of the instance that the server is bound to, once it is: the
+    /// one in the `MANIFEST` when the core started, or that of the handshake
+    /// that bound it since.
+    pub instance_id: OnceCell<String>,
+}
 
 /// The router of the public port, as Go's `publicRpcServer`.
 #[derive(Debug)]
 pub struct PublicRouter<S> {
-    shards: Rc<Shards<S>>,
-    streams: Rc<Streams>,
-    assignments: Rc<ShardAssignmentsDispatcher>,
+    core: Rc<CoreState<S>>,
     /// Whether a call must be sent to an authority that the assignments
     /// allow, as Go's option `validateAuthority`.
     validate_authority: bool,
 }
 
 impl<S> PublicRouter<S> {
-    /// The router of the calls to `shards`, the shards of the server as the
-    /// core knows them, which passes them as `streams`, those of the core,
-    /// with the core's copy of the `assignments`.
-    pub fn new(
-        shards: Rc<Shards<S>>,
-        streams: Rc<Streams>,
-        assignments: Rc<ShardAssignmentsDispatcher>,
-        validate_authority: bool,
-    ) -> Self {
+    /// The router of the calls that `core` accepts.
+    pub fn new(core: Rc<CoreState<S>>, validate_authority: bool) -> Self {
         PublicRouter {
-            shards,
-            streams,
-            assignments,
+            core,
             validate_authority,
         }
     }
@@ -79,6 +83,7 @@ impl<S> PublicRouter<S> {
 
 impl<S: Shard> Service for PublicRouter<S> {
     async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+        let core = &*self.core;
         let found = async {
             let method = method::find(Port::Public, call.method())?;
             let message = request_message(method, &mut call.requests).await?;
@@ -87,24 +92,30 @@ impl<S: Shard> Service for PublicRouter<S> {
                 call.metadata(),
                 message.as_deref(),
                 call.authority(),
-                &self.assignments,
+                &core.assignments,
                 self.validate_authority,
             )?;
-            let target = target(method, message.as_deref(), route)?;
-            Ok::<_, Status>((head(method, target, &mut call), message))
+            Ok::<_, Status>((method, Target::of(route), message))
         };
         match found.await {
-            Ok((head, message)) => {
-                let assignments = Some(&*self.assignments);
+            Ok((method, Some(target), message)) => {
+                let head = head(method, target, &mut call);
+                let assignments = Some(&core.assignments);
                 pass(
-                    &self.shards,
-                    &self.streams,
+                    &core.shards,
+                    &core.streams,
                     assignments,
                     head,
                     message,
                     call,
                 )
                 .await
+            }
+            // The port has one method for no shard
+            Ok((_, None, message)) => {
+                let message = message.unwrap_or_default();
+                let served = no_shard::get_shard_assignments(&message, &core.assignments, call);
+                status_of(served.await)
             }
             Err(status) => status,
         }
@@ -114,28 +125,22 @@ impl<S: Shard> Service for PublicRouter<S> {
 /// The router of the internal port, as Go's `internalRpcServer`.
 #[derive(Debug)]
 pub struct InternalRouter<S> {
-    shards: Rc<Shards<S>>,
-    streams: Rc<Streams>,
-    /// The id of the instance that the server is bound to, as its `MANIFEST`
-    /// has it, if it is bound.
-    instance_id: Option<String>,
+    core: Rc<CoreState<S>>,
+    coordinator: Sender<CoordinatorRequest>,
 }
 
 impl<S> InternalRouter<S> {
-    /// The router of the calls to `shards`, the shards of the server as the
-    /// core knows them, which passes them as `streams`, those of the core, in
-    /// a server bound to `instance_id`, if it is.
-    pub fn new(shards: Rc<Shards<S>>, streams: Rc<Streams>, instance_id: Option<String>) -> Self {
-        InternalRouter {
-            shards,
-            streams,
-            instance_id,
-        }
+    /// The router of the calls that `core` accepts, with the sender to the
+    /// inbox of the control thread for what the `coordinator` asks of the
+    /// whole server.
+    pub fn new(core: Rc<CoreState<S>>, coordinator: Sender<CoordinatorRequest>) -> Self {
+        InternalRouter { core, coordinator }
     }
 }
 
 impl<S: Shard> Service for InternalRouter<S> {
     async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+        let core = &*self.core;
         let found = async {
             let method = method::find(Port::Internal, call.method())?;
             let message = request_message(method, &mut call.requests).await?;
@@ -143,37 +148,59 @@ impl<S: Shard> Service for InternalRouter<S> {
                 method,
                 call.metadata(),
                 message.as_deref(),
-                self.instance_id.as_deref(),
+                core.instance_id.get().map(String::as_str),
             )?;
-            let target = target(method, message.as_deref(), route)?;
-            Ok::<_, Status>((head(method, target, &mut call), message))
+            Ok::<_, Status>((method, Target::of(route), message))
         };
         match found.await {
-            Ok((head, message)) => {
-                pass(&self.shards, &self.streams, None, head, message, call).await
+            Ok((method, Some(target), message)) => {
+                let head = head(method, target, &mut call);
+                pass(&core.shards, &core.streams, None, head, message, call).await
+            }
+            Ok((method, None, message)) => {
+                let message = message.unwrap_or_default();
+                let (assignments, coordinator) = (&core.assignments, &self.coordinator);
+                let served =
+                    no_shard::serve_internal(method, &message, assignments, coordinator, call);
+                status_of(served.await)
             }
             Err(status) => status,
         }
     }
 }
 
-/// Serves the `inbox` of a core: it opens the calls that the routers of the
-/// other cores pass to the `shards` that the core runs, gives the frames of
-/// the core's `streams` to them, and takes what the control thread tells the
-/// core of the shards. It doesn't end by itself, as the `streams` have a
-/// sender to the inbox too.
+/// The status that ends a call that the core served itself.
+fn status_of(served: Result<(), Status>) -> Status {
+    match served {
+        Ok(()) => Status::new(Code::Ok, ""),
+        Err(status) => status,
+    }
+}
+
+/// Serves the `inbox` of `core`: it opens the calls that the routers of the
+/// other cores pass to the shards that the core runs, gives them the frames of
+/// their streams, and takes what the control thread tells the core. It
+/// doesn't end by itself, as the streams of the core have a sender to the
+/// inbox too.
 pub fn serve_inbox<S: Shard>(
     inbox: Inbox<ToCore>,
-    shards: Rc<Shards<S>>,
-    streams: Rc<Streams>,
+    core: Rc<CoreState<S>>,
 ) -> impl Future<Output = ()> {
     let take = move |letter| match letter {
         ToCore::Stream(letter) => {
-            if let Some((shard, end)) = streams.take(letter, |shard| shards.running(shard)) {
+            let running = |shard| core.shards.running(shard);
+            if let Some((shard, end)) = core.streams.take(letter, running) {
                 shard.open(end);
             }
         }
-        ToCore::Shards(update) => shards.take(update),
+        ToCore::Shards(update) => core.shards.take(update),
+        ToCore::Assignments(assignments) => core.assignments.update(assignments),
+        ToCore::Bound { instance_id, done } => {
+            let set = core.instance_id.set(instance_id);
+            set.expect("a server is bound once");
+            // Fails if the control thread has stopped
+            let _ = done.send(());
+        }
     };
     inbox.run(take)
 }
@@ -183,6 +210,16 @@ struct Target {
     shard: i64,
     /// The term of a replication stream, from its headers.
     term: Option<i64>,
+}
+
+impl Target {
+    /// What the call that goes as `route` says is for: a shard, or none.
+    fn of(route: Route<'_>) -> Option<Self> {
+        match route {
+            Route::Shard { shard, term, .. } => Some(Target { shard, term }),
+            Route::NoShard => None,
+        }
+    }
 }
 
 /// The message of the request of a call to `method`, if the method takes one
@@ -196,20 +233,6 @@ async fn request_message(
         return Ok(None);
     }
     requests.single().await.map(Some)
-}
-
-/// What a call to `method` is for, as `route` says: a shard. The calls for
-/// none aren't served yet, and are refused once the request `message`
-/// decodes.
-fn target(method: &Method, message: Option<&[u8]>, route: Route<'_>) -> Result<Target, Status> {
-    match route {
-        Route::Shard { shard, term, .. } => Ok(Target { shard, term }),
-        Route::NoShard => {
-            let name = format!("{}/{}", method.service, method.name);
-            let status = Status::new(Code::Unimplemented, format!("{name} is not served yet"));
-            Err(refusal(method, message, status))
-        }
-    }
 }
 
 /// The head of the stream of `call` to `method`, with the call's headers.

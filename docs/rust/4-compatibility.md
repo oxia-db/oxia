@@ -397,22 +397,24 @@ compares the batches byte for byte, under every set of features
 
 What the ported tests define (D5). The parts that no file or message shows:
 
-- **Features.** The twelve features of `main` gate behaviour per term. A data server
+- **Features.** The thirteen features of `main` gate behaviour per term. A data server
   lists the ones it supports in `Handshake`, the coordinator picks a set for each term,
   and a node reports the ones already enabled in its database, which a new term must
   cover. A Rust data server lists a feature only once it implements it, and a shard
   whose database has a feature the Rust server lacks can't be placed on it. So a Rust
-  data server belongs in a real cluster once it has all twelve
+  data server belongs in a real cluster once it has all thirteen
   ([implementation plan](implementation-plan.md) §4, phase 3).
 - **Health.** The default service serves from the start. `oxia-readiness` is unknown
   until the first assignments arrive, then serving. A shutdown turns both off. The
   coordinator probes the default service.
 - **The instance id.** `Handshake` binds a data server to a cluster by writing the id
   to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
-  port refuses calls with another id.
+  port refuses calls with another id. The Rust server refuses an id that isn't UTF-8,
+  with `INVALID_ARGUMENT`. The Go server takes it, but writes it with U+FFFD in place of
+  the bad bytes, so once it restarts it belongs to another instance.
 - **Standalone.** One namespace, `default`, whose shards the server leads itself, with
   a replication factor of one. Its assignments name as leader the authority the client
-  connected to. It enables nine of the twelve features: not the checksum, the deferred
+  connected to. It enables ten of the thirteen features: not the checksum, the deferred
   split filter or the commit advertisement. It has no internal port and no `MANIFEST`.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
   trimmer runs every 10 minutes. A session's timeout is the client's, refused with

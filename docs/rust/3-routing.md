@@ -133,8 +133,9 @@ stream of that id, and are dropped.
 
 Each core has one inbox, a queue with many senders and one receiver. Every other core
 and the control thread send to it, and one task on the core drains it and hands each
-frame to the stream it belongs to, which is local state of that core. The spike of
-phase 0 measured it, with two cores and with up to five senders
+frame to the stream it belongs to, which is local state of that core. Only the answers
+to the coordinator's calls don't come through it (§9). The spike of phase 0 measured it,
+with two cores and with up to five senders
 ([implementation plan](implementation-plan.md) §5).
 
 - **One wake for a burst.** A sender wakes the receiving core only when its drain task
@@ -329,11 +330,40 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The stream stays on the core that accepted it. Each update goes to the control thread, which keeps the latest and sends it to every core. |
+| `PushShardAssignments` | The stream stays on the core that accepted it. Each update goes to the control thread, which decodes it and sends it to every core: they share the one version. |
 | `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The same copy. |
-| `Handshake`, `GetInfo` | The control thread, which owns the server's `MANIFEST` and its features. |
+| `Handshake` | The control thread, which owns the server's `MANIFEST`. |
+| `GetInfo` | The accepting core: the features are the binary's. |
 | `grpc.health.v1` | The accepting core, from a status that the control thread maintains. |
+
+**The updates get one order.** A coordinator that was deposed and doesn't know it yet
+can push while the new one does, each through a core of its own. The control thread takes
+one update at a time and sends it to every core, so they all end up with the same
+assignments. In the Go server, the dispatcher's lock does it.
+
+**A core can be behind.** As in the Go server, no answer tells the coordinator that an
+update was applied. Until a core reads it in its inbox, the core answers as the Go server
+does before it applies one: with `ErrNotInitialized` before the first, with the leader of
+the version before as the hint, and with `PermissionDenied` for an authority that only the
+new version allows. A client of `GetShardAssignments` gets the version before, then the
+new one.
+
+**A handshake is answered once every core has the id.** The calls that follow carry it,
+those of the coordinator and those of the leaders on other servers. Any core may accept
+them, and one without the id would refuse them. So the control thread writes the
+`MANIFEST`, then tells each core and waits for it. That happens once in the life of a
+server.
+
+**These requests have an inbox of their own** on the control thread, and a task apart from
+that of the table (§6), so the write of the `MANIFEST` holds back no question about a
+shard. Their answers go straight to the call that waits, not through the inbox of its
+core. A server gets few of them, so the wakes don't matter. Nor does the order of the
+inbox: the answer to an update says nothing of the copies, and the one to a handshake
+comes once every core has said that it has the id.
+
+**The close of the server ends the streams** of the clients, and that of the coordinator,
+which never ends it: with `OK`, as in the Go server.
 
 What health reports stays what the Go server reports
 ([compatibility](4-compatibility.md) §4): the default service serves from the start,

@@ -16,18 +16,17 @@
 //! namespaces, their shards and the leader of each, as the coordinator sends
 //! them. Each core keeps a copy of the latest, which it sends to the clients
 //! that ask for them, checks the authority of the requests against, and names
-//! the leader of a shard from (`docs/rust/3-routing.md` §9).
+//! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
+//! push them and ask for them are in [`no_shard`](crate::router::no_shard).
 //!
-//! Not ported yet: the part of Go's dispatcher that the control thread takes,
-//! which receives the assignments that the coordinator pushes, logs them,
-//! makes the server ready once the first arrive, and sends them to every core;
-//! the stream of a client, which comes with the gRPC server; and the gauge of
-//! the clients, which comes with the metrics.
+//! Not ported yet: the gauge of the clients, which comes with the metrics.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
@@ -38,6 +37,58 @@ use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
 use oxia_proto::replication::KeySortingType;
+use tokio::sync::Notify;
+
+/// A version of the assignments: the message that the coordinator sent, and
+/// what the requests look up in it.
+///
+/// The control thread makes it, once for all the cores, which share it.
+/// Nothing changes it from then on.
+#[derive(Default)]
+pub struct Assignments {
+    message: ShardAssignments,
+    /// The leader of each shard, as the message names it: empty when it names
+    /// none.
+    leaders: HashMap<i64, Vec<u8>>,
+    /// The authorities that the requests may name.
+    allowed_authorities: HashSet<Vec<u8>>,
+}
+
+impl From<ShardAssignments> for Assignments {
+    fn from(message: ShardAssignments) -> Self {
+        let leaders = message
+            .namespaces
+            .values()
+            .flat_map(|namespace| &namespace.assignments)
+            .map(|assignment| (assignment.shard, assignment.leader.clone()))
+            .collect();
+        let allowed_authorities = message.allowed_authorities.iter().cloned().collect();
+        Assignments {
+            message,
+            leaders,
+            allowed_authorities,
+        }
+    }
+}
+
+/// What the log of a new version is read for, in order and as text: the leader
+/// of each shard of each namespace, and the authorities.
+impl fmt::Debug for Assignments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = |bytes: &Vec<u8>| bytes.escape_ascii().to_string();
+        let leaders = |namespace: &NamespaceShardsAssignment| -> BTreeMap<_, _> {
+            let shards = namespace.assignments.iter();
+            shards.map(|s| (s.shard, text(&s.leader))).collect()
+        };
+        let namespaces = self.message.namespaces.iter();
+        let namespaces: BTreeMap<_, _> = namespaces.map(|(name, n)| (name, leaders(n))).collect();
+        let authorities: BTreeSet<_> = self.allowed_authorities.iter().map(text).collect();
+        f.debug_struct("Assignments")
+            .field("leaders", &namespaces)
+            .field("allowed_authorities", &authorities)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
 ///
@@ -59,25 +110,23 @@ struct Shared {
     /// connected to.
     standalone: bool,
     current: RefCell<Current>,
-    /// Whether the dispatcher is closed: the streams of the clients end.
+    /// Whether the dispatcher is closed: the streams of the clients end, and
+    /// those of the coordinator.
     closed: Cell<bool>,
+    /// Wakes the streams of the coordinator when the dispatcher closes.
+    closing: Notify,
     /// The task of the stream of each client, while it waits for new
     /// assignments, in the order the clients came: a simulation wakes them in
     /// the same order at every run.
     clients: RefCell<Vec<Rc<RefCell<Option<Waker>>>>>,
 }
 
-/// The latest assignments, and what the requests look up in them.
+/// The latest assignments.
 #[derive(Debug, Default)]
 struct Current {
     /// The number of the versions so far: 0 until the first arrives.
     version: u64,
-    assignments: ShardAssignments,
-    /// The leader of each shard, as the assignments name it: empty when they
-    /// name none.
-    leaders: HashMap<i64, Vec<u8>>,
-    /// The authorities that the requests may name.
-    allowed_authorities: HashSet<Vec<u8>>,
+    assignments: Arc<Assignments>,
 }
 
 impl Shared {
@@ -137,32 +186,22 @@ impl ShardAssignmentsDispatcher {
                 ..Default::default()
             }),
         };
-        dispatcher.update(ShardAssignments {
+        let assignments = ShardAssignments {
             namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
                 .into_iter()
                 .collect(),
             ..Default::default()
-        });
+        };
+        dispatcher.update(Arc::new(assignments.into()));
         dispatcher
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: ShardAssignments) {
-        let leaders = assignments
-            .namespaces
-            .values()
-            .flat_map(|namespace| &namespace.assignments)
-            .map(|assignment| (assignment.shard, assignment.leader.clone()))
-            .collect();
-        let allowed_authorities = assignments.allowed_authorities.iter().cloned().collect();
+    pub fn update(&self, assignments: Arc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
-        *current = Current {
-            version: current.version + 1,
-            assignments,
-            leaders,
-            allowed_authorities,
-        };
+        current.version += 1;
+        current.assignments = assignments;
         drop(current);
         self.shared.wake_clients();
     }
@@ -178,7 +217,7 @@ impl ShardAssignmentsDispatcher {
     /// for, where Go's is empty, which its leader hint leaves out.
     pub fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         let current = self.shared.current.borrow();
-        let leader = current.leaders.get(&shard)?;
+        let leader = current.assignments.leaders.get(&shard)?;
         (!leader.is_empty()).then(|| leader.clone())
     }
 
@@ -190,6 +229,7 @@ impl ShardAssignmentsDispatcher {
             || shared
                 .current
                 .borrow()
+                .assignments
                 .allowed_authorities
                 .contains(authority.as_bytes())
     }
@@ -213,7 +253,8 @@ impl ShardAssignmentsDispatcher {
             // No namespace of the assignments is anything but UTF-8
             _ => str::from_utf8(namespace).map_err(|_| AssignmentError::NamespaceNotFound)?,
         };
-        if !current.assignments.namespaces.contains_key(namespace) {
+        let namespaces = &current.assignments.message.namespaces;
+        if !namespaces.contains_key(namespace) {
             return Err(AssignmentError::NamespaceNotFound);
         }
         let leader = if shared.standalone {
@@ -232,9 +273,20 @@ impl ShardAssignmentsDispatcher {
         })
     }
 
-    /// Closes the dispatcher, as Go's `Close`: the streams of the clients end.
+    /// Waits for the dispatcher to close: the streams of the coordinator,
+    /// which keeps them open, end then.
+    pub async fn closed(&self) {
+        // Nothing closes it in between: the tasks of a core run one at a time
+        if !self.shared.closed.get() {
+            self.shared.closing.notified().await;
+        }
+    }
+
+    /// Closes the dispatcher, as Go's `Close`: the streams of the clients end,
+    /// and those of the coordinator.
     pub fn close(&self) {
         self.shared.closed.set(true);
+        self.shared.closing.notify_waiters();
         self.shared.wake_clients();
     }
 }
@@ -285,7 +337,7 @@ impl ClientUpdates {
             let current = shared.current.borrow();
             if current.version > self.sent {
                 self.sent = current.version;
-                return Poll::Ready(Some(self.filter(&current.assignments)));
+                return Poll::Ready(Some(self.filter(&current.assignments.message)));
             }
             *self.slot.borrow_mut() = Some(cx.waker().clone());
             Poll::Pending

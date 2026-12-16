@@ -33,6 +33,29 @@ fn test_sender_send_to_an_inbox_that_is_gone() {
     assert_eq!(Arc::strong_count(&letter), 1);
 }
 
+/// A task that takes the letters one at a time gets them in the order that
+/// they were sent in, then waits, until the last sender is gone.
+#[test]
+fn test_inbox_next() {
+    let (sender, mut inbox) = inbox();
+    let other = sender.clone();
+    sender.send(1);
+    other.send(2);
+    drop(sender);
+    let (count, waker) = counting_waker();
+    let mut cx = Context::from_waker(&waker);
+    for letter in [1, 2] {
+        assert_eq!(pin!(inbox.next()).poll(&mut cx), Poll::Ready(Some(letter)));
+    }
+    assert_eq!(pin!(inbox.next()).poll(&mut cx), Poll::Pending);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    other.send(3);
+    drop(other);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(pin!(inbox.next()).poll(&mut cx), Poll::Ready(Some(3)));
+    assert_eq!(pin!(inbox.next()).poll(&mut cx), Poll::Ready(None));
+}
+
 /// The letters come out in the order that they were sent in, and a burst of
 /// them wakes the task of the inbox once.
 #[test]

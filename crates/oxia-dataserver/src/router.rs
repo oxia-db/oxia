@@ -18,7 +18,8 @@
 //! the Go server answers before it looks the shard up, in the same order.
 //! The routers of the two ports ([`service`]) then find the core that runs
 //! the shard, in their core's copy ([`shards`]) of the table of the control
-//! thread ([`table`]), and pass the call to it as a stream ([`stream`]).
+//! thread ([`table`]), and pass the call to it as a stream ([`stream`]). They
+//! serve the calls for no shard themselves ([`no_shard`]).
 //!
 //! The call of a method whose request is one message is routed from that
 //! message, which the transport reads first, as grpc-go decodes it before the
@@ -29,6 +30,7 @@
 pub mod inbox;
 pub mod metadata;
 pub mod method;
+pub mod no_shard;
 pub mod service;
 pub mod shards;
 pub mod stream;

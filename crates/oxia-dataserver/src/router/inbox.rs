@@ -28,12 +28,15 @@
 //! ([`table`](super::table)).
 
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::task::{Poll, ready};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
 use super::stream::Letter;
 use super::table::Update;
+use crate::assignment::Assignments;
 
 #[cfg(test)]
 mod tests;
@@ -46,6 +49,17 @@ pub enum ToCore {
     /// From the control thread: what it tells the core of the table of the
     /// shards.
     Shards(Update),
+    /// From the control thread: a new version of the assignments, which all
+    /// the cores share.
+    Assignments(Arc<Assignments>),
+    /// From the control thread: a handshake has bound the server to an
+    /// instance, which it does once.
+    Bound {
+        /// The id of the instance.
+        instance_id: String,
+        /// Tells the control thread that the core has it.
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// The letters that an inbox hands over in a row, before it leaves its core
@@ -84,10 +98,16 @@ impl<L> Clone for Sender<L> {
 pub struct Inbox<L>(UnboundedReceiver<L>);
 
 impl<L> Inbox<L> {
+    /// The next letter, behind those that came before it, or None once every
+    /// sender is gone: for a task that waits while it handles one.
+    pub async fn next(&mut self) -> Option<L> {
+        self.0.recv().await
+    }
+
     /// Hands each letter to `take`, those of one sender in their order, until
     /// every sender is gone.
     ///
-    /// It is the one task of its thread that the others wake, however many
+    /// It is the one task of its thread that the letters wake, however many
     /// tasks `take` then wakes: a burst of letters costs one wake.
     pub async fn run(mut self, mut take: impl FnMut(L)) {
         let mut letters = Vec::with_capacity(BATCH);

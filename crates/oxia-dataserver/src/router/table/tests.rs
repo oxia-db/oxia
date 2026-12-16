@@ -171,7 +171,7 @@ impl Letters {
             let taken = Rc::clone(&taken);
             move |letter| match letter {
                 ToCore::Shards(update) => taken.borrow_mut().push(update),
-                ToCore::Stream(_) => unreachable!("the table sends none"),
+                _ => unreachable!("the table sends only updates"),
             }
         });
         Letters {

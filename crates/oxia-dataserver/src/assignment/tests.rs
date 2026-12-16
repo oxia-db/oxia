@@ -24,6 +24,27 @@ use oxia_proto::io::oxia::proto::v1::KeySorting;
 use super::*;
 use crate::db::tests::{WakeCounter, poll_now};
 
+/// The log of a new version shows the leaders of the shards, and the
+/// authorities, in order and as text.
+#[test]
+fn test_assignments_debug() {
+    let mut message = assignments(vec![
+        (
+            "ns",
+            namespace(vec![
+                shard_assignment(3, "s3:1", 0, 100),
+                shard_assignment(2, "", 100, u32::MAX),
+            ]),
+        ),
+        (DEFAULT_NAMESPACE, namespace(vec![])),
+    ]);
+    message.allowed_authorities = vec![b"b:1".to_vec(), b"a\xff:1".to_vec()];
+    assert_eq!(
+        format!("{:?}", Assignments::from(message)),
+        r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
+    );
+}
+
 #[test]
 fn test_uninitialized_assignment_dispatcher() {
     let dispatcher = ShardAssignmentsDispatcher::new();
@@ -47,6 +68,7 @@ fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
         AssignmentError::Authority(authority::AuthorityError::NotIdentified)
     );
     assert_eq!(err.to_string(), "oxia: authority not identified");
+    assert_eq!(Status::from(err).code(), Code::Internal);
 
     // The rejected client must not stay registered
     assert!(dispatcher.shared.clients.borrow().is_empty());
@@ -56,13 +78,16 @@ fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
 fn test_shard_assignment_dispatcher_initialized() {
     let dispatcher = ShardAssignmentsDispatcher::new();
     assert!(!dispatcher.initialized());
-    dispatcher.update(assignments(vec![(
-        DEFAULT_NAMESPACE,
-        namespace(vec![
-            shard_assignment(0, "server1", 0, 100),
-            shard_assignment(1, "server2", 100, u32::MAX),
-        ]),
-    )]));
+    update(
+        &dispatcher,
+        assignments(vec![(
+            DEFAULT_NAMESPACE,
+            namespace(vec![
+                shard_assignment(0, "server1", 0, 100),
+                shard_assignment(1, "server2", 100, u32::MAX),
+            ]),
+        )]),
+    );
     assert!(dispatcher.initialized());
 
     let updates = dispatcher
@@ -88,7 +113,7 @@ fn test_shard_assignment_dispatcher_add_client() {
             shard1_initial_assignment,
         ]),
     )]);
-    dispatcher.update(request.clone());
+    update(&dispatcher, request.clone());
 
     // Should get the whole assignment as they arrived from controller
     let mut updates = dispatcher
@@ -100,7 +125,7 @@ fn test_shard_assignment_dispatcher_add_client() {
         DEFAULT_NAMESPACE,
         namespace(vec![shard0_initial_assignment, shard1_updated_assignment]),
     )]);
-    dispatcher.update(request.clone());
+    update(&dispatcher, request.clone());
 
     // Should get the assignment update as they arrived from controller
     assert_eq!(poll_now(updates.next()), Poll::Ready(Some(request.clone())));
@@ -128,11 +153,14 @@ fn test_shard_assignment_dispatcher_multiple_namespaces() {
         shard_assignment(5, "server4", 100, u32::MAX),
     ]);
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(assignments(vec![
-        ("default", default.clone()),
-        ("test-ns-1", test_ns_1.clone()),
-        ("test-ns-2", test_ns_2),
-    ]));
+    update(
+        &dispatcher,
+        assignments(vec![
+            ("default", default.clone()),
+            ("test-ns-1", test_ns_1.clone()),
+            ("test-ns-2", test_ns_2),
+        ]),
+    );
 
     let mut updates = dispatcher.register_for_updates(b"test-ns-1", None).unwrap();
     let expected = assignments(vec![("test-ns-1", test_ns_1)]);
@@ -157,26 +185,32 @@ fn test_shard_assignment_dispatcher_multiple_namespaces() {
 #[test]
 fn test_shard_assignment_dispatcher_get_leader() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(assignments(vec![(
-        DEFAULT_NAMESPACE,
-        namespace(vec![
-            shard_assignment(0, "server1:6649", 0, 100),
-            shard_assignment(1, "server2:6649", 100, u32::MAX),
-        ]),
-    )]));
+    update(
+        &dispatcher,
+        assignments(vec![(
+            DEFAULT_NAMESPACE,
+            namespace(vec![
+                shard_assignment(0, "server1:6649", 0, 100),
+                shard_assignment(1, "server2:6649", 100, u32::MAX),
+            ]),
+        )]),
+    );
 
     assert_eq!(dispatcher.leader(0), Some(b"server1:6649".to_vec()));
     assert_eq!(dispatcher.leader(1), Some(b"server2:6649".to_vec()));
     assert_eq!(dispatcher.leader(999), None);
 
     // Update assignments - shard 1 moves to server3
-    dispatcher.update(assignments(vec![(
-        DEFAULT_NAMESPACE,
-        namespace(vec![
-            shard_assignment(0, "server1:6649", 0, 100),
-            shard_assignment(1, "server3:6649", 100, u32::MAX),
-        ]),
-    )]));
+    update(
+        &dispatcher,
+        assignments(vec![(
+            DEFAULT_NAMESPACE,
+            namespace(vec![
+                shard_assignment(0, "server1:6649", 0, 100),
+                shard_assignment(1, "server3:6649", 100, u32::MAX),
+            ]),
+        )]),
+    );
 
     assert_eq!(dispatcher.leader(0), Some(b"server1:6649".to_vec()));
     assert_eq!(dispatcher.leader(1), Some(b"server3:6649".to_vec()));
@@ -188,10 +222,13 @@ fn test_shard_assignment_dispatcher_has_authority() {
     // Not before the assignments allow it
     assert!(!dispatcher.has_authority("server1:6648"));
 
-    dispatcher.update(assignments_with_authorities(
-        "server1:6648",
-        &["server1:6648", "server1:6649", "bootstrap:6648"],
-    ));
+    update(
+        &dispatcher,
+        assignments_with_authorities(
+            "server1:6648",
+            &["server1:6648", "server1:6649", "bootstrap:6648"],
+        ),
+    );
 
     assert!(dispatcher.has_authority("server1:6648"));
     assert!(dispatcher.has_authority("server1:6649"));
@@ -210,10 +247,10 @@ fn test_shard_assignment_dispatcher_has_authority_standalone() {
 #[test]
 fn test_shard_assignment_dispatcher_has_authority_allocations() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(assignments_with_authorities(
-        "server1:6648",
-        &["server1:6648", "bootstrap:6648"],
-    ));
+    update(
+        &dispatcher,
+        assignments_with_authorities("server1:6648", &["server1:6648", "bootstrap:6648"]),
+    );
     let (n, checks) = allocations(|| {
         (
             dispatcher.initialized(),
@@ -229,7 +266,7 @@ fn test_shard_assignment_dispatcher_has_authority_allocations() {
 fn test_shard_assignment_dispatcher_client_assignments_do_not_include_authorities() {
     let dispatcher = ShardAssignmentsDispatcher::new();
     let request = assignments_with_authorities("server1:6648", &["server1:6648", "bootstrap:6648"]);
-    dispatcher.update(request.clone());
+    update(&dispatcher, request.clone());
 
     let mut updates = dispatcher
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), None)
@@ -244,7 +281,7 @@ fn test_shard_assignment_dispatcher_client_assignments_do_not_include_authoritie
 #[test]
 fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
 
     let mut updates = dispatcher
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), None)
@@ -252,8 +289,8 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
     let first = poll_now(updates.next());
     // Two updates arrive while the client is still busy sending the initial
     // assignments
-    dispatcher.update(single_shard_assignments("server2"));
-    dispatcher.update(single_shard_assignments("server3"));
+    update(&dispatcher, single_shard_assignments("server2"));
+    update(&dispatcher, single_shard_assignments("server3"));
 
     assert_eq!(
         first,
@@ -285,6 +322,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
         err.to_string(),
         r#"oxia: invalid authority address: authority address "http://server1:6648" must not contain a scheme"#
     );
+    assert_eq!(Status::from(err).code(), Code::InvalidArgument);
     assert!(dispatcher.shared.clients.borrow().is_empty());
 }
 
@@ -300,7 +338,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_checks_the_namespace_fi
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_returns_on_close() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
 
     let mut updates = dispatcher.register_for_updates(b"", None).unwrap();
     assert_eq!(
@@ -325,7 +363,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_returns_on_close() {
 #[test]
 fn test_client_updates_next_after_close() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
     dispatcher.close();
 
     let mut updates = dispatcher.register_for_updates(b"", None).unwrap();
@@ -335,15 +373,37 @@ fn test_client_updates_next_after_close() {
     );
     assert_eq!(poll_now(updates.next()), Poll::Ready(None));
 
-    dispatcher.update(single_shard_assignments("server2"));
+    update(&dispatcher, single_shard_assignments("server2"));
     assert_eq!(poll_now(updates.next()), Poll::Ready(None));
+}
+
+/// Each task that waits for the close is woken by it, and one that comes later
+/// doesn't wait.
+#[test]
+fn test_shard_assignment_dispatcher_closed() {
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    let wakes = Arc::new(WakeCounter::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+    let (mut first, mut second) = (pin!(dispatcher.closed()), pin!(dispatcher.closed()));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    // Only the close wakes them
+    update(&dispatcher, single_shard_assignments("server1"));
+    assert_eq!(wakes.count(), 0);
+
+    dispatcher.close();
+    assert_eq!(wakes.count(), 2);
+    assert!(first.as_mut().poll(&mut cx).is_ready());
+    assert!(second.as_mut().poll(&mut cx).is_ready());
+    assert!(poll_now(dispatcher.closed()).is_ready());
 }
 
 /// Dropping the dispatcher closes it: the streams that wait end.
 #[test]
 fn test_shard_assignment_dispatcher_drop_ends_the_streams() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
     let mut updates = dispatcher.register_for_updates(b"", None).unwrap();
     assert!(poll_now(updates.next()).is_ready());
 
@@ -363,7 +423,7 @@ fn test_shard_assignment_dispatcher_drop_ends_the_streams() {
 #[test]
 fn test_client_updates_dropped_leaves_the_clients() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
     let first = dispatcher.register_for_updates(b"", None).unwrap();
     let mut second = dispatcher.register_for_updates(b"", None).unwrap();
     assert_eq!(dispatcher.shared.clients.borrow().len(), 2);
@@ -381,7 +441,7 @@ fn test_client_updates_dropped_leaves_the_clients() {
     let mut next = pin!(second.next());
     assert!(next.as_mut().poll(&mut cx).is_pending());
 
-    dispatcher.update(single_shard_assignments("server2"));
+    update(&dispatcher, single_shard_assignments("server2"));
     assert_eq!(wakes.count(), 1);
     assert_eq!(
         next.as_mut().poll(&mut cx),
@@ -394,20 +454,23 @@ fn test_client_updates_dropped_leaves_the_clients() {
 #[test]
 fn test_client_updates_next_without_the_namespace() {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(assignments(vec![
-        (
-            DEFAULT_NAMESPACE,
-            namespace(vec![shard_assignment(0, "server1", 0, 100)]),
-        ),
-        (
-            "other",
-            namespace(vec![shard_assignment(1, "server2", 0, 100)]),
-        ),
-    ]));
+    update(
+        &dispatcher,
+        assignments(vec![
+            (
+                DEFAULT_NAMESPACE,
+                namespace(vec![shard_assignment(0, "server1", 0, 100)]),
+            ),
+            (
+                "other",
+                namespace(vec![shard_assignment(1, "server2", 0, 100)]),
+            ),
+        ]),
+    );
     let mut updates = dispatcher.register_for_updates(b"other", None).unwrap();
     assert!(poll_now(updates.next()).is_ready());
 
-    dispatcher.update(single_shard_assignments("server1"));
+    update(&dispatcher, single_shard_assignments("server1"));
     assert_eq!(
         poll_now(updates.next()),
         Poll::Ready(Some(ShardAssignments::default()))
@@ -426,7 +489,7 @@ fn test_client_updates_next_keeps_the_unknown_fields_of_the_namespace() {
     assert!(!request.__buffa_unknown_fields.is_empty());
 
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(request);
+    update(&dispatcher, request);
     let mut updates = dispatcher.register_for_updates(b"", None).unwrap();
     let expected = assignments(vec![(DEFAULT_NAMESPACE, default)]);
     assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
@@ -485,7 +548,6 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
     }
 }
 
-/// The assignments of `namespaces`, by name.
 /// The status of an error has the code and the reason of its protocol error,
 /// or for the authority, Go's code with no reason.
 #[test]
@@ -527,6 +589,13 @@ fn test_error_status() {
     assert_eq!(ProtocolError::from_status(&status), None);
 }
 
+/// Applies `assignments` to `dispatcher`, as the version that the control
+/// thread makes of them.
+fn update(dispatcher: &ShardAssignmentsDispatcher, assignments: ShardAssignments) {
+    dispatcher.update(Arc::new(assignments.into()));
+}
+
+/// The assignments of `namespaces`, by name.
 fn assignments(namespaces: Vec<(&str, NamespaceShardsAssignment)>) -> ShardAssignments {
     ShardAssignments {
         namespaces: namespaces

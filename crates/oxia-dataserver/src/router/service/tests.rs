@@ -17,6 +17,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::iter;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,11 +41,14 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_runtime::{Runtime, Simulation};
+use roble::sim::SimFs;
 use tokio::io::duplex;
 use tokio::sync::Barrier;
 
 use super::*;
-use crate::router::inbox::{Sender, inbox};
+use crate::manifest::Manifest;
+use crate::router::inbox::inbox;
+use crate::router::no_shard::serve_coordinator;
 use crate::router::shards::Entry;
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, ToShard};
 use crate::router::table::{ShardTable, ToControl};
@@ -270,7 +274,8 @@ fn test_public_router_call_ends_a_call_that_its_shard_drops() {
 fn test_public_router_call_refuses_a_shard_not_run_here() {
     on_one_core_and_two(|runtime, cores| async move {
         let core = Core::new(&runtime, cores, drop_call);
-        core.assignments.update(leading(5, "leader:6648"));
+        let assignments = leading(5, "leader:6648");
+        core.state.assignments.update(Arc::new(assignments.into()));
         let client = connect(&runtime, core.public(false)).await;
         let hint = LeaderHint {
             shard: 5,
@@ -292,7 +297,7 @@ fn test_public_router_call_refuses_a_shard_not_run_here() {
                 assert_eq!(answer(response).await, expected(&[], &status), "{path}");
             }
         }
-        assert!(core.shards.get(5).is_none());
+        assert!(core.state.shards.get(5).is_none());
     });
 }
 
@@ -326,7 +331,7 @@ fn test_internal_router_call_answers_a_shard_not_run_here_as_go() {
             let (response, _send) = start(&client, path, &[id], &[message]).await;
             assert_eq!(answer(response).await, expected(&[], status), "{path}");
         }
-        assert!(core.shards.get(5).is_none());
+        assert!(core.state.shards.get(5).is_none());
         assert!(log.take().is_empty());
 
         let ok = Status::new(Code::Ok, "");
@@ -435,32 +440,6 @@ fn test_router_call_answers_the_failures_before_the_shard() {
     });
 }
 
-/// The calls for no shard are refused once their checks pass, as long as the
-/// core doesn't serve them.
-#[test]
-fn test_router_call_refuses_the_calls_for_no_shard() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let public = connect(&runtime, core.public(false)).await;
-        let path = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
-        let (response, _send) = start(&public, path, &[], &[b""]).await;
-        let message = "io.oxia.proto.v1.OxiaClient/GetShardAssignments is not served yet";
-        let status = Status::new(Code::Unimplemented, message);
-        assert_eq!(answer(response).await, expected(&[], &status));
-
-        let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
-        let id = ("instance-id", "cluster-a");
-        let (response, _send) = start(&internal, GET_INFO, &[id], &[b""]).await;
-        let message = "replication.OxiaCoordination/GetInfo is not served yet";
-        let status = Status::new(Code::Unimplemented, message);
-        assert_eq!(answer(response).await, expected(&[], &status));
-        // A message that doesn't decode, as Go decodes it first
-        let (response, _send) = start(&internal, GET_INFO, &[id], &[b"\xff"]).await;
-        let (_, (code, _, _)) = answer(response).await;
-        assert_eq!(code, "13");
-    });
-}
-
 /// A call whose shard has left the core that the router's copy names, and runs
 /// on another, finds it there, whole: that core sends the call back, and the
 /// control thread says where the shard is.
@@ -478,7 +457,7 @@ fn test_router_call_follows_a_shard_that_moved() {
             let (cores, held) = server_behind(&runtime, echoing(&runtime, &log, ok.clone())).await;
             // Another shard takes its place, which has it go to the third core
             for shard in [6, 5] {
-                cores[1].shards.ask(shard, true).await.unwrap();
+                cores[1].state.shards.ask(shard, true).await.unwrap();
             }
             let client = connect(&runtime, cores[0].public(false)).await;
             let (response, _send) = start(&client, path, fields, messages).await;
@@ -490,7 +469,7 @@ fn test_router_call_follows_a_shard_that_moved() {
             let logged = log.take();
             assert!(logged[0].contains("of 5: shard 5, term None"), "{logged:?}");
             assert_eq!(logged.len(), 1 + messages.len() + 1);
-            assert!(cores[2].shards.running(5).is_some());
+            assert!(cores[2].state.shards.running(5).is_some());
         });
     }
 }
@@ -525,7 +504,7 @@ fn test_router_call_without_a_control_thread() {
         let mut control = tasks.pop().unwrap();
         spawn_all(&runtime, tasks);
         {
-            let mut opened = pin!(cores[0].shards.ask(3, true));
+            let mut opened = pin!(cores[0].state.shards.ask(3, true));
             let opened = poll_fn(|cx| {
                 assert!(control.as_mut().poll(cx).is_pending());
                 opened.as_mut().poll(cx)
@@ -564,57 +543,31 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
     }
 }
 
-/// Two cores and the control thread, each on a thread of its own that compio
-/// runs, where a lost wake would leave a call waiting: their clients open, ask
-/// for and delete the same shards, and none runs twice at once.
+/// Two cores and the control thread, each on a thread of its own, where a lost
+/// wake would leave a call waiting: their clients open, ask for and delete the
+/// same shards, and none runs twice at once.
 #[test]
 fn test_router_call_between_threads() {
     let running: Arc<[AtomicBool; 2]> = Arc::default();
-    let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();
-    let (control, questions) = inbox();
-    let table = thread::spawn({
-        let senders = senders.clone();
-        move || run_compio(control_task(senders, questions))
+    let new_shard = move || {
+        let (serve, running) = (
+            serving(deleting(Arc::clone(&running))),
+            Arc::clone(&running),
+        );
+        move |id, entry| {
+            let twice = running[usize::try_from(id).unwrap()].swap(true, Ordering::Relaxed);
+            assert!(!twice, "shard {id} runs twice");
+            serve(id, entry)
+        }
+    };
+    on_two_threads(new_shard, |runtime, core| async move {
+        let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
+        let calls = || runtime.spawn(open_and_delete(client.clone()));
+        let calls: Vec<_> = iter::repeat_with(calls).take(4).collect();
+        for call in calls {
+            call.await;
+        }
     });
-    let done = Arc::new(Barrier::new(2));
-    let cores = iter::zip(0.., inboxes).map(|(core, inbox)| {
-        let (senders, control) = (senders.clone(), control.clone());
-        let (running, done) = (Arc::clone(&running), Arc::clone(&done));
-        thread::spawn(move || {
-            run_compio(async move {
-                let runtime = Runtime::compio();
-                let serve = serving(deleting(&running));
-                let (core, mut task) =
-                    Core::with_inbox(core, inbox, senders, control, move |id, entry| {
-                        let twice =
-                            running[usize::try_from(id).unwrap()].swap(true, Ordering::Relaxed);
-                        assert!(!twice, "shard {id} runs twice");
-                        serve(id, entry)
-                    });
-                let mut calls = pin!(async {
-                    let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
-                    let calls = || runtime.spawn(open_and_delete(client.clone()));
-                    let calls: Vec<_> = iter::repeat_with(calls).take(4).collect();
-                    for call in calls {
-                        call.await;
-                    }
-                    // The other core's calls, which need this one
-                    let limit = Duration::from_secs(60);
-                    runtime.timeout(limit, done.wait()).await.unwrap();
-                });
-                poll_fn(|cx| {
-                    assert!(task.as_mut().poll(cx).is_pending());
-                    calls.as_mut().poll(cx)
-                })
-                .await;
-            });
-        })
-    });
-    let cores: Vec<_> = cores.collect();
-    drop(control);
-    for thread in cores.into_iter().chain([table]) {
-        thread.join().unwrap();
-    }
 }
 
 #[test]
@@ -728,7 +681,7 @@ const PUBLIC_ROUTED: [&str; 10] = [
 ];
 
 /// A shard that serves its calls with a hook of the test's.
-struct FakeShard {
+pub(in crate::router) struct FakeShard {
     id: i64,
     /// What the shard leaves by, until it does.
     entry: Cell<Option<Entry<FakeShard>>>,
@@ -743,7 +696,7 @@ impl Shard for FakeShard {
 }
 
 /// Makes the shards that serve their calls with the hook `serve`.
-fn serving(
+pub(in crate::router) fn serving(
     serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
 ) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
     let serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)> = Rc::new(serve);
@@ -755,16 +708,16 @@ fn serving(
 }
 
 /// A core of a server.
-struct Core {
-    shards: Rc<Shards<FakeShard>>,
-    streams: Rc<Streams>,
-    assignments: Rc<ShardAssignmentsDispatcher>,
+pub(in crate::router) struct Core {
+    pub(in crate::router) state: Rc<CoreState<FakeShard>>,
+    /// To the control thread, for what the coordinator asks.
+    coordinator: Sender<CoordinatorRequest>,
     /// How many cores the server has.
     cores: usize,
 }
 
 /// The task that serves an inbox.
-type Task = Pin<Box<dyn Future<Output = ()>>>;
+pub(in crate::router) type Task = Pin<Box<dyn Future<Output = ()>>>;
 
 impl Core {
     /// The first core of a server of `cores`, whose shards serve their calls
@@ -780,24 +733,29 @@ impl Core {
     }
 
     /// The core `core`, with its `inbox`, of the server that has the
-    /// `inboxes` and the `control` thread, and makes its shards with
-    /// `new_shard`: with the task that serves its inbox.
+    /// `inboxes`, and whose control thread has the inboxes `control` and
+    /// `coordinator`. It makes its shards with `new_shard`. With the task that
+    /// serves its inbox.
     fn with_inbox(
         core: usize,
         inbox: Inbox<ToCore>,
         inboxes: Vec<Sender<ToCore>>,
         control: Sender<ToControl>,
+        coordinator: Sender<CoordinatorRequest>,
         new_shard: impl Fn(i64, Entry<FakeShard>) -> FakeShard + 'static,
     ) -> (Self, Task) {
         let core = CoreId(core);
         let cores = inboxes.len();
-        let shards = Shards::new(core, control, new_shard);
-        let streams = Streams::new(core, inboxes);
-        let task = serve_inbox(inbox, Rc::clone(&shards), Rc::clone(&streams));
+        let state = Rc::new(CoreState {
+            shards: Shards::new(core, control, new_shard),
+            streams: Streams::new(core, inboxes),
+            assignments: ShardAssignmentsDispatcher::new(),
+            instance_id: OnceCell::new(),
+        });
+        let task = serve_inbox(inbox, Rc::clone(&state));
         let core = Core {
-            shards,
-            streams,
-            assignments: Rc::new(ShardAssignmentsDispatcher::new()),
+            state,
+            coordinator,
             cores,
         };
         (core, Box::pin(task))
@@ -807,54 +765,148 @@ impl Core {
     /// first.
     async fn open(&self, shard: i64) {
         for shard in (1000..).take(self.cores - 1).chain([shard]) {
-            self.shards.ask(shard, true).await.unwrap();
+            self.state.shards.ask(shard, true).await.unwrap();
         }
-        let here = self.shards.running(shard).is_some();
+        let here = self.state.shards.running(shard).is_some();
         assert_eq!(here, self.cores == 1);
     }
 
-    fn public(&self, validate_authority: bool) -> Rc<PublicRouter<FakeShard>> {
-        Rc::new(PublicRouter::new(
-            Rc::clone(&self.shards),
-            Rc::clone(&self.streams),
-            Rc::clone(&self.assignments),
-            validate_authority,
-        ))
+    pub(in crate::router) fn public(
+        &self,
+        validate_authority: bool,
+    ) -> Rc<PublicRouter<FakeShard>> {
+        let state = Rc::clone(&self.state);
+        Rc::new(PublicRouter::new(state, validate_authority))
     }
 
-    fn internal(&self, instance_id: Option<&str>) -> Rc<InternalRouter<FakeShard>> {
-        let instance_id = instance_id.map(str::to_owned);
-        let (shards, streams) = (Rc::clone(&self.shards), Rc::clone(&self.streams));
-        Rc::new(InternalRouter::new(shards, streams, instance_id))
+    /// The router of the internal port, on a core that started bound to
+    /// `instance_id`, if it has one.
+    pub(in crate::router) fn internal(
+        &self,
+        instance_id: Option<&str>,
+    ) -> Rc<InternalRouter<FakeShard>> {
+        if let Some(id) = instance_id {
+            self.state.instance_id.get_or_init(|| id.to_owned());
+        }
+        let state = Rc::clone(&self.state);
+        Rc::new(InternalRouter::new(state, self.coordinator.clone()))
     }
 }
 
 /// The `n` cores of a server, which makes its shards with `new_shard`, and the
-/// tasks that serve its inboxes: that of each core, and that of the control
-/// thread, the last.
+/// tasks that serve its inboxes, as [`server_on`] has them.
 fn server(
+    n: usize,
+    new_shard: impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static,
+) -> (Vec<Core>, Vec<Task>) {
+    server_on(SimFs::new(), n, new_shard)
+}
+
+/// The `n` cores of a server, which has its `MANIFEST` on `fs`, and makes its
+/// shards with `new_shard`. With the tasks that serve its inboxes: that of
+/// each core, and the two of the control thread, for the coordinator, and, the
+/// last, for the questions of the cores.
+pub(in crate::router) fn server_on(
+    fs: SimFs,
     n: usize,
     new_shard: impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static,
 ) -> (Vec<Core>, Vec<Task>) {
     let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(n).unzip();
     let (control, questions) = inbox();
+    let (coordinator, requests) = inbox();
     let cores = iter::zip(0.., inboxes).map(|(core, inbox)| {
         let (senders, control) = (senders.clone(), control.clone());
-        Core::with_inbox(core, inbox, senders, control, new_shard.clone())
+        let coordinator = coordinator.clone();
+        Core::with_inbox(
+            core,
+            inbox,
+            senders,
+            control,
+            coordinator,
+            new_shard.clone(),
+        )
     });
     let (cores, mut tasks): (Vec<_>, Vec<_>) = cores.unzip();
+    tasks.push(Box::pin(coordinator_task(fs, senders.clone(), requests)));
     tasks.push(Box::pin(control_task(senders, questions)));
     (cores, tasks)
 }
 
-/// Serves the inbox of the control thread, with the `questions` of the cores,
+/// Serves the inbox of the control thread with the `questions` of the cores,
 /// whose inboxes have the `senders`.
 async fn control_task(senders: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) {
     let mut table = ShardTable::new(senders);
     questions.run(|letter| table.take(letter)).await;
 }
 
-fn spawn_all(runtime: &Runtime, tasks: Vec<Task>) {
+/// Serves the inbox of the control thread with the `requests` of the
+/// coordinator, in a server that has its `MANIFEST` on `fs`, and whose cores
+/// have the inboxes of the `senders`.
+async fn coordinator_task(
+    fs: SimFs,
+    senders: Vec<Sender<ToCore>>,
+    requests: Inbox<CoordinatorRequest>,
+) {
+    let manifest = Manifest::open(fs, Path::new("db")).await.unwrap();
+    serve_coordinator(requests, manifest, senders).await;
+}
+
+/// Runs `calls` on each of two cores, until both are done. The cores and their
+/// control thread run each on a thread of its own, as compio runs it. What
+/// makes the shards of a core comes from `new_shard`, on its thread.
+pub(in crate::router) fn on_two_threads<N, F>(
+    new_shard: impl Fn() -> N + Clone + Send + 'static,
+    calls: impl Fn(Runtime, Core) -> F + Clone + Send + 'static,
+) where
+    N: Fn(i64, Entry<FakeShard>) -> FakeShard + 'static,
+    F: Future<Output = ()>,
+{
+    let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();
+    let (control, questions) = inbox();
+    let (coordinator, requests) = inbox();
+    let control_thread = thread::spawn({
+        let senders = senders.clone();
+        move || {
+            run_compio(async move {
+                let task = coordinator_task(SimFs::new(), senders.clone(), requests);
+                let task = Runtime::compio().spawn(task);
+                control_task(senders, questions).await;
+                task.await;
+            });
+        }
+    });
+    let done = Arc::new(Barrier::new(2));
+    let cores = iter::zip(0.., inboxes).map(|(core, inbox)| {
+        let (senders, control) = (senders.clone(), control.clone());
+        let (coordinator, done) = (coordinator.clone(), Arc::clone(&done));
+        let (new_shard, calls) = (new_shard.clone(), calls.clone());
+        thread::spawn(move || {
+            run_compio(async move {
+                let runtime = Runtime::compio();
+                let (core, mut task) =
+                    Core::with_inbox(core, inbox, senders, control, coordinator, new_shard());
+                let mut calls = pin!(async {
+                    calls(runtime.clone(), core).await;
+                    // The other core's calls, which need this one
+                    let limit = Duration::from_secs(60);
+                    runtime.timeout(limit, done.wait()).await.unwrap();
+                });
+                poll_fn(|cx| {
+                    assert!(task.as_mut().poll(cx).is_pending());
+                    calls.as_mut().poll(cx)
+                })
+                .await;
+            });
+        })
+    });
+    let cores: Vec<_> = cores.collect();
+    drop((control, coordinator));
+    for thread in cores.into_iter().chain([control_thread]) {
+        thread.join().unwrap();
+    }
+}
+
+pub(in crate::router) fn spawn_all(runtime: &Runtime, tasks: Vec<Task>) {
     for task in tasks {
         runtime.spawn(task).detach();
     }
@@ -872,15 +924,15 @@ async fn server_behind(
     let mut held = tasks.remove(0);
     spawn_all(runtime, tasks);
     for shard in [4, 5] {
-        cores[1].shards.ask(shard, true).await.unwrap();
+        cores[1].state.shards.ask(shard, true).await.unwrap();
     }
     let mut cx = Context::from_waker(Waker::noop());
     assert!(held.as_mut().poll(&mut cx).is_pending());
-    let shard = cores[1].shards.running(5).unwrap();
+    let shard = cores[1].state.shards.running(5).unwrap();
     shard.entry.take().unwrap().leave();
     runtime.sleep(Duration::from_secs(1)).await;
     assert!(matches!(
-        cores[0].shards.get(5),
+        cores[0].state.shards.get(5),
         Some(Place::There(CoreId(1)))
     ));
     (cores, held)
@@ -938,11 +990,11 @@ async fn come_and_go(runtime: Runtime, seed: u64) {
     for (shard, life) in iter::zip(0.., &*lives) {
         let running = cores
             .iter()
-            .position(|core| core.shards.running(shard).is_some());
+            .position(|core| core.state.shards.running(shard).is_some());
         let Life { made, left } = life.get();
         assert_eq!(running.is_some(), made > left, "seed {seed}");
         for (at, core) in cores.iter().enumerate() {
-            let place = core.shards.get(shard).map(|place| match place {
+            let place = core.state.shards.get(shard).map(|place| match place {
                 Place::Here(_) => at,
                 Place::There(CoreId(core)) => core,
             });
@@ -1038,7 +1090,7 @@ async fn call_any(
 
 /// Serves an inbox with its `task`, as a thread that has other work does:
 /// from time to time.
-async fn now_and_then(runtime: Runtime, mut task: Task) {
+pub(in crate::router) async fn now_and_then(runtime: Runtime, mut task: Task) {
     loop {
         let mut cx = Context::from_waker(Waker::noop());
         assert!(task.as_mut().poll(&mut cx).is_pending());
@@ -1047,15 +1099,14 @@ async fn now_and_then(runtime: Runtime, mut task: Task) {
 }
 
 /// Leaves the other tasks some time, or none.
-async fn pause(runtime: &Runtime) {
+pub(in crate::router) async fn pause(runtime: &Runtime) {
     let pause = Duration::from_millis(runtime.random_below(4));
     runtime.sleep(pause).await;
 }
 
 /// A hook that ends each call with `Ok`, once a call that deletes the shard has
 /// had it leave, and the `running` shards no longer have it.
-fn deleting(running: &Arc<[AtomicBool; 2]>) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {
-    let running = Arc::clone(running);
+fn deleting(running: Arc<[AtomicBool; 2]>) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {
     move |shard, end| {
         if end.head().method.name == "DeleteShard"
             && let Some(entry) = shard.entry.take()
@@ -1171,7 +1222,7 @@ async fn hang(runtime: Runtime, log: Log, end: ShardEnd) {
 
 /// A hook that drops each call, which the shard then ends with `Internal`, or
 /// that the router doesn't reach.
-fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
+pub(in crate::router) fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
     drop(end);
 }
 
@@ -1257,7 +1308,7 @@ fn leading(shard: i64, leader: &str) -> ShardAssignments {
 }
 
 /// Runs `test` in a simulation.
-fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
+pub(in crate::router) fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
     let simulation = Simulation::new(0);
     simulation.block_on(test(simulation.runtime()))
 }
@@ -1277,7 +1328,10 @@ fn run_compio<F: Future>(future: F) -> F::Output {
 }
 
 /// A connection of h2's client to a server of `service`.
-async fn connect<S: Service>(runtime: &Runtime, service: Rc<S>) -> SendRequest<Bytes> {
+pub(in crate::router) async fn connect<S: Service>(
+    runtime: &Runtime,
+    service: Rc<S>,
+) -> SendRequest<Bytes> {
     let (client_io, server_io) = duplex(1 << 20);
     let served = serve_connection(runtime.clone(), server_io, service, pending());
     runtime.spawn(served).detach();
@@ -1292,13 +1346,19 @@ async fn connect<S: Service>(runtime: &Runtime, service: Rc<S>) -> SendRequest<B
 
 /// Starts a call to `path` with the headers `fields`, and sends the request
 /// `messages`, which end the request.
-async fn start(
+pub(in crate::router) async fn start(
     client: &SendRequest<Bytes>,
     path: &str,
     fields: &[(&str, &str)],
     messages: &[&[u8]],
 ) -> (ResponseFuture, h2::SendStream<Bytes>) {
     let (response, mut send) = start_open(client, path, fields).await;
+    send.send_data(framed(messages), true).unwrap();
+    (response, send)
+}
+
+/// The `messages`, each with its prefix, as they go in the body of a request.
+pub(in crate::router) fn framed(messages: &[&[u8]]) -> Bytes {
     let mut body = Vec::new();
     for message in messages {
         let len = u32::try_from(message.len()).unwrap();
@@ -1306,17 +1366,23 @@ async fn start(
         body.extend_from_slice(&len.to_be_bytes());
         body.extend_from_slice(message);
     }
-    send.send_data(Bytes::from(body), true).unwrap();
-    (response, send)
+    Bytes::from(body)
 }
 
 /// Starts a call to `path` with the headers `fields`, and leaves its request
 /// open.
-async fn start_open(
+pub(in crate::router) async fn start_open(
     client: &SendRequest<Bytes>,
     path: &str,
     fields: &[(&str, &str)],
 ) -> (ResponseFuture, h2::SendStream<Bytes>) {
+    let mut client = client.clone().ready().await.unwrap();
+    client.send_request(request(path, fields), false).unwrap()
+}
+
+/// The head of a call to `path` with the headers `fields`, at the authority
+/// `a:1`.
+pub(in crate::router) fn request(path: &str, fields: &[(&str, &str)]) -> Request<()> {
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("http://a:1{path}"))
@@ -1329,14 +1395,13 @@ async fn start_open(
         let value = HeaderValue::from_str(value).unwrap();
         request.headers_mut().append(name, value);
     }
-    let mut client = client.clone().ready().await.unwrap();
-    client.send_request(request, false).unwrap()
+    request
 }
 
 /// What a call answered: its response messages, and the code, the message
 /// and the details of its status, as the headers carry them, with the details
 /// decoded.
-type Answer = (Vec<Bytes>, (String, String, Option<Details>));
+pub(in crate::router) type Answer = (Vec<Bytes>, (String, String, Option<Details>));
 
 /// The code and the message of a `google.rpc.Status`, and the type and the
 /// `ErrorInfo` of each of its details: the metadata of an `ErrorInfo` is a
@@ -1344,7 +1409,7 @@ type Answer = (Vec<Bytes>, (String, String, Option<Details>));
 type Details = (i32, String, Vec<(String, ErrorInfo)>);
 
 /// The answer of a call, once it ends.
-async fn answer(response: ResponseFuture) -> Answer {
+pub(in crate::router) async fn answer(response: ResponseFuture) -> Answer {
     let (head, mut body) = response.await.unwrap().into_parts();
     let mut deframer = MessageDeframer::new(usize::MAX);
     let mut messages = Vec::new();
@@ -1373,7 +1438,7 @@ async fn answer(response: ResponseFuture) -> Answer {
 }
 
 /// The answer of a call that sends `messages`, and ends with `status`.
-fn expected(messages: &[&[u8]], status: &Status) -> Answer {
+pub(in crate::router) fn expected(messages: &[&[u8]], status: &Status) -> Answer {
     let messages = messages
         .iter()
         .map(|message| Bytes::copy_from_slice(message))
