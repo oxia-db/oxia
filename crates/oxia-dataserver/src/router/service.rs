@@ -14,9 +14,11 @@
 
 //! The router of each port of a data server, as the transport's service, as
 //! Go's `publicRpcServer` and `internalRpcServer` are
-//! ([routing](../../../../../docs/rust/3-routing.md) §2, §7): it finds the
-//! shard of a call, in Go's order, and passes the call to it as a stream,
-//! whose frames it relays until the shard ends the call.
+//! ([routing](../../../../../docs/rust/3-routing.md) §2, §6, §7): it finds
+//! the shard of a call, in Go's order, and the core that runs it, and passes
+//! the call to it as a stream, whose frames it relays until the shard ends
+//! the call. [`serve_inbox`] is the other side of it, on the core of the
+//! shard.
 //!
 //! Not served yet: the calls for no shard (§9), which are refused with
 //! `Unimplemented` once their checks pass. `GetShardAssignments` comes with
@@ -25,6 +27,7 @@
 
 use std::convert::Infallible;
 use std::future::{pending, poll_fn};
+use std::ops::ControlFlow;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -34,8 +37,9 @@ use oxia_common::constant::{LeaderHint, ProtocolError};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 
+use super::inbox::{Inbox, ToCore};
 use super::method::{self, Lookup, Method, Port};
-use super::shards::{Shard, Shards};
+use super::shards::{Place, Shard, Shards};
 use super::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -55,9 +59,9 @@ pub struct PublicRouter<S> {
 }
 
 impl<S> PublicRouter<S> {
-    /// The router of the calls to `shards`, the shards that the core runs,
-    /// which passes them as `streams`, those of the core, with the core's
-    /// copy of the `assignments`.
+    /// The router of the calls to `shards`, the shards of the server as the
+    /// core knows them, which passes them as `streams`, those of the core,
+    /// with the core's copy of the `assignments`.
     pub fn new(
         shards: Rc<Shards<S>>,
         streams: Rc<Streams>,
@@ -86,13 +90,21 @@ impl<S: Shard> Service for PublicRouter<S> {
                 &self.assignments,
                 self.validate_authority,
             )?;
-            let found = find_shard(&self.shards, method, route, Some(&self.assignments));
-            let target = found.map_err(|status| refusal(method, message.as_deref(), status))?;
-            Ok::<_, Status>((method, message, target))
+            let target = target(method, message.as_deref(), route)?;
+            Ok::<_, Status>((head(method, target, &mut call), message))
         };
         match found.await {
-            Ok((method, message, target)) => {
-                pass(&self.streams, target, method, message, call).await
+            Ok((head, message)) => {
+                let assignments = Some(&*self.assignments);
+                pass(
+                    &self.shards,
+                    &self.streams,
+                    assignments,
+                    head,
+                    message,
+                    call,
+                )
+                .await
             }
             Err(status) => status,
         }
@@ -110,9 +122,9 @@ pub struct InternalRouter<S> {
 }
 
 impl<S> InternalRouter<S> {
-    /// The router of the calls to `shards`, the shards that the core runs,
-    /// which passes them as `streams`, those of the core, in a server bound
-    /// to `instance_id`, if it is.
+    /// The router of the calls to `shards`, the shards of the server as the
+    /// core knows them, which passes them as `streams`, those of the core, in
+    /// a server bound to `instance_id`, if it is.
     pub fn new(shards: Rc<Shards<S>>, streams: Rc<Streams>, instance_id: Option<String>) -> Self {
         InternalRouter {
             shards,
@@ -133,25 +145,42 @@ impl<S: Shard> Service for InternalRouter<S> {
                 message.as_deref(),
                 self.instance_id.as_deref(),
             )?;
-            let found = find_shard(&self.shards, method, route, None);
-            let target = found.map_err(|status| refusal(method, message.as_deref(), status))?;
-            Ok::<_, Status>((method, message, target))
+            let target = target(method, message.as_deref(), route)?;
+            Ok::<_, Status>((head(method, target, &mut call), message))
         };
         match found.await {
-            Ok((method, message, target)) => {
-                pass(&self.streams, target, method, message, call).await
+            Ok((head, message)) => {
+                pass(&self.shards, &self.streams, None, head, message, call).await
             }
             Err(status) => status,
         }
     }
 }
 
-/// The shard that a call goes to, as Go's handler finds it in its shards
-/// director.
-struct Target<S> {
-    shard: Rc<S>,
-    /// The id of the shard.
-    id: i64,
+/// Serves the `inbox` of a core: it opens the calls that the routers of the
+/// other cores pass to the `shards` that the core runs, gives the frames of
+/// the core's `streams` to them, and takes what the control thread tells the
+/// core of the shards. It doesn't end by itself, as the `streams` have a
+/// sender to the inbox too.
+pub fn serve_inbox<S: Shard>(
+    inbox: Inbox<ToCore>,
+    shards: Rc<Shards<S>>,
+    streams: Rc<Streams>,
+) -> impl Future<Output = ()> {
+    let take = move |letter| match letter {
+        ToCore::Stream(letter) => {
+            if let Some((shard, end)) = streams.take(letter, |shard| shards.running(shard)) {
+                shard.open(end);
+            }
+        }
+        ToCore::Shards(update) => shards.take(update),
+    };
+    inbox.run(take)
+}
+
+/// What a call is for.
+struct Target {
+    shard: i64,
     /// The term of a replication stream, from its headers.
     term: Option<i64>,
 }
@@ -169,35 +198,88 @@ async fn request_message(
     requests.single().await.map(Some)
 }
 
-/// The shard of a call to `method` that `route` sends to a shard, as Go's
-/// handler finds it in its shards director: opened if the core doesn't run
-/// it and the method opens it, else the status that Go answers then, with
-/// the leader that the `assignments` name on the public port. Go has decoded
-/// the request message before, which the caller checks when it refuses.
-fn find_shard<S>(
+/// What a call to `method` is for, as `route` says: a shard. The calls for
+/// none aren't served yet, and are refused once the request `message`
+/// decodes.
+fn target(method: &Method, message: Option<&[u8]>, route: Route<'_>) -> Result<Target, Status> {
+    match route {
+        Route::Shard { shard, term, .. } => Ok(Target { shard, term }),
+        Route::NoShard => {
+            let name = format!("{}/{}", method.service, method.name);
+            let status = Status::new(Code::Unimplemented, format!("{name} is not served yet"));
+            Err(refusal(method, message, status))
+        }
+    }
+}
+
+/// The head of the stream of `call` to `method`, with the call's headers.
+fn head(method: &'static Method, target: Target, call: &mut Call<'_>) -> Open {
+    Open {
+        method,
+        shard: target.shard,
+        term: target.term,
+        metadata: call.take_metadata(),
+        deadline: call.deadline(),
+    }
+}
+
+/// Passes `call`, whose stream has `head`, and the request `message` if its
+/// method takes one, to the core that runs its shard, as one of the core's
+/// `streams`, and relays its frames until the shard ends the call: with the
+/// status that it returns.
+///
+/// The core that `shards` has for it is a hint, which costs nothing: if it
+/// has none, or that core sends the call back, the control thread says which
+/// one runs the shard, or that none does. Then the status is Go's, with the
+/// leader that the `assignments` name on the public port.
+async fn pass<S: Shard>(
     shards: &Shards<S>,
-    method: &Method,
-    route: Route<'_>,
+    streams: &Rc<Streams>,
     assignments: Option<&ShardAssignmentsDispatcher>,
-) -> Result<Target<S>, Status> {
-    let Route::Shard {
-        shard: id, term, ..
-    } = route
-    else {
-        return Err(Status::new(
-            Code::Unimplemented,
-            format!("{}/{} is not served yet", method.service, method.name),
-        ));
-    };
-    let shard = match method.lookup {
-        Lookup::Open => Ok(shards.get_or_open(id)),
-        Lookup::Member => shards
-            .get(id)
-            .ok_or_else(|| ProtocolError::NodeIsNotMember.into()),
-        // `None` is a method for no shard, which `route` sends to none
-        Lookup::Leader | Lookup::None => shards.get(id).ok_or_else(|| not_leader(id, assignments)),
-    }?;
-    Ok(Target { shard, id, term })
+    mut head: Open,
+    mut message: Option<Bytes>,
+    mut call: Call<'_>,
+) -> Status {
+    let mut hint = shards.get(head.shard);
+    loop {
+        let place = match hint.take() {
+            Some(place) => place,
+            None => match ask(shards, assignments, &head).await {
+                Ok(place) => place,
+                Err(status) => return refusal(head.method, message.as_deref(), status),
+            },
+        };
+        let client_streaming = message.is_none();
+        let caller = match place {
+            Place::Here(shard) => {
+                let (caller, end) = streams.open_here(head, message);
+                shard.open(end);
+                caller
+            }
+            Place::There(core) => streams.open_on(core, head, message),
+        };
+        match relay(&caller, client_streaming, &mut call).await {
+            ControlFlow::Break(status) => return status,
+            ControlFlow::Continue(sent_back) => (head, message) = *sent_back,
+        }
+    }
+}
+
+/// Asks the control thread for the place of the shard of the call of `head`.
+/// A call that opens its shard has one. Another one gets the status that Go
+/// answers for a shard that isn't in its shards director, with the leader
+/// that the `assignments` name on the public port.
+async fn ask<S>(
+    shards: &Shards<S>,
+    assignments: Option<&ShardAssignmentsDispatcher>,
+    head: &Open,
+) -> Result<Place<S>, Status> {
+    let lookup = head.method.lookup;
+    let place = shards.ask(head.shard, lookup == Lookup::Open).await?;
+    place.ok_or_else(|| match lookup {
+        Lookup::Member => ProtocolError::NodeIsNotMember.into(),
+        _ => not_leader(head.shard, assignments),
+    })
 }
 
 /// `ErrNodeIsNotLeader`, for `shard`, with the leader that the `assignments`
@@ -215,36 +297,25 @@ fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> S
     ProtocolError::NodeIsNotLeader.status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint))
 }
 
-/// Passes `call` to `method` to the shard of `target` as one of the core's
-/// `streams`, with the request `message` if the method takes one, and relays
-/// its frames until the shard ends the call: with the status that it returns.
-async fn pass<S: Shard>(
-    streams: &Rc<Streams>,
-    target: Target<S>,
-    method: &'static Method,
-    message: Option<Bytes>,
-    mut call: Call<'_>,
-) -> Status {
-    let head = Open {
-        method,
-        shard: target.id,
-        term: target.term,
-        metadata: call.take_metadata(),
-        deadline: call.deadline(),
-    };
-    let client_streaming = message.is_none();
-    let (caller, end) = streams.open_here(head, message);
-    target.shard.open(end);
-    let mut responses = pin!(relay_responses(&caller, &mut call.responses));
+/// How a stream ends for its router: the call ends too, with a status, or it
+/// came back ([`ToCaller::NotHere`]), and goes on to another core.
+type Relayed = ControlFlow<Status, Box<(Open, Option<Bytes>)>>;
+
+/// Relays the frames of `call` between its client and its shard, until the
+/// stream ends. The requests of a `client_streaming` method come while the
+/// responses go.
+async fn relay(caller: &CallerEnd, client_streaming: bool, call: &mut Call<'_>) -> Relayed {
+    let mut responses = pin!(relay_responses(caller, &mut call.responses));
     if !client_streaming {
         return responses.await;
     }
-    let mut requests = pin!(relay_requests(&caller, &mut call.requests));
+    let mut requests = pin!(relay_requests(caller, &mut call.requests));
     poll_fn(|cx| {
-        if let Poll::Ready(status) = responses.as_mut().poll(cx) {
-            return Poll::Ready(status);
+        if let Poll::Ready(relayed) = responses.as_mut().poll(cx) {
+            return Poll::Ready(relayed);
         }
-        requests.as_mut().poll(cx).map(|Err(status)| status)
+        let failed = requests.as_mut().poll(cx);
+        failed.map(|Err(status)| ControlFlow::Break(status))
     })
     .await
 }
@@ -269,19 +340,20 @@ async fn relay_requests(
 }
 
 /// Sends the response messages of the shard of a call to its client, and
-/// grants the shard the credit of each back as it goes, until the shard ends
-/// the call: returns its status, or that of a send that failed.
-async fn relay_responses(caller: &CallerEnd, responses: &mut Responses<'_>) -> Status {
+/// grants the shard the credit of each back as it goes, until the stream
+/// ends, or a send fails, whose status ends the call.
+async fn relay_responses(caller: &CallerEnd, responses: &mut Responses<'_>) -> Relayed {
     loop {
         match caller.next().await {
             ToCaller::Message(message) => {
                 let credit = credit_of(&message);
                 if let Err(status) = responses.send(message).await {
-                    return status;
+                    return ControlFlow::Break(status);
                 }
                 caller.grant(credit);
             }
-            ToCaller::Close(status) => return status,
+            ToCaller::Close(status) => return ControlFlow::Break(status),
+            ToCaller::NotHere(call) => return ControlFlow::Continue(call),
         }
     }
 }

@@ -21,14 +21,32 @@
 //! of a send holds no other back. It keeps the letters in blocks of 32, and
 //! gives the blocks read back to the senders, so a short queue doesn't
 //! allocate.
+//!
+//! Its senders share one tail, so a letter comes behind every one that was
+//! sent before it: by the same thread, or by another whose own letter, to any
+//! inbox, led to this one. The table of the shards counts on it
+//! ([`table`](super::table)).
 
 use std::future::poll_fn;
 use std::task::{Poll, ready};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use super::stream::Letter;
+use super::table::Update;
+
 #[cfg(test)]
 mod tests;
+
+/// What comes into the inbox of a core.
+#[derive(Debug)]
+pub enum ToCore {
+    /// From another core: something of a stream between the two.
+    Stream(Letter),
+    /// From the control thread: what it tells the core of the table of the
+    /// shards.
+    Shards(Update),
+}
 
 /// The letters that an inbox hands over in a row, before it leaves its core
 /// to the other tasks.

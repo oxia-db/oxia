@@ -31,7 +31,7 @@ use oxia_runtime::{Runtime, Simulation};
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::router::inbox::{Inbox, inbox};
+use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 
 /// The request of a unary call goes to the shard with the call, and its end.
@@ -98,6 +98,50 @@ fn test_streams_letters_of_a_unary_call() {
     assert_eq!(cores.deliver(), [0, 0]);
 }
 
+/// A call for a shard that the other core doesn't run comes back whole, its
+/// head and its request, for one letter each way: the stream has ended, and
+/// its router sends nothing more when it drops it.
+#[test]
+fn test_streams_take_sends_back_a_call_for_a_shard_not_run() {
+    for (path, request) in [(READ, Some(message("m"))), (REPLICATE, None)] {
+        let cores = Cores::new(2);
+        cores.running.set(false);
+        let caller = cores.streams[0].open_on(CoreId(1), head(path), request.clone());
+        let (count, waker) = counting_waker();
+        {
+            let mut next = pin!(caller.next());
+            assert_eq!(poll(next.as_mut(), &waker), Poll::Pending);
+            assert_eq!(cores.deliver(), [0, 1]);
+            assert_eq!(cores.deliver(), [1, 0]);
+            assert!(cores.opened.borrow().is_empty());
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+            let call = Box::new((head(path), request));
+            let next = poll(next.as_mut(), &waker);
+            assert_eq!(next, Poll::Ready(ToCaller::NotHere(call)));
+        }
+        drop(caller);
+        assert_eq!(cores.deliver(), [0, 0]);
+        for streams in &cores.streams {
+            assert_no_halves(streams);
+        }
+    }
+}
+
+/// A call that its router drops before it comes back is dropped when it does.
+#[test]
+fn test_streams_take_drops_a_call_that_comes_back_late() {
+    let cores = Cores::new(2);
+    cores.running.set(false);
+    let caller = cores.streams[0].open_on(CoreId(1), head(READ), Some(message("m")));
+    drop(caller);
+    // The call and its cancel, and then the call back
+    assert_eq!(cores.deliver(), [0, 2]);
+    assert_eq!(cores.deliver(), [1, 0]);
+    for streams in &cores.streams {
+        assert_no_halves(streams);
+    }
+}
+
 /// Calls between three cores, and on each, whose routers and shards end them
 /// in every way, whatever the order that the tasks of the cores run in: the
 /// messages of each come in order, each end learns that the other has ended
@@ -117,7 +161,7 @@ fn test_streams_between_cores_in_any_order() {
             let drain = {
                 let core = core.clone();
                 inbox.run(move |letter| {
-                    if let Some(end) = core.streams.take(letter) {
+                    if let Some(end) = take(&core.streams, letter, true) {
                         core.runtime.spawn(core.clone().serve(end)).detach();
                     }
                 })
@@ -162,7 +206,7 @@ fn test_streams_between_threads() {
                     let streams = Rc::clone(&streams);
                     let (runtime, served) = (runtime.clone(), Rc::clone(&served));
                     inbox.run(move |letter| {
-                        if let Some(end) = streams.take(letter) {
+                        if let Some(end) = take(&streams, letter, true) {
                             runtime.spawn(echo(end, Rc::clone(&served))).detach();
                         }
                     })
@@ -513,6 +557,8 @@ struct Cores {
     inboxes: RefCell<Vec<Pin<Box<dyn Future<Output = ()>>>>>,
     /// The letters that each core has taken since the last `deliver`.
     taken: Rc<[Cell<usize>; 2]>,
+    /// Whether the cores run the shards of the calls that they get.
+    running: Rc<Cell<bool>>,
     /// The shards' ends that the letters have opened.
     opened: Rc<RefCell<Vec<ShardEnd>>>,
 }
@@ -523,14 +569,18 @@ impl Cores {
             streams: Vec::new(),
             inboxes: RefCell::default(),
             taken: Rc::default(),
+            running: Rc::new(Cell::new(true)),
             opened: Rc::default(),
         };
         for (streams, inbox) in connect(n) {
             cores.streams.push(Rc::clone(&streams));
             let (taken, opened) = (Rc::clone(&cores.taken), Rc::clone(&cores.opened));
+            let running = Rc::clone(&cores.running);
             let run = inbox.run(move |letter| {
                 taken[streams.core.0].update(|taken| taken + 1);
-                opened.borrow_mut().extend(streams.take(letter));
+                opened
+                    .borrow_mut()
+                    .extend(take(&streams, letter, running.get()));
             });
             cores.inboxes.get_mut().push(Box::pin(run));
         }
@@ -560,12 +610,23 @@ impl Cores {
 }
 
 /// The streams of `n` cores, each with its inbox.
-fn connect(n: usize) -> impl Iterator<Item = (Rc<Streams>, Inbox<Letter>)> {
+fn connect(n: usize) -> impl Iterator<Item = (Rc<Streams>, Inbox<ToCore>)> {
     let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(n).unzip();
     iter::zip(0.., inboxes).map(move |(core, inbox)| {
         let streams = Streams::new(CoreId(core), senders.clone());
         (streams, inbox)
     })
+}
+
+/// Takes a letter of another core, on one that runs every shard, or none.
+/// Returns the shard's end of the stream that it opens, if it opens one.
+fn take(streams: &Rc<Streams>, letter: ToCore, running: bool) -> Option<ShardEnd> {
+    let ToCore::Stream(letter) = letter else {
+        unreachable!("no control thread")
+    };
+    let (shard, end) = streams.take(letter, |shard| running.then_some(shard))?;
+    assert_eq!(shard, end.head().shard);
+    Some(end)
 }
 
 fn assert_no_halves(streams: &Streams) {
@@ -635,6 +696,7 @@ impl Core {
                         caller.grant(credit_of(&response));
                     }
                     ToCaller::Close(status) => return (responses, status.code()),
+                    ToCaller::NotHere(_) => unreachable!("every core runs its shards"),
                 }
             }
         });
