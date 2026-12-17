@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll, Waker};
 
@@ -20,6 +21,7 @@ use oxia_alloc_counter::allocations;
 
 use super::*;
 use crate::router::inbox::inbox;
+use crate::router::service::tests::serving_and_closing;
 
 /// The core makes the shards that the control thread places on it, once each,
 /// and knows where the others run, until they leave.
@@ -140,6 +142,66 @@ fn test_shards_ask_without_a_control_thread() {
     }
 }
 
+/// Once the table has closed the copy, which says so, the core refuses the
+/// calls for every shard, as Go's director does once closed: a lookup finds
+/// nothing, and a question gets `ErrResourceUnavailable`, whether its call
+/// opens its shard or not.
+#[test]
+fn test_shards_take_close_refuses_every_call() {
+    let core = Core::new();
+    core.added(1, 1);
+    core.added(2, 0);
+    let (closed, mut answered) = oneshot::channel();
+    core.shards.take(Update::Close(closed));
+    assert_eq!(answered.try_recv(), Ok(()));
+    for shard in [1, 2, 3] {
+        assert_eq!(core.place(shard), "none");
+        assert!(core.shards.running(shard).is_none());
+    }
+    for (shard, open) in [(3, true), (1, false)] {
+        let mut ask = pin!(core.shards.ask(shard, open));
+        assert!(poll(ask.as_mut()).is_pending());
+        let answer = core.asked(shard, open);
+        core.shards.take(Update::Answer(answer));
+        let Poll::Ready(Err(error)) = poll(ask.as_mut()) else {
+            unreachable!()
+        };
+        assert_eq!(error, ProtocolError::ResourceUnavailable);
+    }
+}
+
+/// Once the table has closed the copy, the core closes the shards that it
+/// runs, one at a time, in the order of their ids, and those of no other
+/// core. It runs none after.
+#[test]
+fn test_shards_close_running_closes_each_shard_in_turn() {
+    let (control, _questions) = inbox();
+    let closes = Rc::new(RefCell::new(Vec::new()));
+    let new_shard = serving_and_closing(|_, _| {}, {
+        let closes = Rc::clone(&closes);
+        move |shard| {
+            let closes = Rc::clone(&closes);
+            Box::pin(async move {
+                closes.borrow_mut().push(format!("closing {}", shard.id));
+                yield_once().await;
+                closes.borrow_mut().push(format!("closed {}", shard.id));
+            })
+        }
+    });
+    let shards = Shards::new(CoreId(1), control, new_shard);
+    for shard in [5, 3, 7, 1, 6, 2, 4] {
+        let core = CoreId(usize::from(shard != 7));
+        shards.take(Update::Added { shard, core });
+    }
+    shards.take(Update::Close(oneshot::channel().0));
+    let mut closing = pin!(shards.close_running());
+    while poll(closing.as_mut()).is_pending() {}
+    let expected =
+        (1..=6).flat_map(|shard| [format!("closing {shard}"), format!("closed {shard}")]);
+    assert_eq!(closes.take(), expected.collect::<Vec<_>>());
+    assert_eq!(format!("{shards:?}"), "Shards { running: [], .. }");
+}
+
 #[test]
 fn test_shards_fmt_lists_the_running_shards() {
     let core = Core::new();
@@ -252,6 +314,20 @@ impl Core {
         assert!(sent.is_empty());
         answer
     }
+}
+
+/// Pending once, then ready.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// Polls `future` once, with a waker that does nothing.

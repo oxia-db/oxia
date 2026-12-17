@@ -113,6 +113,44 @@ fn test_shard_table_remove_tells_the_other_cores() {
     assert_eq!(server.letters(), letters);
 }
 
+/// The close of the server closes the copy of each core, which answers with
+/// its own sender.
+#[test]
+fn test_shard_table_close_closes_the_copy_of_each_core() {
+    let mut server = Server::new(2);
+    server.open(1);
+    server.letters();
+    let (closed, answers): (Vec<_>, Vec<_>) = iter::repeat_with(oneshot::channel).take(2).unzip();
+    server.table.take(ToControl::Close { closed });
+    for (letters, mut answered) in iter::zip(&mut server.cores, answers) {
+        let Ok([Update::Close(closed)]) = <[_; 1]>::try_from(letters.take()) else {
+            unreachable!()
+        };
+        assert!(answered.try_recv().is_err());
+        closed.send(()).unwrap();
+        assert_eq!(answered.try_recv(), Ok(()));
+    }
+}
+
+/// Once closed, the table places no more shards. A call gets its answer after
+/// the close of its core's copy, which refuses it.
+#[test]
+fn test_shard_table_find_opens_nothing_once_closed() {
+    let mut server = Server::new(2);
+    server.open(1);
+    let closed = iter::repeat_with(|| oneshot::channel().0).take(2);
+    server.table.take(ToControl::Close {
+        closed: closed.collect(),
+    });
+    server.find(1, 5, true);
+    server.find(0, 1, true);
+    let letters = [
+        vec!["1 on 0", "answer", "close", "answer"],
+        vec!["1 on 0", "close", "answer"],
+    ];
+    assert_eq!(server.letters(), letters);
+}
+
 /// A table, and the inboxes of its cores.
 struct Server {
     table: ShardTable,
@@ -150,6 +188,7 @@ impl Server {
             Update::Added { shard, core } => format!("{shard} on {}", core.0),
             Update::Removed { shard } => format!("{shard} left"),
             Update::Answer(_) => "answer".to_owned(),
+            Update::Close(_) => "close".to_owned(),
         };
         let cores = self.cores.iter_mut();
         cores

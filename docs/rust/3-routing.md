@@ -213,6 +213,11 @@ by shard id behind a read-write lock.
   shard opens a new one, on any core.
 - **Nothing persisted.** A shard's directories are its own, not a core's, so placement
   starts afresh at every start, and the number of cores can change between two runs.
+- **Closing.** The shutdown of the server closes the table, as the Go server closes its
+  director: it places no more shards, and closes the copy of each core, through its
+  inbox, behind every shard that it placed there. From then on a call for any shard is
+  refused with `ErrResourceUnavailable` (§7), and each core closes the shards that it
+  runs, one at a time, which ends their calls.
 
 **A copy can be behind, and that must never show.** The Go server deletes a shard's
 controller on `DeleteShard`, and a later `NewTerm`, `BecomeLeader`, `Truncate` or
