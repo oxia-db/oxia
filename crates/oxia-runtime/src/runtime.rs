@@ -221,7 +221,7 @@ struct Panics {
 
 impl Panics {
     fn record(&self, panic: &(dyn Any + Send)) {
-        if self.first.set(message(panic)).is_ok()
+        if self.first.set(panic_message(panic)).is_ok()
             && let Some(waiter) = self.waiter.take()
         {
             waiter.wake();
@@ -253,8 +253,10 @@ impl fmt::Debug for Panics {
     }
 }
 
-/// The message of `panic`, as std's hook prints it.
-fn message(panic: &(dyn Any + Send)) -> String {
+/// The message of a panic's payload, as std's hook prints it: the text that
+/// `panic!` gave, or `Box<dyn Any>` for another payload. A thread whose
+/// [`Runtime::block_on_compio`] panicked returns such a payload to its join.
+pub fn panic_message(panic: &(dyn Any + Send)) -> String {
     if let Some(message) = panic.downcast_ref::<&str>() {
         (*message).to_owned()
     } else if let Some(message) = panic.downcast_ref::<String>() {
