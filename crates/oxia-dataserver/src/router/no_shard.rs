@@ -48,7 +48,7 @@ use crate::assignment::{Assignments, ShardAssignmentsDispatcher};
 use crate::manifest::{Manifest, ManifestError};
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 /// What the coordinator asks of the whole server, which the core that accepts
 /// the call passes to the control thread.

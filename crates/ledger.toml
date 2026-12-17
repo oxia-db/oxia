@@ -158,6 +158,12 @@ TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dataserver::rout
 TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataserver::router::tests::test_resolve_leader_validates_authority_before_leader_lookup" }
 TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dataserver::router::tests::test_validate_authority_rejects_missing_authority" }
 TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_public_rpc_server_write_stream_invalid_metadata" }
+TestNewServerClosableWithHealthWatch = { ported = "oxia_dataserver::server::tests::test_server_close_closes_in_go_order" }
+# Owed: TestNewServerAuthorityValidationFeatureFlag, for the default of the flag, which comes with the options of the server. test_server_start_checks_the_authority_as_its_options_say checks the rest: the public port checks the authority, or not, as the flag says.
+TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_error" }
+TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
+TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
+# Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of TLS and of the metrics' port, which come with TLS and with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the case of the internal port.
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }

@@ -42,7 +42,7 @@ use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 /// What a core has of the server, for the calls that it accepts.
 ///

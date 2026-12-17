@@ -683,8 +683,8 @@ const PUBLIC_ROUTED: [&str; 10] = [
 
 /// A shard that serves its calls with a hook of the test's, and closes with
 /// another.
-pub(in crate::router) struct FakeShard {
-    pub(in crate::router) id: i64,
+pub(crate) struct FakeShard {
+    pub(crate) id: i64,
     /// What the shard leaves by, until it does.
     entry: Cell<Option<Entry<FakeShard>>>,
     serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)>,
@@ -705,7 +705,7 @@ impl Shard for FakeShard {
 
 /// Makes the shards that serve their calls with the hook `serve`, and close
 /// at once.
-pub(in crate::router) fn serving(
+pub(crate) fn serving(
     serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
 ) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
     serving_and_closing(serve, |_| Box::pin(async {}))
@@ -713,7 +713,7 @@ pub(in crate::router) fn serving(
 
 /// Makes the shards that serve their calls with the hook `serve`, and close
 /// with the hook `close`.
-pub(in crate::router) fn serving_and_closing(
+pub(crate) fn serving_and_closing(
     serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
     close: impl Fn(Rc<FakeShard>) -> Task + 'static,
 ) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
@@ -737,7 +737,7 @@ pub(in crate::router) struct Core {
 }
 
 /// The task that serves an inbox.
-pub(in crate::router) type Task = Pin<Box<dyn Future<Output = ()>>>;
+pub(crate) type Task = Pin<Box<dyn Future<Output = ()>>>;
 
 impl Core {
     /// The first core of a server of `cores`, whose shards serve their calls
@@ -1253,7 +1253,7 @@ async fn hang(runtime: Runtime, log: Log, end: ShardEnd) {
 
 /// A hook that drops each call, which the shard then ends with `Internal`, or
 /// that the router doesn't reach.
-pub(in crate::router) fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
+pub(crate) fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
     drop(end);
 }
 
@@ -1377,7 +1377,7 @@ pub(in crate::router) async fn connect<S: Service>(
 
 /// Starts a call to `path` with the headers `fields`, and sends the request
 /// `messages`, which end the request.
-pub(in crate::router) async fn start(
+pub(crate) async fn start(
     client: &SendRequest<Bytes>,
     path: &str,
     fields: &[(&str, &str)],
@@ -1432,7 +1432,7 @@ pub(in crate::router) fn request(path: &str, fields: &[(&str, &str)]) -> Request
 /// What a call answered: its response messages, and the code, the message
 /// and the details of its status, as the headers carry them, with the details
 /// decoded.
-pub(in crate::router) type Answer = (Vec<Bytes>, (String, String, Option<Details>));
+pub(crate) type Answer = (Vec<Bytes>, (String, String, Option<Details>));
 
 /// The code and the message of a `google.rpc.Status`, and the type and the
 /// `ErrorInfo` of each of its details: the metadata of an `ErrorInfo` is a
@@ -1440,7 +1440,7 @@ pub(in crate::router) type Answer = (Vec<Bytes>, (String, String, Option<Details
 type Details = (i32, String, Vec<(String, ErrorInfo)>);
 
 /// The answer of a call, once it ends.
-pub(in crate::router) async fn answer(response: ResponseFuture) -> Answer {
+pub(crate) async fn answer(response: ResponseFuture) -> Answer {
     let (head, mut body) = response.await.unwrap().into_parts();
     let mut deframer = MessageDeframer::new(usize::MAX);
     let mut messages = Vec::new();
@@ -1469,7 +1469,7 @@ pub(in crate::router) async fn answer(response: ResponseFuture) -> Answer {
 }
 
 /// The answer of a call that sends `messages`, and ends with `status`.
-pub(in crate::router) fn expected(messages: &[&[u8]], status: &Status) -> Answer {
+pub(crate) fn expected(messages: &[&[u8]], status: &Status) -> Answer {
     let messages = messages
         .iter()
         .map(|message| Bytes::copy_from_slice(message))

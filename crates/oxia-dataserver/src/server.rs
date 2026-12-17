@@ -1,0 +1,637 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The data server, as Go's `dataserver.Server`: the threads that serve its
+//! two ports, which it starts, and closes in Go's order
+//! ([architecture](../../../../docs/rust/2-architecture.md) §2).
+//!
+//! [`Server::start`] starts the control thread, which opens the `MANIFEST`,
+//! binds both ports with a socket for each core, and starts each core on a
+//! thread of its own. It returns once every core serves. The control thread
+//! keeps the table of the shards, and serves what the coordinator asks of the
+//! whole server.
+//!
+//! [`Server::close`] closes the server as Go's `Close` does, in steps that
+//! every core takes before the next one starts: each core closes its
+//! dispatcher, which ends the health checks and the streams of the
+//! assignments; the table closes, and with it the copy of each core, which
+//! refuses the calls from then on; each core closes its shards, which ends
+//! their calls; and then its public port and its internal one, which wait for
+//! the calls left. A core that stops before, such as when it panics, stops the
+//! server: the control thread stops every core at once, in the middle of a
+//! step or not, and `close` reports why.
+
+use std::cell::OnceCell;
+use std::convert::Infallible;
+use std::future::poll_fn;
+use std::net::TcpListener;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::task::Poll;
+use std::thread::{self, JoinHandle};
+use std::{io, iter, mem};
+
+use oxia_common::rpc::grpc_server::{self, GrpcServer};
+use oxia_runtime::{Runtime, panic_message};
+use roble::FileFs;
+use tokio::sync::oneshot;
+
+use crate::assignment::ShardAssignmentsDispatcher;
+use crate::manifest::{Manifest, ManifestError};
+use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
+use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
+use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
+use crate::router::shards::{Entry, Shard, Shards};
+use crate::router::stream::{CoreId, Streams};
+use crate::router::table::{ShardTable, ToControl};
+
+#[cfg(test)]
+mod tests;
+
+/// What a server starts with: those of Go's options that it has so far.
+#[derive(Debug, Clone)]
+pub struct ServerOptions {
+    /// How many cores serve the calls, each on a thread of its own.
+    pub cores: NonZeroUsize,
+    /// The address of the public port, as Go's `server.public.bindAddress`.
+    pub public_bind_address: String,
+    /// The address of the internal port, as Go's
+    /// `server.internal.bindAddress`.
+    pub internal_bind_address: String,
+    /// The directory of the database, which has the `MANIFEST`, as Go's
+    /// `storage.database.dir`.
+    pub data_dir: PathBuf,
+    /// Whether the public port checks the authority of its calls, as Go's
+    /// `featureFlags.authorityValidation`.
+    pub authority_validation: bool,
+}
+
+/// A data server, which serves until it is closed.
+///
+/// Dropped, it closes on its threads, which nothing waits for.
+#[derive(Debug)]
+pub struct Server {
+    public_port: u16,
+    internal_port: u16,
+    /// Closes the server once dropped.
+    close: oneshot::Sender<Infallible>,
+    /// The control thread, then each core.
+    threads: Vec<JoinHandle<io::Result<()>>>,
+}
+
+impl Server {
+    /// Starts a server with `options`, as Go's `New`, and returns once every
+    /// core serves. Each core calls `new_shards` once, on its thread, for what
+    /// makes the shards that the table places on it, each with the entry that
+    /// it leaves by.
+    ///
+    /// # Errors
+    ///
+    /// If the `MANIFEST` can't be opened, if a port can't be bound, or if a
+    /// thread stops as it starts: compio can't start on it, or it panics. What
+    /// the server started has then ended, and its ports are free.
+    pub fn start<S, N>(
+        options: ServerOptions,
+        new_shards: impl Fn() -> N + Clone + Send + 'static,
+    ) -> Result<Server, StartError>
+    where
+        S: Shard,
+        N: Fn(i64, Entry<S>) -> S + 'static,
+    {
+        // The threads are then generic over the shard alone
+        let factories = (0..options.cores.get()).map(|_| {
+            let new_shards = new_shards.clone();
+            Box::new(move || Box::new(new_shards()) as NewShard<S>) as Factory<S>
+        });
+        start_threads(options, factories.collect())
+    }
+
+    /// The port that the public port listens on, as Go's `PublicPort`.
+    pub fn public_port(&self) -> u16 {
+        self.public_port
+    }
+
+    /// The port that the internal port listens on, as Go's `InternalPort`.
+    pub fn internal_port(&self) -> u16 {
+        self.internal_port
+    }
+
+    /// Closes the server, as Go's `Close`, and waits for its threads to end.
+    ///
+    /// # Errors
+    ///
+    /// If a thread stopped before the server closed, such as when it panicked:
+    /// the first one, in the order of the threads, the control thread and
+    /// then the cores. Every thread has ended.
+    pub fn close(self) -> Result<(), ThreadError> {
+        let Server { close, threads, .. } = self;
+        drop(close);
+        join_all(threads)
+    }
+}
+
+/// Why a server couldn't start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The `MANIFEST` couldn't be opened.
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    /// A port couldn't be bound.
+    #[error(transparent)]
+    Bind(#[from] grpc_server::StartError),
+    /// A thread stopped as it started.
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
+}
+
+/// Why a thread of a server stopped before the server closed.
+#[derive(Debug, thiserror::Error)]
+pub enum ThreadError {
+    /// compio couldn't start on it, such as when the process may open no
+    /// more files.
+    #[error("failed to start compio on {thread}: {source}")]
+    Runtime {
+        /// The name of the thread.
+        thread: String,
+        /// Why.
+        source: io::Error,
+    },
+    /// It panicked, or a task of its own did.
+    #[error("{thread} panicked: {message}")]
+    Panicked {
+        /// The name of the thread.
+        thread: String,
+        /// The message of the panic.
+        message: String,
+    },
+}
+
+/// What makes the shards of a core.
+type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
+
+/// What a core calls, on its thread, for what makes its shards.
+type Factory<S> = Box<dyn FnOnce() -> NewShard<S> + Send>;
+
+/// Starts the server with `options`, each core with its factory of
+/// `factories`, as [`Server::start`].
+fn start_threads<S: Shard>(
+    options: ServerOptions,
+    factories: Vec<Factory<S>>,
+) -> Result<Server, StartError> {
+    let (report, reported) = mpsc::channel();
+    let (close, closing) = oneshot::channel();
+    let control = spawn("oxia-control".to_owned(), move || {
+        Runtime::block_on_compio(|_| run_control(options, factories, report, closing))
+    });
+    let Ok(started) = reported.recv() else {
+        let stopped = join(control).expect_err("checked: the control thread reports its start");
+        return Err(stopped.into());
+    };
+    match started {
+        Started::Serving(cores) => Ok(Server {
+            public_port: cores.public_port,
+            internal_port: cores.internal_port,
+            close,
+            threads: iter::once(control).chain(cores.threads).collect(),
+        }),
+        Started::Failed(error) => {
+            join(control)?;
+            Err(error)
+        }
+        Started::CoreStopped(cores) => {
+            let stopped = join_all(iter::once(control).chain(cores.threads));
+            Err(stopped.expect_err("checked: a core stopped").into())
+        }
+    }
+}
+
+/// What the control thread tells [`Server::start`] of the start.
+enum Started {
+    /// Every core serves.
+    Serving(Cores),
+    /// The server couldn't start, and has started no core.
+    Failed(StartError),
+    /// A core stopped as it started, which stopped the others.
+    CoreStopped(Cores),
+}
+
+/// The cores of a server, and its ports.
+struct Cores {
+    public_port: u16,
+    internal_port: u16,
+    /// The thread of each core.
+    threads: Vec<JoinHandle<io::Result<()>>>,
+}
+
+/// Starts a thread of the server, named `name`, which runs `run`.
+fn spawn(
+    name: String,
+    run: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> JoinHandle<io::Result<()>> {
+    // As std's `thread::spawn`, and Go's runtime, which crashes when the
+    // system can't start a thread
+    thread::Builder::new()
+        .name(name)
+        .spawn(run)
+        .expect("failed to spawn thread")
+}
+
+/// Waits for `thread` to end, and returns why it stopped, if it stopped
+/// before the server closed.
+fn join(thread: JoinHandle<io::Result<()>>) -> Result<(), ThreadError> {
+    let name = thread.thread().name();
+    let name = name
+        .expect("checked: the threads of a server have a name")
+        .to_owned();
+    match thread.join() {
+        Ok(ended) => ended.map_err(|source| ThreadError::Runtime {
+            thread: name,
+            source,
+        }),
+        Err(panic) => Err(ThreadError::Panicked {
+            thread: name,
+            message: panic_message(&*panic),
+        }),
+    }
+}
+
+/// Waits for the `threads` to end, and returns the first error of theirs, in
+/// their order.
+fn join_all(
+    threads: impl IntoIterator<Item = JoinHandle<io::Result<()>>>,
+) -> Result<(), ThreadError> {
+    threads.into_iter().map(join).fold(Ok(()), Result::and)
+}
+
+/// The control thread: it starts the server, and runs it with the services
+/// of the control thread, the table of the shards and what the coordinator
+/// asks, until they all end.
+async fn run_control<S: Shard>(
+    options: ServerOptions,
+    factories: Vec<Factory<S>>,
+    report: mpsc::Sender<Started>,
+    closing: oneshot::Receiver<Infallible>,
+) {
+    let (server, cores, services) = match Running::start(options, factories).await {
+        Ok(started) => started,
+        Err(error) => {
+            // `start_threads` waits for the report: it can't fail
+            let _ = report.send(Started::Failed(error));
+            return;
+        }
+    };
+    // The services run in the main future of the thread, not as tasks:
+    // compio-executor 0.1 aborts the process when a thread that unwinds wakes
+    // a task of another thread, as a core that panics does once it drops the
+    // last sender to a service. The main future, it wakes through the driver
+    both(server.run(cores, report, closing), services).await;
+}
+
+/// Runs `a` and `b` together, until both have ended.
+async fn both(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut a_ended, mut b_ended) = (false, false);
+    poll_fn(|cx| {
+        a_ended = a_ended || a.as_mut().poll(cx).is_ready();
+        b_ended = b_ended || b.as_mut().poll(cx).is_ready();
+        if a_ended && b_ended {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// The server, as the control thread runs it. Dropped, it stops every core at
+/// once, in the middle of a step of the close or not: the services of the
+/// control thread then end once the cores have.
+struct Running {
+    /// To each core, in their order.
+    cores: Vec<CoreControl>,
+    /// What the cores tell the control thread.
+    events: Inbox<Event>,
+    /// To the table of the shards, which closes on a letter, and ends once
+    /// no core has one either.
+    table: Sender<ToControl>,
+}
+
+/// What the control thread has of a core.
+struct CoreControl {
+    /// Stops the core once dropped, in the middle of a step of the close or
+    /// not.
+    _stop: oneshot::Sender<Infallible>,
+    /// The steps of the close, which the core takes as they come.
+    steps: Sender<Step>,
+}
+
+impl Running {
+    /// Opens the `MANIFEST`, binds the ports, and starts the threads of the
+    /// cores. With the services of the control thread, which end once no
+    /// core, and nothing of the control thread, can send them a letter.
+    async fn start<S: Shard>(
+        options: ServerOptions,
+        factories: Vec<Factory<S>>,
+    ) -> Result<(Running, Cores, impl Future<Output = ()>), StartError> {
+        let manifest = Manifest::open(FileFs, &options.data_dir).await?;
+        // Go binds the internal port first. A port that fails drops the
+        // sockets of the other, which frees it
+        let count = options.cores;
+        let internal = grpc_server::bind("internal", &options.internal_bind_address, count).await?;
+        let public = grpc_server::bind("public", &options.public_bind_address, count).await?;
+        let (public_port, internal_port) = (port(&public), port(&internal));
+
+        let (senders, inboxes): (Vec<_>, Vec<_>) =
+            iter::repeat_with(inbox).take(count.get()).unzip();
+        let (table, questions) = inbox();
+        let (coordinator, requests) = inbox();
+        let (events_sender, events) = inbox();
+        let instance_id = manifest.instance_id().map(str::to_owned);
+        let services = both(
+            serve_table(senders.clone(), questions),
+            serve_coordinator(requests, manifest, senders.clone()),
+        );
+        let mut controls = Vec::with_capacity(count.get());
+        let mut threads = Vec::with_capacity(count.get());
+        let parts = iter::zip(iter::zip(inboxes, factories), iter::zip(public, internal));
+        for (id, ((own, new_shards), (public, internal))) in iter::zip(0.., parts) {
+            let (stop, stopped) = oneshot::channel();
+            let (steps, steps_inbox) = inbox();
+            let core = Core {
+                id: CoreId(id),
+                inbox: own,
+                inboxes: senders.clone(),
+                table: table.clone(),
+                coordinator: coordinator.clone(),
+                instance_id: instance_id.clone(),
+                authority_validation: options.authority_validation,
+                new_shards,
+                public,
+                internal,
+                steps: steps_inbox,
+                events: events_sender.clone(),
+            };
+            threads.push(spawn_core(core, stopped));
+            controls.push(CoreControl { _stop: stop, steps });
+        }
+        let running = Running {
+            cores: controls,
+            events,
+            table,
+        };
+        let cores = Cores {
+            public_port,
+            internal_port,
+            threads,
+        };
+        Ok((running, cores, services))
+    }
+
+    /// Reports the start of the `cores` to `start_threads`, which waits for
+    /// it: once each one serves, or once one has stopped, which stops the
+    /// others. Then serves until `closing` ends, closes the server, and stops
+    /// it.
+    async fn run(
+        mut self,
+        cores: Cores,
+        report: mpsc::Sender<Started>,
+        closing: oneshot::Receiver<Infallible>,
+    ) {
+        if self.each_core().await.is_err() {
+            drop(self);
+            let _ = report.send(Started::CoreStopped(cores));
+            return;
+        }
+        let _ = report.send(Started::Serving(cores));
+        // A core that stops ends the close early: the server stops either way
+        let _ = self.serve(closing).await;
+    }
+
+    /// Serves until `closing` ends, then closes the server as Go's `Close`
+    /// does: in steps, which every core takes before the next one starts.
+    ///
+    /// # Errors
+    ///
+    /// Once a core stops, before the close or in the middle of it.
+    async fn serve(&mut self, closing: oneshot::Receiver<Infallible>) -> Result<(), Stopped> {
+        self.wait(closing).await?;
+        self.step(Step::Dispatcher).await?;
+        self.close_table().await?;
+        self.step(Step::Shards).await?;
+        self.step(Step::Ports).await
+    }
+
+    /// Waits for `closing` to end, unless a core stops first.
+    async fn wait(&mut self, mut closing: oneshot::Receiver<Infallible>) -> Result<(), Stopped> {
+        let mut event = pin!(self.events.next());
+        poll_fn(|cx| {
+            if Pin::new(&mut closing).poll(cx).is_ready() {
+                return Poll::Ready(Ok(()));
+            }
+            // Only a core that stops tells anything meanwhile
+            event.as_mut().poll(cx).map(|_| Err(Stopped))
+        })
+        .await
+    }
+
+    /// Has each core take `step`, and waits for all of them to have.
+    async fn step(&mut self, step: Step) -> Result<(), Stopped> {
+        for core in &self.cores {
+            core.steps.send(step);
+        }
+        self.each_core().await
+    }
+
+    /// Waits for each core to tell that it has done what it was to: that it
+    /// serves, or that it has taken a step.
+    async fn each_core(&mut self) -> Result<(), Stopped> {
+        for _ in &self.cores {
+            match self.events.next().await {
+                Some(Event::Done) => {}
+                Some(Event::Ended) | None => return Err(Stopped),
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the table of the shards, and waits for it to have closed the
+    /// copy of each core.
+    async fn close_table(&mut self) -> Result<(), Stopped> {
+        let channels = iter::repeat_with(oneshot::channel).take(self.cores.len());
+        let (closed, copies): (Vec<_>, Vec<_>) = channels.unzip();
+        self.table.send(ToControl::Close { closed });
+        for copy in copies {
+            // A core that has stopped has dropped it
+            copy.await.map_err(|_| Stopped)?;
+        }
+        Ok(())
+    }
+}
+
+/// What a core tells the control thread.
+enum Event {
+    /// It has done what the control thread waits for: it serves, or it has
+    /// taken a step of the close.
+    Done,
+    /// Its thread has ended, or unwinds.
+    Ended,
+}
+
+/// A core has stopped.
+struct Stopped;
+
+/// A step of the close, which each core takes once every core has taken the
+/// one before.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The dispatcher of the assignments closes, which ends the health checks
+    /// and the streams of the assignments.
+    Dispatcher,
+    /// The shards that the core runs close, one at a time, which ends their
+    /// calls. The table has closed the copy of each core.
+    Shards,
+    /// The public port closes, and then the internal one: each waits for its
+    /// calls to end.
+    Ports,
+}
+
+/// What a core starts with.
+struct Core<S> {
+    id: CoreId,
+    inbox: Inbox<ToCore>,
+    /// To the inbox of each core, in their order.
+    inboxes: Vec<Sender<ToCore>>,
+    /// To the table of the shards, on the control thread.
+    table: Sender<ToControl>,
+    /// To the control thread, for what the coordinator asks.
+    coordinator: Sender<CoordinatorRequest>,
+    /// The id of the instance that the `MANIFEST` has, if it has one.
+    instance_id: Option<String>,
+    authority_validation: bool,
+    new_shards: Factory<S>,
+    public: TcpListener,
+    internal: TcpListener,
+    steps: Inbox<Step>,
+    events: Sender<Event>,
+}
+
+/// Starts the thread of `core`, which runs until `stopped` ends.
+fn spawn_core<S: Shard>(
+    core: Core<S>,
+    stopped: oneshot::Receiver<Infallible>,
+) -> JoinHandle<io::Result<()>> {
+    let ended = Ended(core.events.clone());
+    spawn(format!("oxia-core-{}", core.id.0), move || {
+        // Dropped once the thread has dropped the rest, or as it unwinds
+        let _ended = ended;
+        Runtime::block_on_compio(|runtime| run_core(runtime, core, stopped))
+    })
+}
+
+/// Tells the control thread, once dropped, that the thread of its core has
+/// ended.
+struct Ended(Sender<Event>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.send(Event::Ended);
+    }
+}
+
+/// Runs `core` until the control thread sends it no more steps, or until
+/// `stopped` ends, which stops it in the middle of a step too.
+async fn run_core<S: Shard>(
+    runtime: Runtime,
+    core: Core<S>,
+    mut stopped: oneshot::Receiver<Infallible>,
+) {
+    let mut serving = pin!(serve_core(runtime, core));
+    poll_fn(|cx| {
+        if serving.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        Pin::new(&mut stopped).poll(cx).map(|_| ())
+    })
+    .await;
+}
+
+/// Serves the ports and the inbox of `core`, and takes each step of the close
+/// that the control thread sends, until it sends no more.
+async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
+    let state = Rc::new(CoreState {
+        shards: Shards::new(core.id, core.table, (core.new_shards)()),
+        streams: Streams::new(core.id, core.inboxes),
+        assignments: ShardAssignmentsDispatcher::new(),
+        instance_id: core.instance_id.map_or_else(OnceCell::new, OnceCell::from),
+    });
+    // Go starts the internal server first
+    let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));
+    let internal = GrpcServer::serve(&runtime, "internal", core.internal, internal);
+    let public = Rc::new(PublicRouter::new(
+        Rc::clone(&state),
+        core.authority_validation,
+    ));
+    let public = GrpcServer::serve(&runtime, "public", core.public, public);
+    core.events.send(Event::Done);
+    let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
+    // Go closes the public server first
+    let ports = vec![public, internal];
+    let mut closing = pin!(take_steps(&state, core.steps, ports, &core.events));
+    poll_fn(|cx| {
+        if closing.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        inbox.as_mut().poll(cx)
+    })
+    .await;
+}
+
+/// Takes each step of the close that comes in `steps`, and tells the control
+/// thread once it has, until no more come. The `ports` close in their order.
+async fn take_steps<S: Shard>(
+    state: &CoreState<S>,
+    mut steps: Inbox<Step>,
+    mut ports: Vec<GrpcServer>,
+    events: &Sender<Event>,
+) {
+    while let Some(step) = steps.next().await {
+        match step {
+            Step::Dispatcher => state.assignments.close(),
+            Step::Shards => state.shards.close_running().await,
+            Step::Ports => {
+                for port in mem::take(&mut ports) {
+                    port.close().await;
+                }
+            }
+        }
+        events.send(Event::Done);
+    }
+}
+
+/// Serves the table of the shards with the `questions` of the cores, whose
+/// inboxes are `inboxes`, until no core can ask one.
+async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) {
+    let mut table = ShardTable::new(inboxes);
+    questions.run(|letter| table.take(letter)).await;
+}
+
+/// The port that `sockets` listen on, which [`grpc_server::bind`] bound for
+/// one address.
+fn port(sockets: &[TcpListener]) -> u16 {
+    let address = sockets[0].local_addr();
+    address.expect("a bound socket has an address").port()
+}
