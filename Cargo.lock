@@ -1136,6 +1136,7 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "oxia-alloc-counter",
+ "rustix",
  "thiserror",
 ]
 
