@@ -93,9 +93,10 @@ methods has both. An unknown method, or a request message larger than the limit
 gRPC-go decodes the request message before the handler: the router decodes the message
 of a call that it refuses, and answers one that doesn't decode with `Internal` instead.
 
-On the internal port, every call except `Handshake` and the health checks carries the
-`instance-id` header, which is checked against the server's `MANIFEST` before anything
-else but the request message. That check is the transport's too, on the accepting core.
+On the internal port, every call except `Handshake`, and `Check` and `Watch` of the health
+service, carries the `instance-id` header, which is checked against the server's
+`MANIFEST` before anything else but the request message. That check is the transport's
+too, on the accepting core.
 
 ## 4. What crosses cores
 

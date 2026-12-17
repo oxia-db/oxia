@@ -37,7 +37,7 @@ There is no reflection service.
 | Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
-| Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
+| Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |
 
 **Statuses of the transport.** A status that grpc-go answers with itself, such as
 for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the

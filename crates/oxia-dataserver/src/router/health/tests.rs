@@ -187,29 +187,30 @@ fn test_watch_sends_each_change() {
 }
 
 /// Once the server closes, nothing serves, and a watch ends with its first
-/// status. A readiness that no assignment made known stays unknown.
+/// status. A readiness still unknown then stays so, until the first assignments
+/// come, if they still do.
 #[test]
 fn test_serve_after_the_close() {
-    for (ready, checked, watched) in [
-        (true, statuses(&[NOT_SERVING]), statuses(&[NOT_SERVING])),
-        (false, unknown(), statuses(&[SERVICE_UNKNOWN])),
-    ] {
-        simulate(|runtime| async move {
-            let cores = serve(&runtime, &SimFs::new(), 1);
-            if ready {
-                let mut push = Push::start(&runtime, &cores[0]).await;
-                push.send(&leading("server1")).await;
-            }
-            cores[0].state.assignments.close();
-            let client = connect(&runtime, cores[0].public(true)).await;
-            assert_eq!(check(&client, "").await, statuses(&[NOT_SERVING]));
-            assert_eq!(check(&client, READINESS).await, checked);
-            let response = watch(&client, "").await;
-            assert_eq!(answer(response).await, statuses(&[NOT_SERVING]));
-            let response = watch(&client, READINESS).await;
-            assert_eq!(answer(response).await, watched);
-        });
-    }
+    simulate(|runtime| async move {
+        let cores = serve(&runtime, &SimFs::new(), 2);
+        cores[1].state.assignments.close();
+        let client = connect(&runtime, cores[1].public(true)).await;
+        let answers = async |service| {
+            let checked = check(&client, service).await;
+            (checked, answer(watch(&client, service).await).await)
+        };
+        let not_serving = || (statuses(&[NOT_SERVING]), statuses(&[NOT_SERVING]));
+        assert_eq!(answers("").await, not_serving());
+        let not_known = (unknown(), statuses(&[SERVICE_UNKNOWN]));
+        assert_eq!(answers(READINESS).await, not_known);
+
+        // The other core hasn't closed yet, and takes them
+        let mut push = Push::start(&runtime, &cores[0]).await;
+        push.send(&leading("server1")).await;
+        for service in ["", READINESS] {
+            assert_eq!(answers(service).await, not_serving(), "{service:?}");
+        }
+    });
 }
 
 /// A client that doesn't read gets, once it does, the status that waited to
