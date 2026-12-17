@@ -377,6 +377,28 @@ fn test_client_updates_next_after_close() {
     assert_eq!(poll_now(updates.next()), Poll::Ready(None));
 }
 
+/// A task that waits for a change is woken by a new version, and by the close.
+#[test]
+fn test_shard_assignment_dispatcher_changed() {
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    let wakes = Arc::new(WakeCounter::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+    let first = || update(&dispatcher, single_shard_assignments("server1"));
+    let second = || update(&dispatcher, single_shard_assignments("server2"));
+    let close = || dispatcher.close();
+    let changes: [(&dyn Fn(), bool); 3] = [(&first, false), (&second, false), (&close, true)];
+    for (change, closed) in changes {
+        let before = wakes.count();
+        let mut changed = pin!(dispatcher.changed());
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        change();
+        assert_eq!(wakes.count(), before + 1);
+        assert!(changed.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(dispatcher.is_closed(), closed);
+    }
+}
+
 /// Each task that waits for the close is woken by it, and one that comes later
 /// doesn't wait.
 #[test]
@@ -388,12 +410,14 @@ fn test_shard_assignment_dispatcher_closed() {
     let (mut first, mut second) = (pin!(dispatcher.closed()), pin!(dispatcher.closed()));
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(second.as_mut().poll(&mut cx).is_pending());
-    // Only the close wakes them
+    // A new version isn't the close
     update(&dispatcher, single_shard_assignments("server1"));
-    assert_eq!(wakes.count(), 0);
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
 
+    let before = wakes.count();
     dispatcher.close();
-    assert_eq!(wakes.count(), 2);
+    assert_eq!(wakes.count(), before + 2);
     assert!(first.as_mut().poll(&mut cx).is_ready());
     assert!(second.as_mut().poll(&mut cx).is_ready());
     assert!(poll_now(dispatcher.closed()).is_ready());

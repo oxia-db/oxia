@@ -46,7 +46,6 @@ A data server runs one compio runtime per core, and one more for control. State 
   | The table of shards and their cores | The shards director's maps, behind its lock. |
   | The order of the assignments that the coordinators push: each core keeps a copy of the latest ([routing](3-routing.md) §9) | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
-  | The health status | The health server. |
   | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
   | The watch of the configuration file | The goroutine that applies a new log level. |
 

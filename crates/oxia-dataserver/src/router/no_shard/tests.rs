@@ -15,10 +15,8 @@
 //! The tests make their calls through h2 and the routers, to a server of one
 //! or more cores.
 
-use std::cell::OnceCell;
 use std::iter;
 use std::path::Path;
-use std::rc::Rc;
 use std::time::Duration;
 
 use h2::client::{ResponseFuture, SendRequest};
@@ -28,7 +26,6 @@ use http::{HeaderValue, Uri};
 use oxia_common::constant::DEFAULT_NAMESPACE;
 use oxia_common::rpc::grpc::MessageDeframer;
 use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignment};
-use oxia_proto::replication::KeySortingType;
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
 use tracing::Level;
@@ -41,7 +38,6 @@ use crate::router::service::tests::{
     Answer, Core, Task, answer, connect, drop_call, expected, framed, now_and_then, on_two_threads,
     pause, request, server_on, serving, simulate, spawn_all, start, start_open,
 };
-use crate::router::service::{CoreState, PublicRouter};
 
 #[test]
 fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
@@ -228,14 +224,7 @@ fn test_get_shard_assignments_ends_when_the_server_closes() {
 fn test_get_shard_assignments_of_a_standalone_server() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 1);
-        let state = CoreState {
-            shards: Rc::clone(&cores[0].state.shards),
-            streams: Rc::clone(&cores[0].state.streams),
-            assignments: ShardAssignmentsDispatcher::standalone(2, KeySortingType::UNKNOWN),
-            instance_id: OnceCell::new(),
-        };
-        let router = Rc::new(PublicRouter::new(Rc::new(state), false));
-        let client = connect(&runtime, router).await;
+        let client = connect(&runtime, cores[0].standalone()).await;
         // A call whose authority comes in its `host`, as from a proxy of
         // HTTP/1.1's: `:authority` can't carry those that are refused
         let get = async |host: &'static [u8]| {
@@ -758,7 +747,7 @@ const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
 
 /// The header with the id of the instance that the tests bind their server to.
-const ID: (&str, &str) = ("instance-id", "cluster-a");
+pub(in crate::router) const ID: (&str, &str) = ("instance-id", "cluster-a");
 
 /// The features that the server announces, as their encoding lists them.
 const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -773,7 +762,7 @@ const MISMATCH: u8 = 3;
 
 /// The `n` cores of a server that has its `MANIFEST` on `fs`, whose threads
 /// run.
-fn serve(runtime: &Runtime, fs: &SimFs, n: usize) -> Vec<Core> {
+pub(in crate::router) fn serve(runtime: &Runtime, fs: &SimFs, n: usize) -> Vec<Core> {
     let (cores, tasks) = server_on(fs.clone(), n, serving(drop_call));
     spawn_all(runtime, tasks);
     cores
@@ -810,13 +799,13 @@ fn spawn_late(runtime: &Runtime, tasks: Vec<Task>) {
 
 /// Lets the server do what it can: the time of a simulation moves once every
 /// task waits.
-async fn settle(runtime: &Runtime) {
+pub(in crate::router) async fn settle(runtime: &Runtime) {
     runtime.sleep(Duration::from_secs(1)).await;
 }
 
 /// The stream of a coordinator that pushes the assignments, and leaves it
 /// open.
-struct Push {
+pub(in crate::router) struct Push {
     runtime: Runtime,
     send: SendStream<Bytes>,
     response: ResponseFuture,
@@ -824,7 +813,7 @@ struct Push {
 
 impl Push {
     /// Opens the stream on `core`, which is bound to the instance.
-    async fn start(runtime: &Runtime, core: &Core) -> Self {
+    pub(in crate::router) async fn start(runtime: &Runtime, core: &Core) -> Self {
         let client = connect(runtime, core.internal(Some("cluster-a"))).await;
         let (response, send) = start_open(&client, PUSH, &[ID]).await;
         Push {
@@ -835,7 +824,7 @@ impl Push {
     }
 
     /// Pushes `assignments`, and lets the server apply them.
-    async fn send(&mut self, assignments: &ShardAssignments) {
+    pub(in crate::router) async fn send(&mut self, assignments: &ShardAssignments) {
         let message = assignments.encode_to_vec();
         self.send.send_data(framed(&[&message]), false).unwrap();
         settle(&self.runtime).await;
@@ -909,7 +898,7 @@ fn shaken(status: u8) -> Answer {
     expected(&[&response], &ok())
 }
 
-fn ok() -> Status {
+pub(in crate::router) fn ok() -> Status {
     Status::new(Code::Ok, "")
 }
 
@@ -935,7 +924,7 @@ fn leaders(cores: &[Core]) -> Vec<String> {
 
 /// The assignments of the namespace `default`, whose only shard, 1, `leader`
 /// leads.
-fn leading(leader: &str) -> ShardAssignments {
+pub(in crate::router) fn leading(leader: &str) -> ShardAssignments {
     assignments(&[("default", &[(1, leader)])])
 }
 

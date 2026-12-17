@@ -37,7 +37,7 @@ There is no reflection service.
 | Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
-| Instance id, internal port | Every call but `Handshake` and health carries `instance-id`, compared with the `MANIFEST` (§2). |
+| Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |
 
 **Statuses of the transport.** A status that grpc-go answers with itself, such as
 for a message over the limit or a malformed `grpc-timeout`, keeps its code, and the
@@ -405,8 +405,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   data server belongs in a real cluster once it has all thirteen
   ([implementation plan](implementation-plan.md) §4, phase 3).
 - **Health.** The default service serves from the start. `oxia-readiness` is unknown
-  until the first assignments arrive, then serving. A shutdown turns both off. The
-  coordinator probes the default service.
+  until the first assignments arrive, then serving. A shutdown turns both off, and ends
+  the watches with `OK`. A watch of the Go server often ends without that last status.
+  The Rust server always sends it first, so the coordinator, which probes and watches
+  the default service, learns at once that the node stops.
 - **The instance id.** `Handshake` binds a data server to a cluster by writing the id
   to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
   port refuses calls with another id. The Rust server refuses an id that isn't UTF-8,

@@ -18,6 +18,8 @@
 //! that ask for them, checks the authority of the requests against, and names
 //! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
 //! push them and ask for them are in [`no_shard`](crate::router::no_shard).
+//! The health of the server is told from them too, in
+//! [`health`](crate::router::health).
 //!
 //! Not ported yet: the gauge of the clients, which comes with the metrics.
 
@@ -113,8 +115,9 @@ struct Shared {
     /// Whether the dispatcher is closed: the streams of the clients end, and
     /// those of the coordinator.
     closed: Cell<bool>,
-    /// Wakes the streams of the coordinator when the dispatcher closes.
-    closing: Notify,
+    /// Wakes the tasks that wait for a new version, or for the dispatcher to
+    /// close, other than the streams of the clients.
+    changed: Notify,
     /// The task of the stream of each client, while it waits for new
     /// assignments, in the order the clients came: a simulation wakes them in
     /// the same order at every run.
@@ -203,6 +206,7 @@ impl ShardAssignmentsDispatcher {
         current.version += 1;
         current.assignments = assignments;
         drop(current);
+        self.shared.changed.notify_waiters();
         self.shared.wake_clients();
     }
 
@@ -273,12 +277,23 @@ impl ShardAssignmentsDispatcher {
         })
     }
 
+    /// Waits for the next version of the assignments, or for the dispatcher to
+    /// close. The tasks of a core run one at a time, so a caller that reads
+    /// what the dispatcher has, then waits, misses nothing in between.
+    pub async fn changed(&self) {
+        self.shared.changed.notified().await;
+    }
+
+    /// Whether the dispatcher is closed.
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.get()
+    }
+
     /// Waits for the dispatcher to close: the streams of the coordinator,
     /// which keeps them open, end then.
     pub async fn closed(&self) {
-        // Nothing closes it in between: the tasks of a core run one at a time
-        if !self.shared.closed.get() {
-            self.shared.closing.notified().await;
+        while !self.is_closed() {
+            self.changed().await;
         }
     }
 
@@ -286,7 +301,7 @@ impl ShardAssignmentsDispatcher {
     /// and those of the coordinator.
     pub fn close(&self) {
         self.shared.closed.set(true);
-        self.shared.closing.notify_waiters();
+        self.shared.changed.notify_waiters();
         self.shared.wake_clients();
     }
 }

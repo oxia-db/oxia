@@ -15,11 +15,10 @@
 //! The methods that each port of a data server serves, as the Go server
 //! registers them, and where the shard of a call to each is
 //! ([routing](../../../../../docs/rust/3-routing.md) §3).
-//!
-//! The health checks, which Go serves on both ports, are not served yet.
 
 use buffa::{DecodeError, Message, MessageName};
 use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthListRequest};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, GetSequenceUpdatesRequest, ListRequest,
     NotificationsRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignments,
@@ -30,6 +29,8 @@ use oxia_proto::replication::{
     GetInfoRequest, GetStatusRequest, HandshakeRequest, NewTermRequest, RemoveObserverRequest,
     SnapshotChunk, TruncateRequest,
 };
+
+use super::health;
 
 /// A port of a data server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +180,7 @@ pub fn find(port: Port, path: &str) -> Result<&'static Method, Status> {
     };
     let mut methods = methods
         .iter()
+        .chain(&HEALTH)
         .filter(|method| method.service == service)
         .peekable();
     if methods.peek().is_none() {
@@ -319,6 +321,31 @@ static INTERNAL: [Method; 13] = {
         ),
     ]
 };
+
+/// The methods of the health service, which both ports serve.
+static HEALTH: [Method; 3] = [
+    Method::new::<HealthCheckRequest>(
+        health::SERVICE,
+        "Check",
+        Kind::Unary,
+        ShardIn::None,
+        Lookup::None,
+    ),
+    Method::new::<HealthListRequest>(
+        health::SERVICE,
+        "List",
+        Kind::Unary,
+        ShardIn::None,
+        Lookup::None,
+    ),
+    Method::new::<HealthCheckRequest>(
+        health::SERVICE,
+        "Watch",
+        Kind::ServerStreaming,
+        ShardIn::None,
+        Lookup::None,
+    ),
+];
 
 #[cfg(test)]
 mod tests;

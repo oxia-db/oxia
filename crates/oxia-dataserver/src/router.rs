@@ -19,7 +19,7 @@
 //! The routers of the two ports ([`service`]) then find the core that runs
 //! the shard, in their core's copy ([`shards`]) of the table of the control
 //! thread ([`table`]), and pass the call to it as a stream ([`stream`]). They
-//! serve the calls for no shard themselves ([`no_shard`]).
+//! serve the calls for no shard themselves ([`no_shard`], [`health`]).
 //!
 //! The call of a method whose request is one message is routed from that
 //! message, which the transport reads first, as grpc-go decodes it before the
@@ -27,6 +27,7 @@
 //! any refusal of the router's. The call of a client-streaming method is
 //! routed from its headers, before any message.
 
+pub mod health;
 pub mod inbox;
 pub mod metadata;
 pub mod method;
@@ -61,7 +62,7 @@ pub enum Route<'a> {
         term: Option<i64>,
     },
     /// To no shard (§9): `GetShardAssignments`, `PushShardAssignments`,
-    /// `Handshake` and `GetInfo`.
+    /// `Handshake`, `GetInfo`, and those of the health service.
     NoShard,
 }
 
@@ -70,7 +71,9 @@ pub enum Route<'a> {
 /// has read, or None for a client-streaming method, and from its `metadata`.
 ///
 /// When `validate` is on, the call must have been sent to an `authority` that
-/// the `assignments` allow, as in [`validate_authority`].
+/// the `assignments` allow, as in [`validate_authority`], unless it is to the
+/// health service: a probe comes to the address of the server itself, before
+/// the assignments too.
 pub fn route_public<'a>(
     method: &Method,
     metadata: &'a HeaderMap,
@@ -107,7 +110,9 @@ pub fn route_public<'a>(
             term: None,
         },
     };
-    validate_authority(validate, assignments, authority).map_err(refuse)?;
+    if method.service != health::SERVICE {
+        validate_authority(validate, assignments, authority).map_err(refuse)?;
+    }
     Ok(route)
 }
 

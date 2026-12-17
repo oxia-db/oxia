@@ -38,6 +38,17 @@ fn test_find() {
             "/replication.OxiaLogReplication/Replicate",
             ("replication.OxiaLogReplication", "Replicate"),
         ),
+        // On both ports
+        (
+            Port::Public,
+            "/grpc.health.v1.Health/List",
+            ("grpc.health.v1.Health", "List"),
+        ),
+        (
+            Port::Internal,
+            "/grpc.health.v1.Health/Check",
+            ("grpc.health.v1.Health", "Check"),
+        ),
     ];
     for (port, path, (service, name)) in cases {
         let method = find(port, path).unwrap();
@@ -84,11 +95,10 @@ fn test_find_unknown_methods() {
             "/replication.OxiaCoordination/Write",
             "unknown method Write for service replication.OxiaCoordination",
         ),
-        // Not served yet
         (
-            Port::Internal,
-            "/grpc.health.v1.Health/Check",
-            "unknown service grpc.health.v1.Health",
+            Port::Public,
+            "/grpc.health.v1.Health/Write",
+            "unknown method Write for service grpc.health.v1.Health",
         ),
     ];
     for (port, path, message) in cases {
@@ -109,7 +119,8 @@ fn test_find_allocations() {
 /// service is another.
 #[test]
 fn test_method_eq() {
-    let methods: Vec<_> = PUBLIC.as_flattened().iter().chain(&INTERNAL).collect();
+    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
+    let methods: Vec<_> = methods.chain(&HEALTH).collect();
     for (i, method) in methods.iter().enumerate() {
         for (j, other) in methods.iter().enumerate() {
             assert_eq!(method == other, i == j, "{method:?}, {other:?}");
@@ -117,22 +128,23 @@ fn test_method_eq() {
     }
 }
 
-/// The table of each port has the methods of the services that the Go server
-/// registers on it, as `common/proto` declares them: their streams, their
+/// The tables have the methods of the services that the Go server registers on
+/// its ports, as `common/proto` and gRPC declare them: their streams, their
 /// requests, and the `int64 shard` field of the request, which locates a
 /// call that isn't client streaming. A client-streaming call is located by
 /// its headers, which the handlers of `WriteStream`, `Replicate` and
 /// `SendSnapshot` read.
 #[test]
 fn test_methods_match_the_protos() {
-    let proto_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../common/proto");
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = protox::compile(
         [
             "client.proto",
             "compat/client_grpc_sn.proto",
             "replication.proto",
+            "grpc/health/v1/health.proto",
         ],
-        [proto_dir],
+        ["../../common/proto", "../oxia-proto/grpc-proto"].map(|dir| crate_dir.join(dir)),
     )
     .unwrap()
     .file;
@@ -144,25 +156,24 @@ fn test_methods_match_the_protos() {
                 .map(move |message| (format!("{}.{}", file.package(), message.name()), message))
         })
         .collect();
-    let ports = [
+    let tables = [
         (
-            Port::Public,
             PUBLIC.as_flattened(),
-            [
+            &[
                 "io.oxia.proto.v1.OxiaClient",
                 "io.streamnative.oxia.proto.OxiaClient",
-            ],
+            ][..],
         ),
         (
-            Port::Internal,
-            &INTERNAL[..],
-            [
+            &INTERNAL,
+            &[
                 "replication.OxiaCoordination",
                 "replication.OxiaLogReplication",
             ],
         ),
+        (&HEALTH, &["grpc.health.v1.Health"]),
     ];
-    for (port, table, services) in ports {
+    for (table, services) in tables {
         let mut declared = Vec::new();
         for file in &files {
             for service in &file.service {
@@ -222,7 +233,7 @@ fn test_methods_match_the_protos() {
             .collect();
         declared.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         served.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        assert_eq!(served, declared, "{port:?}");
+        assert_eq!(served, declared);
     }
 }
 
@@ -254,7 +265,8 @@ fn test_client() {
 /// tests check what each answers when the core doesn't run it.
 #[test]
 fn test_methods_look_up_a_shard_only_if_they_have_one() {
-    for method in PUBLIC.as_flattened().iter().chain(&INTERNAL) {
+    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
+    for method in methods.chain(&HEALTH) {
         assert_eq!(
             method.shard == ShardIn::None,
             method.lookup == Lookup::None,
