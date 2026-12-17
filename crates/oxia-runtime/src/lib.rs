@@ -17,13 +17,19 @@
 //! a task or draws a random number except through its core's runtime, and none
 //! keeps a core's state in thread-locals.
 //!
-//! - **In production**, [`Runtime::compio`] serves a thread that compio runs: it
-//!   reads the monotonic clock, sleeps on compio's timers, spawns on compio's
-//!   executor, and seeds its random numbers from the OS.
+//! - **In production**, [`Runtime::block_on_compio`] runs a thread with compio, and
+//!   the runtime that it gives serves the thread: it reads the monotonic clock,
+//!   sleeps on compio's timers, spawns on compio's executor, and seeds its random
+//!   numbers from the OS.
 //! - **In tests**, every core's runtime comes from one [`Simulation`], which runs
 //!   all their tasks on the current thread, in virtual time. Among the tasks that
 //!   can run, it polls the one that its seed picks, and when none can, it moves time
 //!   to the next timer. A run replays exactly from its seed.
+//!
+//! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
+//! process: [`Runtime::block_on_compio`] and [`Simulation::block_on`] panic with
+//! it, whether its handle is awaited or not. compio's executor would give the panic
+//! to the task's handle only.
 
 mod rng;
 mod runtime;
