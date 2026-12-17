@@ -335,7 +335,7 @@ others of its connection.
 | The authority check, and the leader hint | The same copy. |
 | `Handshake` | The control thread, which owns the server's `MANIFEST`. |
 | `GetInfo` | The accepting core: the features are the binary's. |
-| `grpc.health.v1` | The accepting core, from a status that the control thread maintains. |
+| `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
 can push while the new one does, each through a core of its own. The control thread takes
@@ -368,9 +368,11 @@ which never ends it: with `OK`, as in the Go server.
 What health reports stays what the Go server reports
 ([compatibility](4-compatibility.md) §4): the default service serves from the start,
 `oxia-readiness` serves from the first assignments, and only a shutdown turns them off.
-Nothing in the Go server makes it unhealthy from inside. With one loop per shard, a loop
-that is stuck stops every shard it owns while the other cores go on answering health
-checks, so §13 asks whether the control thread should ping the cores.
+Nothing keeps these statuses: a core tells them from its copy of the assignments, which
+learns of the first ones, and of the close. Nothing in the Go server makes it unhealthy
+from inside. With one loop per shard, a loop that is stuck stops every shard it owns
+while the other cores go on answering health checks, so §13 asks whether the control
+thread should ping the cores.
 
 ## 10. Connections that a shard opens
 

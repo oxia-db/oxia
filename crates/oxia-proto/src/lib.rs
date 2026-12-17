@@ -12,16 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The messages of `common/proto`, generated at build time by buffa (D41), in
-//! one module per protobuf package.
+//! The messages of `common/proto`, and of the files of googleapis and gRPC that
+//! Oxia uses, generated at build time by buffa (D41), in one module per
+//! protobuf package.
 //!
 //! Each message has an owned type, and a view, in the package's
 //! `__buffa::view`, that borrows its bytes from the buffer that it was decoded
 //! from. The string fields are bytes, since Go doesn't check that they are
 //! UTF-8 and a key can be any bytes, except in the coordinator's files:
 //! `metadata.proto`, whose documents are stored with protobuf's JSON mapping,
-//! and `admin.proto`, its service. A field that a message doesn't know is kept,
-//! and written back, as Go does.
+//! and `admin.proto`, its service, and in those of googleapis and gRPC, whose
+//! strings Go checks. A field that a message doesn't know is kept, and written
+//! back, as Go does.
 
 #[allow(missing_docs)]
 mod generated {

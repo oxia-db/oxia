@@ -40,6 +40,7 @@ use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
+use oxia_proto::replication::KeySortingType;
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
 use tokio::io::duplex;
@@ -777,6 +778,17 @@ impl Core {
     ) -> Rc<PublicRouter<FakeShard>> {
         let state = Rc::clone(&self.state);
         Rc::new(PublicRouter::new(state, validate_authority))
+    }
+
+    /// The router of the port of a standalone server, with two shards.
+    pub(in crate::router) fn standalone(&self) -> Rc<PublicRouter<FakeShard>> {
+        let state = CoreState {
+            shards: Rc::clone(&self.state.shards),
+            streams: Rc::clone(&self.state.streams),
+            assignments: ShardAssignmentsDispatcher::standalone(2, KeySortingType::UNKNOWN),
+            instance_id: OnceCell::new(),
+        };
+        Rc::new(PublicRouter::new(Rc::new(state), false))
     }
 
     /// The router of the internal port, on a core that started bound to

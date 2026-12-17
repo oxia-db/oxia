@@ -450,6 +450,36 @@ fn test_route_internal_handshake_skips_the_instance_id() {
     assert_eq!(route, Ok(Route::NoShard));
 }
 
+/// The health service answers whatever authority a call names, and without the
+/// id of the instance, but for `List` on the internal port: Go's check of the
+/// id leaves out the two others only.
+#[test]
+fn test_route_health() {
+    let no_headers = HeaderMap::new();
+    let assignments = ShardAssignmentsDispatcher::new();
+    for name in ["Check", "List", "Watch"] {
+        let path = format!("/grpc.health.v1.Health/{name}");
+        let [public, internal] = [Port::Public, Port::Internal].map(|port| find(port, &path));
+
+        let route = route_public(
+            public.unwrap(),
+            &no_headers,
+            Some(&[]),
+            Some("10.0.0.1:6648"),
+            &assignments,
+            true,
+        );
+        assert_eq!(route, Ok(Route::NoShard), "{name}");
+
+        let route = route_internal(internal.unwrap(), &no_headers, Some(&[]), None);
+        let expected = match name {
+            "List" => Err(ProtocolError::NotInitialized.into()),
+            _ => Ok(Route::NoShard),
+        };
+        assert_eq!(route, expected, "{name}");
+    }
+}
+
 /// The checks of the calls that the router routes allocate nothing.
 #[test]
 fn test_route_allocations() {

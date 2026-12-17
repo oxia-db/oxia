@@ -111,10 +111,9 @@ impl<S: Shard> Service for PublicRouter<S> {
                 )
                 .await
             }
-            // The port has one method for no shard
-            Ok((_, None, message)) => {
+            Ok((method, None, message)) => {
                 let message = message.unwrap_or_default();
-                let served = no_shard::get_shard_assignments(&message, &core.assignments, call);
+                let served = no_shard::serve_public(method, &message, &core.assignments, call);
                 status_of(served.await)
             }
             Err(status) => status,

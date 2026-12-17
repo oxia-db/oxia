@@ -15,7 +15,8 @@
 //! The calls for no shard
 //! ([routing](../../../../../docs/rust/3-routing.md) §9), which the core that
 //! accepts them serves: `GetShardAssignments` from its copy of the
-//! assignments, and `GetInfo` from the features of the binary.
+//! assignments, and `GetInfo` from the features of the binary. Those of the
+//! health service are in [`health`].
 //!
 //! `PushShardAssignments` and `Handshake` change the whole server. The core
 //! passes what they ask to the control thread ([`serve_coordinator`]), which
@@ -40,13 +41,14 @@ use oxia_proto::replication::{
 use roble::Fs;
 use tokio::sync::oneshot;
 
+use super::health;
 use super::inbox::{Inbox, Sender, ToCore};
 use super::method::{Method, decode_status};
 use crate::assignment::{Assignments, ShardAssignmentsDispatcher};
 use crate::manifest::{Manifest, ManifestError};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// What the coordinator asks of the whole server, which the core that accepts
 /// the call passes to the control thread.
@@ -140,10 +142,25 @@ async fn bind<F: Fs>(
     Ok(bound)
 }
 
+/// Serves a call for no shard to `method`, of the public port, whose request
+/// is `message`.
+pub(super) async fn serve_public(
+    method: &Method,
+    message: &[u8],
+    assignments: &ShardAssignmentsDispatcher,
+    call: Call<'_>,
+) -> Result<(), Status> {
+    if method.service == health::SERVICE {
+        return health::serve(method, message, assignments, call).await;
+    }
+    // `GetShardAssignments`, the only other one
+    get_shard_assignments(message, assignments, call).await
+}
+
 /// Serves `GetShardAssignments`: sends the client that asks with `message` the
 /// `assignments` of its namespace, then each new version of them, until the
 /// server closes. The call is dropped when the client goes away.
-pub(super) async fn get_shard_assignments(
+async fn get_shard_assignments(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
     mut call: Call<'_>,
@@ -177,6 +194,9 @@ pub(super) async fn serve_internal(
     coordinator: &Sender<CoordinatorRequest>,
     mut call: Call<'_>,
 ) -> Result<(), Status> {
+    if method.service == health::SERVICE {
+        return health::serve(method, message, assignments, call).await;
+    }
     let response = match method.name {
         "PushShardAssignments" => {
             return push_shard_assignments(assignments, coordinator, &mut call.requests).await;
