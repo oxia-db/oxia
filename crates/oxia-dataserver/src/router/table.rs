@@ -26,9 +26,14 @@
 //! when the control thread took the question. And as a shard leaves the table
 //! before its core sends a call for it back, the question that follows never
 //! finds the shard where it was.
+//!
+//! The shutdown of the server closes the table: it places no more shards,
+//! and closes the copy of each core, whose inbox then has every shard that
+//! the table placed on the core, and none of the answers that follow.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::iter;
 
 use tokio::sync::oneshot;
 
@@ -58,6 +63,14 @@ pub enum ToControl {
         /// The shard.
         shard: i64,
     },
+    /// The server shuts down, as Go's director closes: the table places no
+    /// more shards, and closes the copy of each core
+    /// ([`Update::Close`]).
+    Close {
+        /// What each core answers once it has closed its copy: one for each
+        /// core, in their order.
+        closed: Vec<oneshot::Sender<()>>,
+    },
 }
 
 /// What the control thread tells a core of the table.
@@ -80,6 +93,11 @@ pub enum Update {
     /// through the inbox rather than straight to the call, whose task no
     /// other thread then wakes.
     Answer(oneshot::Sender<()>),
+    /// The table has closed: the core's copy refuses every call from now on,
+    /// which the core answers with the sender. It comes before the answers to
+    /// the questions that the table takes after its close, and after every
+    /// shard that the table placed on the core.
+    Close(oneshot::Sender<()>),
 }
 
 /// The table of the shards. The control thread owns it, and the cores reach
@@ -91,6 +109,8 @@ pub struct ShardTable {
     /// How many shards each core runs.
     loads: Vec<usize>,
     inboxes: Vec<Sender<ToCore>>,
+    /// Whether the server shuts down: the table places no more shards.
+    closed: bool,
 }
 
 impl ShardTable {
@@ -101,10 +121,11 @@ impl ShardTable {
             cores: HashMap::new(),
             loads: vec![0; inboxes.len()],
             inboxes,
+            closed: false,
         }
     }
 
-    /// Takes a letter of a core.
+    /// Takes a letter of a core, or of the server's shutdown.
     pub fn take(&mut self, letter: ToControl) {
         match letter {
             ToControl::Find {
@@ -113,12 +134,19 @@ impl ShardTable {
                 open,
                 answer,
             } => {
-                if open {
+                if open && !self.closed {
                     self.open(shard);
                 }
                 self.tell(core, Update::Answer(answer));
             }
             ToControl::Left { shard } => self.remove(shard),
+            ToControl::Close { closed } => {
+                self.closed = true;
+                let cores = (0..self.inboxes.len()).map(CoreId);
+                for (core, closed) in iter::zip(cores, closed) {
+                    self.tell(core, Update::Close(closed));
+                }
+            }
         }
     }
 

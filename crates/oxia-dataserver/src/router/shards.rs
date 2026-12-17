@@ -23,14 +23,18 @@
 //! router then asks the control thread, as it does for a shard that the copy
 //! doesn't have.
 //!
+//! The shutdown of the server closes the table, which closes each copy
+//! ([`Update::Close`]): from then on, a call for any shard is refused with
+//! `ErrResourceUnavailable`, as Go's director refuses it once closed. Then
+//! each core closes the shards that it runs
+//! ([`close_running`](Shards::close_running)).
+//!
 //! Not ported yet: what has a shard leave ([`Entry::leave`]), its deletion or
 //! a failure to open, what the calls that still wait for it get, and the
 //! counts of the leaders and of the followers (`oxia_server_leaders_count`
-//! and `oxia_server_followers_count`), which come with the controllers; and
-//! the close of the table, which refuses the calls with
-//! `ErrResourceUnavailable` from then on, with the shutdown of the server.
+//! and `oxia_server_followers_count`), which come with the controllers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
@@ -55,6 +59,11 @@ pub trait Shard: 'static {
     /// Takes `stream`, a call to the shard: the shard reads its frames, and
     /// answers it, from then on.
     fn open(self: Rc<Self>, stream: ShardEnd);
+
+    /// Closes the shard, as the server shuts down, as Go's director closes its
+    /// controllers: it ends the calls that it has, whose ports wait for them
+    /// to end, and closes its log and its database. It gets no call after.
+    fn close(self: Rc<Self>) -> impl Future<Output = ()>;
 }
 
 /// Where a shard runs.
@@ -83,6 +92,8 @@ impl<S> Clone for Place<S> {
 pub struct Shards<S> {
     core: CoreId,
     places: RefCell<HashMap<i64, Place<S>>>,
+    /// Whether the table has closed: the copy refuses every call.
+    closed: Cell<bool>,
     /// Makes a shard that the control thread places on the core.
     new_shard: Box<dyn Fn(i64, Entry<S>) -> S>,
     control: Sender<ToControl>,
@@ -101,6 +112,7 @@ impl<S> Shards<S> {
         Rc::new(Shards {
             core,
             places: RefCell::default(),
+            closed: Cell::new(false),
             new_shard: Box::new(new_shard),
             control,
         })
@@ -109,7 +121,11 @@ impl<S> Shards<S> {
     /// Where `shard` runs, as far as the core knows. It is right about the
     /// shards of this core. Another core may no longer run the shard, and a
     /// shard that has no place may have one since: [`ask`](Self::ask) says.
+    /// None once the table has closed.
     pub fn get(&self, shard: i64) -> Option<Place<S>> {
+        if self.closed.get() {
+            return None;
+        }
         self.places.borrow().get(&shard).cloned()
     }
 
@@ -126,8 +142,9 @@ impl<S> Shards<S> {
     /// the same for all the calls that race to open it.
     ///
     /// Each call asks for itself: the answer to an earlier question could be
-    /// older than the call. Without a control thread, which stops with the
-    /// server, the answer is `ErrResourceUnavailable`.
+    /// older than the call. Once the table has closed, or without a control
+    /// thread, which stops with the server, the answer is
+    /// `ErrResourceUnavailable`.
     pub async fn ask(&self, shard: i64, open: bool) -> Result<Option<Place<S>>, ProtocolError> {
         loop {
             let (answer, answered) = oneshot::channel();
@@ -139,6 +156,11 @@ impl<S> Shards<S> {
             });
             let answered = answered.await;
             answered.map_err(|_| ProtocolError::ResourceUnavailable)?;
+            // The table closes the copy before it answers the questions
+            // that it takes after its close
+            if self.closed.get() {
+                return Err(ProtocolError::ResourceUnavailable);
+            }
             let place = self.get(shard);
             // Opened, the shard may have left again before this task ran
             if place.is_some() || !open {
@@ -166,6 +188,31 @@ impl<S> Shards<S> {
                 // The call may have ended, and no longer wait
                 let _ = answer.send(());
             }
+            Update::Close(closed) => {
+                self.closed.set(true);
+                // Fails if the control thread has stopped
+                let _ = closed.send(());
+            }
+        }
+    }
+}
+
+impl<S: Shard> Shards<S> {
+    /// Closes the shards that the core runs, one at a time, in the order of
+    /// their ids, as Go's director closes its controllers, once the table has
+    /// closed the copy: the core runs none after.
+    pub async fn close_running(&self) {
+        let places = self.places.take();
+        let mut running: Vec<_> = places
+            .into_iter()
+            .filter_map(|(id, place)| match place {
+                Place::Here(shard) => Some((id, shard)),
+                Place::There(_) => None,
+            })
+            .collect();
+        running.sort_unstable_by_key(|(id, _)| *id);
+        for (_, shard) in running {
+            shard.close().await;
         }
     }
 }

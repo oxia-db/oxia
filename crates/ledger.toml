@@ -184,6 +184,11 @@ TestStreamReaderRunLeavesNoReaderBehindOnContextDone = { not_applicable = "Go's 
 TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 
+["oxiad/dataserver/controller"]
+TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
+# Owed: TestShardsDirectorCheckpointFailsWhenClosed, TestShardsDirectorCommitOffsetFailsWhenClosed, TestShardsDirectorWithDatabaseFailsWhenClosed, for the director's lookups of the backup, which come with it.
+
 ["oxiad/dataserver/controller/lead"]
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }

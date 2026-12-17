@@ -681,12 +681,14 @@ const PUBLIC_ROUTED: [&str; 10] = [
     "CloseSession",
 ];
 
-/// A shard that serves its calls with a hook of the test's.
+/// A shard that serves its calls with a hook of the test's, and closes with
+/// another.
 pub(in crate::router) struct FakeShard {
-    id: i64,
+    pub(in crate::router) id: i64,
     /// What the shard leaves by, until it does.
     entry: Cell<Option<Entry<FakeShard>>>,
     serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)>,
+    close: Rc<dyn Fn(Rc<FakeShard>) -> Task>,
 }
 
 impl Shard for FakeShard {
@@ -694,17 +696,34 @@ impl Shard for FakeShard {
         let serve = Rc::clone(&self.serve);
         serve(self, stream);
     }
+
+    fn close(self: Rc<Self>) -> impl Future<Output = ()> {
+        let close = Rc::clone(&self.close);
+        close(self)
+    }
 }
 
-/// Makes the shards that serve their calls with the hook `serve`.
+/// Makes the shards that serve their calls with the hook `serve`, and close
+/// at once.
 pub(in crate::router) fn serving(
     serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
 ) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    serving_and_closing(serve, |_| Box::pin(async {}))
+}
+
+/// Makes the shards that serve their calls with the hook `serve`, and close
+/// with the hook `close`.
+pub(in crate::router) fn serving_and_closing(
+    serve: impl Fn(Rc<FakeShard>, ShardEnd) + 'static,
+    close: impl Fn(Rc<FakeShard>) -> Task + 'static,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
     let serve: Rc<dyn Fn(Rc<FakeShard>, ShardEnd)> = Rc::new(serve);
+    let close: Rc<dyn Fn(Rc<FakeShard>) -> Task> = Rc::new(close);
     move |id, entry| FakeShard {
         id,
         entry: Cell::new(Some(entry)),
         serve: Rc::clone(&serve),
+        close: Rc::clone(&close),
     }
 }
 
