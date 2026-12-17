@@ -28,7 +28,7 @@ use oxia_alloc_counter::allocations;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use super::{Runtime, message};
+use super::{Runtime, panic_message};
 use crate::{Elapsed, Instant, Simulation};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -74,7 +74,7 @@ fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
             future::pending::<()>().await
         })
     });
-    assert_eq!(message(&*panicked.unwrap_err()), "first");
+    assert_eq!(panic_message(&*panicked.unwrap_err()), "first");
 }
 
 /// A task that panics in compio's last run of the tasks, once `main` has
@@ -86,7 +86,7 @@ fn test_runtime_block_on_compio_panics_with_a_task_panic_after_main() {
             rt.spawn(async { panic!("late") }).detach();
         })
     });
-    assert_eq!(message(&*panicked.unwrap_err()), "late");
+    assert_eq!(panic_message(&*panicked.unwrap_err()), "late");
 }
 
 /// Once a task has panicked, `main` doesn't run again.
@@ -103,7 +103,7 @@ fn test_runtime_block_on_compio_runs_main_no_more_once_a_task_panicked() {
             })
         })
     }));
-    assert_eq!(message(&*panicked.unwrap_err()), "a task's panic");
+    assert_eq!(panic_message(&*panicked.unwrap_err()), "a task's panic");
     assert_eq!(polls.get(), 1);
 }
 
@@ -126,7 +126,7 @@ fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
             }
         })
     }));
-    assert_eq!(message(&*panicked.unwrap_err()), "a task's panic");
+    assert_eq!(panic_message(&*panicked.unwrap_err()), "a task's panic");
     assert!(dropped.get());
 }
 
@@ -150,7 +150,7 @@ fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
             }
         })
     }));
-    assert_eq!(message(&*panicked.unwrap_err()), "main's panic");
+    assert_eq!(panic_message(&*panicked.unwrap_err()), "main's panic");
     assert!(dropped.get());
 }
 
@@ -317,13 +317,13 @@ fn test_join_handle_debug() {
 
 /// The message of a panic, as std's hook prints it, of each kind of payload.
 #[test]
-fn test_message() {
+fn test_panic_message() {
     let payloads: [Box<dyn Any + Send>; 3] = [
         Box::new("literal"),
         Box::new("formatted".to_owned()),
         Box::new(7),
     ];
-    let messages = payloads.map(|payload| message(&*payload));
+    let messages = payloads.map(|payload| panic_message(&*payload));
     assert_eq!(messages, ["literal", "formatted", "Box<dyn Any>"]);
 }
 

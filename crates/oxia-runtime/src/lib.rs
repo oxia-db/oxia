@@ -36,6 +36,6 @@ mod runtime;
 mod sim;
 mod time;
 
-pub use runtime::{JoinHandle, Runtime};
+pub use runtime::{JoinHandle, Runtime, panic_message};
 pub use sim::Simulation;
 pub use time::{Elapsed, Instant};
