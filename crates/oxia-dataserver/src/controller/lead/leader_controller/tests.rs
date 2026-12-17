@@ -185,6 +185,22 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
         );
         assert_eq!(lc.term(), INVALID_TERM);
         assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+
+        // The controller is still usable for a term with supported features
+        let request = NewTermRequest {
+            shard: SHARD,
+            term: 1,
+            options: NewTermOptions {
+                enable_notifications: true,
+                features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+                ..NewTermOptions::default()
+            }
+            .into(),
+            ..NewTermRequest::default()
+        };
+        let response = new_term_with(&lc, &request).await.unwrap();
+        assert!(response.features_enabled.is_empty());
+        assert_eq!(lc.status(), ServingStatus::FENCED);
         lc.close().await.unwrap();
     });
 }
@@ -276,6 +292,35 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(head(&response), (2, 3));
         assert_eq!(response.commit_offset, Some(3));
+        lc.close().await.unwrap();
+    });
+}
+
+/// A database that holds a prefix of the log gets only the entries after its
+/// commit offset: those it holds aren't applied again.
+#[test]
+fn test_leader_controller_become_leader_applies_after_the_database_commit_offset() {
+    simulate(async |env| {
+        env.append_writes(0..4).await;
+        for offset in 0..2 {
+            let request = puts(vec![put(format!("key-{offset}"), "v")]);
+            env.apply(&write_entry(offset, request)).await;
+        }
+        let lc = env.open().await;
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 3));
+        assert_eq!(response.commit_offset, Some(1));
+
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        assert_eq!(lc.db.read_commit_offset().await.unwrap(), 4);
+        // Each key holds the version of its only put: applied again, the
+        // first two would take new versions, and push the others' along
+        for (offset, key) in ["key-0", "key-1", "key-2", "key-3"].into_iter().enumerate() {
+            let found = get(&lc.db, key).await;
+            let version = found.version.as_option().unwrap();
+            assert_eq!(version.version_id, offset as i64, "{key}");
+            assert_eq!(version.modifications_count, 0, "{key}");
+        }
         lc.close().await.unwrap();
     });
 }
