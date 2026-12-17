@@ -21,12 +21,17 @@
 //! such as the default `0.0.0.0`, binds IPv6's, which takes the clients of
 //! IPv4 too where the system maps them into IPv6. The connections it accepts
 //! have the options of Go's: `TCP_NODELAY`, and TCP keep-alive.
+//!
+//! Each core of a data server accepts the connections of a port on a socket
+//! of its own, with `SO_REUSEPORT` (routing §2): Linux deals the connections
+//! out among the sockets, where macOS gives them all to one.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker, ready};
@@ -59,10 +64,11 @@ const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
 
 /// A server of gRPC on a TCP address, as Go's `defaultGrpcServer`.
 ///
-/// [`start`](Self::start) binds it and starts accepting, and
-/// [`close`](Self::close) stops it as grpc-go's `GracefulStop` does. Dropped
-/// instead, it stops accepting at once, and its connections stay open until
-/// their clients close them.
+/// [`start`](Self::start) binds it and starts accepting, or
+/// [`serve`](Self::serve) starts accepting on a socket that [`bind`] bound
+/// for one of the cores that accept on a port. [`close`](Self::close) stops
+/// it as grpc-go's `GracefulStop` does. Dropped instead, it stops accepting at
+/// once, and its connections stay open until their clients close them.
 #[derive(Debug)]
 pub struct GrpcServer {
     /// The name that its logs give it.
@@ -77,27 +83,35 @@ pub struct GrpcServer {
 
 impl GrpcServer {
     /// Starts a server of `service` on `bind_address`, as Go's
-    /// `StartGrpcServer`: it binds the address, and accepts its connections on
-    /// a task of `runtime`, which compio runs.
-    ///
-    /// The address is `host:port`, as Go's `net.Listen` takes it. The host is
-    /// an IP address, without a zone, or a name, which binds its first IPv4
-    /// address, else its first one, or nothing, for every address. The port is
-    /// a number, or nothing, for one that the system picks; Go takes the name
-    /// of a service too.
+    /// `StartGrpcServer`: it binds the address as [`bind`] does for one
+    /// server, and accepts its connections on a task of `runtime`, which
+    /// compio runs.
     pub async fn start<S: Service>(
         runtime: &Runtime,
         name: &str,
         bind_address: &str,
         service: Rc<S>,
     ) -> Result<GrpcServer, StartError> {
-        let (listener, address) = listen(bind_address).await.map_err(|source| StartError {
-            name: name.to_owned(),
-            bind_address: bind_address.to_owned(),
-            source,
-        })?;
+        let mut sockets = bind(name, bind_address, NonZeroUsize::MIN).await?;
+        let socket = sockets.pop().expect("checked: a socket for each server");
+        Ok(GrpcServer::serve(runtime, name, socket, service))
+    }
+
+    /// Starts a server of `service` on `socket`, which listens, as [`bind`]
+    /// returns it, and accepts its connections on a task of `runtime`, which
+    /// compio runs.
+    pub fn serve<S: Service>(
+        runtime: &Runtime,
+        name: &str,
+        socket: std::net::TcpListener,
+        service: Rc<S>,
+    ) -> GrpcServer {
+        let address = socket.local_addr().expect("a bound socket has an address");
+        // compio's drivers of Unix keep no state of a socket: they only make it
+        // non-blocking, where they poll
+        let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
         let closing = Rc::<Closing>::default();
-        let accepting = serve(
+        let accepting = accept_loop(
             runtime.clone(),
             name.to_owned(),
             address,
@@ -107,12 +121,12 @@ impl GrpcServer {
         );
         let accepting = runtime.spawn(accepting);
         tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
-        Ok(GrpcServer {
+        GrpcServer {
             name: name.to_owned(),
             address,
             closing,
             accepting,
-        })
+        }
     }
 
     /// The port that the server listens on.
@@ -150,10 +164,44 @@ pub struct StartError {
     pub source: io::Error,
 }
 
+impl StartError {
+    fn new(name: &str, bind_address: &str, source: io::Error) -> Self {
+        StartError {
+            name: name.to_owned(),
+            bind_address: bind_address.to_owned(),
+            source,
+        }
+    }
+}
+
+/// Binds `bind_address` for `count` servers of `name`, one on each core that
+/// accepts its connections, and returns their sockets, which listen: each
+/// server takes one with [`GrpcServer::serve`], on its core.
+///
+/// The address is `host:port`, as Go's `net.Listen` takes it. The host is
+/// an IP address, without a zone, or a name, which binds its first IPv4
+/// address, else its first one, or nothing, for every address. The port is
+/// a number, or nothing, for one that the system picks; Go takes the name
+/// of a service too.
+///
+/// The first socket binds the address as Go's `net.Listen` does: a port that
+/// another socket has fails the bind, and the system picks the port that
+/// port 0 becomes. Only then does it let the others share its port, with
+/// `SO_REUSEPORT`: so another server that starts on the port fails too.
+pub async fn bind(
+    name: &str,
+    bind_address: &str,
+    count: NonZeroUsize,
+) -> Result<Vec<std::net::TcpListener>, StartError> {
+    listen(bind_address, count)
+        .await
+        .map_err(|source| StartError::new(name, bind_address, source))
+}
+
 /// Accepts the connections of `listener`, and serves each on a task of its
 /// own, until the server closes or an accept fails for good, as grpc-go's
 /// `Serve` does. It then closes `listener`.
-async fn serve<S: Service>(
+async fn accept_loop<S: Service>(
     runtime: Runtime,
     name: String,
     address: SocketAddr,
@@ -281,15 +329,44 @@ fn is_temporary(error: &io::Error) -> bool {
     )
 }
 
-/// Binds `address` and listens on it, as Go's `net.Listen("tcp", address)`
-/// does, and returns the listener with the address that it is bound to.
-async fn listen(address: &str) -> io::Result<(TcpListener, SocketAddr)> {
+/// Binds `address` with `count` sockets that listen on it, as [`bind`]
+/// describes: the first as Go's `net.Listen("tcp", address)` does.
+async fn listen(address: &str, count: NonZeroUsize) -> io::Result<Vec<std::net::TcpListener>> {
     let (host, port) = split_host_port(address)?;
     let ip = match host {
         "" => None,
         host => Some(lookup(host, port).await?),
     };
     let (address, dual_stack) = socket_address(ip, port, maps_ipv4());
+    let first = socket(address, dual_stack)?;
+    first.bind(&address.into())?;
+    // Only once bound, so that the bind fails as Go's does; and with no other
+    // socket to share the port with, the port stays Go's
+    if count.get() > 1 {
+        first.set_reuse_port(true)?;
+    }
+    first.listen(BACKLOG)?;
+    // The port that the system picked for port 0
+    let address = first.local_addr()?;
+    let address = address.as_socket().expect("checked: a socket of IP");
+    let mut sockets = vec![std::net::TcpListener::from(first)];
+    for _ in 1..count.get() {
+        let socket = socket(address, dual_stack)?;
+        socket.set_reuse_port(true)?;
+        socket.bind(&address.into())?;
+        socket.listen(BACKLOG)?;
+        sockets.push(socket.into());
+    }
+    Ok(sockets)
+}
+
+/// The backlog that Go asks for, which the system caps at its largest.
+const BACKLOG: i32 = i32::MAX;
+
+/// A socket of TCP for `address`, with the options of Go's listeners:
+/// `SO_REUSEADDR`, and IPv4's clients too, on IPv6's wildcard, when
+/// `dual_stack`.
+fn socket(address: SocketAddr, dual_stack: bool) -> io::Result<Socket> {
     let socket = Socket::new(
         Domain::for_address(address),
         Type::STREAM,
@@ -299,13 +376,7 @@ async fn listen(address: &str) -> io::Result<(TcpListener, SocketAddr)> {
         socket.set_only_v6(false)?;
     }
     socket.set_reuse_address(true)?;
-    socket.bind(&address.into())?;
-    // The system caps the backlog at its largest, which is the backlog that
-    // Go asks for
-    socket.listen(i32::MAX)?;
-    let listener = TcpListener::from_std(socket.into())?;
-    let address = listener.local_addr()?;
-    Ok((listener, address))
+    Ok(socket)
 }
 
 /// The host and the port of `address`, as Go's `SplitHostPort` splits them,
