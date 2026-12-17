@@ -898,7 +898,7 @@ fn shaken(status: u8) -> Answer {
     expected(&[&response], &ok())
 }
 
-pub(in crate::router) fn ok() -> Status {
+pub(crate) fn ok() -> Status {
     Status::new(Code::Ok, "")
 }
 

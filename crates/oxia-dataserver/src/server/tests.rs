@@ -1,0 +1,616 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests start servers on ports of 127.0.0.1, and call them through h2,
+//! from a runtime of compio's on the test's thread. The test closes a server
+//! on another thread when it has calls to read meanwhile.
+
+use std::cell::RefCell;
+use std::fs::{self, File};
+use std::future::pending;
+use std::net::{Ipv4Addr, TcpListener as StdListener};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, ready};
+use std::time::Duration;
+
+use buffa::Message;
+use bytes::Bytes;
+use compio::net::TcpStream;
+use compio_io::compat::AsyncStream;
+use futures_io::AsyncBufRead;
+use h2::RecvStream;
+use h2::client::{ResponseFuture, SendRequest};
+use oxia_common::constant::ProtocolError;
+use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
+use oxia_proto::grpc::health::v1::HealthCheckResponse;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use rustix::io::Errno;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{Barrier, Semaphore};
+
+use super::*;
+use crate::router::no_shard::tests::ok;
+use crate::router::service::tests::{
+    FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
+};
+use crate::router::stream::ShardEnd;
+
+/// The close goes in Go's order, each step on every core before the next one:
+/// the health checks say NOT_SERVING and end; the table closes, and the ports,
+/// which still serve, refuse the calls; each core closes its shards, which
+/// ends the calls that they hold; and the ports close, which frees them.
+#[test]
+fn test_server_close_closes_in_go_order() {
+    let _ports = ports();
+    let dir = DataDir::new("close");
+    // The close of each of the two shards, and the test
+    let barrier = Arc::new(Barrier::new(3));
+    let (held, mut holding) = unbounded_channel();
+    let new_shards = {
+        let barrier = Arc::clone(&barrier);
+        move || holding_calls(held.clone(), Arc::clone(&barrier))
+    };
+    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    let closed = Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        bind(&client).await;
+        let (watch, _send) = start(&client, WATCH, &[], &[b""]).await;
+        let mut watch = Messages::of(watch).await;
+        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
+        // The table places the first shard on the first core, the next on
+        // the other
+        let mut calls = Vec::new();
+        for shard in [1, 2] {
+            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
+            assert_eq!(holding.recv().await, Some(i64::from(shard)));
+            calls.push(call);
+        }
+        let closed = thread::spawn(move || server.close());
+        assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
+        assert_eq!(watch.end().await, "0");
+        // Both shards close
+        barrier.wait().await;
+        let (refused, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(3)]).await;
+        let unavailable = Status::from(ProtocolError::ResourceUnavailable);
+        assert_eq!(answer(refused).await, expected(&[], &unavailable));
+        barrier.wait().await;
+        for call in calls {
+            assert_eq!(answer(call).await, expected(&[], &closed_calls()));
+        }
+        closed
+    });
+    closed.unwrap().join().unwrap().unwrap();
+    for port in [public_port, internal_port] {
+        StdListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+}
+
+/// The ports close as Go's do, the public one first, and each waits for the
+/// calls left, as `GracefulStop` does: here a call that its shard keeps past
+/// its close.
+#[test]
+fn test_server_close_waits_for_the_calls_left() {
+    let _ports = ports();
+    let dir = DataDir::new("left");
+    let (held, mut holding) = unbounded_channel();
+    let release = Arc::new(Semaphore::new(0));
+    let new_shards = {
+        let release = Arc::clone(&release);
+        move || keeping_calls(held.clone(), Arc::clone(&release))
+    };
+    let server = Server::start(options(1, &dir), new_shards).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    let closed = Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        bind(&client).await;
+        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
+        holding.recv().await.unwrap();
+        let closed = thread::spawn(move || server.close());
+        // Once the shards have closed
+        while TcpStream::connect((Ipv4Addr::LOCALHOST, public_port))
+            .await
+            .is_ok()
+        {
+            runtime.sleep(Duration::from_millis(1)).await;
+        }
+        release.add_permits(1);
+        assert_eq!(answer(call).await, expected(&[], &closed_calls()));
+        closed
+    })
+    .unwrap();
+    closed.join().unwrap().unwrap();
+}
+
+/// A core that stops in the middle of the close stops the others, in the
+/// middle of a step too: the close of the shard of the first core never ends,
+/// and that of the other core panics.
+#[test]
+fn test_server_close_stops_every_core_once_one_stops() {
+    let _ports = ports();
+    let dir = DataDir::new("stop");
+    let new_shards = || {
+        serving_and_closing(drop_call, |shard| -> Task {
+            if shard.id == 2 {
+                panic!("the close of shard 2");
+            }
+            Box::pin(pending())
+        })
+    };
+    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let internal_port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        bind(&client).await;
+        for shard in [1, 2] {
+            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
+            answer(call).await;
+        }
+    })
+    .unwrap();
+    let stopped = server.close().unwrap_err();
+    assert_eq!(
+        stopped.to_string(),
+        "oxia-core-1 panicked: the close of shard 2"
+    );
+}
+
+/// A task of a core that panics stops the server, which reports the panic:
+/// that of the call of a shard, which opens the shard in its task, as the
+/// server has one core.
+#[test]
+fn test_server_close_reports_the_panic_of_a_task() {
+    let _ports = ports();
+    let dir = DataDir::new("task");
+    let new_shards = || serving(|shard, _| panic!("the call of shard {}", shard.id));
+    let server = Server::start(options(1, &dir), new_shards).unwrap();
+    let internal_port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        bind(&client).await;
+        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
+        // The connection ends with the core
+        assert!(call.await.is_err());
+    })
+    .unwrap();
+    let stopped = server.close().unwrap_err();
+    assert_eq!(
+        stopped.to_string(),
+        "oxia-core-0 panicked: the call of shard 1"
+    );
+}
+
+/// A core that panics stops the server, which reports the panic: that of the
+/// core that makes a shard, as its inbox tells it to. The other core stops
+/// then too, before the close.
+#[test]
+fn test_server_close_reports_the_panic_of_a_core() {
+    let _ports = ports();
+    let dir = DataDir::new("core");
+    let (dropped, mut drops) = unbounded_channel();
+    let new_shards = move || {
+        // Dropped with the shards of its core, once the core has stopped
+        let dropped = Dropped(dropped.clone());
+        move |shard: i64, _: Entry<FakeShard>| -> FakeShard {
+            let _dropped = &dropped;
+            panic!("the shard {shard}")
+        }
+    };
+    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let internal_port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        bind(&client).await;
+        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
+        assert!(call.await.is_err());
+        for _ in 0..2 {
+            drops.recv().await.unwrap();
+        }
+    })
+    .unwrap();
+    let stopped = server.close().unwrap_err();
+    assert_eq!(stopped.to_string(), "oxia-core-0 panicked: the shard 1");
+}
+
+/// The public port checks the authority of a call as the options say: before
+/// any assignments, the check refuses every call.
+#[test]
+fn test_server_start_checks_the_authority_as_its_options_say() {
+    let _ports = ports();
+    let dir = DataDir::new("authority");
+    let not_initialized = Status::from(ProtocolError::NotInitialized);
+    let not_leader = Status::from(ProtocolError::NodeIsNotLeader);
+    for (validation, status) in [(true, not_initialized), (false, not_leader)] {
+        let mut options = options(1, &dir);
+        options.authority_validation = validation;
+        let server = Server::start(options, || serving(drop_call)).unwrap();
+        let public_port = server.public_port();
+        Runtime::block_on_compio(|runtime| async move {
+            let client = connect(&runtime, public_port).await;
+            let (call, _send) = start(&client, READ, &[], &[b"\x08\x05"]).await;
+            assert_eq!(answer(call).await, expected(&[], &status), "{validation}");
+        })
+        .unwrap();
+        server.close().unwrap();
+    }
+}
+
+/// A server starts bound to the instance of its `MANIFEST`: the calls of the
+/// cluster reach the shards on every core without a handshake.
+#[test]
+fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
+    let _ports = ports();
+    let dir = DataDir::new("manifest");
+    Runtime::block_on_compio(|_| async {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        assert!(manifest.set_instance_id("cluster-a").await.unwrap());
+    })
+    .unwrap();
+    let new_shards = || serving(|_, end| end.close(ok()));
+    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let internal_port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, internal_port).await;
+        // A shard on each core
+        for shard in [1, 2] {
+            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
+            assert_eq!(answer(call).await, expected(&[], &ok()));
+        }
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// The start fails with the address of the public port, which another socket
+/// has, and frees the internal one as it returns. Go waits for it: a gRPC
+/// server stopped before it served closes its listener later.
+#[test]
+fn test_server_start_releases_what_it_started_on_error() {
+    let _ports = ports();
+    let dir = DataDir::new("release");
+    let public = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let public_address = public.local_addr().unwrap().to_string();
+    // Picked up front, to check that the start frees it
+    let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let internal_address = internal.local_addr().unwrap();
+    drop(internal);
+    let mut options = options(2, &dir);
+    options.public_bind_address.clone_from(&public_address);
+    options.internal_bind_address = internal_address.to_string();
+    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let failed = format!("failed to start the public gRPC server on {public_address}: ");
+    assert!(error.to_string().starts_with(&failed), "{error}");
+    drop(StdListener::bind(internal_address).unwrap());
+    // A retry binds the same internal address and opens the same directory
+    options.public_bind_address = "127.0.0.1:0".to_owned();
+    let server = Server::start(options, || serving(drop_call)).unwrap();
+    assert_eq!(server.internal_port(), internal_address.port());
+    server.close().unwrap();
+}
+
+/// The start fails with the address of the internal port, which another
+/// socket has, and releases what it started: a retry opens the same
+/// directory.
+#[test]
+fn test_server_start_releases_what_it_started_on_startup_error() {
+    let _ports = ports();
+    let dir = DataDir::new("startup");
+    let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let internal_address = internal.local_addr().unwrap().to_string();
+    let mut options = options(1, &dir);
+    options.internal_bind_address.clone_from(&internal_address);
+    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
+    assert!(error.to_string().starts_with(&failed), "{error}");
+    options.internal_bind_address = "127.0.0.1:0".to_owned();
+    let server = Server::start(options, || serving(drop_call)).unwrap();
+    server.close().unwrap();
+}
+
+/// The start fails when the `MANIFEST` can't be opened: its directory can't be
+/// made under a file.
+#[test]
+fn test_server_start_fails_without_its_manifest() {
+    let dir = DataDir::new("file");
+    fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("file");
+    fs::write(&file, b"").unwrap();
+    let mut options = options(1, &dir);
+    options.data_dir = file.join("db");
+    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+    assert!(matches!(error, StartError::Manifest(_)), "{error}");
+}
+
+/// The start fails when a core panics as it starts, once the cores that
+/// started have ended.
+#[test]
+fn test_server_start_fails_when_a_core_panics() {
+    let _ports = ports();
+    let dir = DataDir::new("panic");
+    let new_shards =
+        || -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
+    let error = Server::start(options(2, &dir), new_shards).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "oxia-core-0 panicked: the shards of a core"
+    );
+}
+
+/// The start fails once the process may open no more files: compio doesn't
+/// start on the control thread. It runs in a process of its own, whose limit
+/// of files it lowers.
+#[test]
+fn test_server_start_fails_when_compio_fails() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = DataDir::new("compio");
+        let _files = exhaust_files();
+        let error = Server::start(options(1, &dir), || serving(drop_call)).unwrap_err();
+        let failed = io::Error::from(Errno::MFILE);
+        let expected = format!("failed to start compio on oxia-control: {failed}");
+        assert_eq!(error.to_string(), expected);
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_server_start_fails_when_compio_fails");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+const WATCH: &str = "/grpc.health.v1.Health/Watch";
+const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+
+/// The id of the instance that the tests bind the servers to, as a call of the
+/// cluster carries it.
+const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
+
+/// The options of a server of `cores` on ports that the system picks, with its
+/// data in `dir`.
+fn options(cores: usize, dir: &DataDir) -> ServerOptions {
+    ServerOptions {
+        cores: NonZeroUsize::new(cores).unwrap(),
+        public_bind_address: "127.0.0.1:0".to_owned(),
+        internal_bind_address: "127.0.0.1:0".to_owned(),
+        data_dir: dir.0.clone(),
+        authority_validation: true,
+    }
+}
+
+/// What makes shards that hold each call that they get, and tell `held` of
+/// it. Their close waits at `barrier` twice, for the test to see it and then
+/// to let it go on, and ends the calls that they hold.
+fn holding_calls(
+    held: UnboundedSender<i64>,
+    barrier: Arc<Barrier>,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    let calls = Rc::new(RefCell::new(Vec::<ShardEnd>::new()));
+    let hold = Rc::clone(&calls);
+    let serve = move |shard: Rc<FakeShard>, end| {
+        hold.borrow_mut().push(end);
+        held.send(shard.id).unwrap();
+    };
+    serving_and_closing(serve, move |_| {
+        let (calls, barrier) = (Rc::clone(&calls), Arc::clone(&barrier));
+        Box::pin(async move {
+            barrier.wait().await;
+            barrier.wait().await;
+            for end in calls.take() {
+                end.close(closed_calls());
+            }
+        })
+    })
+}
+
+/// What makes shards that keep each call that they get past their close, and
+/// tell `held` of it: the call ends once `release` has a permit for it.
+fn keeping_calls(
+    held: UnboundedSender<()>,
+    release: Arc<Semaphore>,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    let runtime = Runtime::compio();
+    serving(move |_, end| {
+        let release = Arc::clone(&release);
+        let ended = async move {
+            release.acquire().await.unwrap().forget();
+            end.close(closed_calls());
+        };
+        runtime.spawn(ended).detach();
+        held.send(()).unwrap();
+    })
+}
+
+/// Tells its receiver once dropped.
+struct Dropped(UnboundedSender<()>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.send(()).unwrap();
+    }
+}
+
+/// The status that the shards of [`holding_calls`] and [`keeping_calls`] end
+/// their calls with.
+fn closed_calls() -> Status {
+    Status::new(Code::Unavailable, "the shard closed")
+}
+
+/// The request of `NewTerm` for `shard`.
+fn new_term(shard: u8) -> [u8; 2] {
+    [0x10, shard]
+}
+
+/// The message of the health service that says `status`.
+fn health(status: ServingStatus) -> Bytes {
+    let response = HealthCheckResponse {
+        status: status.into(),
+        ..Default::default()
+    };
+    Bytes::from(response.encode_to_vec())
+}
+
+/// Binds the server of `client` to the instance of [`INSTANCE`].
+async fn bind(client: &SendRequest<Bytes>) {
+    let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
+    let (_, (code, ..)) = answer(call).await;
+    assert_eq!(code, "0");
+}
+
+/// A client of h2's, on the runtime of compio's of the test, to `port` of
+/// 127.0.0.1.
+async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
+    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    let (client, connection) = h2::client::handshake(io).await.unwrap();
+    runtime
+        .spawn(async move {
+            let _ = connection.await;
+        })
+        .detach();
+    client
+}
+
+/// The messages of a call, as they come.
+struct Messages {
+    body: RecvStream,
+    deframer: MessageDeframer,
+}
+
+impl Messages {
+    /// The messages of the answer to `call`.
+    async fn of(call: ResponseFuture) -> Self {
+        Messages {
+            body: call.await.unwrap().into_body(),
+            deframer: MessageDeframer::new(usize::MAX),
+        }
+    }
+
+    /// The next message, or None once the call has no more.
+    async fn next(&mut self) -> Option<Bytes> {
+        loop {
+            if let Some(message) = self.deframer.take_message().unwrap() {
+                return Some(message);
+            }
+            let data = self.body.data().await?.unwrap();
+            let flow_control = self.body.flow_control();
+            flow_control.release_capacity(data.len()).unwrap();
+            self.deframer.push(data);
+        }
+    }
+
+    /// The code of the status that the call ends with, after its messages.
+    async fn end(mut self) -> String {
+        let trailers = self.body.trailers().await.unwrap().unwrap();
+        let code = trailers.get("grpc-status").unwrap();
+        code.to_str().unwrap().to_owned()
+    }
+}
+
+/// A TCP connection with tokio's traits of IO, which h2 takes, as the
+/// transport has it.
+struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
+
+impl AsyncRead for TcpIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let stream = &mut self.0;
+        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
+        let len = available.len().min(buf.remaining());
+        buf.put_slice(&available[..len]);
+        stream.as_mut().consume(len);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for TcpIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
+    }
+}
+
+/// Held by each test that binds ports, while it runs, as Go runs the tests of
+/// a package one at a time: a port that a test frees stays free until it
+/// binds it again.
+fn ports() -> MutexGuard<'static, ()> {
+    static PORTS: Mutex<()> = Mutex::new(());
+    PORTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A directory of a test, which it doesn't have yet, and which goes once
+/// dropped.
+struct DataDir(PathBuf);
+
+impl DataDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        DataDir(dir)
+    }
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Lowers the limit of files of the process, and opens files until it may
+/// open no more.
+fn exhaust_files() -> Vec<File> {
+    let limit = getrlimit(Resource::Nofile);
+    let lowered = Rlimit {
+        current: Some(64),
+        maximum: limit.maximum,
+    };
+    setrlimit(Resource::Nofile, lowered).unwrap();
+    let mut files = Vec::new();
+    loop {
+        match File::open(Path::new("/dev/null")) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
+                return files;
+            }
+        }
+    }
+}

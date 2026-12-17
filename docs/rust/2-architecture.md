@@ -50,6 +50,16 @@ A data server runs one compio runtime per core, and one more for control. State 
   | The watch of the configuration file | The goroutine that applies a new log level. |
 
   It reaches the cores through the queues, so nothing it does delays a request.
+- **Start and close.** The control thread opens the `MANIFEST` and binds both ports, a
+  socket of each for every core, before any core serves: a port that can't be bound
+  fails the start, which frees the other. The close goes in the Go server's order, a
+  step at a time, each taken by every core before the next: the dispatchers, which end
+  the health checks; the table, whose copies then refuse the calls; the shards, which
+  end theirs; and the public port, then the internal one. A core that stops, such as
+  when it panics, stops the server: the control thread stops every core, and the close
+  reports why. A thread waits for the others in its main future, not in a task:
+  compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of
+  another thread.
 - **Nothing blocks a core.** File I/O and syncs go through compio. roble compacts in
   slices and hands the thread back between them. A scan, a snapshot or a replay of the
   log yields as it goes. What takes long takes long for its own stream, not for the
