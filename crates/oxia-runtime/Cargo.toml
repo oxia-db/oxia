@@ -29,6 +29,7 @@ thiserror.workspace = true
 [dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
 oxia-alloc-counter.workspace = true
+rustix.workspace = true
 
 [lints]
 workspace = true
