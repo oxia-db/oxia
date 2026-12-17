@@ -69,6 +69,12 @@ does; any other error stops the server, which logs it. Where it differs:
 
 - Go listens with Multipath TCP where the system has it, on Linux, and the Rust server
   with TCP, which an MPTCP client falls back to.
+- A server of several cores binds a port with a socket for each core, which share it
+  with `SO_REUSEPORT` ([routing](3-routing.md) §2). The first binds it as Go does, and
+  only then lets the others share it: a port that another socket has fails the start,
+  as in Go. But once the server has started, a program that binds the port with
+  `SO_REUSEPORT`, as the same user on Linux, can take some of its connections, where
+  Go's socket refuses the bind.
 - The port is a number: Go takes the name of a service too, such as `http`, and a sign.
   An IPv6 address with a zone isn't taken.
 - grpc-go's 120 s cover the client's first frame too, its SETTINGS.

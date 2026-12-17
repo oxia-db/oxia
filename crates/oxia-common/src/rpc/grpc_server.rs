@@ -65,7 +65,7 @@ mod listener;
 #[cfg(test)]
 mod tests;
 
-pub use listener::{GrpcServer, StartError};
+pub use listener::{GrpcServer, StartError, bind};
 
 const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
 const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");

@@ -43,6 +43,7 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
 
 /// A server binds its address as Go's `net.Listen` does: every wildcard binds
 /// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
+/// No other socket shares its port.
 #[test]
 fn test_grpc_server_start_binds_as_go() {
     run(async {
@@ -63,6 +64,13 @@ fn test_grpc_server_start_binds_as_go() {
             let requests = connect(&runtime, server.port()).await;
             let answered = call(&requests, unary(), b"hi").await;
             assert_eq!(answered.1, OK, "{bind_address}");
+            let other = Socket::new(Domain::for_address(server.address), Type::STREAM, None);
+            let other = other.unwrap();
+            other.set_reuse_port(true).unwrap();
+            assert!(
+                other.bind(&server.address.into()).is_err(),
+                "{bind_address}"
+            );
             server.close().await;
         }
     });
@@ -125,6 +133,33 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
         let answered = gated.await;
         assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
         server.close().await;
+    });
+}
+
+/// The servers of the cores that accept on one port each serve the calls of
+/// the connections that their socket accepts, and once they are closed, the
+/// port is free.
+#[test]
+fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
+    run(async {
+        let runtime = Runtime::compio();
+        let sockets = bind("test", "127.0.0.1:0", cores(2)).await.unwrap();
+        let serve = |socket| GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime));
+        let servers: Vec<_> = sockets.into_iter().map(serve).collect();
+        let port = servers[0].port();
+        assert_eq!(servers[1].port(), port);
+        for message in [&b"first"[..], b"second", b"third"] {
+            let requests = connect(&runtime, port).await;
+            let answered = call(&requests, unary(), message).await;
+            assert_eq!(
+                answered,
+                (vec![Bytes::copy_from_slice(message)], OK.to_owned())
+            );
+        }
+        for server in servers {
+            server.close().await;
+        }
+        assert!(StdListener::bind(("127.0.0.1", port)).is_ok());
     });
 }
 
@@ -233,7 +268,7 @@ fn test_grpc_server_serve_logs_failure() {
             let listener = TcpListener::from_std(socket.into()).unwrap();
             let address = listener.local_addr().unwrap();
             let closing = Rc::<Closing>::default();
-            let serving = serve(
+            let serving = accept_loop(
                 runtime.clone(),
                 "test".to_owned(),
                 address,
@@ -438,6 +473,85 @@ fn test_grpc_server_start_listens_with_the_largest_backlog() {
     });
 }
 
+/// The servers of the cores get a socket each, which listens on one port: the
+/// one that the system picks for port 0, on the wildcard too, where each takes
+/// IPv4's clients. The port is taken for another socket.
+#[test]
+fn test_bind_binds_one_port_for_each_server() {
+    run(async {
+        for (bind_address, only_v6) in [
+            ("127.0.0.1:0", None),
+            (":0", Some(false)),
+            ("[::]:0", Some(false)),
+        ] {
+            let sockets = bind("test", bind_address, cores(3)).await.unwrap();
+            let ports: Vec<_> = sockets.iter().map(port_of).collect();
+            assert_eq!(ports, [ports[0]; 3], "{bind_address}");
+            assert_ne!(ports[0], 0, "{bind_address}");
+            let only_v6s: Vec<_> = sockets
+                .iter()
+                .map(|socket| SockRef::from(socket).only_v6().ok())
+                .collect();
+            assert_eq!(only_v6s, [only_v6; 3], "{bind_address}");
+            let error = StdListener::bind(sockets[0].local_addr().unwrap()).unwrap_err();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(libc::EADDRINUSE),
+                "{bind_address}"
+            );
+            assert_eq!(accepted(&sockets, ports[0]).iter().sum::<usize>(), CLIENTS);
+        }
+    });
+}
+
+/// A port that a socket has fails the bind, with the system's error, as in
+/// Go: whether the socket shares its port or not.
+#[test]
+fn test_bind_returns_listen_error() {
+    run(async {
+        let taken = StdListener::bind("127.0.0.1:0").unwrap();
+        let address = taken.local_addr().unwrap().to_string();
+        let other = bind("other", "127.0.0.1:0", cores(2)).await.unwrap();
+        let shared = format!("127.0.0.1:{}", port_of(&other[0]));
+        for (address, count) in [(&address, 1), (&address, 2), (&shared, 1), (&shared, 2)] {
+            let error = bind("public", address, cores(count)).await.unwrap_err();
+            assert_eq!(error.source.raw_os_error(), Some(libc::EADDRINUSE));
+            let expected = format!("failed to start the public gRPC server on {address}: ");
+            assert!(error.to_string().starts_with(&expected), "{error}");
+        }
+    });
+}
+
+/// Once bound, the port of several servers takes another socket that shares
+/// ports, as theirs do, where the port of one server refuses it, as Go's.
+#[test]
+fn test_bind_shares_the_port_of_several_servers_only() {
+    run(async {
+        for (count, shared) in [(1, false), (2, true)] {
+            let sockets = bind("test", "127.0.0.1:0", cores(count)).await.unwrap();
+            let other = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            other.set_reuse_port(true).unwrap();
+            let bound = other.bind(&sockets[0].local_addr().unwrap().into());
+            assert_eq!(bound.is_ok(), shared, "{count}");
+        }
+    });
+}
+
+/// Linux deals the connections of a port out among the sockets of its
+/// servers, where macOS gives them all to one.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_bind_shares_the_connections_of_the_port() {
+    run(async {
+        for bind_address in ["127.0.0.1:0", "[::]:0"] {
+            let sockets = bind("test", bind_address, cores(2)).await.unwrap();
+            let accepted = accepted(&sockets, port_of(&sockets[0]));
+            let all = accepted.iter().all(|&count| count > 0);
+            assert!(all, "{bind_address}: {accepted:?}");
+        }
+    });
+}
+
 /// A connection is accepted with the options of Go's: `TCP_NODELAY`, and its
 /// keep-alive, which the system's connections don't have.
 #[test]
@@ -620,6 +734,45 @@ fn run<F: Future>(future: F) -> F::Output {
 
 /// Held by each test that binds ports, while it runs.
 static PORTS: Mutex<()> = Mutex::new(());
+
+/// The number of servers, or of cores, `n`.
+fn cores(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+/// The port that `socket` listens on.
+fn port_of(socket: &StdListener) -> u16 {
+    socket.local_addr().unwrap().port()
+}
+
+/// The clients that [`accepted`] connects.
+const CLIENTS: usize = 64;
+
+/// How many of [`CLIENTS`] clients, each of which connects to `port` of
+/// 127.0.0.1, each of `sockets` accepts, once all are accepted. Each socket
+/// listens.
+fn accepted(sockets: &[StdListener], port: u16) -> Vec<usize> {
+    let connect = |_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let _clients: Vec<_> = (0..CLIENTS).map(connect).collect();
+    let mut accepted = vec![0; sockets.len()];
+    for _ in 0..10_000 {
+        for (socket, count) in sockets.iter().zip(&mut accepted) {
+            socket.set_nonblocking(true).unwrap();
+            let error = loop {
+                match socket.accept() {
+                    Ok(_) => *count += 1,
+                    Err(error) => break error,
+                }
+            };
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        }
+        if accepted.iter().sum::<usize>() == CLIENTS {
+            return accepted;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("{accepted:?} of {CLIENTS} connections accepted after 10 s");
+}
 
 /// A server of `Echo` on `bind_address`.
 async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
