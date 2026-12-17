@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::Arc;
+
 use buffa::Message;
 use http::HeaderValue;
 use oxia_alloc_counter::allocations;
@@ -636,11 +638,12 @@ fn invalid_replication_metadata() -> [(&'static str, HeaderMap, &'static str); 4
 
 /// The assignments of a core, which allow `authorities`.
 fn assignments_allowing(authorities: &[&str]) -> ShardAssignmentsDispatcher {
-    let assignments = ShardAssignmentsDispatcher::new();
-    assignments.update(ShardAssignments {
+    let message = ShardAssignments {
         allowed_authorities: authorities.iter().map(|a| a.as_bytes().to_vec()).collect(),
         ..Default::default()
-    });
+    };
+    let assignments = ShardAssignmentsDispatcher::new();
+    assignments.update(Arc::new(message.into()));
     assignments
 }
 
