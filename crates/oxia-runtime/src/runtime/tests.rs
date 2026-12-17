@@ -130,6 +130,30 @@ fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
     assert!(dropped.get());
 }
 
+/// The panic of `main` ends the run with it, and the tasks that still run
+/// are dropped before it goes on too.
+#[test]
+fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
+    let dropped = Rc::new(Cell::new(false));
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        Runtime::block_on_compio(|rt| {
+            let guard = Dropped(dropped.clone());
+            async move {
+                let pending = async move {
+                    let _guard = guard;
+                    future::pending::<()>().await;
+                };
+                rt.spawn(pending).detach();
+                // The task waits by now
+                rt.spawn(async {}).await;
+                panic!("main's panic")
+            }
+        })
+    }));
+    assert_eq!(message(&*panicked.unwrap_err()), "main's panic");
+    assert!(dropped.get());
+}
+
 /// compio doesn't start once the process may open no more files: its driver
 /// opens one. It runs in a process of its own, whose limit of files it lowers.
 #[test]
