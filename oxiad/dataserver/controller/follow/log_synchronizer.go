@@ -190,6 +190,12 @@ func (ls *LogSynchronizer) append0(syncCond chan struct{}, onAppend func(), req 
 		if req.Entry.Offset <= ls.wal.LastOffset() {
 			ls.requestReAck(req.Entry.Offset)
 		}
+
+		// A duplicate carries the commit offset of the leader like any other
+		// append, and the follower applies the committed entries up to it:
+		// dropping it leaves the state applier behind until an append that
+		// isn't a duplicate, which an idle shard doesn't get
+		ls.advertisedCommitOffset.Store(req.CommitOffset)
 		channel.PushNoBlock(syncCond, struct{}{})
 		return nil
 	}
