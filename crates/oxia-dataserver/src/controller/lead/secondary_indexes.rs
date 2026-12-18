@@ -415,7 +415,7 @@ impl<F: Fs> IndexListIter<F> {
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
         let mut it = Self {
-            it: db.key_prefix_iterator(&prefix, &read_end)?,
+            it: db.list_prefix(&prefix, &read_end)?,
             encoder,
             end_key_entries,
             encoded_end,

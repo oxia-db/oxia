@@ -1342,4 +1342,4 @@ async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
