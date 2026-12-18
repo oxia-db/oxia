@@ -25,24 +25,24 @@
 //! Snappy below, and the format of `FormatVirtualSSTables`.
 //!
 //! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
-//! chunk by chunk, as Go's.
+//! chunk by chunk, and a [`SnapshotLoader`] installs it in place of the
+//! follower's store, as Go's do.
 //!
 //! A store whose key encoding isn't the one asked for is converted to it when
 //! it opens (`formats`).
 //!
-//! Not ported yet: the installation of a snapshot, and Oxia's own metrics of
-//! a store, such as `oxia_server_kv_write_ops`. The installation moves and
-//! removes directories, which roble's filesystem doesn't do. The store's
-//! metrics are roble's (D21), which a factory exports when it is given a meter
-//! provider.
+//! Not ported yet: Oxia's own metrics of a store, such as
+//! `oxia_server_kv_write_ops`. The store's metrics are roble's (D21), which a
+//! factory exports when it is given a meter provider.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -53,7 +53,9 @@ use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
 use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use oxia_runtime::Runtime;
-use roble::{Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Wal};
+use roble::{
+    Caches, DEFAULT_OPEN_TABLES, Db, Disk, FileFs, Fs, IndexedBatch, Options, Scan, Wal, WriteBuf,
+};
 
 pub use roble::Comparison;
 
@@ -163,6 +165,8 @@ pub struct Factory<F: Fs = FileFs> {
     /// Names the snapshots of the stores, across their reopens, so that a new
     /// one never takes the directory of one that a caller still holds.
     snapshot_counter: Rc<Cell<i64>>,
+    /// The replacements of the store of each shard, by [`generation_key`].
+    generations: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -179,6 +183,7 @@ impl<F: Fs> Factory<F> {
             caches,
             meter_provider: None,
             snapshot_counter: Rc::default(),
+            generations: Rc::default(),
         }
     }
 
@@ -207,6 +212,18 @@ impl<F: Fs> Factory<F> {
             .data_dir
             .join(namespace)
             .join(format!("shard-{shard}"))
+    }
+
+    /// Counts the replacements of the store of `shard` of `namespace` since
+    /// the factory was made, as Go's `DatabaseGeneration`: a snapshot loader
+    /// made for it, or its deletion. A caller that took a checkpoint compares
+    /// it to tell whether the store on disk is still the one it checkpointed.
+    pub fn database_generation(&self, namespace: &str, shard: i64) -> u64 {
+        let generations = self.generations.borrow();
+        generations
+            .get(&generation_key(namespace, shard))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Opens the store of a shard, which it creates if there is none, with the
@@ -265,6 +282,8 @@ impl<F: Fs> Factory<F> {
                     .join(KEYWORD_NAMESPACE_SNAPSHOTS)
                     .join(format!("shard-{shard}")),
                 snapshot_counter: Rc::clone(&self.snapshot_counter),
+                generations: Rc::clone(&self.generations),
+                generation_key: generation_key(namespace, shard),
                 dir,
             }),
             Err(source) => Err(DbError::Open { dir, source }),
@@ -335,6 +354,8 @@ pub struct Kv<F: Fs = FileFs> {
     dir: PathBuf,
     snapshots_dir: PathBuf,
     snapshot_counter: Rc<Cell<i64>>,
+    generations: Rc<RefCell<HashMap<String, u64>>>,
+    generation_key: String,
 }
 
 impl<F: Fs> Kv<F> {
@@ -634,6 +655,7 @@ impl<F: Fs> Kv<F> {
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
     pub async fn delete(self) -> Result<(), DbError> {
+        database_replaced(&self.generations, &self.generation_key);
         self.db.destroy().await?;
         Ok(())
     }
@@ -1114,10 +1136,179 @@ fn scan_bounds<'a>(
     (lower, (!upper.is_empty()).then_some(upper))
 }
 
+/// Writes the files of a snapshot that a leader sends, chunk by chunk, in place
+/// of the store of a shard, as Go's `pebbleSnapshotLoader`: the files of a
+/// checkpoint of the leader's store, which roble and Pebble both open.
+///
+/// The store is removed when the loader is created. Once
+/// [`complete`](Self::complete), its files and the directory are durable: the
+/// leader doesn't send the snapshot again once the follower acknowledged it.
+/// [`close`](Self::close) removes what a loader that didn't complete wrote.
+pub struct SnapshotLoader<F: Fs> {
+    fs: F,
+    dir: PathBuf,
+    /// The file being written, and the offset of its next chunk.
+    file: Option<(F::Disk, u64)>,
+    complete: bool,
+}
+
+impl<F: Fs> fmt::Debug for SnapshotLoader<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnapshotLoader")
+            .field("dir", &self.dir)
+            .field("writing", &self.file.is_some())
+            .field("complete", &self.complete)
+            .finish()
+    }
+}
+
+impl<F: Fs> Factory<F> {
+    /// A loader of a snapshot in place of the store of `shard` of
+    /// `namespace`, as Go's `NewSnapshotLoader`. It removes the files of the
+    /// store, which must be closed: the store is replaced from here on,
+    /// whether or not the snapshot completes. roble's filesystem removes no
+    /// directory: the empty ones stay.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::Store`]: the filesystem failed.
+    pub async fn new_snapshot_loader(
+        &self,
+        namespace: &str,
+        shard: i64,
+    ) -> Result<SnapshotLoader<F>, DbError> {
+        validate_namespace(namespace)?;
+        let fs = self.env.fs.clone();
+        let dir = self.database_dir(namespace, shard);
+        // The store is replaced from here on, whether or not the install
+        // completes
+        database_replaced(&self.generations, &generation_key(namespace, shard));
+        remove_all(&fs, &dir).await?;
+        fs.mkdir_all(&dir).await?;
+        Ok(SnapshotLoader {
+            fs,
+            dir,
+            file: None,
+            complete: false,
+        })
+    }
+}
+
+impl<F: Fs> SnapshotLoader<F> {
+    /// Writes `content`, the chunk `index` of `count` of the file `name`, as
+    /// Go's `AddChunk`: the first chunk creates the file, and the last syncs
+    /// and closes it.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidSnapshotFile`]: `name` isn't the name of a file in
+    ///   the directory of the store.
+    /// - [`DbError::InconsistentSnapshot`]: a file starts before the last one
+    ///   ended, or a chunk comes for no file.
+    /// - [`DbError::Store`]: the filesystem failed.
+    pub async fn add_chunk(
+        &mut self,
+        name: &str,
+        index: i32,
+        count: i32,
+        content: &[u8],
+    ) -> Result<(), DbError> {
+        if index == 0 {
+            if self.file.is_some() {
+                return Err(DbError::InconsistentSnapshot {
+                    reason: "previous file not finished",
+                });
+            }
+            if !is_file_name(name) {
+                return Err(DbError::InvalidSnapshotFile {
+                    name: name.to_owned(),
+                });
+            }
+            let disk = self.fs.create(&self.dir.join(name)).await?;
+            self.file = Some((disk, 0));
+        }
+        let Some((disk, offset)) = &mut self.file else {
+            return Err(DbError::InconsistentSnapshot {
+                reason: "chunk of no file",
+            });
+        };
+        let (written, _) = disk
+            .write(WriteBuf::new(content.to_vec()), *offset, Default::default())
+            .await;
+        written?;
+        *offset += content.len() as u64;
+        if index == count - 1 {
+            let (disk, _) = self.file.take().expect("a file is being written");
+            let synced = disk.sync(Default::default()).await;
+            let closed = disk.close().await;
+            synced?;
+            closed?;
+        }
+        Ok(())
+    }
+
+    /// Makes the names of the files durable, and that of the directory of the
+    /// store, which was created again, as Go's `Complete`.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Store`]: the filesystem failed.
+    pub async fn complete(&mut self) -> Result<(), DbError> {
+        self.fs.sync_dir(&self.dir).await?;
+        let parent = self.dir.parent().unwrap_or(Path::new(""));
+        self.fs.sync_dir(parent).await?;
+        self.complete = true;
+        Ok(())
+    }
+
+    /// Ends the loader, as Go's `Close`: unless it completed, it removes the
+    /// files it wrote.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Store`]: the filesystem failed.
+    pub async fn close(mut self) -> Result<(), DbError> {
+        let file = self.file.take();
+        if let Some((disk, _)) = file {
+            disk.close().await?;
+        }
+        if self.complete {
+            return Ok(());
+        }
+        Ok(remove_all(&self.fs, &self.dir).await?)
+    }
+}
+
+/// Records that the store of the shard of `key` is being replaced or deleted.
+fn database_replaced(generations: &RefCell<HashMap<String, u64>>, key: &str) {
+    *generations.borrow_mut().entry(key.to_owned()).or_default() += 1;
+}
+
+/// The key of the generations of the store of `shard` of `namespace`.
+fn generation_key(namespace: &str, shard: i64) -> String {
+    format!("{namespace}/{shard}")
+}
+
+/// Whether `name` is the name of a file in a directory, as the sender of a
+/// snapshot names them, as Go checks it: no path, no traversal.
+fn is_file_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(file)), None) => file == name,
+        _ => false,
+    }
+}
+
 /// Removes the files in `dir`, as Go's `RemoveAll` does with the directory:
 /// roble's filesystem removes no directory, and a store has none inside.
 async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
-    for entry in fs.list(dir).await?.iter().filter(|entry| !entry.is_dir) {
+    let entries = match fs.list(dir).await {
+        Ok(entries) => entries,
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries.iter().filter(|entry| !entry.is_dir) {
         fs.remove(&dir.join(&entry.name)).await?;
     }
     Ok(())
