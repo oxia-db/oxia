@@ -1845,13 +1845,7 @@ async fn apply<F: Fs>(
     callback: &mut WrapperUpdateCallback,
 ) -> Result<ApplyResponse, LeaderError> {
     let proposal = LogProposal::from_log_entry(entry)?;
-    proposal
-        .apply(db, callback)
-        .await
-        .map_err(|error| match error {
-            StateMachineError::Db(error) => LeaderError::Db(error),
-            error => error.into(),
-        })
+    Ok(proposal.apply(db, callback).await?)
 }
 
 /// The reads in flight, which the close of the shard waits for, as Go's

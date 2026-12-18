@@ -24,7 +24,7 @@ use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
 use super::StateMachineError;
-use crate::db::{Db, UpdateCallback};
+use crate::db::{Db, DbError, UpdateCallback};
 
 /// A request of a leader at an offset of its log, as Go's `Proposal`.
 #[derive(Debug)]
@@ -118,7 +118,7 @@ impl<'a> Proposal<'a> {
         self,
         db: &Db<F>,
         callback: &mut impl UpdateCallback,
-    ) -> Result<ApplyResponse, StateMachineError> {
+    ) -> Result<ApplyResponse, DbError> {
         let mut response = ApplyResponse::default();
         match self {
             Self::Write(proposal) => {

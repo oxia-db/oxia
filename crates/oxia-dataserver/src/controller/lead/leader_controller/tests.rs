@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::{
     PutRequest, ReadRequest, ReadRequestView, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
+use oxia_proto::proto::StorageEntry;
 use std::time::Duration;
 
 use oxia_proto::replication::{
@@ -30,11 +31,12 @@ use roble::Disk;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
+use crate::db::tests::{Logs, feature_enable, get_value, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_common::rpc::grpc::Status as GrpcStatus;
@@ -440,6 +442,57 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         assert!(lc.state.borrow().leading.is_none());
         lc.close().await.unwrap();
     });
+}
+
+/// A session whose record doesn't decode fails the leader, which stays
+/// fenced.
+#[test]
+fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
+    simulate(async |env| {
+        let db = env.open_db().await;
+        put_raw(&db, b"__oxia/session/0000000000000001", &[0xff]).await;
+        db.close().await.unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::CorruptedRecord { .. })),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The leader proposes the deletion of the ephemeral records of a session
+/// that is gone: when the log fails it, it only logs it.
+#[test]
+fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let mut logs = Vec::new();
+    for n in 1..=30 {
+        logs.extend(capture_logs(|| {
+            simulate(async |env| {
+                let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
+                let db = db.await.unwrap();
+                let entry = StorageEntry {
+                    session_id: Some(1),
+                    ..StorageEntry::default()
+                };
+                put_raw(&db, b"e", &entry.encode_to_vec()).await;
+                put_raw(&db, &shadow_of(1, b"e"), &[]).await;
+                db.close().await.unwrap();
+                let lc = env.open_with(Encoder::Natural).await;
+                new_term(&lc, 1).await.unwrap();
+                env.fs.fail_at(n);
+                let _ = become_leader(&lc, 1, 1, &[]).await;
+                env.fs.stop_failing();
+                let _ = lc.close().await;
+            });
+        }));
+    }
+    let failed = "Failed to delete the ephemeral records of sessions that are gone";
+    assert!(logs.iter().any(|line| line.contains(failed)));
 }
 
 #[test]
@@ -2356,7 +2409,7 @@ fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
 
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
-    fs: SimFs,
+    pub(crate) fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
     rpc: Rc<FakeReplicationRpc>,

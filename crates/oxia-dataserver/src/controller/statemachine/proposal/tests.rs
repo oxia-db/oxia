@@ -42,7 +42,7 @@ fn test_control_proposal_apply_returns_db_error() {
         let proposal = Proposal::from_log_entry(&entry).unwrap();
         let err = proposal.apply(&db, &mut NoOpCallback).await.unwrap_err();
         assert!(
-            matches!(&err, StateMachineError::Db(DbError::UnsupportedFeatures(features))
+            matches!(&err, DbError::UnsupportedFeatures(features)
                 if *features == [unsupported]),
             "{err}"
         );

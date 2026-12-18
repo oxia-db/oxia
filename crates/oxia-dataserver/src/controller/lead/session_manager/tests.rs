@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::rc::Weak;
+
 use buffa::{Message, MessageView};
 use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
@@ -1728,6 +1730,78 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
         assert!(session_metadata(&lc, id).await.is_some());
         lc.close().await.unwrap();
     });
+}
+
+/// A manager stopped while its expiry waits for the gate deletes nothing: the
+/// next leader restores the session.
+#[test]
+fn test_session_manager_expire_sessions_of_a_stopped_manager() {
+    leader_simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let id = create_session(&lc, 60_000).await.unwrap();
+        let sessions = lc.leading_sessions();
+        expire_now(&sessions, id);
+        let (due, _) = sessions
+            .manager
+            .borrow_mut()
+            .collect_due_sessions(env.runtime.now());
+        sessions.stop();
+
+        sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
+        let err = sessions.delete_sessions(&lc, &[id]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(session_metadata(&lc, id).await.is_some());
+        lc.close().await.unwrap();
+    });
+}
+
+/// The expiry of a leader that is gone deletes nothing.
+#[test]
+fn test_session_manager_expire_sessions_of_a_leader_that_is_gone() {
+    leader_simulate(async |env| {
+        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+        let id = create_session(&lc, 60_000).await.unwrap();
+        let sessions = lc.leading_sessions();
+        expire_now(&sessions, id);
+        let (due, _) = sessions
+            .manager
+            .borrow_mut()
+            .collect_due_sessions(env.runtime.now());
+
+        sessions.expire_sessions(&Weak::<Lc>::new(), &due).await;
+        assert!(sessions.manager.borrow().sessions.contains_key(&id));
+        assert!(session_metadata(&lc, id).await.is_some());
+        lc.close().await.unwrap();
+    });
+}
+
+/// The expiry whose deletion fails logs it, and forgets the sessions all the
+/// same.
+#[test]
+fn test_session_manager_expire_sessions_logs_a_failed_delete() {
+    let logs = capture_logs(|| {
+        leader_simulate(async |env| {
+            let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+            let id = create_session(&lc, 60_000).await.unwrap();
+            let sessions = lc.leading_sessions();
+            expire_now(&sessions, id);
+            let (due, _) = sessions
+                .manager
+                .borrow_mut()
+                .collect_due_sessions(env.runtime.now());
+
+            env.fs.fail_at(1);
+            sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
+            env.fs.stop_failing();
+            assert!(!sessions.manager.borrow().sessions.contains_key(&id));
+            let _ = lc.close().await;
+        });
+    });
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Failed to delete expired sessions")),
+        "{logs:?}"
+    );
 }
 
 #[test]
