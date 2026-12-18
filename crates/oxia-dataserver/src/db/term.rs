@@ -143,7 +143,7 @@ impl<F: Fs> Db<F> {
     /// as the releases before them left it, has the default ones.
     pub async fn read_term(&self) -> Result<(i64, TermOptions), DbError> {
         let mut buf = GetBuf::new();
-        let Some(term) = read_number(&self.kv, TERM_KEY, &mut buf).await? else {
+        let Some(term) = read_number(&*self.kv, TERM_KEY, &mut buf).await? else {
             return Ok((INVALID_TERM, TermOptions::default()));
         };
         let found = self
