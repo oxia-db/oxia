@@ -298,7 +298,10 @@ fn test_connection_transport_shares_one_dial() {
 }
 
 /// A dial that the server never answers fails after grpc-go's 20 s: the
-/// queue of its listener is full, so the system drops the dial's SYN.
+/// queue of its listener is full, so the system drops the dial's SYN. Only on
+/// Linux: macOS keeps accepting dials past a listen backlog of 0, so its queue
+/// never fills and no dial to a local listener times out.
+#[cfg(target_os = "linux")]
 #[test]
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
     run(|runtime| async move {
