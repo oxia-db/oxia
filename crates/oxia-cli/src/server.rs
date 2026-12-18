@@ -209,6 +209,8 @@ mod tests {
         }
         let current = options.borrow_and_update().clone();
         assert_eq!(current.observability.log.level, "debug");
+        thread::sleep(CONFIG_POLL_INTERVAL * 2);
+        assert!(!options.has_changed().unwrap());
         drop(options);
         fs::remove_dir_all(&dir).unwrap();
     }
