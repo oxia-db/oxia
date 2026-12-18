@@ -17,6 +17,7 @@
 //! its writes.
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
@@ -24,7 +25,11 @@ use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::{
+    GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest,
+    WriteResponse,
+};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::{
     BecomeLeaderRequestView, EntryId, Feature, LogEntry, LogEntryView, NewTermRequestView,
@@ -32,11 +37,15 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, Notify, RwLock, oneshot};
 
 use super::WrapperUpdateCallback;
 use super::quorum_ack_tracker::{QuorumAckError, QuorumAckTracker};
+use super::secondary_indexes::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
+use crate::db::kvstore::GetBuf;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -72,7 +81,8 @@ pub struct LeaderController<F: Fs> {
     namespace: String,
     shard: i64,
     runtime: Runtime,
-    db: Rc<Db<F>>,
+    /// The database, until the shard closes.
+    db: RefCell<Option<Rc<Db<F>>>>,
     wal: Rc<Wal<F>>,
     /// The offset of the last entry applied to the database, which the trimming
     /// of the log keeps the entries after.
@@ -82,6 +92,8 @@ pub struct LeaderController<F: Fs> {
     /// The turn of the proposals, which take their offsets and are appended to
     /// the log one at a time, as Go's `proposeMu`.
     proposing: Mutex<()>,
+    /// The reads in flight, which the close waits for.
+    reads: Reads,
     /// What the changes of term and of role change. No borrow of it is held
     /// across a wait.
     state: RefCell<State>,
@@ -151,11 +163,12 @@ impl<F: Fs + 'static> LeaderController<F> {
             namespace: namespace.to_owned(),
             shard,
             runtime,
-            db,
+            db: RefCell::new(Some(db)),
             wal,
             applied_offset,
             role: RwLock::new(()),
             proposing: Mutex::new(()),
+            reads: Reads::default(),
             state: RefCell::new(State {
                 status,
                 term,
@@ -231,10 +244,10 @@ impl<F: Fs + 'static> LeaderController<F> {
         }
 
         let term_options = TermOptions::of_new_term(options);
-        self.db
+        self.db()?
             .update_term(term, &term_options, self.now_millis())
             .await?;
-        self.db
+        self.db()?
             .enable_notifications(term_options.notifications_enabled);
         self.stop_leading().await;
         {
@@ -260,7 +273,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         );
         Ok(NewTermResponse {
             head_entry_id: head_entry_id.into(),
-            features_enabled: self.db.features().iter().map(EnumValue::from).collect(),
+            features_enabled: self.db()?.features().iter().map(EnumValue::from).collect(),
             commit_offset: Some(commit_offset),
             ..NewTermResponse::default()
         })
@@ -326,7 +339,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         }
         let term = request.term;
         let head = self.last_entry_id().await?;
-        let db_commit_offset = self.db.read_commit_offset().await?;
+        let db_commit_offset = self.db()?.read_commit_offset().await?;
         // A leader seeded from a snapshot has an empty log while its database
         // holds the entries up to the snapshot: its entries continue after them
         let head_offset = head.offset.max(db_commit_offset);
@@ -353,7 +366,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         waiter.wait_for_commit_offset(commit_offset).await?;
         self.apply_all_entries(db_commit_offset).await?;
 
-        let enabled = self.db.features().iter().map(EnumValue::from);
+        let enabled = self.db()?.features().iter().map(EnumValue::from);
         let supported: Vec<_> = request.features_supported.iter().copied().collect();
         let missing: Vec<_> = enabled.filter(|f| !supported.contains(f)).collect();
         if !missing.is_empty() {
@@ -374,7 +387,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         let applier = self.runtime.spawn(apply_committed(
             self.namespace.clone(),
             self.shard,
-            Rc::clone(&self.db),
+            self.db()?,
             Rc::clone(&proposals),
             tracker.waiter(),
             Rc::clone(&self.applied_offset),
@@ -391,7 +404,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         }
         // The features are enabled ahead of every write of the term: its
         // entries are applied with the same features throughout
-        let enabled = self.db.features();
+        let enabled = self.db()?.features();
         let disabled: Vec<_> = request
             .features_supported
             .iter()
@@ -519,7 +532,7 @@ impl<F: Fs + 'static> LeaderController<F> {
             let entry = LogEntryView::decode_view(record.payload)
                 .map_err(StateMachineError::InvalidEntry)?;
             response.clear();
-            apply_log_entry(&self.db, &entry, &mut callback, &mut response).await?;
+            apply_log_entry(&*self.db()?, &entry, &mut callback, &mut response).await?;
             self.applied_offset.set(entry.offset);
         }
         Ok(())
@@ -529,7 +542,7 @@ impl<F: Fs + 'static> LeaderController<F> {
     /// `GetLogState`: with an empty log, the head is at the commit offset, of
     /// no term.
     async fn log_state(&self) -> Result<(EntryId, i64), LeaderError> {
-        let commit_offset = self.db.read_commit_offset().await?;
+        let commit_offset = self.db()?.read_commit_offset().await?;
         let mut head = self.last_entry_id().await?;
         if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
             head = EntryId {
@@ -570,14 +583,18 @@ impl<F: Fs + 'static> LeaderController<F> {
     ///
     /// Those of [`Wal::close`] and of [`Db::close`]. The database is closed
     /// even when the log fails to.
-    pub async fn close(self) -> Result<(), LeaderError> {
+    pub async fn close(&self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
+        self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
         self.stop_leading().await;
+        self.reads.wait_idle().await;
+        let Some(db) = self.db.borrow_mut().take() else {
+            return Ok(());
+        };
         let closed = self.wal.close().await;
-        drop(self.wal);
         // The log's trimming held the database only weakly, and it ended
-        // with the log
-        if let Some(db) = Rc::into_inner(self.db) {
+        // with the log; the applier and the reads ended before
+        if let Some(db) = Rc::into_inner(db) {
             db.close().await?;
         }
         tracing::info!(
@@ -588,9 +605,155 @@ impl<F: Fs + 'static> LeaderController<F> {
         Ok(closed?)
     }
 
+    /// The database, until the shard closes.
+    fn db(&self) -> Result<Rc<Db<F>>, LeaderError> {
+        self.db.borrow().clone().ok_or(LeaderError::NotLeader)
+    }
+
     fn now_millis(&self) -> u64 {
         let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+/// The reads in flight, which the close of the shard waits for, as Go's
+/// `waitGroup`.
+#[derive(Debug, Default)]
+struct Reads {
+    count: Cell<usize>,
+    idle: Notify,
+}
+
+impl Reads {
+    async fn wait_idle(&self) {
+        loop {
+            let idle = pin!(self.idle.notified());
+            if self.count.get() == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+struct ReadGuard<'a>(&'a Reads);
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        let count = self.0.count.get() - 1;
+        self.0.count.set(count);
+        if count == 0 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl<F: Fs + 'static> LeaderController<F> {
+    fn start_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
+        if self.state.borrow().status != ServingStatus::LEADER {
+            return Err(LeaderError::NotLeader);
+        }
+        self.reads.count.set(self.reads.count.get() + 1);
+        Ok(ReadGuard(&self.reads))
+    }
+
+    /// Whether the database enabled `feature`.
+    pub fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db
+            .borrow()
+            .as_ref()
+            .is_some_and(|db| db.features().contains(feature))
+    }
+
+    /// Reads the records of the gets of `request`, in their order, as Go's
+    /// `Read`: each goes to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the read.
+    pub async fn read(
+        &self,
+        request: &ReadRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        let mut buf = GetBuf::new();
+        let mut index_buf = IndexGetBuf::default();
+        let mut response = GetResponse::default();
+        for get in request.gets.iter() {
+            response = GetResponse::default();
+            if get.secondary_index_name.is_some() {
+                secondary_index_get(&*self.db()?, &get, &mut index_buf, &mut response).await?;
+            } else {
+                self.db()?.get(&get, &mut buf, &mut response).await?;
+            }
+            on_next(&response).await?;
+        }
+        drop(response);
+        Ok(())
+    }
+
+    /// Lists the keys of `request`, in their order, as Go's `List`: each goes
+    /// to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the list.
+    pub async fn list(
+        &self,
+        request: &ListRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        if request.secondary_index_name.is_some() {
+            let mut it = secondary_index_list(&*self.db()?, request).await?;
+            while it.is_valid() {
+                on_next(it.key()).await?;
+                it.next().await?;
+            }
+        } else {
+            let mut it = self.db()?.list(request).await?;
+            while it.is_valid() {
+                on_next(it.key()).await?;
+                it.next().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Scans the records of `request`, in their order, as Go's `RangeScan`:
+    /// each goes to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the scan.
+    pub async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        if request.secondary_index_name.is_some() {
+            let mut it = secondary_index_range_scan(&*self.db()?, request).await?;
+            while it.is_valid() {
+                on_next(it.record()).await?;
+                it.next().await?;
+            }
+        } else {
+            let mut it = self.db()?.range_scan(request).await?;
+            let mut response = GetResponse::default();
+            while it.is_valid() {
+                response = GetResponse::default();
+                it.record(&mut response)?;
+                on_next(&response).await?;
+                it.next().await?;
+            }
+            drop(response);
+        }
+        Ok(())
     }
 }
 
@@ -704,6 +867,34 @@ pub enum LeaderError {
     /// The tracker of the offsets closed before the entries were committed.
     #[error("{0}")]
     Tracker(#[from] QuorumAckError),
+    /// The client of the call is gone, as Go's `context.Canceled`.
+    #[error("context canceled")]
+    Cancelled,
+}
+
+/// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
+/// and the reason of its protocol error, or `Unknown` with its text.
+impl From<LeaderError> for Status {
+    fn from(error: LeaderError) -> Self {
+        let message = error.to_string();
+        let protocol = match error {
+            LeaderError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
+            LeaderError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
+            LeaderError::UnsupportedFeatures { .. } | LeaderError::MissingFeatures { .. } => {
+                ProtocolError::UnsupportedFeatures
+            }
+            LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
+            LeaderError::NotApplied { .. } => ProtocolError::ResourceUnavailable,
+            LeaderError::Cancelled => return Status::new(Code::Canceled, message),
+            LeaderError::EntryTooLarge { .. }
+            | LeaderError::Replication { .. }
+            | LeaderError::Wal(_)
+            | LeaderError::Db(_)
+            | LeaderError::Apply(_)
+            | LeaderError::Tracker(_) => return Status::new(Code::Unknown, message),
+        };
+        protocol.status(message, None)
+    }
 }
 
 #[cfg(test)]

@@ -226,7 +226,7 @@ fn test_leader_controller_new_term_records_its_options() {
             ..NewTermRequest::default()
         };
         new_term_with(&lc, &request).await.unwrap();
-        let (term, options) = lc.db.read_term().await.unwrap();
+        let (term, options) = lc.db().unwrap().read_term().await.unwrap();
         assert_eq!(term, 1);
         assert!(!options.notifications_enabled);
         assert_eq!(
@@ -287,11 +287,15 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         let entry = LogEntryView::decode_view(record.payload).unwrap();
         assert_eq!((entry.term, entry.offset, entry.value), (2, 3, NO_OP_VALUE));
 
-        assert_eq!(lc.db.read_commit_offset().await.unwrap(), 3);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 3);
         assert_eq!(lc.applied_offset.get(), 3);
         assert_eq!(next_offset(&lc), 4);
         for key in ["key-0", "key-1", "key-2"] {
-            assert_eq!(get(&lc.db, key).await.status, Status::OK, "{key}");
+            assert_eq!(
+                get(&*lc.db().unwrap(), key).await.status,
+                Status::OK,
+                "{key}"
+            );
         }
 
         let response = new_term(&lc, 3).await.unwrap();
@@ -317,11 +321,11 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
         assert_eq!(response.commit_offset, Some(1));
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(lc.db.read_commit_offset().await.unwrap(), 4);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
         // Each key holds the version of its only put: applied again, the
         // first two would take new versions, and push the others' along
         for (offset, key) in ["key-0", "key-1", "key-2", "key-3"].into_iter().enumerate() {
-            let found = get(&lc.db, key).await;
+            let found = get(&*lc.db().unwrap(), key).await;
             let version = found.version.as_option().unwrap();
             assert_eq!(version.version_id, offset as i64, "{key}");
             assert_eq!(version.modifications_count, 0, "{key}");
@@ -441,7 +445,7 @@ fn test_leader_controller_write() {
             assert_eq!(version.created_timestamp, version.modified_timestamp);
         }
         for key in ["a", "b"] {
-            let found = get(&lc.db, key).await;
+            let found = get(&*lc.db().unwrap(), key).await;
             assert_eq!(found.status, Status::OK, "{key}");
             assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
         }
@@ -480,7 +484,7 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(get(&lc.db, "b").await.status, Status::OK);
+        assert_eq!(get(&*lc.db().unwrap(), "b").await.status, Status::OK);
 
         let err = lc.write(sequential_put(&[1])).await.unwrap_err();
         assert!(
@@ -488,7 +492,7 @@ fn test_leader_controller_rejected_write() {
             "{err}"
         );
         // After the 3 entries, the entry of term 2, then the rejected write
-        assert_eq!(lc.db.read_commit_offset().await.unwrap(), 4);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
         assert_eq!(lc.applied_offset.get(), 4);
         write(&lc, "c").await.unwrap();
         lc.close().await.unwrap();
@@ -516,7 +520,10 @@ fn test_leader_controller_write_larger_than_wal_segment() {
             );
             assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
         }
-        assert_eq!(get(&lc.db, "large").await.status, Status::KEY_NOT_FOUND);
+        assert_eq!(
+            get(&*lc.db().unwrap(), "large").await.status,
+            Status::KEY_NOT_FOUND
+        );
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
@@ -536,7 +543,7 @@ fn test_leader_controller_feature_enable_is_first_entry_of_term() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
         write(&lc, "k2").await.unwrap();
-        assert!(lc.db.features().contains(checksum));
+        assert!(lc.db().unwrap().features().contains(checksum));
 
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(response.features_enabled, [EnumValue::from(checksum)]);
@@ -691,7 +698,7 @@ fn test_leader_controller_logs_a_failed_apply() {
 fn test_leader_controller_close_leaves_a_database_held_elsewhere() {
     simulate(async |env| {
         let lc = env.open().await;
-        let db = Rc::clone(&lc.db);
+        let db = lc.db().unwrap();
         lc.close().await.unwrap();
         Rc::into_inner(db).unwrap().close().await.unwrap();
     });
