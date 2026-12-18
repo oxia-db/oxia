@@ -29,6 +29,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use oxia_common::logging::{self, configure_logger};
 use tracing::Level;
 
 use crate::common::version::Info;
@@ -71,27 +72,16 @@ enum Command {
 }
 
 fn parse_log_level(level: &str) -> Result<Level, String> {
-    ["debug", "info", "warn", "error"]
-        .iter()
-        .find(|l| l.eq_ignore_ascii_case(level))
-        .and_then(|l| l.parse().ok())
-        .ok_or_else(|| {
-            format!("unknown log level ({level}): use one of debug, info, warn or error")
-        })
+    logging::parse_log_level(level).ok_or_else(|| {
+        format!("unknown log level ({level}): use one of debug, info, warn or error")
+    })
 }
 
 /// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
 /// clap reports.
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let logs = tracing_subscriber::fmt()
-        .with_max_level(cli.log_level)
-        .with_writer(io::stdout);
-    if cli.log_json {
-        logs.json().init();
-    } else {
-        logs.init();
-    }
+    configure_logger(cli.log_level, cli.log_json);
     // The data server logs from all its threads: stdout stays unlocked
     let result = match cli.command {
         Some(Command::Server(cmd)) => cmd.exec(),

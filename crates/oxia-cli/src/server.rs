@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
 use clap::Args;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
+use tokio::sync::watch;
 
 #[derive(Debug, Args)]
 #[command(
     about = "Start a data server",
-    long_about = "Start an Oxia data server, which stores and serves the shards that the coordinator assigns to it.\nConfigure it with the flags, or with a configuration file passed with --sconfig.",
+    long_about = "Start an Oxia data server, which stores and serves the shards that the coordinator assigns to it.\nConfigure it with the flags, or with a configuration file passed with --sconfig, which the data server\nreloads when it changes.",
     after_help = "Examples:\n  # Start a data server with the default addresses and directories\n  oxia-rs server\n  # Start a data server from a configuration file\n  oxia-rs server --sconfig conf/dataserver.yaml"
 )]
 pub(crate) struct Cmd {
@@ -58,8 +62,12 @@ impl Cmd {
             Some(path) => Options::read(path).map_err(io::Error::other)?,
             None => self.options(),
         };
+        let (publish, options_watch) = watch::channel(options);
+        if let Some(path) = &self.sconfig {
+            watch_config(path.clone(), publish)?;
+        }
         let signals = catch_signals()?;
-        let server = Server::new(options).map_err(io::Error::other)?;
+        let server = Server::new_with_options_watch(options_watch).map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),
@@ -90,6 +98,41 @@ impl Cmd {
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
         options
     }
+}
+
+/// How often the configuration file is read for its changes.
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Publishes the options of the configuration file at `path` each time it
+/// changes, as Go's watch of the file, on a thread of its own, until no one
+/// watches them: the options that fail to parse are left out, with a warning.
+/// Go is told of the changes of the file; the thread reads it every
+/// [`CONFIG_POLL_INTERVAL`] instead, for the changes of its content.
+fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()> {
+    let mut content = fs::read(&path).ok();
+    thread::Builder::new()
+        .name("oxia-sconfig".to_owned())
+        .spawn(move || {
+            while !publish.is_closed() {
+                thread::sleep(CONFIG_POLL_INTERVAL);
+                let read = fs::read(&path).ok();
+                if read == content {
+                    continue;
+                }
+                content = read;
+                let current = match Options::read(&path) {
+                    Ok(current) => current,
+                    Err(err) => {
+                        tracing::warn!(%err, "parse updated configuration file failed");
+                        continue;
+                    }
+                };
+                let previous = publish.borrow().clone();
+                tracing::info!(?previous, ?current, "configuration file has changed.");
+                publish.send_replace(current);
+            }
+        })?;
+    Ok(())
 }
 
 /// Catches SIGINT and SIGTERM from now until the process exits, on a thread
@@ -127,4 +170,35 @@ fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
         })?;
     started.recv().map_err(io::Error::other)??;
     Ok(signals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_watch_config_publishes_the_changes_of_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("oxia-rs-sconfig-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dataserver.yaml");
+        let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
+        fs::write(&path, level("info")).unwrap();
+        let (publish, mut options) = watch::channel(Options::read(&path).unwrap());
+        watch_config(path.clone(), publish).unwrap();
+
+        fs::write(&path, "server: [").unwrap();
+        thread::sleep(CONFIG_POLL_INTERVAL * 2);
+        assert!(!options.has_changed().unwrap());
+        fs::write(&path, level("debug")).unwrap();
+        for _ in 0..100 {
+            if options.has_changed().unwrap() {
+                break;
+            }
+            thread::sleep(CONFIG_POLL_INTERVAL / 10);
+        }
+        let current = options.borrow_and_update().clone();
+        assert_eq!(current.observability.log.level, "debug");
+        drop(options);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

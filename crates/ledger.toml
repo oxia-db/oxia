@@ -45,6 +45,7 @@ TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests:
 TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
 TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
 TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+# Owed: TestExecReloadsChangedConfigFile, for the run of the command until its context is done, and its logs of the changes of the file, which come with a command that a test can stop. oxia_rs::server::tests::test_watch_config_publishes_the_changes_of_the_config_file checks that the options of the changed file are published, and not those of a file that fails to parse.
 
 ["cmd/version"]
 TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }
@@ -166,6 +167,12 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
 
+["oxiad/common/logging"]
+TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
+TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
+TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
+# Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
+
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
 TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_non_scalar" }
@@ -267,6 +274,7 @@ TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_dataserver::s
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
+TestServerReconfiguresLogLevel = { ported = "oxia_dataserver::server::tests::test_server_reconfigures_log_level" }
 # Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of the metrics' port, which come with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the cases of the TLS of the ports, and of the internal port.
 
 ["oxiad/dataserver/assignment"]

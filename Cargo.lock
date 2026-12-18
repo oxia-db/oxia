@@ -1183,11 +1183,12 @@ dependencies = [
  "clap_complete",
  "compio",
  "libc",
+ "oxia-common",
  "oxia-dataserver",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -43,6 +43,7 @@ use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::{io, iter, mem};
 
+use oxia_common::logging::reconfigure_logger;
 use oxia_common::rpc::auth::{
     AuthError, AuthOptions, AuthenticationProvider, OidcProvider, new_authentication_provider,
 };
@@ -51,7 +52,7 @@ use oxia_common::security::TlsError;
 use oxia_common::security::rustls::ServerConfig;
 use oxia_runtime::{Runtime, panic_message};
 use roble::FileFs;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::checksum_scheduler::ChecksumScheduler;
@@ -80,7 +81,11 @@ pub struct Server {
     internal_port: u16,
     /// Closes the server once dropped.
     close: oneshot::Sender<Infallible>,
-    /// The control thread, then each core.
+    /// Ends the thread that handles the changes of the options, if it has one,
+    /// once dropped.
+    options_close: Option<oneshot::Sender<Infallible>>,
+    /// The control thread, then each core, then the thread of the changes of
+    /// the options.
     threads: Vec<JoinHandle<io::Result<()>>>,
 }
 
@@ -180,6 +185,26 @@ impl Server {
         )
     }
 
+    /// Starts a data server with the options that `options` holds, as Go's
+    /// `NewWithOptionsWatch`, which applies the changes of the options that it
+    /// can while it runs: the level of the logs. The others apply once it
+    /// starts again.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`new`](Self::new).
+    pub fn new_with_options_watch(options: watch::Receiver<Options>) -> Result<Server, StartError> {
+        let mut server = Server::new(options.borrow().clone())?;
+        let (close, closed) = oneshot::channel();
+        server.options_close = Some(close);
+        server
+            .threads
+            .push(spawn("oxia-options".to_owned(), move || {
+                Runtime::block_on_compio(|_| background_handle_conf_change(options, closed))
+            }));
+        Ok(server)
+    }
+
     /// The port that the public port listens on, as Go's `PublicPort`.
     pub fn public_port(&self) -> u16 {
         self.public_port
@@ -198,7 +223,14 @@ impl Server {
     /// the first one, in the order of the threads, the control thread and
     /// then the cores. Every thread has ended.
     pub fn close(self) -> Result<(), ThreadError> {
-        let Server { close, threads, .. } = self;
+        let Server {
+            close,
+            options_close,
+            threads,
+            ..
+        } = self;
+        // Go closes the handling of the changes of the options first
+        drop(options_close);
         drop(close);
         join_all(threads)
     }
@@ -311,6 +343,7 @@ fn start_threads<S: Shard>(
             public_port: cores.public_port,
             internal_port: cores.internal_port,
             close,
+            options_close: None,
             threads: iter::once(control).chain(cores.threads).collect(),
         }),
         Started::Failed(error) => {
@@ -801,4 +834,33 @@ async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) 
 fn port(sockets: &[TcpListener]) -> u16 {
     let address = sockets[0].local_addr();
     address.expect("a bound socket has an address").port()
+}
+
+/// Applies the changes of `options` that the server can while it runs, as
+/// Go's `backgroundHandleConfChange`, until `closed`, or until no more can
+/// come.
+async fn background_handle_conf_change(
+    mut options: watch::Receiver<Options>,
+    mut closed: oneshot::Receiver<Infallible>,
+) {
+    loop {
+        let changed = {
+            let mut changed = pin!(options.changed());
+            poll_fn(|cx| {
+                if Pin::new(&mut closed).poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                changed.as_mut().poll(cx).map(|changed| changed.is_ok())
+            })
+            .await
+        };
+        if !changed {
+            return;
+        }
+        let log = options.borrow_and_update().observability.log.clone();
+        tracing::info!("configuration options has changed. processing the dynamic updates.");
+        if reconfigure_logger(&log) {
+            tracing::info!(options = ?log, "reconfigured log options");
+        }
+    }
 }

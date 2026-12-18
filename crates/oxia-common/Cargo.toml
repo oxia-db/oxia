@@ -49,13 +49,14 @@ serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# The logger of the servers (D23)
+tracing-subscriber = { workspace = true, features = ["json"] }
 thiserror.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
-tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix.workspace = true

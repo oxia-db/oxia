@@ -664,6 +664,39 @@ fn test_server_new_rejects_invalid_replication_tls() {
     );
 }
 
+/// As Go's, but from the level `error`, and back to it: the logger is the
+/// process's, which the other tests log to.
+#[test]
+fn test_server_reconfigures_log_level() {
+    let _ports = ports();
+    let dir = DataDir::new("reconfigure");
+    let options = options(1, &dir);
+    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
+    let (publish, watch) = tokio::sync::watch::channel(options.clone());
+    let server = Server::new_with_options_watch(watch).unwrap();
+    assert!(!tracing::enabled!(tracing::Level::DEBUG));
+    let publish_log_level = |level: &str| {
+        let mut updated = options.clone();
+        level.clone_into(&mut updated.observability.log.level);
+        publish.send(updated).unwrap();
+    };
+    let eventually = |enabled: bool| {
+        for _ in 0..1000 {
+            if tracing::enabled!(tracing::Level::DEBUG) == enabled {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the level of the logs didn't change");
+    };
+
+    publish_log_level("debug");
+    eventually(true);
+    publish_log_level("error");
+    eventually(false);
+    server.close().unwrap();
+}
+
 /// The start fails when a core panics as it starts, once the cores that
 /// started have ended.
 #[test]

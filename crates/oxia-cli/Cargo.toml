@@ -32,12 +32,14 @@ clap_complete.workspace = true
 # SIGINT and SIGTERM, which shut the data server down
 compio = { workspace = true, features = ["signal"] }
 libc.workspace = true
+# The logger, whose level follows the options of --sconfig
+oxia-common.workspace = true
 oxia-dataserver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-# --log-json, as Go's -j
-tracing-subscriber = { workspace = true, features = ["json"] }
+# The changes of the options of --sconfig, which the data server applies
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true
