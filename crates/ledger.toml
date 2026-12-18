@@ -1107,8 +1107,8 @@ TestReaderReadNextFailsWhenClosed = { ported = "oxia_dataserver::wal::reader::te
 TestReverseReaderReadNextFailsOnEmptyWal = { ported = "oxia_dataserver::wal::reader::tests::test_reverse_reader_read_next_fails_on_empty_wal" }
 TestFactoryNewWal = { ported = "oxia_dataserver::wal::factory::tests::test_factory_new_wal" }
 TestFactoryNewWalRejectsInvalidNamespace = { ported = "oxia_dataserver::wal::factory::tests::test_factory_new_wal_rejects_invalid_namespace" }
-# Owed: TestWal_RecoveryFailureUnregistersGauge, for the log's metrics, which come with the metrics of the data server.
-# Owed: TestWal_ReadLatencyRecordedOncePerEntry, for the log's metrics, which come with the metrics of the data server.
+TestWal_RecoveryFailureUnregistersGauge = { ported = "oxia_dataserver::wal::log::tests::test_wal_recovery_failure_unregisters_gauge" }
+TestWal_ReadLatencyRecordedOncePerEntry = { ported = "oxia_dataserver::wal::log::tests::test_wal_read_latency_recorded_once_per_entry" }
 TestTrim = { ported = "oxia_dataserver::wal::log::tests::test_wal_trim" }
 TestWalTrimInCurrentSegmentDeletesAllReadOnlySegments = { ported = "oxia_dataserver::wal::log::tests::test_wal_trim_in_current_segment_deletes_all_read_only_segments" }
 TestWalTrimmerFlushesDatabaseBeforeDeletingSegments = { ported = "oxia_dataserver::wal::trimmer::tests::test_trimmer_flushes_database_before_deleting_segments" }

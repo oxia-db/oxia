@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use buffa::Message;
+use oxia_common::metric::{
+    self, Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
+};
 use oxia_proto::replication::LogEntry;
 use oxia_runtime::Runtime;
 use roble::Fs;
@@ -58,6 +61,17 @@ pub struct Wal<F: Fs> {
     syncs: Mutex<()>,
     state: RefCell<State<F>>,
     trimmer: RefCell<Option<Trimmer>>,
+    append_latency: LatencyHistogram,
+    append_bytes: Counter,
+    read_latency: LatencyHistogram,
+    read_bytes: Counter,
+    trim_ops: Counter,
+    read_errors: Counter,
+    write_errors: Counter,
+    sync_latency: LatencyHistogram,
+    /// The entries between the first and the last synced, which the log sets
+    /// as they move, until it closes.
+    active_entries: RefCell<Option<SyncGauge>>,
 }
 
 struct State<F: Fs> {
@@ -108,6 +122,7 @@ impl<F: Fs> Wal<F> {
         path: &Path,
         options: Options,
         commit_offset: Option<CommitOffset>,
+        labels: &[KeyValue],
     ) -> Result<Self, WalError> {
         let read_only = ReadOnlySegments::open(fs.clone(), runtime.clone(), path).await?;
         let wal = Wal {
@@ -132,9 +147,63 @@ impl<F: Fs> Wal<F> {
                 generation: 0,
             }),
             trimmer: RefCell::new(None),
+            append_latency: new_latency_histogram(
+                "oxia_server_wal_append_latency",
+                "The time it takes to append entries to the WAL",
+                labels,
+            ),
+            append_bytes: new_counter(
+                "oxia_server_wal_append",
+                "Bytes appended to the WAL",
+                Unit::BYTES,
+                labels,
+            ),
+            read_latency: new_latency_histogram(
+                "oxia_server_wal_read_latency",
+                "The time it takes to read an entry from the WAL",
+                labels,
+            ),
+            read_bytes: new_counter(
+                "oxia_server_wal_read",
+                "Bytes read from the WAL",
+                Unit::BYTES,
+                labels,
+            ),
+            trim_ops: new_counter(
+                "oxia_server_wal_trim",
+                "The number of trim operations happening on the WAL",
+                Unit("count"),
+                labels,
+            ),
+            read_errors: new_counter(
+                "oxia_server_wal_read_errors",
+                "The number of IO errors in the WAL read operations",
+                Unit("count"),
+                labels,
+            ),
+            write_errors: new_counter(
+                "oxia_server_wal_write_errors",
+                "The number of IO errors in the WAL read operations",
+                Unit("count"),
+                labels,
+            ),
+            sync_latency: new_latency_histogram(
+                "oxia_server_wal_sync_latency",
+                "The time it takes to fsync the wal data on disk",
+                labels,
+            ),
+            active_entries: RefCell::new(Some(metric::new_sync_gauge(
+                "oxia_server_wal_entries",
+                "The number of active entries in the wal",
+                Unit("count"),
+                labels,
+            ))),
         };
         match wal.recover().await {
-            Ok(()) => Ok(wal),
+            Ok(()) => {
+                wal.record_entries();
+                Ok(wal)
+            }
             Err(e) => {
                 let _ = wal.read_only().close().await;
                 Err(e)
@@ -203,7 +272,22 @@ impl<F: Fs> Wal<F> {
         entry: &LogEntry,
         previous_crc: Option<u32>,
     ) -> Result<u32, WalError> {
+        let timer = self.append_latency.timer(&self.runtime);
         let _writes = self.writes.lock().await;
+        let appended = self.append_entry(entry, previous_crc).await;
+        match &appended {
+            Ok(_) | Err(WalError::Closed) => {}
+            Err(_) => self.write_errors.inc(),
+        }
+        timer.done();
+        appended
+    }
+
+    async fn append_entry(
+        &self,
+        entry: &LogEntry,
+        previous_crc: Option<u32>,
+    ) -> Result<u32, WalError> {
         self.check_next_offset(entry.offset)?;
         let mut payload = mem::take(&mut self.state.borrow_mut().payload);
         payload.clear();
@@ -211,6 +295,9 @@ impl<F: Fs> Wal<F> {
         let appended = self
             .append_payload(entry.offset, &payload, previous_crc)
             .await;
+        if appended.is_ok() {
+            self.append_bytes.add(payload.len() as u64);
+        }
         self.state.borrow_mut().payload = payload;
         appended
     }
@@ -243,6 +330,23 @@ impl<F: Fs> Wal<F> {
             let current = state.current.clone().ok_or(WalError::Closed)?;
             (current, state.pending_close.clone(), state.last_appended)
         };
+        let timer = self.sync_latency.timer(&self.runtime);
+        let synced = self.sync_segments(current, pending).await;
+        if synced.is_err() {
+            self.write_errors.inc();
+            return synced;
+        }
+        timer.done();
+        self.state.borrow_mut().last_synced = last_appended;
+        self.record_entries();
+        Ok(())
+    }
+
+    async fn sync_segments(
+        &self,
+        current: Rc<ReadWriteSegment<F>>,
+        pending: Vec<Rc<ReadWriteSegment<F>>>,
+    ) -> Result<(), WalError> {
         for segment in pending {
             segment.sync_file_if_needed().await?;
             segment.flush().await?;
@@ -259,7 +363,6 @@ impl<F: Fs> Wal<F> {
         } else {
             current.write().await?;
         }
-        self.state.borrow_mut().last_synced = last_appended;
         Ok(())
     }
 
@@ -276,6 +379,20 @@ impl<F: Fs> Wal<F> {
     /// - [`WalError::Record`]: its record is corrupted.
     /// - [`WalError::Io`]: the filesystem failed.
     pub async fn read<'b>(
+        &self,
+        offset: i64,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Record<'b>, WalError> {
+        let timer = self.read_latency.timer(&self.runtime);
+        let record = self.read_record(offset, buf).await;
+        if let Ok(record) = &record {
+            self.read_bytes.add(record.payload.len() as u64);
+        }
+        timer.done();
+        record
+    }
+
+    async fn read_record<'b>(
         &self,
         offset: i64,
         buf: &'b mut Vec<u8>,
@@ -306,6 +423,7 @@ impl<F: Fs> Wal<F> {
         };
         if let Some(segment) = segment {
             let record = segment.read(offset, buf).await;
+            self.count_read_error(&record);
             let released = release(segment).await;
             let record = record?;
             released?;
@@ -313,6 +431,7 @@ impl<F: Fs> Wal<F> {
         }
         let segment = read_only.get(offset).await?;
         let record = segment.read(offset, buf).await;
+        self.count_read_error(&record);
         let released = readonly_segments::release(segment).await;
         let record = record?;
         released?;
@@ -373,9 +492,12 @@ impl<F: Fs> Wal<F> {
                 }
             }
         }
-        let mut state = self.state.borrow_mut();
-        state.last_appended = last_safe_offset;
-        state.last_synced = last_safe_offset;
+        {
+            let mut state = self.state.borrow_mut();
+            state.last_appended = last_safe_offset;
+            state.last_synced = last_safe_offset;
+        }
+        self.record_entries();
         Ok(last_safe_offset)
     }
 
@@ -414,6 +536,7 @@ impl<F: Fs> Wal<F> {
         if mem::replace(&mut self.state.borrow_mut().closed, true) {
             return Ok(());
         }
+        drop(self.active_entries.borrow_mut().take());
         let drained = self.drain_pending().await;
         let current = self.state.borrow_mut().current.take();
         let closed = match current {
@@ -479,7 +602,9 @@ impl<F: Fs> Wal<F> {
             (state.read_only.clone(), current)
         };
         read_only.trim(first_offset, current, before_delete).await?;
+        self.trim_ops.inc();
         self.state.borrow_mut().first_offset = first_offset;
+        self.record_entries();
         Ok(())
     }
 
@@ -582,12 +707,17 @@ impl<F: Fs> Wal<F> {
         let payload_crc = current.last_crc();
         let mut state = self.state.borrow_mut();
         state.last_appended = offset;
-        if state.first_offset == INVALID_OFFSET {
+        let first = state.first_offset == INVALID_OFFSET;
+        if first {
             state.first_offset = offset;
         }
         state
             .recent
             .push(offset, payload, previous_crc, payload_crc);
+        drop(state);
+        if first {
+            self.record_entries();
+        }
         Ok(payload_crc)
     }
 
@@ -639,6 +769,15 @@ impl<F: Fs> Wal<F> {
     }
 
     async fn clear_locked(&self) -> Result<(), WalError> {
+        let cleared = self.clear_files().await;
+        if cleared.is_err() {
+            self.write_errors.inc();
+        }
+        self.record_entries();
+        cleared
+    }
+
+    async fn clear_files(&self) -> Result<(), WalError> {
         {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
@@ -697,6 +836,21 @@ impl<F: Fs> Wal<F> {
             commit_offset,
         )
         .await
+    }
+
+    /// Sets the gauge of the entries to what Go's callback reads: from the first
+    /// to the last synced.
+    fn record_entries(&self) {
+        let state = self.state.borrow();
+        if let Some(gauge) = &*self.active_entries.borrow() {
+            gauge.record(state.last_synced - state.first_offset);
+        }
+    }
+
+    fn count_read_error<T>(&self, read: &Result<T, WalError>) {
+        if matches!(read, Err(error) if !matches!(error, WalError::Closed)) {
+            self.read_errors.inc();
+        }
     }
 
     fn current(&self) -> Result<Rc<ReadWriteSegment<F>>, WalError> {

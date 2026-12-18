@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use oxia_common::metric::labels_for_shard;
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 use roble::{Access, Disk, FileFs, WriteBuf};
@@ -138,7 +139,7 @@ fn test_wal_golden() {
                 segment_size: GO_LOG_SEGMENT_SIZE as u32,
                 sync_data: true,
             };
-            let wal = Wal::open(fs.clone(), runtime.clone(), &dir, options, None)
+            let wal = Wal::open(fs.clone(), runtime.clone(), &dir, options, None, &[])
                 .await
                 .unwrap();
             for offset in 0..entries {
@@ -291,9 +292,16 @@ fn test_wal_delete() {
 #[test]
 fn test_wal_append_async_with_previous_crc() {
     simulate(async |fs, runtime| {
-        let continuous = Wal::open(fs.clone(), runtime.clone(), Path::new("a"), OPTIONS, None)
-            .await
-            .unwrap();
+        let continuous = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new("a"),
+            OPTIONS,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
         append_entries(&continuous, 0..20, "entry").await;
         let expected = crcs(&continuous, 0..20).await;
 
@@ -321,9 +329,16 @@ fn test_wal_truncate_keeps_crc_chain() {
     };
     for (payload, options, older_segment) in [("x", large, false), (PAYLOAD, OPTIONS, true)] {
         simulate(async |fs, runtime| {
-            let expected = Wal::open(fs.clone(), runtime.clone(), Path::new("a"), options, None)
-                .await
-                .unwrap();
+            let expected = Wal::open(
+                fs.clone(),
+                runtime.clone(),
+                Path::new("a"),
+                options,
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
             append_entries(&expected, 0..51, payload).await;
             append_entries(&expected, 51..60, "term-2").await;
             let expected = crcs(&expected, 0..60).await;
@@ -528,6 +543,7 @@ fn test_wal_discarded_entries_not_resurrected() {
                 Path::new(DIR),
                 OPTIONS,
                 Some(commit_offset.clone()),
+                &[],
             )
             .await
             .unwrap()
@@ -725,9 +741,16 @@ fn test_wal_open_fails_when_directory_cannot_be_listed() {
     simulate(async |fs, runtime| {
         for n in [1, 2] {
             fs.fail_at(n);
-            let err = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), OPTIONS, None)
-                .await
-                .unwrap_err();
+            let err = Wal::open(
+                fs.clone(),
+                runtime.clone(),
+                Path::new(DIR),
+                OPTIONS,
+                None,
+                &[],
+            )
+            .await
+            .unwrap_err();
             fs.stop_failing();
             assert!(
                 err.to_string()
@@ -747,9 +770,16 @@ fn test_wal_open_fails_on_malformed_segment_name() {
             &[],
         )
         .await;
-        let err = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), OPTIONS, None)
-            .await
-            .unwrap_err();
+        let err = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new(DIR),
+            OPTIONS,
+            None,
+            &[],
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, WalError::InvalidSegmentName { .. }), "{err}");
     });
 }
@@ -765,9 +795,16 @@ fn test_wal_open_fails_when_preceding_segment_is_corrupted() {
         let last = preceding_last(&segments);
         corrupt(&fs, &txn_path(preceding), format!("v-{last}").as_bytes()).await;
 
-        let err = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), SMALL, None)
-            .await
-            .unwrap_err();
+        let err = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new(DIR),
+            SMALL,
+            None,
+            &[],
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, WalError::Record { .. }), "{err}");
     });
 }
@@ -782,7 +819,7 @@ fn test_wal_open_fails_when_trailing_segment_cannot_be_discarded() {
             txn_path(trailing).to_str().unwrap(),
             Fault::Remove,
         );
-        let err = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let err = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap_err();
         assert!(err.to_string().contains(INJECTED), "{err}");
@@ -805,7 +842,7 @@ fn test_wal_open_fails_when_trailing_segment_cannot_be_statted() {
             txn_path(preceding).to_str().unwrap(),
             Fault::Len,
         );
-        let err = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let err = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap_err();
         assert!(err.to_string().contains(INJECTED), "{err}");
@@ -818,7 +855,15 @@ fn test_wal_open_fails_on_filesystem_errors() {
         let opened = simulate(async |fs, runtime| {
             let segments = write_with_lost_preceding(&fs, &runtime).await;
             fs.fail_at(n);
-            let opened = Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), SMALL, None).await;
+            let opened = Wal::open(
+                fs.clone(),
+                runtime.clone(),
+                Path::new(DIR),
+                SMALL,
+                None,
+                &[],
+            )
+            .await;
             fs.stop_failing();
             let Ok(wal) = opened else {
                 return false;
@@ -871,7 +916,7 @@ fn test_wal_append_rejects_entry_larger_than_segment() {
 fn test_wal_append_fails_when_cleared_segment_cannot_be_deleted() {
     simulate(async |fs, runtime| {
         let faulty = FaultFs::new(fs.clone(), txn_path(0).to_str().unwrap(), Fault::Remove);
-        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap();
         let err = wal.append(&entry(5, "v")).await.unwrap_err();
@@ -906,7 +951,7 @@ fn test_wal_append_retries_segment_that_cannot_be_opened() {
 fn test_wal_append_fails_when_rolled_segment_cannot_be_closed() {
     simulate(async |fs, runtime| {
         let faulty = FaultFs::new(fs.clone(), txn_path(0).to_str().unwrap(), Fault::Close);
-        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap();
         let mut offset = 0;
@@ -1039,7 +1084,7 @@ fn test_wal_truncate_fails_when_discarded_segment_cannot_be_closed() {
             txn_path(discarded).to_str().unwrap(),
             Fault::Close,
         );
-        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap();
         let err = wal.truncate(0).await.unwrap_err();
@@ -1324,7 +1369,7 @@ fn test_wal_truncate_fails_when_current_segment_cannot_be_deleted() {
             txn_path(current).to_str().unwrap(),
             Fault::Remove,
         );
-        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap();
         let err = wal.truncate(0).await.unwrap_err();
@@ -1456,7 +1501,7 @@ fn test_wal_clear_after_failure_restarts() {
 fn test_wal_delete_fails_when_segment_cannot_be_closed() {
     simulate(async |fs, runtime| {
         let faulty = FaultFs::new(fs.clone(), txn_path(0).to_str().unwrap(), Fault::Close);
-        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None)
+        let wal = Wal::open(faulty, runtime.clone(), Path::new(DIR), SMALL, None, &[])
             .await
             .unwrap();
         append_entries(&wal, 0..3, "v").await;
@@ -1568,6 +1613,135 @@ fn test_wal_debug() {
     });
 }
 
+/// The log records Go's metrics of a shard's log: the appends, the syncs, the
+/// reads, the trims and the write errors, and the entries that it holds until
+/// it closes.
+#[test]
+fn test_wal_records_its_metrics() {
+    simulate(async |fs, runtime| {
+        let labels = labels_for_shard("wal-metrics", 1);
+        let wal = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new(DIR),
+            OPTIONS,
+            None,
+            &labels,
+        )
+        .await
+        .unwrap();
+        let mut appended = 0;
+        for (i, value) in ["A", "B", "C"].into_iter().enumerate() {
+            let entry = entry(i as i64, value);
+            appended += entry.encoded_len();
+            wal.append(&entry).await.unwrap();
+        }
+        wal.append(&entry(88, "E")).await.unwrap_err();
+        let mut buf = Vec::new();
+        for offset in 0..3 {
+            wal.read(offset, &mut buf).await.unwrap();
+        }
+        let generation = wal.generation();
+        wal.trim(1, generation, async || Ok(())).await.unwrap();
+
+        let value = |name| wal_metric(name, "wal-metrics");
+        assert_eq!(
+            value("oxia_server_wal_append_bytes_total"),
+            Some(appended as f64)
+        );
+        assert_eq!(
+            value("oxia_server_wal_append_latency_milliseconds_count"),
+            Some(4.0)
+        );
+        assert_eq!(
+            value("oxia_server_wal_sync_latency_milliseconds_count"),
+            Some(3.0)
+        );
+        assert_eq!(
+            value("oxia_server_wal_read_latency_milliseconds_count"),
+            Some(3.0)
+        );
+        assert_eq!(
+            value("oxia_server_wal_read_bytes_total"),
+            Some(appended as f64)
+        );
+        assert_eq!(value("oxia_server_wal_trim_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_wal_write_errors_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_wal_read_errors_count_total"), Some(0.0));
+        assert_eq!(value("oxia_server_wal_entries_count"), Some(1.0));
+
+        wal.close().await.unwrap();
+        assert_eq!(value("oxia_server_wal_entries_count"), None);
+    });
+}
+
+#[test]
+fn test_wal_recovery_failure_unregisters_gauge() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, SMALL).await;
+        append_entries(&wal, 0..20, "v").await;
+        wal.close().await.unwrap();
+        let segments = list_segments(&fs, Path::new(DIR)).await.unwrap();
+        let preceding = segments[segments.len() - 2];
+        let last = preceding_last(&segments);
+        corrupt(&fs, &txn_path(preceding), format!("v-{last}").as_bytes()).await;
+
+        let labels = labels_for_shard("wal-recovery-failure", 1);
+        let opened = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new(DIR),
+            SMALL,
+            None,
+            &labels,
+        );
+        opened.await.unwrap_err();
+
+        let entries = wal_metric("oxia_server_wal_entries_count", "wal-recovery-failure");
+        assert_eq!(entries, None);
+    });
+}
+
+#[test]
+fn test_wal_read_latency_recorded_once_per_entry() {
+    simulate(async |fs, runtime| {
+        let labels = labels_for_shard("wal-read-latency", 1);
+        let wal = Wal::open(
+            fs.clone(),
+            runtime.clone(),
+            Path::new(DIR),
+            OPTIONS,
+            None,
+            &labels,
+        )
+        .await
+        .unwrap();
+        for (i, value) in ["A", "B", "C"].into_iter().enumerate() {
+            wal.append(&entry(i as i64, value)).await.unwrap();
+        }
+        let count = || {
+            let name = "oxia_server_wal_read_latency_milliseconds_count";
+            wal_metric(name, "wal-read-latency").unwrap()
+        };
+        let mut buf = Vec::new();
+
+        let before = count();
+        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
+        while reader.has_next() {
+            reader.read_next(&mut buf).await.unwrap();
+        }
+        assert_eq!(count() - before, 3.0);
+
+        let before = count();
+        let mut reader = wal.reverse_reader();
+        while reader.has_next() {
+            reader.read_next(&mut buf).await.unwrap();
+        }
+        assert_eq!(count() - before, 3.0);
+        wal.close().await.unwrap();
+    });
+}
+
 pub(in crate::wal) fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
@@ -1575,9 +1749,16 @@ pub(in crate::wal) fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -
 }
 
 pub(in crate::wal) async fn open(fs: &SimFs, runtime: &Runtime, options: Options) -> Wal<SimFs> {
-    Wal::open(fs.clone(), runtime.clone(), Path::new(DIR), options, None)
-        .await
-        .unwrap()
+    Wal::open(
+        fs.clone(),
+        runtime.clone(),
+        Path::new(DIR),
+        options,
+        None,
+        &[],
+    )
+    .await
+    .unwrap()
 }
 
 pub(in crate::wal) fn entry(offset: i64, value: &str) -> LogEntry {
@@ -1747,7 +1928,7 @@ fn test_wal_on_file_fs() {
     let dir = TempDir::new("log");
     compio::runtime::Runtime::new().unwrap().block_on(async {
         let open = async || {
-            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None)
+            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None, &[])
                 .await
                 .unwrap()
         };
@@ -1787,7 +1968,7 @@ fn test_wal_golden_on_file_fs() {
             segment_size: GO_LOG_SEGMENT_SIZE as u32,
             sync_data: true,
         };
-        let wal = Wal::open(FileFs, Runtime::compio(), &dir.0, options, None)
+        let wal = Wal::open(FileFs, Runtime::compio(), &dir.0, options, None, &[])
             .await
             .unwrap();
         for offset in 0..entries {
@@ -1815,4 +1996,15 @@ fn test_wal_golden_on_file_fs() {
             );
         }
     });
+}
+
+/// The value of the metric `name` of the log of the shard 1 of `namespace`, as
+/// the endpoint of the metrics gives it.
+fn wal_metric(name: &str, namespace: &str) -> Option<f64> {
+    let namespace = format!("oxia_namespace=\"{namespace}\"");
+    metric::gather().lines().find_map(|line| {
+        let (series, value) = line.rsplit_once(' ')?;
+        let labels = series.strip_prefix(name)?.strip_prefix('{')?;
+        labels.contains(&namespace).then(|| value.parse().unwrap())
+    })
 }
