@@ -131,9 +131,8 @@ impl NotificationsTrimmer {
     /// Stops the trimming, and waits for the pass in progress to end.
     pub(in crate::db) async fn close(mut self) {
         self.stop.notify_one();
-        if let Some(task) = self.task.take() {
-            task.await;
-        }
+        let task = self.task.take().expect("the task runs until the close");
+        task.await;
     }
 }
 

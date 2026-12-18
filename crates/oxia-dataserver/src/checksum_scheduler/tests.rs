@@ -74,6 +74,27 @@ fn test_checksum_scheduler_skips_closed_leaders() {
     });
 }
 
+/// A tick that the scheduler misses is dropped, as Go's ticker drops it:
+/// the next comes an interval after the late one.
+#[test]
+fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
+    Runtime::block_on_compio(async |runtime| {
+        let (director, shards) = director(&runtime);
+        let leader = lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+        let start = head(&leader).await;
+        let interval = Duration::from_millis(200);
+        let scheduler = ChecksumScheduler::new(runtime.clone(), interval, &director);
+        runtime.spawn(scheduler.run()).detach();
+        runtime.sleep(interval / 4).await;
+
+        std::thread::sleep(interval * 5 / 2);
+        runtime.sleep(interval / 4).await;
+        assert_eq!(head(&leader).await, start + 1);
+        shards.close_running().await;
+    })
+    .unwrap();
+}
+
 /// The scheduler ends once the director is gone.
 #[test]
 fn test_checksum_scheduler_run_ends_with_the_director() {
@@ -93,8 +114,18 @@ fn simulate(
     ),
 ) {
     let simulation = Simulation::new(1);
-    let fs = SimFs::new();
     let runtime = simulation.runtime();
+    let (director, shards) = director(&runtime);
+    simulation.block_on(test(runtime, director, shards));
+}
+
+fn director(
+    runtime: &Runtime,
+) -> (
+    Rc<Director>,
+    Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>,
+) {
+    let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         FactoryOptions {
@@ -118,7 +149,7 @@ fn simulate(
         let director = Rc::clone(&director);
         move |shard, entry| director.new_shard(shard, entry)
     });
-    simulation.block_on(test(runtime, director, shards));
+    (director, shards)
 }
 
 async fn lead(

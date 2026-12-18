@@ -449,6 +449,17 @@ fn test_server_new_serves_its_metrics() {
     server.close().unwrap();
 }
 
+/// A negative interval of the checksums turns them off, as in Go.
+#[test]
+fn test_server_new_without_the_checksums() {
+    let _ports = ports();
+    let dir = DataDir::new("no-checksums");
+    let mut options = options(1, &dir);
+    options.scheduler.checksum.interval = oxia_common::option::Duration::from_secs(-1);
+    let server = Server::new(options).unwrap();
+    server.close().unwrap();
+}
+
 /// The start fails when the `MANIFEST` can't be opened: its directory can't be
 /// made under a file.
 #[test]
@@ -1304,6 +1315,9 @@ fn test_server_reconfigures_log_level() {
 
     publish_log_level("debug");
     eventually(true);
+    publish_log_level("DEBUG");
+    thread::sleep(Duration::from_millis(100));
+    assert!(tracing::enabled!(tracing::Level::DEBUG));
     publish_log_level("error");
     eventually(false);
     server.close().unwrap();

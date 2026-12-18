@@ -842,9 +842,9 @@ impl<F: Fs> Wal<F> {
     /// to the last synced.
     fn record_entries(&self) {
         let state = self.state.borrow();
-        if let Some(gauge) = &*self.active_entries.borrow() {
-            gauge.record(state.last_synced - state.first_offset);
-        }
+        let gauge = self.active_entries.borrow();
+        let gauge = gauge.as_ref().expect("an open log has its gauge");
+        gauge.record(state.last_synced - state.first_offset);
     }
 
     fn count_read_error<T>(&self, read: &Result<T, WalError>) {

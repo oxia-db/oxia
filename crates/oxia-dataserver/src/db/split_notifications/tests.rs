@@ -143,6 +143,11 @@ fn test_inherited_notifications_filter_fails_on_corrupted_batch() {
     );
 }
 
+#[test]
+fn test_closed_at_without_split() {
+    assert!(closed_at(&[], 5).is_empty());
+}
+
 /// The high child of a split delivers, of the batches it inherits, those of
 /// its side of the split, until it writes its own batches, which it delivers
 /// whole.
