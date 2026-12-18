@@ -611,7 +611,7 @@ TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::co
 # Owed: TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead, for the reads of the log that fail, which come with a hook of the log.
 # Owed: TestLeaderController_Closed, for the calls refused once the shard is closed, which come with the close of a shard that the table of the shards holds. The Rust close takes the controller.
 TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf1" }
-TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term" }
+TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers" }
 TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
