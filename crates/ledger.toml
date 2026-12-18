@@ -384,6 +384,14 @@ TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { port
 TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_checkpoint_fails_when_closed" }
 TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_commit_offset_fails_when_closed" }
 TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_with_database_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+# Owed: TestShardsDirectorGetOrCreateLeaderFollowerCloseError, TestShardsDirectorGetOrCreateFollowerLeaderCloseError, for a controller that fails to close, which needs a fake of it: the director serves the controllers themselves. oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader_error and test_shards_director_delete_shard_follower_error check that a controller that fails stays in place.
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }

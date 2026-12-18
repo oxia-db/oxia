@@ -13,8 +13,11 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
+use oxia_common::rpc::grpc::Status;
+use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
+    BecomeLeaderRequest, BecomeLeaderRequestView, KeySortingType, NewTermOptions, NewTermRequest,
+    NewTermRequestView, ServingStatus,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
@@ -149,6 +152,254 @@ fn test_shards_director_with_database_fails_when_closed() {
             .unwrap_err();
         assert!(matches!(err, DirectorError::Closed), "{err}");
     });
+}
+
+#[test]
+fn test_shards_director_delete_shard_leader() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let leader = sd.get_leader().unwrap();
+        leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
+
+        sd.delete_shard(&delete_request(1)).await.unwrap();
+        let err = sd.get_leader().unwrap_err();
+        assert_eq!(err, ProtocolError::ResourceUnavailable);
+
+        // Reopen
+        let sd = env.shard(1);
+        let leader = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
+        leader.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shards_director_get_or_create_follower() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        let leader = sd.get_leader().unwrap();
+        assert_eq!(leader.status(), ServingStatus::LEADER);
+        assert_eq!(leader.term(), 2);
+
+        // Should fail to get closed if the term is wrong
+        let err = sd
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DirectorError::InvalidTerm { .. }), "{err}");
+        assert_eq!(leader.status(), ServingStatus::LEADER);
+
+        // Will get closed if term is correct
+        let follower = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
+        assert_eq!(leader.status(), ServingStatus::NOT_MEMBER);
+        follower.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shards_director_get_or_create_follower_invalid_namespace() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.get_or_create_follower(INVALID_NAMESPACE, 1, None)
+            .await
+            .unwrap_err();
+        let err = sd.get_follower().unwrap_err();
+        assert!(matches!(err, DirectorError::ShardNotMember { .. }), "{err}");
+        Shard::close(sd).await;
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_leader_error() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        let leader = sd.get_leader().unwrap();
+        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        assert!(matches!(err, DirectorError::Leader(_)), "{err}");
+
+        // The leader stays in place
+        assert!(Rc::ptr_eq(&sd.get_leader().unwrap(), &leader));
+        Shard::close(sd).await;
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_follower_error() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let follower = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
+        follower
+            .new_term(&new_term_view(&new_term(1, 2)))
+            .await
+            .unwrap();
+        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        assert!(matches!(err, DirectorError::Follower(_)), "{err}");
+
+        // The follower stays in place
+        assert!(Rc::ptr_eq(&sd.get_follower().unwrap(), &follower));
+
+        // Of the right term
+        sd.delete_shard(&delete_request(2)).await.unwrap();
+        assert!(matches!(sd.get_follower(), Err(DirectorError::Closed)));
+    });
+}
+
+/// A shard that the node doesn't host is opened from its storage, to delete
+/// it.
+#[test]
+fn test_shards_director_delete_shard_not_hosted() {
+    simulate(async |env| {
+        // A previous instance of the node wrote an entry in the shard
+        let sd = lead(&env, 1, 1, None).await;
+        let leader = sd.get_leader().unwrap();
+        leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        Shard::close(sd).await;
+
+        let sd = env.shard(1);
+        sd.delete_shard(&delete_request(1)).await.unwrap();
+        assert!(matches!(sd.get_follower(), Err(DirectorError::Closed)));
+
+        // The shard starts over empty
+        let sd = env.shard(1);
+        let leader = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
+        let response = leader
+            .new_term(&new_term_view(&new_term(1, 2)))
+            .await
+            .unwrap();
+        assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
+        Shard::close(sd).await;
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let request = DeleteShardRequestView {
+            namespace: INVALID_NAMESPACE.as_bytes(),
+            ..delete_request(1)
+        };
+        sd.delete_shard(&request).await.unwrap_err();
+        Shard::close(sd).await;
+    });
+}
+
+/// The key sorting of a new term opens the store of a new shard with it.
+#[test]
+fn test_shards_director_get_or_create_leader_with_key_sorting() {
+    for (key_sorting, expected) in [
+        (KeySortingType::NATURAL, ["a/b", "aa"]),
+        (KeySortingType::HIERARCHICAL, ["aa", "a/b"]),
+    ] {
+        simulate(async |env| {
+            let sd = lead(&env, 1, 1, Some(key_sorting)).await;
+            let leader = sd.get_leader().unwrap();
+            leader
+                .write(puts(vec![put("aa", "v"), put("a/b", "v")]))
+                .await
+                .unwrap();
+            let request = ListRequestView {
+                start_inclusive: b"a",
+                end_exclusive: b"z/z/z",
+                ..ListRequestView::default()
+            };
+            let mut keys = Vec::new();
+            leader
+                .list(&request, async |key: &[u8]| {
+                    keys.push(String::from_utf8(key.to_vec()).unwrap());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(keys, expected, "{key_sorting:?}");
+            Shard::close(sd).await;
+        });
+    }
+}
+
+#[test]
+fn test_shards_director_debug() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        assert_eq!(
+            format!("{sd:?}"),
+            "ShardDirector { shard: 1, closed: false, .. }"
+        );
+        Shard::close(sd).await;
+    });
+}
+
+#[test]
+fn test_director_error_status() {
+    let status = Status::from(DirectorError::ShardNotMember { shard: 1 });
+    assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Unknown);
+    let status = Status::from(DirectorError::Leader(LeaderError::Closed));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = Status::from(DirectorError::Follower(FollowerError::Closed));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceConflict)
+    );
+}
+
+const INVALID_NAMESPACE: &str = "../invalid";
+
+fn new_term(shard: i64, term: i64) -> Vec<u8> {
+    NewTermRequest {
+        shard,
+        term,
+        ..NewTermRequest::default()
+    }
+    .encode_to_vec()
+}
+
+fn new_term_view(bytes: &[u8]) -> NewTermRequestView<'_> {
+    NewTermRequestView::decode_view(bytes).unwrap()
+}
+
+fn delete_request(term: i64) -> DeleteShardRequestView<'static> {
+    DeleteShardRequestView {
+        namespace: NAMESPACE.as_bytes(),
+        shard: 1,
+        term,
+        ..DeleteShardRequestView::default()
+    }
+}
+
+/// The director of `shard`, whose leader leads `term` alone, with the store
+/// of `key_sorting`.
+async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingType>) -> Rc<Sd> {
+    let sd = env.shard(shard);
+    let options = NewTermOptions {
+        key_sorting: key_sorting.unwrap_or_default().into(),
+        enable_notifications: true,
+        ..NewTermOptions::default()
+    };
+    let request = NewTermRequest {
+        shard,
+        term,
+        options: options.into(),
+        ..NewTermRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = NewTermRequestView::decode_view(&bytes).unwrap();
+    let leader = sd
+        .get_or_create_leader(NAMESPACE, view.options.as_option())
+        .await
+        .unwrap();
+    leader.new_term(&view).await.unwrap();
+    let request = BecomeLeaderRequest {
+        shard,
+        term,
+        replication_factor: 1,
+        ..BecomeLeaderRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = BecomeLeaderRequestView::decode_view(&bytes).unwrap();
+    leader.become_leader(&view).await.unwrap();
+    sd
 }
 
 pub(crate) type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
