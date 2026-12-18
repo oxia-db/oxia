@@ -15,6 +15,10 @@
 use std::rc::Rc;
 
 use http::HeaderMap;
+use oxia_common::constant::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, FreezeShardResponse,
     NewTermRequest, RemoveObserverRequest,
@@ -29,7 +33,7 @@ use crate::db::kvstore::{self, FactoryOptions, StoreEnv};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::Shards;
-use crate::router::stream::{CoreId, Open, Streams, ToCaller};
+use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::wal;
@@ -37,6 +41,8 @@ use crate::wal;
 const NAMESPACE: &str = "default";
 const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
 #[test]
 fn test_internal_remove_observer() {
@@ -125,6 +131,84 @@ fn test_internal_freeze_shard_error() {
     });
 }
 
+/// The split hash ranges of a replication stream that don't parse end it, as
+/// the other headers of Go's `TestInternalReplicateInvalidMetadata` and
+/// `TestInternalSendSnapshotInvalidMetadata`, which the router checks.
+#[test]
+fn test_internal_replication_invalid_split_metadata() {
+    let cases: [(&str, Headers, &str); 2] = [
+        (
+            "invalid split hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "200"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100"),
+            ],
+            "invalid split hash range",
+        ),
+        (
+            "invalid split parent hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "300"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "0"),
+            ],
+            "invalid split parent hash range",
+        ),
+    ];
+    for path in [REPLICATE, SEND_SNAPSHOT] {
+        for (name, headers, message) in cases {
+            simulate(async |env| {
+                let director = env.shard(1);
+                let (_, status) = env.stream(&director, path, headers).await;
+                assert!(
+                    status.message().contains(message),
+                    "{path} {name}: {status}"
+                );
+                director.get_follower().unwrap().close().await.unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn test_set_split_hash_range() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let follower = director
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        let headers = [
+            (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+            (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "300"),
+        ];
+        let (_caller, end) = env.open(&director, REPLICATE, &headers);
+        set_split_hash_range(&follower, &end, 2).await.unwrap();
+        let (range, parent) = follower.split_hash_ranges();
+        assert_eq!(range.map(|r| (r.min, r.max)), Some((100, 200)));
+        assert_eq!(parent.map(|r| (r.min, r.max)), Some((0, 300)));
+
+        // Not a split child
+        let other = env.shard(2);
+        let follower = other
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        let (_caller, end) = env.open(&other, REPLICATE, &[]);
+        set_split_hash_range(&follower, &end, 2).await.unwrap();
+        assert_eq!(follower.split_hash_ranges(), (None, None));
+        for director in [director, other] {
+            director.get_follower().unwrap().close().await.unwrap();
+        }
+    });
+}
+
+/// The headers of a stream, besides the namespace.
+type Headers = &'static [(&'static str, &'static str)];
+
 type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
 
 struct Env {
@@ -173,6 +257,52 @@ impl Env {
             .await
             .unwrap();
         director
+    }
+
+    /// Opens a stream of `path` to the shard of `director`, of term 1 in the
+    /// default namespace, with `headers` too.
+    fn open(
+        &self,
+        director: &Rc<Sd>,
+        path: &str,
+        headers: &[(&'static str, &str)],
+    ) -> (CallerEnd, ShardEnd) {
+        let mut metadata = HeaderMap::new();
+        metadata.insert(METADATA_NAMESPACE, NAMESPACE.parse().unwrap());
+        for (key, value) in headers {
+            metadata.append(*key, value.parse().unwrap());
+        }
+        let head = Open {
+            method: find(Port::Internal, path).unwrap(),
+            shard: director.shard(),
+            term: Some(1),
+            metadata,
+            deadline: None,
+        };
+        self.streams.open_here(head, None)
+    }
+
+    /// Serves a stream of [`Env::open`], which the client ends at once: the
+    /// status it ends with.
+    async fn stream(
+        &self,
+        director: &Rc<Sd>,
+        path: &str,
+        headers: &[(&'static str, &str)],
+    ) -> (Option<Bytes>, Status) {
+        let (caller, end) = self.open(director, path, headers);
+        caller.half_close();
+        let director = Rc::clone(director);
+        let served = self
+            .runtime
+            .spawn(async move { serve(&director, end).await });
+        let status = loop {
+            if let ToCaller::Close(status) = caller.next().await {
+                break status;
+            }
+        };
+        served.await;
+        (None, status)
     }
 
     /// Calls `path` of the shard of `director` with `request`: its response,

@@ -1218,6 +1218,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "twox-hash",
 ]
 
 [[package]]

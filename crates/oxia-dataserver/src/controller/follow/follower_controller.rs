@@ -27,7 +27,7 @@ use oxia_common::constant::ProtocolError;
 use oxia_common::crc::Checksum;
 use oxia_common::feature;
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
     GetStatusResponse, KeySortingType, LogEntry, LogEntryView, NewTermOptionsView,
@@ -41,8 +41,12 @@ use tokio::sync::{Notify, RwLock, watch};
 use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams, unless_canceled};
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::get_log_state;
-use crate::controller::statemachine::{StateMachineError, apply_log_entry};
-use crate::db::{Checkpoint, Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::controller::statemachine::{
+    StateMachineError, apply_log_entry, apply_log_entry_with_split_filter,
+};
+use crate::db::{
+    Checkpoint, Db, DbError, INVALID_TERM, SplitFilter, TermOptions, filter_db_for_split, kvstore,
+};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -64,7 +68,7 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// of log and of database close, and the task that applies the entries passes,
 /// one entry at a time.
 ///
-/// Not ported yet: the splits and the metrics.
+/// Not ported yet: the metrics.
 pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
@@ -90,6 +94,14 @@ pub struct FollowerController<F: Fs> {
     snapshot_generation: Cell<u64>,
     state_applier_cond: Rc<Notify>,
     state_applier: RefCell<Option<JoinHandle<()>>>,
+    /// The hash range of the split child that the follower is a member of,
+    /// while it observes the parent: it filters the parent's snapshot, and the
+    /// parent's entries as it applies them. Set by the streams of the parent,
+    /// and cleared by a new term, as Go's `splitHashRange`.
+    split_hash_range: RefCell<Option<HashRange>>,
+    /// The range of the parent, set with the other when the coordinator sent
+    /// it.
+    split_parent_hash_range: RefCell<Option<HashRange>>,
 }
 
 impl<F: Fs> fmt::Debug for FollowerController<F> {
@@ -171,6 +183,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             snapshot_generation: Cell::new(0),
             state_applier_cond: Rc::new(Notify::new()),
             state_applier: RefCell::new(None),
+            split_hash_range: RefCell::new(None),
+            split_parent_hash_range: RefCell::new(None),
         });
         let _ = controller.set(Rc::downgrade(&fc));
         let applier = runtime.spawn(state_applier(Rc::downgrade(&fc)));
@@ -483,6 +497,13 @@ impl<F: Fs + 'static> FollowerController<F> {
             synchronizer.close().await;
         }
 
+        // The split range only holds in the parent's term: a follower of the
+        // child applies the child's entries, and installs its snapshots, as
+        // they are. The split filter of the database tells how it applies the
+        // parent's entries that it replays
+        self.split_hash_range.replace(None);
+        self.split_parent_hash_range.replace(None);
+
         // The database takes the key sorting of the term, as a leader opens its
         // database with it: a database created without a term, e.g. for a
         // stream of the leader that reached the node first, sorts
@@ -596,6 +617,28 @@ impl<F: Fs + 'static> FollowerController<F> {
                 })
             }
         }
+    }
+
+    /// Makes the follower a member of the split child of `hash_range`, as Go's
+    /// `SetSplitHashRange`: it filters the snapshot of the parent that it
+    /// installs, and the parent's entries that it applies, to the range, with
+    /// `parent_hash_range`, the range of the parent, if known. The range comes
+    /// with a stream of the parent in `term`, and holds only in that term: a
+    /// stream of another term, such as a late one of a parent fenced since,
+    /// doesn't set it, and a new term clears it.
+    pub async fn set_split_hash_range(
+        &self,
+        hash_range: HashRange,
+        parent_hash_range: Option<HashRange>,
+        term: i64,
+    ) {
+        let _lock = self.rw_mutex.write().await;
+        let current = self.term.get();
+        if term != INVALID_TERM && current != INVALID_TERM && term != current {
+            return;
+        }
+        self.split_hash_range.replace(Some(hash_range));
+        self.split_parent_hash_range.replace(parent_hash_range);
     }
 
     /// Truncates the log after the head entry of `req`, which the leader of
@@ -787,6 +830,14 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.commit_offset.set(raw_commit_offset);
         self.last_appended_offset.set(raw_commit_offset);
         self.advertised_commit_offset.set(raw_commit_offset);
+
+        let split_hash_range = self.split_hash_range.borrow().clone();
+        if let Some(hash_range) = split_hash_range {
+            let db = self.db()?;
+            filter_split_snapshot(&db, &hash_range, self.now_millis())
+                .await
+                .map_err(|e| unavailable("failed to filter snapshot for split", e))?;
+        }
 
         let response = SnapshotResponse {
             ack_offset: raw_commit_offset,
@@ -1122,7 +1173,15 @@ impl<F: Fs + 'static> FollowerController<F> {
         callback: &mut WrapperUpdateCallback,
     ) -> Result<(), FollowerError> {
         let db = self.db()?;
-        apply_log_entry(&db, entry, callback, &mut WriteResponse::default()).await?;
+        let response = &mut WriteResponse::default();
+        let split_hash_range = self.split_hash_range.borrow().clone();
+        match split_hash_range {
+            Some(hash_range) => {
+                apply_log_entry_with_split_filter(&db, entry, callback, &hash_range, response)
+                    .await?
+            }
+            None => apply_log_entry(&db, entry, callback, response).await?,
+        };
         self.commit_offset.set(entry.offset);
         Ok(())
     }
@@ -1179,6 +1238,28 @@ async fn state_applier<F: Fs + 'static>(fc: Weak<FollowerController<F>>) {
             return;
         }
     }
+}
+
+/// Filters to `hash_range` the snapshot of its parent that a split child
+/// installed in `db`, as Go's `filterSplitSnapshot`, and records the filter, at
+/// `timestamp`, with the parent's term, for the parent's entries that the
+/// child applies otherwise than as the follower of the parent, such as when it
+/// replays them after a restart. The database forgets the checksum, which the
+/// filter deleted.
+async fn filter_split_snapshot<F: Fs>(
+    db: &Db<F>,
+    hash_range: &HashRange,
+    timestamp: u64,
+) -> Result<(), DbError> {
+    let (parent_term, _) = db.read_term().await?;
+    filter_db_for_split(db.raw_kv(), hash_range).await?;
+    db.reset_checksum();
+    let filter = SplitFilter {
+        min_hash: hash_range.min,
+        max_hash: hash_range.max,
+        parent_term,
+    };
+    db.set_split_filter(filter, timestamp).await
 }
 
 /// Opens the database of the shard, with the key sorting of the options of a

@@ -15,12 +15,14 @@
 use buffa::{Message, MessageView};
 use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
+use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
     DeleteRequest, PutRequest, WriteRequest,
 };
+use oxia_proto::io::oxia::proto::v1::{HashRange, Status, WriteResponse};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
-use oxia_proto::replication::{DeleteShardRequest, DeleteShardRequestView};
+use oxia_proto::replication::{DeleteShardRequest, DeleteShardRequestView, LogEntryView};
 use roble::sim::SimFs;
 
 use super::*;
@@ -32,11 +34,13 @@ use crate::controller::lead::tests::{
     Write, assert_writes, count_read_failures, index_key_of, keys, new_kv, put_records, session_of,
     shadow_of,
 };
-use crate::db::Db;
+use crate::controller::statemachine::apply_log_entry_with_split_filter;
+use crate::controller::statemachine::tests::write_entry;
 use crate::db::tests::{
-    Logs, NAMESPACE, index, notification_batch, notification_keys, put, put_raw, put_statuses,
-    puts, simulate, text, write_with,
+    Logs, NAMESPACE, get, get_value, index, notification_batch, notification_keys, put, put_raw,
+    put_statuses, puts, simulate, stored_value, text, write_with,
 };
+use crate::db::{Db, filter_db_for_split};
 
 /// The session of the tests.
 const SESSION_ID: i64 = 12345;
@@ -508,6 +512,130 @@ fn test_session_manager_logs() {
             format!("WARN {prefix}::session_manager: Session not found session_id=1"),
         ]
     );
+}
+
+/// A split child that catches up from its parent's log keeps the creation of
+/// a session, the put of its key, whatever the hash of the key: an ephemeral
+/// record of the session placed in the child is otherwise rejected for an
+/// unknown session.
+#[test]
+fn test_split_child_session_created_during_catch_up() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Hierarchical).await;
+        // The child is the half of the hash space without the key of the
+        // session, and holds the ephemeral record
+        let session_id = 10;
+        let mid = u32::MAX / 2;
+        let child = if xxh332(&session_of(session_id)) <= mid {
+            HashRange {
+                min: mid + 1,
+                max: u32::MAX,
+                ..HashRange::default()
+            }
+        } else {
+            HashRange {
+                min: 0,
+                max: mid,
+                ..HashRange::default()
+            }
+        };
+        let key = (0..1000)
+            .map(|i| format!("ephemeral-{i}"))
+            .find(|key| (child.min..=child.max).contains(&xxh332(key.as_bytes())))
+            .unwrap();
+        let metadata = SessionMetadata {
+            timeout_ms: 5000,
+            ..SessionMetadata::default()
+        };
+        let session_put = PutRequest {
+            key: session_of(session_id),
+            value: metadata.encode_to_vec(),
+            ..PutRequest::default()
+        };
+        let ephemeral_put = PutRequest {
+            session_id: Some(session_id),
+            ..put(&key, "v")
+        };
+        for (offset, put) in [(session_id, session_put), (session_id + 1, ephemeral_put)] {
+            let entry = write_entry(offset, puts(vec![put])).encode_to_vec();
+            let entry = LogEntryView::decode_view(&entry).unwrap();
+            apply_log_entry_with_split_filter(
+                &db,
+                &entry,
+                &mut WrapperUpdateCallback::default(),
+                &child,
+                &mut WriteResponse::default(),
+            )
+            .await
+            .unwrap();
+        }
+
+        let response = get(&db, &get_value(&key)).await.unwrap();
+        assert_eq!(response.status.as_known(), Some(Status::OK));
+        assert_eq!(response.version.session_id, Some(session_id));
+        db.close().await.unwrap();
+    });
+}
+
+/// The split filter deletes, with each record that goes to the other child,
+/// the index entries and the shadow key that the leader wrote for it: they
+/// follow the partition key of the record, whatever the hash of its key.
+#[test]
+fn test_split_child_record_internal_keys_follow_partition_key() {
+    let mid = u32::MAX / 2;
+    let partition_key = "pk-7";
+    let session_id = 1;
+    let records: Vec<String> = (0..20)
+        .map(|i| format!("{partition_key}/rec-{i:06}"))
+        .collect();
+    for child in [(0, mid), (mid + 1, u32::MAX)] {
+        simulate(async |stores| {
+            let child = HashRange {
+                min: child.0,
+                max: child.1,
+                ..HashRange::default()
+            };
+            let db = stores.open(Encoder::Hierarchical).await;
+            let mut write = puts(vec![PutRequest {
+                key: session_of(session_id),
+                ..PutRequest::default()
+            }]);
+            for key in &records {
+                write.puts.push(PutRequest {
+                    partition_key: Some(partition_key.into()),
+                    session_id: Some(session_id),
+                    secondary_indexes: vec![index("pk", partition_key)],
+                    ..put(key, "v")
+                });
+            }
+            write_with(
+                &db,
+                &write,
+                session_id,
+                0,
+                &mut WrapperUpdateCallback::default(),
+            )
+            .await
+            .unwrap();
+
+            filter_db_for_split(db.raw_kv(), &child).await.unwrap();
+
+            let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
+            for record in &records {
+                let record = record.as_bytes();
+                let index_key = index_key_of(record, "pk", partition_key);
+                for key in [record.to_vec(), index_key, shadow_of(session_id, record)] {
+                    assert_eq!(
+                        stored_value(&db, &key).await.is_some(),
+                        owner,
+                        "{}",
+                        key.escape_ascii()
+                    );
+                }
+            }
+            db.close().await.unwrap();
+        });
+    }
 }
 
 /// A key is the key of a session if it has its length and starts with the

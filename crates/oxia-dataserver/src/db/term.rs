@@ -31,7 +31,7 @@ pub const INVALID_TERM: i64 = -1;
 pub(super) const TERM_KEY: &[u8] = b"__oxia/term";
 
 /// The key of the options of the term, in JSON.
-const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+pub(super) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
 
 /// The options of a term, as Go's `TermOptions`, which the database keeps with
 /// the term.

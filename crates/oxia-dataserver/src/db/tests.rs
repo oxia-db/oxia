@@ -529,6 +529,43 @@ fn test_db_checksum_persistence() {
 }
 
 #[test]
+fn test_db_set_split_filter() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter(), None);
+
+        let filter = SplitFilter {
+            min_hash: 100,
+            max_hash: 200,
+            parent_term: 3,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.split_filter(), Some(filter));
+        db.close().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter(), Some(filter));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_reset_checksum_keeps_feature_enabled() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        write(&db, &puts(vec![put("a", "value-a")]), 0)
+            .await
+            .unwrap();
+
+        db.reset_checksum();
+        assert_eq!(db.checksum(), Checksum(0));
+        assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_db_checksum_updates_on_write() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -4167,7 +4204,7 @@ async fn flush_notification_batch(db: &mut Db<SimFs>) {
 }
 
 /// Whether the store holds `key`, as Go's `keyExists`.
-async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
+pub(crate) async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
     stored_value(db, key).await.is_some()
 }
 

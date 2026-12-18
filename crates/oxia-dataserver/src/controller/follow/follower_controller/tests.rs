@@ -27,6 +27,10 @@ use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
 use super::*;
+use crate::controller::lead::leader_controller::LeaderController;
+use crate::controller::lead::leader_controller::tests::{
+    FakeRpc, become_leader, new_term as leader_new_term,
+};
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
 use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -550,6 +554,181 @@ fn test_follower_failed_snapshot_install() {
         assert_eq!(status.commit_offset, INVALID_OFFSET);
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, INVALID_OFFSET));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A split child filters to its hash range the snapshot of its parent that it
+/// installs, and the parent's entries that it applies. Of the keys a..f, the
+/// lower half of the hash space holds a, b, c and e.
+#[test]
+fn test_follower_split_hash_range_filtering() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "snapshot-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 6, &[("a", "wal-a"), ("d", "wal-d")], -1))
+            .await;
+        while stream.get_response().await != 6 {}
+        stream
+            .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
+            .await;
+        assert_eq!(stream.get_response().await, 7);
+        env.eventually(|| fc.commit_offset() == 7).await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "wal-a"),
+                ("b", "snapshot-b"),
+                ("c", "wal-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+        let _ = stream.cancel().await;
+        fc.close().await.unwrap();
+    });
+}
+
+/// The parent sends its snapshot once: the filtered snapshot that a split
+/// child acknowledged survives a crash of the child, although its database
+/// runs without a log of its own.
+#[test]
+fn test_follower_split_snapshot_filter_survives_crash() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+
+        let crashed = env.crash(fc);
+        let fc = crashed.open().await;
+        assert_eq!(fc.commit_offset(), 5);
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "snapshot-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+        fc.close().await.unwrap();
+    });
+}
+
+/// The parent's entries that a split child applied, and replays from its log
+/// after a crash as the leader of a new term, are still filtered.
+#[test]
+fn test_follower_split_replay_after_crash_keeps_filter() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 6, &[("a", "wal-a"), ("d", "wal-d")], -1))
+            .await;
+        stream
+            .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
+            .await;
+        env.eventually(|| fc.commit_offset() == 7).await;
+        let expected = [
+            ("a", "wal-a"),
+            ("b", "snapshot-b"),
+            ("c", "wal-c"),
+            ("e", "snapshot-e"),
+        ];
+        assert_split_test_keys(&fc, &expected).await;
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let lc = LeaderController::open(
+            &crashed.kv,
+            &crashed.wal,
+            env.runtime.clone(),
+            Rc::new(FakeRpc::default()),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap();
+        leader_new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc.close().await.unwrap();
+
+        let fc = crashed.open().await;
+        assert_split_test_keys(&fc, &expected).await;
+        fc.close().await.unwrap();
+    });
+}
+
+/// The split range only holds in the parent's term: a follower of the child
+/// in a later term applies the child's entries, and installs its snapshots, as
+/// they are. A late stream of the parent doesn't set the range again.
+#[test]
+fn test_follower_split_hash_range_ends_at_new_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+
+        new_term(&fc, 2).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 6, &[("a", "child-a"), ("d", "child-d")], 6))
+            .await;
+        env.eventually(|| fc.commit_offset() == 6).await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "child-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("d", "child-d"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        stream.end().await.unwrap();
+        env.install_split_test_snapshot(&fc, 2, &TermOptions::default())
+            .await;
+        let all: Vec<_> = SPLIT_TEST_KEYS
+            .iter()
+            .map(|key| (*key, format!("snapshot-{key}")))
+            .collect();
+        let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        assert_split_test_keys(&fc, &all).await;
+        assert_eq!(fc.db().unwrap().split_filter(), None);
         fc.close().await.unwrap();
     });
 }
@@ -1593,6 +1772,40 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
     }
 }
 
+/// A split child that fails to filter the snapshot of its parent fails the
+/// install, and doesn't follow.
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
+    let mut failed = false;
+    for n in 1..=200 {
+        let result = simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            fc.set_split_hash_range(split_test_hash_range(), None, 1)
+                .await;
+            let chunks = env
+                .split_test_snapshot_chunks(1, &TermOptions::default())
+                .await;
+            env.fs.fail_at(n);
+            let result = env.install_snapshot(&fc, &chunks).await;
+            env.fs.stop_failing();
+            let status = fc.status();
+            let _ = fc.close().await;
+            (result, status)
+        });
+        match result {
+            (Err(FollowerError::Unavailable { context, .. }), status)
+                if context == "failed to filter snapshot for split" =>
+            {
+                assert_ne!(status, ServingStatus::FOLLOWER);
+                failed = true;
+            }
+            (Err(_) | Ok(()), _) => {}
+        }
+    }
+    assert!(failed, "the filter never failed");
+}
+
 /// As Go's `TestFollowerControllerDeleteFailsWhenWalDeleteFails` and
 /// `TestFollowerControllerCloseReportsWalCloseError`, with the failures of the
 /// filesystem.
@@ -1872,6 +2085,11 @@ impl<F: Fs + 'static> Env<F> {
             .await
             .unwrap();
         db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
+    /// The chunks of the files of the leader's database, in `term`.
+    async fn leader_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
         let dir = self.leader_kv.database_dir(NAMESPACE, SHARD);
         let mut chunks = Vec::new();
         for entry in self.fs.list(&dir).await.unwrap() {
@@ -1901,6 +2119,46 @@ impl<F: Fs + 'static> Env<F> {
         chunks
     }
 
+    /// Installs, in `term`, the snapshot of a shard whose term has `options`,
+    /// which holds the keys of [`SPLIT_TEST_KEYS`], as Go's
+    /// `installSplitTestSnapshotWith`.
+    async fn install_split_test_snapshot(
+        &self,
+        fc: &Rc<FollowerController<F>>,
+        term: i64,
+        options: &TermOptions,
+    ) {
+        let chunks = self.split_test_snapshot_chunks(term, options).await;
+        self.install_snapshot(fc, &chunks).await.unwrap();
+    }
+
+    /// The chunks of the snapshot of [`Env::install_split_test_snapshot`].
+    async fn split_test_snapshot_chunks(
+        &self,
+        term: i64,
+        options: &TermOptions,
+    ) -> Vec<SnapshotChunk> {
+        let db = Db::open(
+            &self.leader_kv,
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap();
+        for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
+            let value = format!("snapshot-{key}");
+            apply(
+                &db,
+                &write_entry(offset as i64, puts(vec![put(key, value)])),
+            )
+            .await;
+        }
+        db.update_term(term, options, 0).await.unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
     async fn eventually(&self, condition: impl Fn() -> bool) {
         for _ in 0..1000 {
             if condition() {
@@ -1909,6 +2167,84 @@ impl<F: Fs + 'static> Env<F> {
             self.runtime.sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
+    }
+}
+
+/// The keys of the snapshot of the split tests, written at the offsets 0..5.
+const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+/// The lower half of the hash space: of [`SPLIT_TEST_KEYS`], it holds a, b, c
+/// and e.
+fn split_test_hash_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7FFF_FFFF,
+        ..HashRange::default()
+    }
+}
+
+/// Checks that the database of `fc` holds the records of `expected`, and none
+/// of the other keys of [`SPLIT_TEST_KEYS`], as Go's `assertSplitTestKeys`.
+async fn assert_split_test_keys<F: Fs + 'static>(fc: &FollowerController<F>, expected: &[(&str, &str)]) {
+    for key in SPLIT_TEST_KEYS {
+        let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");
+    }
+}
+
+impl Env<SimFs> {
+    /// Crashes the node of `fc`: it drops what it didn't make durable, and
+    /// `fc` is left behind, as a process that is gone.
+    fn crash(&self, fc: Rc<FollowerController<SimFs>>) -> Crashed {
+        self.fs.crash();
+        std::mem::forget(fc);
+        Crashed {
+            kv: Rc::new(Factory::new(
+                StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+                FactoryOptions {
+                    data_dir: "data".into(),
+                    cache_size_mb: 1,
+                    use_wal: false,
+                    sync_data: false,
+                },
+            )),
+            wal: wal::Factory::new(
+                self.fs.clone(),
+                self.runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: "wal".into(),
+                    log: wal::Options {
+                        segment_size: 128 * 1024,
+                        sync_data: true,
+                    },
+                    ..wal::FactoryOptions::default()
+                },
+            ),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+/// The follower and the log of a node that crashed, over the files it made
+/// durable.
+struct Crashed {
+    kv: Rc<Factory<SimFs>>,
+    wal: wal::Factory<SimFs>,
+    runtime: Runtime,
+}
+
+impl Crashed {
+    async fn open(&self) -> Rc<FollowerController<SimFs>> {
+        FollowerController::new(
+            Rc::clone(&self.kv),
+            &self.wal,
+            self.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap()
     }
 }
 
@@ -2180,5 +2516,16 @@ fn natural_term(term: i64) -> NewTermRequest {
         }
         .into(),
         ..NewTermRequest::default()
+    }
+}
+
+impl<F: Fs + 'static> FollowerController<F> {
+    /// The hash range of the split child that the follower is a member of,
+    /// and the one of its parent.
+    pub(crate) fn split_hash_ranges(&self) -> (Option<HashRange>, Option<HashRange>) {
+        (
+            self.split_hash_range.borrow().clone(),
+            self.split_parent_hash_range.borrow().clone(),
+        )
     }
 }

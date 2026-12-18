@@ -106,6 +106,9 @@ TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_common::constant::errors::tes
 TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_common::constant::errors::tests::test_from_status_skips_foreign_error_info" }
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
+["common/hash"]
+TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
+
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
@@ -252,8 +255,11 @@ TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dataserver::router
 TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_error" }
 TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_parent_hash_range" }
-# Owed: TestInternalReplicateInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_replicate_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
-# Owed: TestInternalSendSnapshotInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_send_snapshot_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
+TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_internal_replicate_invalid_metadata" }
+# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
+TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_internal_send_snapshot_invalid_metadata" }
+# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
+TestSetSplitHashRange = { ported = "oxia_dataserver::internal_rpc_server::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_dataserver::router::metadata::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_dataserver::router::metadata::tests::test_read_header_int64" }
 TestReadTerm = { ported = "oxia_dataserver::router::metadata::tests::test_read_term" }
@@ -354,10 +360,10 @@ TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow:
 TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_get_status" }
 TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_handle_snapshot_with_wrong_term" }
 # Owed: TestFollower_HandleSnapshotWithFailingDatabaseClose, for a close of the database that fails, which the store's close in the simulation never does, and which comes with a hook of the store. test_follower_controller_install_snapshot_recovers_from_failures checks the install again after the other failures.
-# Owed: TestFollower_SplitHashRangeFiltering, for the split filters, which come with the splits.
-# Owed: TestFollower_SplitSnapshotFilterSurvivesCrash, for the split filters, which come with the splits.
-# Owed: TestFollower_SplitReplayAfterCrashKeepsFilter, for the split filters, which come with the splits.
-# Owed: TestFollower_SplitHashRangeEndsAtNewTerm, for the split hash range, which comes with the splits.
+TestFollower_SplitHashRangeFiltering = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_filtering" }
+TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_snapshot_filter_survives_crash" }
+TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_replay_after_crash_keeps_filter" }
+TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_ends_at_new_term" }
 # Owed: TestFollower_SplitDeferredFilter, for the deferred split filter, which comes with the splits.
 # Owed: TestFollower_SplitDeferredFilterNotifications, for the deferred split filter, which comes with the splits.
 # Owed: TestFollower_CrashAfterWalTrim, for the crash of a follower after its log's trimming, which comes with a test of the trimming through the follower.
@@ -408,7 +414,7 @@ TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_datase
 # Owed: TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails, for a stream whose first read fails, which comes with a hook of the stream. test_follower_failed_snapshot_install checks a stream that the leader cancels.
 TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
 # Owed: TestFollowerControllerInstallSnapshotFailsToRecoverDatabase, for a recovery of the database that fails too, which comes with a hook of the store.
-# Owed: TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails, for the split filters, which come with the splits.
+TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
 # Owed: TestFollowerControllerInstallSnapshotFailsWhenResponseFails, for a response that fails to send, which comes with a hook of the stream: the router's credit lets the response go.
 # Owed: TestFollowerControllerDeleteFailsWhenCloseFails, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the deletion.
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
@@ -514,7 +520,8 @@ TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_dataserver::c
 TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_ephemeral_record" }
 TestSession_PutWithExpiredSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
 TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
-# Owed: TestSplitChild_SessionCreatedDuringCatchUp, TestSplitChild_RecordInternalKeysFollowPartitionKey, for the split children, which come with the splits.
+TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_split_child_session_created_during_catch_up" }
+TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_split_child_record_internal_keys_follow_partition_key" }
 TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading" }
 TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_reopening_key_sorting" }
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_initialize_skips_malformed_sessions" }
@@ -600,12 +607,19 @@ TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }
 TestApplyLogEntry_ControlRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request" }
 TestApplyLogEntry_InvalidBytes = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_invalid_bytes" }
-# Owed: TestApplyLogEntry_RejectedWrite, for its split child, which comes with the split filters. test_apply_log_entry_rejected_write checks the leader and the follower.
+TestApplyLogEntry_RejectedWrite = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_rejected_write" }
+TestApplyLogEntry_SplitFilter = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_split_filter" }
 TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_multiple_entries" }
 TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
 TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_error" }
 TestApplyLogEntryWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_error" }
 TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_unknown_type" }
+TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_control_request" }
+TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_control_request_error" }
+TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
+TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
+TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
+TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
@@ -671,6 +685,37 @@ TestDBGetSequenceUpdatesAboveMaxInt64 = { ported = "oxia_dataserver::db::tests::
 TestDB_OverrideVersionId = { ported = "oxia_dataserver::db::tests::test_db_override_version_id" }
 TestDB_ChecksumPersistence = { ported = "oxia_dataserver::db::tests::test_db_checksum_persistence" }
 TestDB_ChecksumUpdatesOnWrite = { ported = "oxia_dataserver::db::tests::test_db_checksum_updates_on_write" }
+TestDB_ResetChecksumKeepsFeatureEnabled = { ported = "oxia_dataserver::db::tests::test_db_reset_checksum_keeps_feature_enabled" }
+TestDb_SetSplitFilter = { ported = "oxia_dataserver::db::tests::test_db_set_split_filter" }
+TestFilterDBForSplit_UserKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_user_keys" }
+TestFilterDBForSplit_PartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_partition_key" }
+TestFilterDBForSplit_EmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_empty_partition_key" }
+TestFilterDBForSplit_MetadataKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_metadata_keys" }
+TestFilterDBForSplit_Notifications = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_notifications" }
+TestFilterDBForSplit_SessionKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_session_keys" }
+TestFilterDBForSplit_SecondaryIndexKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_secondary_index_keys" }
+TestFilterDBForSplit_SecondaryIndexKeysWithSeparator = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_secondary_index_keys_with_separator" }
+TestFilterDBForSplit_PartitionedRecordInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_partitioned_record_internal_keys" }
+TestFilterDBForSplit_DanglingInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_dangling_internal_keys" }
+TestFilterWriteRequestForSplit_Puts = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_puts" }
+TestFilterWriteRequestForSplit_PartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_partition_key" }
+TestFilterWriteRequestForSplit_EmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_empty_partition_key" }
+TestFilterWriteRequestForSplit_Deletes = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_deletes" }
+TestFilterWriteRequestForSplit_DeletesWithPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_deletes_with_partition_key" }
+TestFilterWriteRequestForSplit_DeleteWithEmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_delete_with_empty_partition_key" }
+TestFilterWriteRequestForSplit_DeleteKeptForPartitionKeyedRecord = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_delete_kept_for_partition_keyed_record" }
+TestFilterWriteRequestForSplit_SessionMetadata = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_session_metadata" }
+TestFilterWriteRequestForSplit_AllFiltered = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_all_filtered" }
+TestFilterWriteRequestForSplit_Nil = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_nil" }
+TestFilterDBForSplit_ChunkedCommits = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_chunked_commits" }
+TestFilterDBForSplit_ReadFailure = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_read_failure" }
+TestFilterDBForSplitKeepsUnknownInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_keeps_unknown_internal_keys" }
+TestFilterDBForSplitPlacesUnreadableRecordByKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_places_unreadable_record_by_key" }
+TestFilterDBForSplitFailsOnCorruptedNotificationBatch = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_on_corrupted_notification_batch" }
+TestFilterDBForSplitFailsWhenStorageFails = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_when_storage_fails" }
+TestFilterDBForSplitFailsWhenChunkFailsToBeCommitted = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_when_chunk_fails_to_be_committed" }
+TestDBSetSplitFilterFailsWhenMarshalFails = { not_applicable = "The filter is three integers, which serde_json always encodes: the encoding has no error to fail with." }
+TestDBSetSplitFilterFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_filter::tests::test_db_set_split_filter_fails_when_write_fails" }
 TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
 TestDB_ShowInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_show_internal_keys" }
 TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a record without its value into an entry of the pool, and copies out the strings that would point into the buffer, which the test overwrites. Rust decodes a record as a view of its bytes, which the borrow checker keeps alive and unchanged while the view lives: nothing is copied, and nothing outlives the bytes. The tests that read the records check the fields, e.g. test_db_get_client_identity." }

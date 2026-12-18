@@ -20,11 +20,14 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
+//! A split child filters the snapshot of its parent, and the parent's entries,
+//! to its hash range (`split_filter`).
+//!
 //! Not ported yet: the task that runs the trimmer of the notifications, the
-//! splits, with what the reads of a split child leave out, the checkpoints, the
-//! metrics, and the logs other than those of the operations that a write
-//! applies and of a reader of the notifications that waits. A store that a
-//! split left with a filter is refused.
+//! deferred filter of a split child, with what its reads leave out, the
+//! checkpoints, the metrics, and the logs other than those of the operations
+//! that a write applies and of a reader of the notifications that waits. A
+//! store that a split left with a deferred filter is refused.
 
 use std::cell::Cell;
 use std::fmt;
@@ -64,10 +67,12 @@ pub use self::checkpoint::{Checkpoint, read_checkpoint};
 pub mod kvstore;
 mod notifications;
 mod sequences;
+mod split_filter;
 mod term;
 
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
+pub use self::split_filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
 pub use self::term::{INVALID_TERM, TermOptions};
 
 /// The offset of no log entry: the commit offset of a database that applied
@@ -89,11 +94,10 @@ const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
 /// with the number of its feature, in 10 digits.
 const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
 
-/// The records that a split leaves in the database of a child: its filters,
-/// and the notifications it inherited from its parent. They change how the
-/// child applies the writes.
-const SPLIT_KEYS: [&[u8]; 3] = [
-    b"__oxia/split-filter",
+/// The records that a split leaves in the database of a child that holds all
+/// the records of its parent: its deferred filter, and the notifications it
+/// inherited from its parent. They change how the child applies the writes.
+const SPLIT_KEYS: [&[u8]; 2] = [
     b"__oxia/split-deferred-filter",
     b"__oxia/split-notifications",
 ];
@@ -215,6 +219,8 @@ pub struct Db<F: Fs = FileFs> {
     read_ops_total: Rc<Cell<u64>>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     write_ops_total: Cell<u64>,
+    /// The filter of a split child, which applies the parent's entries with it.
+    split_filter: Cell<Option<SplitFilter>>,
 }
 
 /// The buffers of the writes.
@@ -274,6 +280,7 @@ impl<F: Fs> Db<F> {
                 return Err(DbError::SplitChild { key });
             }
         }
+        let split_filter = read_split_filter(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -292,6 +299,7 @@ impl<F: Fs> Db<F> {
             sequence_waiters: SequenceWaiters::default(),
             read_ops_total: Rc::default(),
             write_ops_total: Cell::new(0),
+            split_filter: Cell::new(split_filter),
         })
     }
 
@@ -346,6 +354,49 @@ impl<F: Fs> Db<F> {
     /// The encoding of the keys, which gives their order in the store.
     pub fn encoder(&self) -> Encoder {
         self.kv.encoder()
+    }
+
+    /// Records the filter of a split child, as Go's `SetSplitFilter`, at
+    /// `timestamp`, and flushes the database, which runs without the store's
+    /// log: the filtering of the parent's snapshot before it, and the filter,
+    /// survive a crash. The child applies the parent's entries with it, of the
+    /// terms up to its parent's, however it applies them, as when it replays
+    /// them after a restart.
+    pub async fn set_split_filter(
+        &self,
+        filter: SplitFilter,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let value = serde_json::to_vec(&filter).expect("integers serialize");
+        let mut batch = self.kv.write_batch();
+        put_internal(
+            &mut batch,
+            &mut SizeCache::new(),
+            split_filter::SPLIT_FILTER_KEY,
+            &value,
+            timestamp,
+        )?;
+        batch.commit().await?;
+        self.kv.flush().await?;
+        self.split_filter.set(Some(filter));
+        Ok(())
+    }
+
+    /// The filter recorded by [`Db::set_split_filter`], if any.
+    pub fn split_filter(&self) -> Option<SplitFilter> {
+        self.split_filter.get()
+    }
+
+    /// The store, for what needs it directly, such as
+    /// [`filter_db_for_split`], as Go's `RawKV`.
+    pub fn raw_kv(&self) -> &Kv<F> {
+        &self.kv
+    }
+
+    /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
+    /// once [`filter_db_for_split`] deleted its record. The features stay.
+    pub fn reset_checksum(&self) {
+        self.committed_checksum.set(Checksum(0));
     }
 
     /// Applies the write request of the log entry at `commit_offset`, in a
@@ -1323,6 +1374,20 @@ async fn read_number(
     number.map(Some).ok_or(DbError::InvalidNumber { key })
 }
 
+/// The filter of a split child that the database recorded, if any.
+async fn read_split_filter<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<Option<SplitFilter>, DbError> {
+    if !kv.get_equal(split_filter::SPLIT_FILTER_KEY, buf).await? {
+        return Ok(None);
+    }
+    let entry = decode_entry(split_filter::SPLIT_FILTER_KEY, buf.value())?;
+    serde_json::from_slice(entry.value)
+        .map(Some)
+        .map_err(DbError::InvalidSplitFilter)
+}
+
 /// The features that the database records as enabled.
 ///
 /// Fails on a feature that this binary doesn't support, whether it is a binary
@@ -1513,6 +1578,9 @@ pub enum DbError {
     /// The record of the options of the term holds no options in JSON.
     #[error("the options of the term don't parse: {0}")]
     InvalidTermOptions(#[source] serde_json::Error),
+    /// The record of the filter of a split child holds no filter in JSON.
+    #[error("invalid split filter: {0}")]
+    InvalidSplitFilter(#[source] serde_json::Error),
     /// A key of the flags of the features names no feature.
     #[error("invalid feature flag key {}", key.escape_ascii())]
     InvalidFeatureFlagKey {

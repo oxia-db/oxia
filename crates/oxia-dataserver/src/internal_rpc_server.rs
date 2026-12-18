@@ -32,8 +32,9 @@ use oxia_proto::replication::{
 };
 use roble::Fs;
 
-use crate::controller::follow::follower_controller::FollowerError;
+use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::shards_director::{DirectorError, ShardDirector};
+use crate::router::metadata::{read_split_hash_range, read_split_parent_hash_range};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -138,7 +139,7 @@ async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Serves `Replicate`: the follower answers the stream and closes it. The
-/// split headers of an observer are not ported yet.
+/// split headers of an observer make the follower a member of a split child.
 async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: ShardEnd,
@@ -160,6 +161,9 @@ async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return stream.close(error.into());
         }
     };
+    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
+        return stream.close(status);
+    }
     if let Err(error) = follower.append_entries(stream, term).await
         && !matches!(error, FollowerError::Canceled)
     {
@@ -189,6 +193,10 @@ async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return stream.close(error.into());
         }
     };
+    // The child filters its snapshot, and its entries, to the range
+    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
+        return stream.close(status);
+    }
     if let Err(error) = follower.install_snapshot(stream).await {
         tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
     }
@@ -204,6 +212,24 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
     let response = director.delete_shard(&request).await?;
     respond(stream, response.encode_to_vec()).await
+}
+
+/// Makes `follower` a member of a split child if the headers of `stream` have
+/// the split hash range, as Go's `setSplitHashRange`.
+async fn set_split_hash_range<F: Fs + 'static>(
+    follower: &FollowerController<F>,
+    stream: &ShardEnd,
+    term: i64,
+) -> Result<(), Status> {
+    let metadata = &stream.head().metadata;
+    let Some(hash_range) = read_split_hash_range(metadata)? else {
+        return Ok(());
+    };
+    let parent_hash_range = read_split_parent_hash_range(metadata)?;
+    follower
+        .set_split_hash_range(hash_range, parent_hash_range, term)
+        .await;
+    Ok(())
 }
 
 /// The only value of the header `name` of the call, as Go's `readHeader`.

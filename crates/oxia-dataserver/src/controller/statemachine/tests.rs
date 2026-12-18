@@ -82,9 +82,8 @@ fn test_apply_log_entry_invalid_bytes() {
     });
 }
 
-/// A write that the leader rejects applies on a follower, with no effect: the
-/// commit offset of both moves past it. Go's split child, which applies it
-/// with a split filter, comes with the split filters.
+/// A write that the leader rejects applies on a follower, and on a split child,
+/// with no effect: the commit offset of each moves past it.
 #[test]
 fn test_apply_log_entry_rejected_write() {
     let sequential_put = |deltas: &[u64]| {
@@ -99,6 +98,9 @@ fn test_apply_log_entry_rejected_write() {
             .await
             .unwrap();
         let follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        let child = Db::open(&stores.factory, "child", 1, Some(Encoder::Natural))
             .await
             .unwrap();
         let mut response = WriteResponse::default();
@@ -126,12 +128,57 @@ fn test_apply_log_entry_rejected_write() {
             // The rejected write says nothing, rather than what the write
             // before it said. Not in the Go test
             assert_eq!(response.puts.is_empty(), offset == 1, "{offset}");
+            let all = HashRange {
+                min: 0,
+                max: u32::MAX,
+                ..HashRange::default()
+            };
+            apply_log_entry_with_split_filter(
+                &child,
+                &entry,
+                &mut NoOpCallback,
+                &all,
+                &mut response,
+            )
+            .await
+            .unwrap();
         }
 
-        for db in [leader, follower] {
+        for db in [leader, follower, child] {
             assert_eq!(db.read_commit_offset().await.unwrap(), 1);
             db.close().await.unwrap();
         }
+    });
+}
+
+/// A split child filters the entries of its parent, of the terms up to the
+/// parent's, however it applies them, and applies its own entries as they are.
+#[test]
+fn test_apply_log_entry_split_filter() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        // The lower half of the hash space holds the key "a", and not "d"
+        let filter = db::SplitFilter {
+            min_hash: 0,
+            max_hash: 0x7FFF_FFFF,
+            parent_term: 1,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        for (term, offset, value) in [(1, 0, "parent"), (2, 1, "child")] {
+            let mut entry = write_entry(offset, puts(vec![put("a", value), put("d", value)]));
+            entry.term = term;
+            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+            assert_eq!(db.read_commit_offset().await.unwrap(), offset);
+            let a = get(&db, &get_value("a")).await.unwrap();
+            assert_eq!(a.value.as_deref(), Some(value.as_bytes()));
+            let d = get(&db, &get_value("d")).await.unwrap();
+            if term == 1 {
+                assert_eq!(d.status.as_known(), Some(Status::KEY_NOT_FOUND));
+            } else {
+                assert_eq!(d.value.as_deref(), Some(value.as_bytes()));
+            }
+        }
+        db.close().await.unwrap();
     });
 }
 
@@ -290,6 +337,113 @@ fn test_apply_log_entry_unknown_type() {
     });
 }
 
+#[test]
+fn test_apply_log_entry_with_split_filter_control_request() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        let entry = control_entry(3, feature_enable(&[feature]));
+        let checksum = apply_filtered(&db, &entry, &mut NoOpCallback, &lower_half())
+            .await
+            .unwrap();
+        assert!(checksum.is_some());
+        assert!(db.features().contains(feature));
+        assert_eq!(db.read_commit_offset().await.unwrap(), 3);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_control_request_error() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let request = ControlRequest {
+            value: FeatureEnableRequest {
+                features: vec![EnumValue::from(i32::MAX)],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let err = apply_filtered(&db, &control_entry(0, request), &mut NoOpCallback, &whole())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StateMachineError::Db(db::DbError::UnsupportedFeatures(_))
+            ),
+            "{err}"
+        );
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_invalid_bytes() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let entry = LogEntry {
+            term: 1,
+            value: b"invalid-protobuf-bytes".to_vec(),
+            ..Default::default()
+        };
+        let err = apply_filtered(&db, &entry, &mut NoOpCallback, &whole())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_write_error() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let entry = write_entry(0, puts(vec![put(FAILURE_KEY, "")]));
+        let err = apply_filtered(&db, &entry, &mut FakeCallback::failure(), &whole())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, StateMachineError::Db(db::DbError::CorruptedRecord { key, .. })
+                if key == FAILURE_KEY.as_bytes()),
+            "{err}"
+        );
+        db.close().await.unwrap();
+    });
+}
+
+/// An entry without any record of the child still advances its commit offset.
+#[test]
+fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let entry = write_entry(4, puts(vec![put("d", "v")]));
+        apply_filtered(&db, &entry, &mut NoOpCallback, &lower_half())
+            .await
+            .unwrap();
+        assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
+        assert_eq!(db.read_commit_offset().await.unwrap(), 4);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_unknown_type() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let entry = LogEntry {
+            term: 1,
+            ..Default::default()
+        };
+        let err = apply_filtered(&db, &entry, &mut NoOpCallback, &whole())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StateMachineError::UnknownEntryType), "{err}");
+        db.close().await.unwrap();
+    });
+}
+
 /// Once the buffers of the database and the response have grown, an entry
 /// allocates nothing of its own (D39): as many times as the decoding of its
 /// value and the writes of the database, which allocate. Not in the Go tests.
@@ -363,6 +517,43 @@ async fn apply(
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry(db, &view, callback, &mut WriteResponse::default()).await
+}
+
+/// Applies `entry` to `db` with `callback`, filtered to `hash_range`.
+async fn apply_filtered(
+    db: &Db<SimFs>,
+    entry: &LogEntry,
+    callback: &mut impl UpdateCallback,
+    hash_range: &HashRange,
+) -> Result<Option<Checksum>, StateMachineError> {
+    let bytes = entry.encode_to_vec();
+    let view = LogEntryView::decode_view(&bytes).unwrap();
+    apply_log_entry_with_split_filter(
+        db,
+        &view,
+        callback,
+        hash_range,
+        &mut WriteResponse::default(),
+    )
+    .await
+}
+
+/// The whole hash space.
+fn whole() -> HashRange {
+    HashRange {
+        min: 0,
+        max: u32::MAX,
+        ..HashRange::default()
+    }
+}
+
+/// The lower half of the hash space, which holds the key "a", and not "d".
+fn lower_half() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7FFF_FFFF,
+        ..HashRange::default()
+    }
 }
 
 /// The log entry at `offset` of the write `request`, as the leader writes it.
