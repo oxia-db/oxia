@@ -45,9 +45,10 @@ use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, Int32HashRange, NamespaceShardsAssignment,
-    ReadRequest as PbReadRequest, ReadResponse, ShardAssignment, ShardAssignments,
-    Status as PbStatus, WriteRequest as PbWriteRequest, WriteResponse,
+    CreateSessionRequest, GetRequest, GetRequestView, GetResponse, Int32HashRange,
+    NamespaceShardsAssignment, ReadRequest as PbReadRequest, ReadResponse, ShardAssignment,
+    ShardAssignments, ShardAssignmentsRequest, Status as PbStatus, WriteRequest as PbWriteRequest,
+    WriteResponse,
 };
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
@@ -616,6 +617,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
     });
     let internal = servers.each_ref().map(Server::internal_port);
     let public = servers.each_ref().map(Server::public_port);
+    let metrics_port = servers[0].metrics.as_ref().unwrap().port();
     let middle = u32::MAX / 2;
     let ranges = [(0, middle), (middle + 1, u32::MAX)];
     let records: Vec<String> = (0..10)
@@ -710,6 +712,31 @@ fn test_server_split_as_the_coordinator_drives_it() {
                 runtime.sleep(Duration::from_millis(10)).await;
             }
             assert!(caught_up, "the child {child} never applied the last entry");
+        }
+
+        // The parent reports the ack offset of each observer, and the snapshot
+        // that seeded it, under the names of the observers
+        let response = get_metrics(metrics_port);
+        let text = response.split_once("\r\n\r\n").unwrap().1;
+        for (child, port) in CHILDREN.into_iter().zip(&internal[1..]) {
+            let observer_key = format!("follower=\"127.0.0.1:{port}:{child}\"");
+            let labels = [observer_key.as_str(), "shard=\"0\""];
+            let acked = value(text, "oxia_server_observer_ack_offset_count", &labels);
+            assert!(acked.is_some(), "{child}\n{text}");
+            let (follower, shard) = (
+                format!("follower=\"127.0.0.1:{port}\""),
+                format!("shard=\"{child}\""),
+            );
+            let labels = [follower.as_str(), shard.as_str()];
+            let completed = value(
+                text,
+                "oxia_server_observer_snapshots_completed_count_total",
+                &labels,
+            );
+            assert!(
+                completed.is_some_and(|completed| completed >= 1.0),
+                "{child}\n{text}"
+            );
         }
 
         // Finalize: the observers go, the parent is fenced, and the children
@@ -865,28 +892,49 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .unwrap();
     }
 }
-
-/// A server that leads a shard and takes a write serves Go's metrics of it on
-/// `/metrics`: those of the gRPC calls, of the log, of the database and of
-/// its store, roble's, and the target's.
+/// A server that leads a shard, with a follower behind the first entry of its
+/// log, and takes a write and a session through its public port, serves Go's
+/// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
+/// the database and of its store, roble's, of the leader, of its follower and
+/// of the snapshot it sends it, of the checksums, of the sessions, of the
+/// controllers and of the clients of the assignments, and the target's.
 #[test]
 fn test_server_serves_the_go_metrics() {
+    // The leader's database holds the entries up to 9, and its log the
+    // entries 10 and 11 alone: the follower gets a snapshot
+    const APPLIED: i64 = 9;
+    const HEAD: i64 = 11;
     let _ports = ports();
-    let dir = DataDir::new("go-metrics");
-    let mut options = options(1, &dir);
+    let leader_dir = DataDir::new("go-metrics-leader");
+    let follower_dir = DataDir::new("go-metrics-follower");
+    seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+    bind_instance(&follower_dir);
+    let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
     let server = Server::new(options).unwrap();
+    let follower = Server::new(self::options(1, &follower_dir)).unwrap();
+    let follower_address = format!("127.0.0.1:{}", follower.internal_port());
     let (internal, public) = (server.internal_port(), server.public_port());
-    Runtime::block_on_compio(|runtime| async move {
+    let follower_port = follower.internal_port();
+    let metrics_port = server.metrics.as_ref().unwrap().port();
+    let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
+    let acked_by = follower_label.clone();
+    let text = Runtime::block_on_compio(|runtime| async move {
         let coordinator = connect(&runtime, internal).await;
-        bind(&coordinator).await;
+        let follower = connect(&runtime, follower_port).await;
+        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(1)).await;
         let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
         let become_leader = BecomeLeaderRequest {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: 0,
             term: 1,
-            replication_factor: 1,
+            replication_factor: 2,
+            follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+                .into_iter()
+                .collect(),
+            // Enabled by the first entry of the term, a control request
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..BecomeLeaderRequest::default()
         };
         let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
@@ -921,11 +969,50 @@ fn test_server_serves_the_go_metrics() {
         let (messages, (code, message, _)) = answer(call).await;
         assert_eq!(code, "0", "{message}");
         assert_eq!(messages.len(), 1);
+        let session = CreateSessionRequest {
+            shard: 0,
+            session_timeout_ms: 5_000,
+            client_identity: "go-metrics".into(),
+            ..CreateSessionRequest::default()
+        };
+        let (call, _send) = start(&client, CREATE_SESSION, &[], &[&session.encode_to_vec()]).await;
+        let (_, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        // A client of the assignments, which stays while the metrics are read
+        let request = ShardAssignmentsRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            ..ShardAssignmentsRequest::default()
+        };
+        let (call, _assignments) = start(
+            &client,
+            GET_SHARD_ASSIGNMENTS,
+            &[],
+            &[&request.encode_to_vec()],
+        )
+        .await;
+        let mut assignments = Messages::of(call).await;
+        assignments.next().await.unwrap();
+
+        // The follower acknowledges the entries once it installed the snapshot,
+        // and both apply the request that enabled the checksums
+        for _ in 0..1000 {
+            let response = get_metrics(metrics_port);
+            let text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+            let acked = value(
+                &text,
+                "oxia_server_follower_ack_offset_count",
+                &[acked_by.as_str()],
+            );
+            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &[]);
+            if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
+                return text;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the follower never acknowledged the entries, or no checksum came");
     })
     .unwrap();
 
-    let response = get_metrics(server.metrics.as_ref().unwrap().port());
-    let text = response.split_once("\r\n\r\n").unwrap().1;
     for (name, kind) in [
         ("grpc_server_started_total", "counter"),
         ("grpc_server_handled_total", "counter"),
@@ -939,6 +1026,7 @@ fn test_server_serves_the_go_metrics() {
         ("oxia_server_wal_write_errors_count_total", "counter"),
         ("oxia_server_wal_entries_count", "gauge"),
         ("oxia_server_db_puts_count_total", "counter"),
+        ("oxia_server_db_lists_count_total", "counter"),
         (
             "oxia_server_db_batch_write_latency_milliseconds",
             "histogram",
@@ -950,6 +1038,34 @@ fn test_server_serves_the_go_metrics() {
         ),
         ("oxia_server_kv_batch_size_bytes", "histogram"),
         ("oxia_server_kv_batch_count", "histogram"),
+        ("oxia_server_leader_write_latency_milliseconds", "histogram"),
+        ("oxia_server_leader_head_offset", "gauge"),
+        ("oxia_server_leader_commit_offset", "gauge"),
+        ("oxia_server_follower_ack_offset_count", "gauge"),
+        (
+            "oxia_server_follower_write_latency_milliseconds",
+            "histogram",
+        ),
+        ("oxia_dataserver_db_checksum_count", "gauge"),
+        ("oxia_dataserver_wal_checksum_count", "gauge"),
+        ("oxia_server_snapshots_started_count_total", "counter"),
+        ("oxia_server_snapshots_completed_count_total", "counter"),
+        ("oxia_server_snapshots_failed_count_total", "counter"),
+        ("oxia_server_snapshots_sent_bytes_total", "counter"),
+        (
+            "oxia_server_snapshots_transfer_time_milliseconds",
+            "histogram",
+        ),
+        ("oxia_server_sessions_created_count_total", "counter"),
+        ("oxia_server_sessions_closed_count_total", "counter"),
+        ("oxia_server_sessions_expired_count_total", "counter"),
+        ("oxia_server_session_active_count", "gauge"),
+        ("oxia_server_leaders_count", "gauge"),
+        ("oxia_server_followers_count", "gauge"),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            "gauge",
+        ),
         ("target_info", "gauge"),
     ] {
         assert!(
@@ -957,33 +1073,46 @@ fn test_server_serves_the_go_metrics() {
             "{name}\n{text}"
         );
     }
-    let write_stream = text.lines().find(|line| {
-        line.starts_with("grpc_server_handled_total{")
-            && line.contains("grpc_code=\"OK\"")
-            && line.contains("grpc_method=\"WriteStream\"")
-            && line.contains("grpc_service=\"io.oxia.proto.v1.OxiaClient\"")
-            && line.contains("grpc_type=\"bidi_stream\"")
-    });
-    let handled: f64 = write_stream
-        .unwrap()
-        .rsplit_once(' ')
-        .unwrap()
-        .1
-        .parse()
-        .unwrap();
-    assert!(handled >= 1.0, "{handled}");
-    let puts = text.lines().find(|line| {
-        line.starts_with("oxia_server_db_puts_count_total{")
-            && line.contains("oxia_namespace=\"default\"")
-            && line.contains("shard=\"0\"")
-    });
-    let puts: f64 = puts.unwrap().rsplit_once(' ').unwrap().1.parse().unwrap();
-    assert!(puts >= 1.0, "{puts}");
+    let write_stream = [
+        "grpc_code=\"OK\"",
+        "grpc_method=\"WriteStream\"",
+        "grpc_service=\"io.oxia.proto.v1.OxiaClient\"",
+        "grpc_type=\"bidi_stream\"",
+    ];
+    let shard = ["oxia_namespace=\"default\"", "shard=\"0\""];
+    for (name, labels, at_least) in [
+        ("grpc_server_handled_total", &write_stream[..], 1.0),
+        ("oxia_server_db_puts_count_total", &shard[..], 1.0),
+        ("oxia_server_leader_head_offset", &shard[..], HEAD as f64),
+        ("oxia_server_leader_commit_offset", &shard[..], HEAD as f64),
+        (
+            "oxia_server_follower_ack_offset_count",
+            &[follower_label.as_str(), "shard=\"0\""][..],
+            HEAD as f64,
+        ),
+        ("oxia_server_snapshots_completed_count_total", &[][..], 1.0),
+        ("oxia_server_sessions_created_count_total", &shard[..], 1.0),
+        ("oxia_server_session_active_count", &shard[..], 1.0),
+        ("oxia_server_leaders_count", &[][..], 1.0),
+        ("oxia_server_followers_count", &[][..], 1.0),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            &[][..],
+            1.0,
+        ),
+    ] {
+        let found = value(&text, name, labels);
+        assert!(
+            found.is_some_and(|found| found >= at_least),
+            "{name}: {found:?}"
+        );
+    }
     let roble = text.lines().any(|line| {
         line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
     });
     assert!(roble, "no metric of roble's:\n{text}");
     server.close().unwrap();
+    follower.close().unwrap();
 }
 
 /// The start refuses TLS and authentication, which the server doesn't
@@ -1200,6 +1329,8 @@ const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAss
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
 const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -1586,4 +1717,19 @@ fn exhaust_files() -> Vec<File> {
             }
         }
     }
+}
+
+/// The value of the series of the metric `name` in `text`, as the endpoint
+/// of the metrics gives it, whose labels have each of `labels`, written
+/// `key="value"`.
+fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let series = line.strip_prefix(name)?;
+        if !series.starts_with(['{', ' ']) {
+            return None;
+        }
+        let (series, value) = series.rsplit_once(' ')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
+    })
 }
