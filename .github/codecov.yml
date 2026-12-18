@@ -19,12 +19,14 @@ codecov:
 
 coverage:
   status:
-    # Fail PRs that leave any line uncovered, overall or in the lines they change
+    # Fail PRs that leave any line uncovered, overall or in the lines they change.
+    # Named go, the statuses are codecov/project/go and codecov/patch/go, beside
+    # the coverage/rust status of CI (Rust).
     project:
-      default:
+      go:
         target: 100%
     patch:
-      default:
+      go:
         target: 100%
 
 ignore:
