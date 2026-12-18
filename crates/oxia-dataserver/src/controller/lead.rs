@@ -23,11 +23,11 @@
 //! sessions of a term, [`session_manager::SessionManager`], without its
 //! writes. And the leader controller,
 //! [`leader_controller::LeaderController`], which opens the shard and leads
-//! it with no followers.
-//!
-//! Not ported yet: the cursors of the followers.
+//! it with no followers. And the cursors of the followers on the leader's log,
+//! [`follower_cursor::FollowerCursor`].
 
 mod bitset;
+pub mod follower_cursor;
 pub mod leader_controller;
 pub mod quorum_ack_tracker;
 mod secondary_indexes;
