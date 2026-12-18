@@ -1867,6 +1867,14 @@ impl Env {
                 self.rpc.entries(follower).is_empty(),
                 "the follower got entries"
             );
+            assert!(
+                self.rpc
+                    .snapshots
+                    .borrow()
+                    .iter()
+                    .any(|name| name == follower),
+                "the follower got no snapshot"
+            );
             return;
         }
         self.eventually(|| !self.rpc.entries(follower).is_empty())
@@ -1888,6 +1896,8 @@ pub(crate) struct FakeRpc {
     truncate_error: RefCell<Option<GrpcStatus>>,
     /// The head of a truncated follower, or the one of the request if none.
     truncated_head: RefCell<Option<(i64, i64)>>,
+    /// The followers that a snapshot was sent to, which fails.
+    snapshots: RefCell<Vec<String>>,
 }
 
 impl FakeRpc {
@@ -1942,12 +1952,13 @@ impl ReplicateStreamProvider for FakeRpc {
 
     async fn send_snapshot(
         &self,
-        _: &str,
+        follower: &str,
         _: &str,
         _: i64,
         _: i64,
         _: &[(&'static str, String)],
     ) -> Result<NoSnapshot, GrpcStatus> {
+        self.snapshots.borrow_mut().push(follower.to_owned());
         Err(GrpcStatus::new(Code::Unimplemented, "no snapshot"))
     }
 }

@@ -1186,6 +1186,11 @@ impl SnapshotChunk {
     pub fn content(&self) -> &[u8] {
         &self.content
     }
+
+    /// The bytes of the chunk, which the chunk gives away.
+    pub fn into_content(self) -> Vec<u8> {
+        self.content
+    }
 }
 
 impl<F: Fs> Snapshot<F> {

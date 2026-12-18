@@ -852,6 +852,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             Rc::clone(&self.rpc),
             tracker,
             Rc::clone(&self.wal),
+            self.db()?,
             head.offset,
             advertise_commit,
         )
