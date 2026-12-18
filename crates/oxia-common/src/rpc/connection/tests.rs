@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h2::server::SendResponse;
+use oxia_proto::grpc::health::v1::HealthCheckRequest;
+use oxia_proto::io::oxia::proto::v1::GetRequest;
 use oxia_runtime::Simulation;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
@@ -111,6 +113,82 @@ fn test_connection_invoke_fails_with_deadline_exceeded_before_it_opens() {
         let timeout = Some(Duration::ZERO);
         let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), timeout);
         assert_eq!(invoked.await, Err(deadline_exceeded()));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_streams_a_client_streaming_call() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream("/test.Fake/Collect", HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
+        for key in ["a", "b", "c"] {
+            let request = GetRequest {
+                key: key.into(),
+                ..Default::default()
+            };
+            stream.send(&request).await.unwrap();
+        }
+        let response = stream.close_and_recv().await.unwrap();
+        assert_eq!(response.key, b"abc");
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_streams_both_ways_with_backpressure() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection.new_stream(BIDI, HeaderMap::new(), None).await;
+        let stream = Rc::new(stream.unwrap());
+        const COUNT: usize = 200;
+        let message = |i: usize| Bytes::from(vec![i as u8; 64 * 1024 + i]);
+        let sending = {
+            let stream = Rc::clone(&stream);
+            runtime.spawn(async move {
+                for i in 0..COUNT {
+                    stream.send_msg(message(i)).await.unwrap();
+                }
+                stream.close_send();
+            })
+        };
+        for i in 0..COUNT {
+            assert_eq!(stream.recv_msg().await, Ok(Some(message(i))), "{i}");
+        }
+        assert_eq!(stream.recv_msg().await, Ok(None));
+        sending.await;
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(HANG, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let mut sent = 0;
+        let message = Bytes::from(vec![0; 16 * 1024]);
+        while runtime
+            .timeout(Duration::from_millis(200), stream.send_msg(message.clone()))
+            .await
+            .is_ok()
+        {
+            sent += 1;
+            assert!(sent < 1000, "the window doesn't hold the sender back");
+        }
+        drop(stream);
+        let fake = server_fake(&server);
+        until(&runtime, || {
+            fake.events().contains(&"hang ended".to_owned())
+        })
+        .await;
         server.close().await;
     });
 }
@@ -488,7 +566,10 @@ fn test_connection_presents_its_certificate_to_a_server_of_mutual_tls() {
 fn test_connection_close_fails_the_calls() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        let stream = connection.open(HANG, HeaderMap::new(), None).await.unwrap();
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
         connection.close();
         connection.close();
         assert_eq!(stream.recv_msg().await, Err(client_conn_closing()));
@@ -526,6 +607,54 @@ fn test_connection_drop_while_dialing_completes_the_dial() {
         drop(connection);
         let dialed = poll_fn(|cx| dial.poll_result(cx)).await;
         assert!(dialed.is_ok());
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, HealthCheckRequest>::new(stream);
+        let request = GetRequest {
+            key: vec![0xff],
+            ..Default::default()
+        };
+        stream.send(&request).await.unwrap();
+        let status = stream.recv().await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+        assert!(
+            status.message().starts_with("grpc: failed to unmarshal"),
+            "{status}"
+        );
+        assert_eq!(stream.recv().await, Err(status));
+        stream.close_send();
+        assert!(format!("{stream:?}").starts_with("ClientStream"));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_generic_client_stream_recv_takes_the_messages() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
+        let request = GetRequest {
+            key: b"k".to_vec(),
+            ..Default::default()
+        };
+        stream.send(&request).await.unwrap();
+        assert_eq!(stream.recv().await.unwrap().unwrap().key, b"k");
+        stream.close_send();
+        assert_eq!(stream.recv().await, Ok(None));
         server.close().await;
     });
 }
@@ -944,6 +1073,64 @@ fn test_handshake_fails_on_a_broken_connection() {
 }
 
 #[test]
+fn test_keepalive_fails_a_connection_whose_server_doesnt_answer() {
+    simulate(|runtime| async move {
+        let (client, mut server) = duplex(1 << 16);
+        let http2 = handshake(&runtime, client).await.unwrap();
+        server
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let reading = runtime.spawn(async move {
+            let mut buf = vec![0; 1 << 16];
+            while server.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        let expected = DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME + DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT;
+        runtime.sleep(expected - Duration::from_millis(100)).await;
+        assert!(!http2.ended.get());
+        runtime.sleep(Duration::from_millis(200)).await;
+        assert!(http2.ended.get());
+        reading.await;
+    });
+}
+
+#[test]
+fn test_keepalive_keeps_a_connection_whose_server_answers() {
+    simulate(|runtime| async move {
+        let (http2, _server) = pair(&runtime).await;
+        runtime.sleep(Duration::from_secs(60)).await;
+        assert!(!http2.ended.get());
+    });
+}
+
+#[test]
+fn test_keepalive_waits_while_the_server_sends() {
+    simulate(|runtime| async move {
+        let (client, mut server) = duplex(1 << 16);
+        let http2 = handshake(&runtime, client).await.unwrap();
+        server
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let (mut read, mut write) = tokio::io::split(server);
+        let reading = runtime.spawn(async move {
+            let mut buf = vec![0; 1 << 16];
+            while read.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        for _ in 0..30 {
+            runtime.sleep(Duration::from_secs(2)).await;
+            write
+                .write_all(&[0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+                .await
+                .unwrap();
+            assert!(!http2.ended.get());
+        }
+        drop(write);
+        drop(reading);
+    });
+}
+
+#[test]
 fn test_check_head() {
     let check = |status: u16, content_type: Option<&'static str>| {
         let mut headers = HeaderMap::new();
@@ -1025,6 +1212,8 @@ fn test_request_head() {
 
 /// The unary method of [`Fake`], which echoes its request.
 const UNARY: &str = "/test.Fake/Unary";
+/// The method of [`Fake`] that echoes each message of its request.
+const BIDI: &str = "/test.Fake/Bidi";
 /// The method of [`Fake`] that never answers.
 const HANG: &str = "/test.Fake/Hang";
 /// The method of [`Fake`] that records the metadata of its request.
@@ -1067,6 +1256,23 @@ impl Fake {
                 let message = call.requests.single().await?;
                 call.responses.send(message.clone()).await?;
                 call.responses.send(message).await
+            }
+            "/test.Fake/Collect" => {
+                let mut key = Vec::new();
+                while let Some(message) = call.requests.next().await? {
+                    key.extend(decode::<GetRequest>(&message)?.key);
+                }
+                let response = GetRequest {
+                    key,
+                    ..Default::default()
+                };
+                call.responses.send(response.encode_to_bytes()).await
+            }
+            BIDI => {
+                while let Some(message) = call.requests.next().await? {
+                    call.responses.send(message).await?;
+                }
+                Ok(())
             }
             HANG => {
                 let _ends = Ends(self, "hang ended");
