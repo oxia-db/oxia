@@ -31,6 +31,7 @@ use oxia_runtime::Runtime;
 use crate::rpc::connection::{Connection, ConnectionFailureCallback};
 use crate::rpc::grpc::Status;
 use crate::rpc::metadata::MetadataValueSupplier;
+use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,7 @@ pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
 pub struct ClientPool {
     runtime: Runtime,
     connections: Rc<RefCell<HashMap<String, Rc<Connection>>>>,
+    tls: Option<ClientTlsConfig>,
     metadata: Option<MetadataValueSupplier>,
 }
 
@@ -61,14 +63,19 @@ impl fmt::Debug for ClientPool {
 }
 
 impl ClientPool {
-    /// A pool of connections, on `runtime`, whose calls each carry the
-    /// metadata of `metadata` too, as Go's `NewClientPool` with
-    /// `MetadataInjectionDialOptions`. TLS and the authentication of the
-    /// calls aren't ported yet.
-    pub fn new(runtime: &Runtime, metadata: Option<MetadataValueSupplier>) -> Self {
+    /// A pool of connections, on `runtime`, that dial with `tls`, as Go's
+    /// `NewClientPool`, and whose calls each carry the metadata of `metadata`
+    /// too, as with `MetadataInjectionDialOptions`. The authentication of the
+    /// calls, which the data server's pools don't have, isn't ported.
+    pub fn new(
+        runtime: &Runtime,
+        tls: Option<ClientTlsConfig>,
+        metadata: Option<MetadataValueSupplier>,
+    ) -> Self {
         ClientPool {
             runtime: runtime.clone(),
             connections: Rc::default(),
+            tls,
             metadata,
         }
     }
@@ -97,8 +104,7 @@ impl ClientPool {
     ///
     /// # Errors
     ///
-    /// `Unimplemented` for a target of TLS, `tls://`, and `InvalidArgument`
-    /// for a target that isn't `host:port`.
+    /// `InvalidArgument` for a target that isn't `host:port`.
     pub fn get_replication_rpc(&self, target: &str) -> Result<Rc<Connection>, Status> {
         self.get_connection_from_pool(target)
     }
@@ -110,6 +116,7 @@ impl ClientPool {
         let connection = Connection::new(
             &self.runtime,
             target,
+            self.tls.clone(),
             self.metadata.clone(),
             self.remove_connection_callback(),
         )?;

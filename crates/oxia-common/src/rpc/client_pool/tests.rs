@@ -55,9 +55,7 @@ fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
 #[test]
 fn test_client_pool_get_rpc_returns_connection_error() {
     run(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None);
-        let status = pool.get_replication_rpc("tls://localhost:1").unwrap_err();
-        assert_eq!(status.code(), Code::Unimplemented);
+        let pool = ClientPool::new(&runtime, None, None);
         let status = pool.get_health_rpc("localhost").unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument);
         assert!(pool.connections.borrow().is_empty());
@@ -67,7 +65,7 @@ fn test_client_pool_get_rpc_returns_connection_error() {
 #[test]
 fn test_client_pool_get_rpc_reuses_connection() {
     run(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None);
+        let pool = ClientPool::new(&runtime, None, None);
         let health = pool.get_health_rpc("localhost:1").unwrap();
         let replication = pool.get_replication_rpc("localhost:1").unwrap();
         assert!(Rc::ptr_eq(&health, &replication));
@@ -82,7 +80,7 @@ fn test_client_pool_close_closes_the_connections() {
     run(|runtime| async move {
         let fake = Fake::new();
         let server = start(&runtime, &fake).await;
-        let pool = ClientPool::new(&runtime, None);
+        let pool = ClientPool::new(&runtime, None, None);
         let target = format!("127.0.0.1:{}", server.port());
         let connection = pool.get_replication_rpc(&target).unwrap();
         pool.close();
@@ -96,7 +94,7 @@ fn test_client_pool_close_closes_the_connections() {
 #[test]
 fn test_client_pool_remove_connection_ignores_connection_close_error() {
     run(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None);
+        let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.get_replication_rpc("localhost:1").unwrap();
         connection.close();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:1");
@@ -110,7 +108,7 @@ fn test_client_pool_remove_connection_ignores_connection_close_error() {
 #[test]
 fn test_client_pool_remove_connection_keeps_other_targets() {
     run(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None);
+        let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.get_replication_rpc("localhost:1").unwrap();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:2");
         let kept = pool.get_replication_rpc("localhost:1").unwrap();
@@ -162,10 +160,11 @@ async fn pool_with_connection(
     fake.health.set(health);
     let server = start(runtime, &fake).await;
     let target = format!("127.0.0.1:{}", server.port());
-    let pool = ClientPool::new(runtime, None);
+    let pool = ClientPool::new(runtime, None, None);
     let connection = Connection::with_health_config(
         runtime,
         &target,
+        None,
         None,
         pool.remove_connection_callback(),
         Duration::from_millis(10),

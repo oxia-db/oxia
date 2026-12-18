@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! TCP connections as Go's have them, for the servers and the clients of
-//! gRPC: their options, and the traits of IO that h2 takes.
+//! gRPC: their options, and the traits of IO that h2 takes, over TCP or TLS.
 
 use std::io;
 use std::pin::Pin;
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use compio::net::TcpStream;
 use compio_io::compat::AsyncStream;
+use compio_tls::TlsStream;
 use futures_io::AsyncBufRead;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -86,5 +87,54 @@ impl AsyncWrite for TcpIo {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
+    }
+}
+
+/// A TLS connection over TCP, with tokio's traits of IO, which h2 takes:
+/// compio-tls's stream, whose traits are those of futures, behind a shim. A
+/// peer that closes without TLS's `close_notify` ends the reads, as Go's TLS
+/// reports the end of the connection.
+#[derive(Debug)]
+pub(crate) struct TlsIo(TlsStream<TcpStream>);
+
+impl TlsIo {
+    pub(crate) fn new(stream: TlsStream<TcpStream>) -> Self {
+        TlsIo(stream)
+    }
+}
+
+impl AsyncRead for TlsIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let unfilled = buf.initialize_unfilled();
+        let read = futures_io::AsyncRead::poll_read(Pin::new(&mut self.0), cx, unfilled);
+        let len = match ready!(read) {
+            Ok(len) => len,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => 0,
+            Err(error) => return Poll::Ready(Err(error)),
+        };
+        buf.advance(len);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for TlsIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write(Pin::new(&mut self.0), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_flush(Pin::new(&mut self.0), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_close(Pin::new(&mut self.0), cx)
     }
 }

@@ -324,7 +324,8 @@ impl Drop for Ends<'_> {
 /// Starts a follower's replication service on a port of 127.0.0.1.
 async fn start(runtime: &Runtime) -> (GrpcServer, Rc<FakeReplicationServer>) {
     let fake = Rc::new(FakeReplicationServer::default());
-    let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(&fake)).await;
+    let server =
+        GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(&fake), None, None).await;
     (server.unwrap(), fake)
 }
 

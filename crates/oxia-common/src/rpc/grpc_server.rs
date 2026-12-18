@@ -39,6 +39,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::mem;
+use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::str;
@@ -81,6 +82,7 @@ pub trait Service: 'static {
 #[derive(Debug)]
 pub struct Call<'a> {
     head: request::Parts,
+    peer: Option<SocketAddr>,
     deadline: Option<Instant>,
     /// The messages of the request.
     pub requests: Requests<'a>,
@@ -118,6 +120,11 @@ impl Call<'_> {
             Some(authority) => Some(authority.as_str()),
             None => str::from_utf8(self.head.headers.get(HOST)?.as_bytes()).ok(),
         }
+    }
+
+    /// The address of the client, when the connection is one of TCP.
+    pub fn peer(&self) -> Option<SocketAddr> {
+        self.peer
     }
 
     /// When the deadline of the call passes, if its client set one.
@@ -206,6 +213,21 @@ where
     S: Service,
     I: AsyncRead + AsyncWrite + Unpin,
 {
+    serve_connection_from(runtime, io, None, service, shutdown).await
+}
+
+/// As [`serve_connection`], for a connection from `peer`, which the calls tell.
+async fn serve_connection_from<S, I>(
+    runtime: Runtime,
+    io: I,
+    peer: Option<SocketAddr>,
+    service: Rc<S>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ConnectionError>
+where
+    S: Service,
+    I: AsyncRead + AsyncWrite + Unpin,
+{
     let mut shutdown = pin!(shutdown);
     let mut handshake = pin!(h2::server::Builder::new().handshake::<_, Chunk>(io));
     // The expiry ends with the handshake, so that its timer doesn't outlive it
@@ -239,7 +261,9 @@ where
             connection.poll_accept(cx)
         });
         match accepted.await {
-            Some(Ok((request, respond))) => serve_request(&runtime, &service, request, respond),
+            Some(Ok((request, respond))) => {
+                serve_request(&runtime, peer, &service, request, respond)
+            }
             Some(Err(error)) => return Err(ConnectionError::Http2(error)),
             None => return Ok(()),
         }
@@ -261,6 +285,7 @@ pub enum ConnectionError {
 /// Starts the call of `request` on a task of its own, or refuses it.
 fn serve_request<S: Service>(
     runtime: &Runtime,
+    peer: Option<SocketAddr>,
     service: &Rc<S>,
     request: Request<RecvStream>,
     mut respond: SendResponse<Chunk>,
@@ -268,7 +293,15 @@ fn serve_request<S: Service>(
     let (head, body) = request.into_parts();
     match head::check(&head) {
         Ok(start) => {
-            let call = run_call(runtime.clone(), service.clone(), head, start, body, respond);
+            let call = run_call(
+                runtime.clone(),
+                service.clone(),
+                head,
+                peer,
+                start,
+                body,
+                respond,
+            );
             runtime.spawn(call).detach();
         }
         Err(refusal) => {
@@ -296,6 +329,7 @@ async fn run_call<S: Service>(
     runtime: Runtime,
     service: Rc<S>,
     head: request::Parts,
+    peer: Option<SocketAddr>,
     start: head::Start,
     body: RecvStream,
     respond: SendResponse<Chunk>,
@@ -317,6 +351,7 @@ async fn run_call<S: Service>(
     let outcome = {
         let call = Call {
             head,
+            peer,
             deadline,
             requests: Requests { call: &state },
             responses: Responses { call: &state },

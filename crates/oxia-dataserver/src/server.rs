@@ -699,12 +699,12 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     });
     // Go starts the internal server first
     let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));
-    let internal = GrpcServer::serve(&runtime, "internal", core.internal, internal);
+    let internal = GrpcServer::serve(&runtime, "internal", core.internal, internal, None, None);
     let public = Rc::new(PublicRouter::new(
         Rc::clone(&state),
         core.authority_validation,
     ));
-    let public = GrpcServer::serve(&runtime, "public", core.public, public);
+    let public = GrpcServer::serve(&runtime, "public", core.public, public, None, None);
     core.events.send(Event::Done);
     let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
     // Go closes the public server first

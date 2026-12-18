@@ -180,7 +180,7 @@ impl ReplicationRpcProvider {
         let supplier: MetadataValueSupplier =
             Rc::new(move || HashMap::from([(METADATA_INSTANCE_ID.to_owned(), instance_id())]));
         Rc::new(ReplicationRpcProvider {
-            pool: ClientPool::new(&runtime, Some(supplier)),
+            pool: ClientPool::new(&runtime, None, Some(supplier)),
         })
     }
 

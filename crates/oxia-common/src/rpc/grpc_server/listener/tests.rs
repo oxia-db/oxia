@@ -21,12 +21,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use compio::io::AsyncWriteExt;
 use h2::client::SendRequest;
-use http::Request;
+use http::{HeaderValue, Request};
+use serde_json::json;
 use socket2::SockRef;
 
 use super::*;
+use crate::rpc::auth::tests::{HOUR, RSA_1, SigningKey, unix};
+use crate::rpc::auth::{
+    AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX,
+    new_authentication_provider,
+};
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
 use crate::rpc::tcp::TcpIo;
+use crate::security::tests::TempDir;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
 /// h2's windows, both ways.
@@ -46,6 +53,68 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
 /// A server binds its address as Go's `net.Listen` does: every wildcard binds
 /// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
 /// No other socket shares its port.
+/// The token of each call is checked before the service sees the call, as
+/// Go's interceptors do: a call without a token, or with one that the provider
+/// refuses, ends with `Unauthenticated`.
+#[test]
+fn test_grpc_server_serve_checks_the_token_of_each_call() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-auth");
+        let key = SigningKey::new(RSA_1);
+        let issuer = "https://issuer.example.com";
+        let key_file = dir.write("key.pem", &key.public_pem());
+        let params =
+            json!({"issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}}});
+        let options = AuthOptions {
+            provider: PROVIDER_OIDC.to_owned(),
+            provider_params: params.to_string(),
+            ..AuthOptions::default()
+        };
+        let provider = new_authentication_provider(&runtime, &options)
+            .await
+            .unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            service,
+            None,
+            Some(Rc::new(provider)),
+        );
+        let server = started.await.unwrap();
+        let requests = connect(&runtime, server.port()).await;
+        let with_token = |audience: &str| {
+            let claims = json!({"iss": issuer, "aud": audience, "sub": "user", "exp": unix(HOUR)});
+            let mut request = unary();
+            let token = format!("{TOKEN_PREFIX}{}", key.sign(&claims));
+            let token = HeaderValue::try_from(token).unwrap();
+            request
+                .headers_mut()
+                .insert(METADATA_AUTHORIZATION_KEY, token);
+            request
+        };
+
+        let answered = call(&requests, with_token("oxia"), b"hello").await;
+        assert_eq!(
+            answered,
+            (vec![Bytes::from_static(b"hello")], OK.to_owned())
+        );
+
+        let (messages, status) = call(&requests, unary(), b"hello").await;
+        assert!(messages.is_empty());
+        let expected = r#"grpc-status="16" grpc-message="unauthenticated: empty token""#;
+        assert_eq!(status, expected);
+
+        let (messages, status) = call(&requests, with_token("other"), b"hello").await;
+        assert!(messages.is_empty());
+        let expected = r#"grpc-status="16" grpc-message="forbidden audience: unauthenticated""#;
+        assert_eq!(status, expected);
+        server.close().await;
+    });
+}
+
 #[test]
 fn test_grpc_server_start_binds_as_go() {
     run(async {
@@ -85,7 +154,15 @@ fn test_grpc_server_start_returns_listen_error() {
         let taken = StdListener::bind("127.0.0.1:0").unwrap();
         let address = taken.local_addr().unwrap().to_string();
         let runtime = Runtime::compio();
-        let started = GrpcServer::start(&runtime, "public", &address, Echo::new(&runtime)).await;
+        let started = GrpcServer::start(
+            &runtime,
+            "public",
+            &address,
+            Echo::new(&runtime),
+            None,
+            None,
+        )
+        .await;
         let Err(error) = started else {
             panic!("the server started on a port that is taken");
         };
@@ -101,7 +178,15 @@ fn test_grpc_server_start_returns_listen_error() {
 fn test_grpc_server_start_returns_address_error() {
     run(async {
         let runtime = Runtime::compio();
-        let started = GrpcServer::start(&runtime, "public", "localhost", Echo::new(&runtime)).await;
+        let started = GrpcServer::start(
+            &runtime,
+            "public",
+            "localhost",
+            Echo::new(&runtime),
+            None,
+            None,
+        )
+        .await;
         let Err(error) = started else {
             panic!("the server started on an address without a port");
         };
@@ -121,9 +206,16 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
     run(async {
         let runtime = Runtime::compio();
         let service = Echo::new(&runtime);
-        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
-            .await
-            .unwrap();
+        let server = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let requests = connect(&runtime, server.port()).await;
         let gated = runtime.spawn({
             let requests = requests.clone();
@@ -146,7 +238,8 @@ fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
     run(async {
         let runtime = Runtime::compio();
         let sockets = bind("test", "127.0.0.1:0", cores(2)).await.unwrap();
-        let serve = |socket| GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime));
+        let serve =
+            |socket| GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime), None, None);
         let servers: Vec<_> = sockets.into_iter().map(serve).collect();
         let port = servers[0].port();
         assert_eq!(servers[1].port(), port);
@@ -205,9 +298,16 @@ fn test_grpc_server_close_waits_for_the_calls() {
     run(async {
         let runtime = Runtime::compio();
         let service = Echo::new(&runtime);
-        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
-            .await
-            .unwrap();
+        let server = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let port = server.port();
         let requests = connect(&runtime, port).await;
         let gated = runtime.spawn({
@@ -276,6 +376,7 @@ fn test_grpc_server_serve_logs_failure() {
                 address,
                 listener,
                 Echo::new(&runtime),
+                None,
                 Rc::clone(&closing),
             );
             let server = GrpcServer {
@@ -779,7 +880,7 @@ fn accepted(sockets: &[StdListener], port: u16) -> Vec<usize> {
 /// A server of `Echo` on `bind_address`.
 async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
     let service = Echo::new(runtime);
-    let started = GrpcServer::start(runtime, "test", bind_address, service).await;
+    let started = GrpcServer::start(runtime, "test", bind_address, service, None, None).await;
     started.unwrap()
 }
 

@@ -56,10 +56,18 @@ compio = "0.19.2"
 compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# TLS on compio, with rustls on ring: compio-tls at compio's version. Not
+# through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
+compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
+# The HTTP/1 client of the OIDC provider, which fetches the discovery document
+# and the keys of an issuer, as go-oidc does with Go's client, on the
+# transport's TCP and TLS.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
 # The requests and responses that h2 takes and returns.
 http = "1"
 # The numbers of the errors of an accept that grpc-go retries.
@@ -107,6 +115,18 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 roble = { version = "0.3.3", default-features = false, features = ["opentelemetry"] }
 # The limit on a process's files, which a test of the transport lowers.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# The certificates of the tests of TLS, which Go's tests make with
+# crypto/x509, signed with ring, as rustls is here.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# The PEM blocks of the files of keys and certificates, as Go's encoding/pem
+# reads them, whatever their label.
+pem = "3"
+# The signatures of the tokens that the OIDC provider verifies, as go-jose
+# checks them, with the crypto of rustls's provider.
+ring = "0.17"
+# The certificates of the system, which Go's TLS trusts when no authority is
+# configured, for rustls.
+rustls-native-certs = "0.8"
 # The streams of a core, by ids that are never used again, so that a frame that
 # comes late for a stream finds none.
 slotmap = "1.1.1"

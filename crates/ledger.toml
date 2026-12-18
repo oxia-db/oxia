@@ -116,17 +116,35 @@ TestClientPool_KeepsConnectionOnTransientHealthFailures = { ported = "oxia_commo
 TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_after_consecutive_health_failures" }
 TestClientPool_KeepsConnectionWhenHealthIsServing = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_is_serving" }
 TestClientPool_KeepsConnectionWhenHealthCheckIsUnsupported = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_check_is_unsupported" }
-# Owed: TestClientPoolGetRpcReturnsConnectionError, for credentials that require TLS, which come with authentication and TLS. test_client_pool_get_rpc_returns_connection_error checks the targets that the pool refuses now.
+# Owed: TestClientPoolGetRpcReturnsConnectionError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of. test_client_pool_get_rpc_returns_connection_error checks the targets that the pool refuses.
 TestClientPoolGetRpcReusesConnection = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_get_rpc_reuses_connection" }
 TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: Connection::close returns nothing, and closing it again does nothing. test_client_pool_close_closes_the_connections checks the close." }
 TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_ignores_connection_close_error" }
 TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_keeps_other_targets" }
 # Owed: TestConnectionReconnectsToNewAddressOfRestartedServer, for a name whose address changes, which comes with the network seam that a test resolves names through. test_connection_reconnects_to_restarted_server checks the reconnect to a server restarted on its address.
-# Owed: TestConnectionDialsNameOfTLSTarget, for the targets of TLS, which come with TLS. test_connection_new_rejects_tls_and_malformed_targets checks that they are refused until then.
-# Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with authentication and TLS.
+TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::test_connection_dials_name_of_tls_target" }
+# Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of.
 TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::test_connection_close_stops_health_ping_in_flight" }
 TestWithOutgoingMetadataMergesValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_merges_values" }
 TestWithOutgoingMetadataKeepsContextWithoutValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_keeps_context_without_values" }
+
+["common/security"]
+TestTrustedCertPool_MultipleCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_multiple_certs" }
+TestTrustedCertPool_SingleCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_single_cert" }
+TestTrustedCertPool_NoCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_no_certs" }
+TestTrustedCertPool_InvalidCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_invalid_cert" }
+TestTrustedCertPool_FileNotFound = { ported = "oxia_common::security::tests::test_trusted_cert_pool_file_not_found" }
+TestMakeCommonConfig_MinVersionBelowTLS12 = { ported = "oxia_common::security::tests::test_make_common_config_min_version_below_tls12" }
+TestMakeCommonConfig_MaxVersionBelowMin = { ported = "oxia_common::security::tests::test_make_common_config_max_version_below_min" }
+TestMakeCommonConfig_ValidVersions = { ported = "oxia_common::security::tests::test_make_common_config_valid_versions" }
+TestTLSOptionsMakeCommonConfigCipherSuites = { ported = "oxia_common::security::tests::test_tls_options_make_common_config_cipher_suites" }
+TestTLSOptionsTryIntoClientTLSConfInvalidVersion = { ported = "oxia_common::security::tests::test_tls_options_try_into_client_tls_conf_invalid_version" }
+TestTLSOptionsTryIntoClientTLSConfMissingTrustedCaFile = { ported = "oxia_common::security::tests::test_tls_options_try_into_client_tls_conf_missing_trusted_ca_file" }
+TestTryIntoClientTLSConf_ClientCertificate = { ported = "oxia_common::security::tests::test_try_into_client_tls_conf_client_certificate" }
+TestTryIntoServerTLSConf_RequiresCertificate = { ported = "oxia_common::security::tests::test_try_into_server_tls_conf_requires_certificate" }
+TestTLSOptionsTryIntoServerTLSConfInvalidVersion = { ported = "oxia_common::security::tests::test_tls_options_try_into_server_tls_conf_invalid_version" }
+TestTLSOptionsTryIntoServerTLSConfMissingTrustedCaFile = { ported = "oxia_common::security::tests::test_tls_options_try_into_server_tls_conf_missing_trusted_ca_file" }
+TestTryIntoServerTLSConf_ClientAuthTrust = { ported = "oxia_common::security::tests::test_try_into_server_tls_conf_client_auth_trust" }
 
 ["common/time"]
 TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
@@ -169,6 +187,37 @@ TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "
 
 ["oxiad/common/rpc/auth"]
 TestOptionsIsEnabled = { ported = "oxia_common::rpc::auth::tests::test_auth_options_is_enabled" }
+TestNewAuthenticationProviderRejectsUnsupportedProvider = { ported = "oxia_common::rpc::auth::tests::test_new_authentication_provider_rejects_unsupported_provider" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_grpc_authentication_delegator_intercept_calls_handler_with_valid_token" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_grpc_authentication_delegator_intercept_rejects_missing_token" }
+TestValidateTokenWithContext = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context" }
+TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
+TestRedactToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_redact_token" }
+TestOIDCOptions_Validate = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate" }
+TestOIDCOptionsValidateRejectsEmptyIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate_rejects_empty_issuer_key" }
+TestOIDCOptions_WithDefault = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_with_default" }
+TestNewOIDCProvider_LegacyConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_legacy_configuration" }
+TestNewOIDCProvider_NewConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
+TestNewOIDCProvider_WithStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_with_static_key_file" }
+TestNewOIDCProviderRejectsInvalidJSON = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_invalid_json" }
+TestNewOIDCProviderRejectsInvalidOptions = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_invalid_options" }
+TestNewOIDCProviderRejectsMissingStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_missing_static_key_file" }
+TestNewOIDCProviderRejectsUnreachableIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_unreachable_issuer" }
+TestOIDCProvider_Authenticate_Legacy = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_legacy" }
+TestOIDCProvider_Authenticate_PerIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_per_issuer" }
+TestOIDCProvider_Authenticate_Errors = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsUndecodablePayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_undecodable_payload" }
+TestOIDCProviderAuthenticateRejectsNonJSONPayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_json_payload" }
+TestOIDCProviderAuthenticateRejectsNonStringIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_string_issuer" }
+TestOIDCProviderAuthenticateRejectsMissingUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_missing_user_name_claim" }
+TestOIDCProviderAuthenticateRejectsNonStringUserName = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_string_user_name" }
+TestOIDCProviderAuthenticateReadsUserNameOfVerifiedToken = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_reads_user_name_of_verified_token" }
+TestOIDCProviderAuthenticateReturnsVerifiedClaimsError = { not_applicable = "Go decodes the claims twice, the second time from the verified token, which can't fail, and reaches the error with a failpoint. Rust decodes the verified claims once, and reads the user name from them: test_oidc_provider_authenticate_reads_user_name_of_verified_token checks that it is the verified one." }
+TestOIDCProviderAuthenticateIgnoresUnsupportedIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_ignores_unsupported_issuer_key" }
+TestOIDCProvider_Authenticate_Cache = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_cache" }
+TestLoadPublicKeysFromFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_load_public_keys_from_file" }
+TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_setup_per_issuer_providers_defaults_user_name_claim" }
+TestTokenCache = { ported = "oxia_common::rpc::auth::token_cache::tests::test_token_cache" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }

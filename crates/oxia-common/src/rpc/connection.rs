@@ -16,7 +16,7 @@
 //! `common/rpc/connection.go`, with the client's side of gRPC over HTTP/2,
 //! which grpc-go's `ClientConn` gives the Go code, on h2 used directly (D44).
 //!
-//! A connection dials its target when a call first needs it, over TCP, and
+//! A connection dials its target when a call first needs it, over TCP or TLS, and
 //! again when the call after its HTTP/2 connection broke needs it, as
 //! grpc-go's `ClientConn` does. It pings the server as grpc-go's keep-alive,
 //! with Oxia's settings, and checks the health of the server, as Go's
@@ -42,6 +42,7 @@ use std::time::Duration;
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use compio::net::TcpStream;
+use compio_tls::TlsConnector;
 use h2::client::{ResponseFuture, SendRequest};
 use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
 use http::header::{CONTENT_TYPE, TE, USER_AGENT};
@@ -59,7 +60,8 @@ use crate::rpc::grpc::{
     code_of, content_subtype, decode_details, decode_message, encode_timeout, is_valid_bin_value,
 };
 use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
-use crate::rpc::tcp::{self, TcpIo};
+use crate::rpc::tcp::{self, TcpIo, TlsIo};
+use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -102,6 +104,10 @@ pub(crate) type ConnectionFailureCallback = Rc<dyn Fn(&str)>;
 pub struct Connection {
     runtime: Runtime,
     target: String,
+    /// The target without its prefix of TLS.
+    address: String,
+    /// The TLS that the connection dials with, if any.
+    tls: Option<ClientTlsConfig>,
     authority: Authority,
     metadata: Option<MetadataValueSupplier>,
     on_failure: ConnectionFailureCallback,
@@ -132,19 +138,24 @@ impl Connection {
     /// dial. Each call gets the metadata of `metadata` too, and `on_failure`
     /// is told once the checks of the server's health break the connection.
     ///
+    /// It dials with `tls`, as grpc-go does with the credentials of a
+    /// configuration; else a target of TLS, `tls://host:port`, with
+    /// [`ClientTlsConfig::system`]; else over TCP.
+    ///
     /// # Errors
     ///
-    /// `Unimplemented` for a target of TLS, `tls://`, which isn't ported yet,
-    /// and `InvalidArgument` for a target that isn't `host:port`.
+    /// `InvalidArgument` for a target that isn't `host:port`.
     pub(crate) fn new(
         runtime: &Runtime,
         target: &str,
+        tls: Option<ClientTlsConfig>,
         metadata: Option<MetadataValueSupplier>,
         on_failure: ConnectionFailureCallback,
     ) -> Result<Rc<Connection>, Status> {
         Connection::with_health_config(
             runtime,
             target,
+            tls,
             metadata,
             on_failure,
             DEFAULT_CONNECTION_HEALTH_INTERVAL,
@@ -157,17 +168,18 @@ impl Connection {
     pub(crate) fn with_health_config(
         runtime: &Runtime,
         target: &str,
+        tls: Option<ClientTlsConfig>,
         metadata: Option<MetadataValueSupplier>,
         on_failure: ConnectionFailureCallback,
         health_interval: Duration,
         health_ping_timeout: Duration,
     ) -> Result<Rc<Connection>, Status> {
         tracing::debug!(component = "rpc-connection", %target, "Creating new GRPC connection");
-        if target.starts_with(ADDRESS_SCHEMA_TLS) {
-            let message = format!("error connecting to {target}: TLS is not supported yet");
-            return Err(Status::new(Code::Unimplemented, message));
-        }
-        let authority = target
+        let (address, tls) = match target.strip_prefix(ADDRESS_SCHEMA_TLS) {
+            Some(address) => (address, Some(tls.unwrap_or_else(ClientTlsConfig::system))),
+            None => (target, tls),
+        };
+        let authority = address
             .parse::<Authority>()
             .ok()
             .filter(|authority| authority.port().is_some() && !authority.as_str().contains('@'));
@@ -175,9 +187,19 @@ impl Connection {
             let message = format!("error connecting to {target}: not a host:port");
             return Err(Status::new(Code::InvalidArgument, message));
         };
+        let tls = tls.map(|mut tls| {
+            if tls.server_name.is_empty() {
+                let host = authority.host();
+                let host = host.trim_start_matches('[').trim_end_matches(']');
+                host.clone_into(&mut tls.server_name);
+            }
+            tls
+        });
         let connection = Rc::new(Connection {
             runtime: runtime.clone(),
             target: target.to_owned(),
+            address: address.to_owned(),
+            tls,
             authority,
             metadata,
             on_failure,
@@ -242,7 +264,7 @@ impl Connection {
             with_outgoing_metadata(&mut metadata, supplier)?;
         }
         let uri = Uri::builder()
-            .scheme("http")
+            .scheme(if self.tls.is_some() { "https" } else { "http" })
             .authority(self.authority.clone())
             .path_and_query(method)
             .build()
@@ -292,7 +314,8 @@ impl Connection {
                     *transport = Transport::Connecting(Rc::clone(&dial));
                     let dialing = dial_task(
                         self.runtime.clone(),
-                        self.target.clone(),
+                        self.address.clone(),
+                        self.tls.clone(),
                         Rc::downgrade(self),
                         Rc::clone(&dial),
                     );
@@ -421,12 +444,19 @@ impl Dial {
     }
 }
 
-/// Dials the target of `connection`, for the calls that wait for `dial`, and
-/// makes the result the connection's transport, unless it has moved on.
-async fn dial_task(runtime: Runtime, target: String, connection: Weak<Connection>, dial: Rc<Dial>) {
-    let dialed = runtime.timeout(MIN_CONNECT_TIMEOUT, connect(&runtime, &target));
+/// Dials `address` of `connection`, with `tls` if any, for the calls that wait
+/// for `dial`, and makes the result the connection's transport, unless it has
+/// moved on.
+async fn dial_task(
+    runtime: Runtime,
+    address: String,
+    tls: Option<ClientTlsConfig>,
+    connection: Weak<Connection>,
+    dial: Rc<Dial>,
+) {
+    let dialed = runtime.timeout(MIN_CONNECT_TIMEOUT, connect(&runtime, &address, tls));
     let result = dialed.await.unwrap_or_else(|_| {
-        let error = format!("dial tcp {target}: i/o timeout");
+        let error = format!("dial tcp {address}: i/o timeout");
         Err(dial_error(&error))
     });
     let result = result.map(Rc::new);
@@ -442,15 +472,32 @@ async fn dial_task(runtime: Runtime, target: String, connection: Weak<Connection
     dial.complete(result);
 }
 
-/// Dials `target` over TCP, with the options of Go's sockets, and starts
-/// HTTP/2 on it.
-async fn connect(runtime: &Runtime, target: &str) -> Result<Http2, Status> {
-    let stream = TcpStream::connect(target).await.map_err(|error| {
-        let error = format!("dial tcp {target}: {error}");
+/// Dials `address` over TCP, with the options of Go's sockets, then TLS with
+/// `tls` if any, and starts HTTP/2 on it. As grpc-go, it fails a server of TLS
+/// that doesn't choose HTTP/2 with ALPN.
+async fn connect(
+    runtime: &Runtime,
+    address: &str,
+    tls: Option<ClientTlsConfig>,
+) -> Result<Http2, Status> {
+    let stream = TcpStream::connect(address).await.map_err(|error| {
+        let error = format!("dial tcp {address}: {error}");
         dial_error(&error)
     })?;
     tcp::set_options(&stream);
-    handshake(runtime, TcpIo::new(stream)).await
+    let Some(tls) = tls else {
+        return handshake(runtime, TcpIo::new(stream)).await;
+    };
+    let connector = TlsConnector::from(tls.config);
+    let stream = connector
+        .connect(&tls.server_name, stream)
+        .await
+        .map_err(|error| handshake_error(&error.to_string()))?;
+    if stream.negotiated_alpn().as_deref() != Some(b"h2") {
+        let error = "credentials: cannot check peer: missing selected ALPN property";
+        return Err(handshake_error(error));
+    }
+    handshake(runtime, TlsIo::new(stream)).await
 }
 
 /// Starts HTTP/2 on `io`, as a client, with a task that drives it until it
@@ -1209,6 +1256,13 @@ fn decode<M: Message>(bytes: &[u8]) -> Result<M, Status> {
 /// The status of a dial that failed, as grpc-go gives it.
 fn dial_error(error: &str) -> Status {
     let message = format!("connection error: desc = \"transport: Error while dialing: {error}\"");
+    Status::new(Code::Unavailable, message)
+}
+
+/// The status of a dial whose handshake of TLS failed, as grpc-go gives it.
+fn handshake_error(error: &str) -> Status {
+    let message =
+        format!("connection error: desc = \"transport: authentication handshake failed: {error}\"");
     Status::new(Code::Unavailable, message)
 }
 
