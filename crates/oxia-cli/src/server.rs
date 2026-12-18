@@ -23,6 +23,8 @@ use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
 use tokio::sync::watch;
 
+use crate::common::version::{self, Info};
+
 #[derive(Debug, Args)]
 #[command(
     about = "Start a data server",
@@ -39,6 +41,9 @@ pub(crate) struct Cmd {
     /// Internal service bind address
     #[arg(short = 'i', long, default_value = "0.0.0.0:6649")]
     internal_addr: String,
+    /// Metrics service bind address
+    #[arg(short = 'm', long, default_value = "0.0.0.0:8080")]
+    metrics_addr: String,
     /// Directory for write-ahead-logs, different from --data-dir
     #[arg(long, default_value = "./data/wal")]
     wal_dir: PathBuf,
@@ -67,6 +72,7 @@ impl Cmd {
             watch_config(path.clone(), publish)?;
         }
         let signals = catch_signals()?;
+        version::register_metric(&Info::current());
         let server = Server::new_with_options_watch(options_watch).map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
@@ -92,6 +98,11 @@ impl Cmd {
             .internal
             .bind_address
             .clone_from(&self.internal_addr);
+        options
+            .observability
+            .metric
+            .bind_address
+            .clone_from(&self.metrics_addr);
         options.storage.wal.dir.clone_from(&self.wal_dir);
         options.storage.wal.sync = Some(self.wal_sync_data);
         options.storage.database.dir.clone_from(&self.data_dir);

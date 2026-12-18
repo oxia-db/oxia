@@ -36,7 +36,7 @@ TestNewInfoReadsVCSSettings = { not_applicable = "Go reads the commit from the s
 TestNewInfoMarksModifiedCommit = { not_applicable = "The build script runs again only when git's HEAD or refs move, not when a file is edited, so a -dirty mark would go stale: the commit has none." }
 TestNewInfoWithoutBuildInfo = { not_applicable = "Go has no build information in a binary built without modules. The build script writes unknown for what git doesn't give, which test_get_reports_version_and_runtime sees as set." }
 TestInfoString = { ported = "oxia_rs::common::version::tests::test_info_string" }
-# Owed: TestRegisterMetricExportsBuildInfo, for the oxia_build_info gauge, which comes with the metrics.
+TestRegisterMetricExportsBuildInfo = { ported = "oxia_rs::common::version::tests::test_register_metric_exports_build_info" }
 
 ["cmd/server"]
 TestServer_ConfigurationLoading = { ported = "oxia_dataserver::option::tests::test_options_read" }
@@ -314,7 +314,8 @@ TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
 TestServerReconfiguresLogLevel = { ported = "oxia_dataserver::server::tests::test_server_reconfigures_log_level" }
-# Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of the metrics' port, which come with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the cases of the TLS of the ports, and of the internal port.
+TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_startup_error" }
+TestNewServer = { ported = "oxia_dataserver::server::tests::test_server_new_serves_its_metrics" }
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }

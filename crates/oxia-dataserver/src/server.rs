@@ -44,6 +44,8 @@ use std::thread::{self, JoinHandle};
 use std::{io, iter, mem};
 
 use oxia_common::logging::reconfigure_logger;
+use oxia_common::metric::{self, PrometheusMetrics};
+use oxia_common::option::MetricOptions;
 use oxia_common::rpc::auth::{
     AuthError, AuthOptions, AuthenticationProvider, OidcProvider, new_authentication_provider,
 };
@@ -87,6 +89,8 @@ pub struct Server {
     /// The control thread, then each core, then the thread of the changes of
     /// the options.
     threads: Vec<JoinHandle<io::Result<()>>>,
+    /// The server of the metrics, when the options enable it.
+    metrics: Option<PrometheusMetrics>,
 }
 
 impl Server {
@@ -146,7 +150,8 @@ impl Server {
                         use_wal: false,
                         sync_data: false,
                     },
-                );
+                )
+                .meter_provider(Arc::new(metric::meter_provider().clone()));
                 let wal_factory = wal::Factory::new(
                     FileFs,
                     runtime.clone(),
@@ -227,12 +232,15 @@ impl Server {
             close,
             options_close,
             threads,
+            metrics,
             ..
         } = self;
         // Go closes the handling of the changes of the options first
         drop(options_close);
         drop(close);
-        join_all(threads)
+        let joined = join_all(threads);
+        drop(metrics);
+        joined
     }
 }
 
@@ -254,6 +262,9 @@ pub enum StartError {
     /// A port couldn't be bound.
     #[error(transparent)]
     Bind(#[from] grpc_server::StartError),
+    /// The port of the metrics couldn't be bound.
+    #[error(transparent)]
+    Metrics(#[from] metric::StartError),
     /// A thread stopped as it started.
     #[error(transparent)]
     Thread(#[from] ThreadError),
@@ -327,6 +338,7 @@ fn start_threads<S: Shard>(
     options: Options,
     factories: Vec<Factory<S>>,
 ) -> Result<Server, StartError> {
+    let metric_options = options.observability.metric.clone();
     let (report, reported) = mpsc::channel();
     let (close, closing) = oneshot::channel();
     let control = spawn("oxia-control".to_owned(), move || {
@@ -339,13 +351,17 @@ fn start_threads<S: Shard>(
         return Err(stopped.into());
     };
     match started {
-        Started::Serving(cores) => Ok(Server {
-            public_port: cores.public_port,
-            internal_port: cores.internal_port,
-            close,
-            options_close: None,
-            threads: iter::once(control).chain(cores.threads).collect(),
-        }),
+        Started::Serving(cores) => start_metrics(
+            Server {
+                public_port: cores.public_port,
+                internal_port: cores.internal_port,
+                close,
+                options_close: None,
+                threads: iter::once(control).chain(cores.threads).collect(),
+                metrics: None,
+            },
+            &metric_options,
+        ),
         Started::Failed(error) => {
             join(control)?;
             Err(error)
@@ -353,6 +369,32 @@ fn start_threads<S: Shard>(
         Started::CoreStopped(cores) => {
             let stopped = join_all(iter::once(control).chain(cores.threads));
             Err(stopped.expect_err("checked: a core stopped").into())
+        }
+    }
+}
+
+/// Starts serving the metrics of `server`, as `options` say, the last step of
+/// Go's `New` that may fail: the server is closed then.
+fn start_metrics(mut server: Server, options: &MetricOptions) -> Result<Server, StartError> {
+    if !options.is_enabled() {
+        return Ok(server);
+    }
+    let started = options
+        .tls
+        .try_into_server_tls_conf()
+        .map_err(StartError::from)
+        .and_then(|tls| {
+            PrometheusMetrics::start(&options.bind_address, tls).map_err(StartError::from)
+        });
+    match started {
+        Ok(metrics) => {
+            server.metrics = Some(metrics);
+            Ok(server)
+        }
+        Err(error) => {
+            // What stopped a thread matters less than why the start failed
+            let _ = server.close();
+            Err(error)
         }
     }
 }

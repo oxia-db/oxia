@@ -330,9 +330,10 @@ fn test_server_start_releases_what_it_started_on_error() {
     server.close().unwrap();
 }
 
-/// The start fails with a TLS of the internal or the public port that can't be
-/// configured, or with the address of the internal port, which another socket
-/// has, and releases what it started: a retry opens the same directory.
+/// The start fails with a TLS of the internal or the public port, or of the
+/// metrics, that can't be configured, or with the address of the internal port
+/// or of the metrics, which another socket has, and releases what it started: a
+/// retry opens the same directory.
 #[test]
 fn test_server_start_releases_what_it_started_on_startup_error() {
     let _ports = ports();
@@ -355,17 +356,62 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
     }
     let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let internal_address = internal.local_addr().unwrap().to_string();
-    let mut options = options(1, &dir);
-    options
+    let mut bound = options(1, &dir);
+    bound
         .server
         .internal
         .bind_address
         .clone_from(&internal_address);
-    let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Server::start(bound.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    bound.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    let server = Server::start(bound, |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+    let mut invalid = options(1, &dir);
+    invalid.observability.metric.tls = invalid_tls;
+    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
+    assert!(invalid, "metric tls: {error}");
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+    let metrics = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let metrics_address = metrics.local_addr().unwrap().to_string();
+    let mut invalid = options(1, &dir);
+    invalid
+        .observability
+        .metric
+        .bind_address
+        .clone_from(&metrics_address);
+    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let failed = format!("failed to start the metrics server on {metrics_address}: ");
+    assert!(error.to_string().starts_with(&failed), "{error}");
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+}
+
+/// The server serves its metrics on the port of its options, as Go's `New`,
+/// and not when they are disabled.
+#[test]
+fn test_server_new_serves_its_metrics() {
+    let _ports = ports();
+    let dir = DataDir::new("metrics");
+    let server = Server::new(options(1, &dir)).unwrap();
+    let port = server.metrics.as_ref().unwrap().port();
+
+    let response = get_metrics(port);
+
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(&body[..7], "# HELP ");
+    server.close().unwrap();
+    let refused = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+
+    let mut disabled = options(1, &dir);
+    disabled.observability.metric.enabled = Some(false);
+    let server = Server::new(disabled).unwrap();
+    assert!(server.metrics.is_none());
     server.close().unwrap();
 }
 
@@ -1055,6 +1101,7 @@ fn options(cores: usize, dir: &DataDir) -> Options {
     options.server.internal.bind_address = "127.0.0.1:0".to_owned();
     options.storage.database.dir.clone_from(&dir.0);
     options.storage.wal.dir = dir.0.join("wal");
+    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     options
 }
 
@@ -1359,6 +1406,16 @@ impl AsyncWrite for TcpIo {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
     }
+}
+
+/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
+fn get_metrics(port: u16) -> String {
+    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    response
 }
 
 /// Held by each test that binds ports, while it runs, as Go runs the tests of

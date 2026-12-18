@@ -15,7 +15,9 @@
 //! The version of the binary, as Go's `cmd/common/version`.
 
 use std::fmt;
+use std::sync::OnceLock;
 
+use oxia_common::metric::{self, Gauge, KeyValue, Unit};
 use serde::Serialize;
 
 /// What `oxia-rs version` prints: the fields of `oxia version`, with the version of
@@ -41,6 +43,23 @@ impl Info {
             platform: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
         }
     }
+}
+
+/// Exports the build as the `oxia_build_info` gauge, once in the process, as Go's
+/// `RegisterMetric`: its labels are the version, the commit and the version of
+/// Rust, in place of Go's.
+pub(crate) fn register_metric(info: &Info) {
+    static BUILD_INFO: OnceLock<Gauge> = OnceLock::new();
+    BUILD_INFO.get_or_init(|| {
+        let labels = [
+            KeyValue::new("version", info.version),
+            KeyValue::new("commit", info.commit),
+            KeyValue::new("rust_version", info.rust_version),
+        ];
+        // No unit: the exporter would add it to the name
+        let description = "The build of the running oxia binary";
+        metric::new_gauge("oxia_build_info", description, Unit(""), &labels, || 1)
+    });
 }
 
 impl fmt::Display for Info {
@@ -87,6 +106,16 @@ mod tests {
                 "platform": "linux/x86_64",
             })
         );
+    }
+
+    #[test]
+    fn test_register_metric_exports_build_info() {
+        register_metric(&info());
+
+        let text = metric::gather();
+        let series = "oxia_build_info{commit=\"5a189b41\",otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",rust_version=\"1.100.1\",version=\"0.18.0\"} 1\n";
+        assert!(text.contains(series), "{text}");
+        assert!(text.contains("# TYPE oxia_build_info gauge\n"));
     }
 
     #[test]
