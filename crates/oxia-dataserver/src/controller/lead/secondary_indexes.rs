@@ -262,7 +262,7 @@ fn write_entries<F: Fs>(
 }
 
 /// Deletes the entries that the `indexes` of the record at `key` give it.
-pub(super) fn delete_entries<F: Fs>(
+pub(crate) fn delete_entries<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     key: &[u8],
     indexes: &[SecondaryIndexView<'_>],

@@ -458,6 +458,33 @@ TestInheritedNotificationsFilterFailsOnCorruptedBatch = { ported = "oxia_dataser
 TestInheritedNotificationsFilterFailsWhenMarshalFails = { not_applicable = "A batch of notifications is encoded with buffa, which has no error to fail with." }
 TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
 TestDB_ShowInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_show_internal_keys" }
+TestFilterDBForSplit_UserKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_user_keys" }
+TestFilterDBForSplit_PartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_partition_key" }
+TestFilterDBForSplit_EmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_empty_partition_key" }
+TestFilterDBForSplit_MetadataKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_metadata_keys" }
+TestFilterDBForSplit_Notifications = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_notifications" }
+TestFilterDBForSplit_SessionKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_session_keys" }
+TestFilterDBForSplit_SecondaryIndexKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_secondary_index_keys" }
+TestFilterDBForSplit_SecondaryIndexKeysWithSeparator = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_secondary_index_keys_with_separator" }
+TestFilterDBForSplit_PartitionedRecordInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_partitioned_record_internal_keys" }
+TestFilterDBForSplit_DanglingInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_dangling_internal_keys" }
+TestFilterWriteRequestForSplit_Puts = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_puts" }
+TestFilterWriteRequestForSplit_PartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_partition_key" }
+TestFilterWriteRequestForSplit_EmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_empty_partition_key" }
+TestFilterWriteRequestForSplit_Deletes = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_deletes" }
+TestFilterWriteRequestForSplit_DeletesWithPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_deletes_with_partition_key" }
+TestFilterWriteRequestForSplit_DeleteWithEmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_delete_with_empty_partition_key" }
+TestFilterWriteRequestForSplit_DeleteKeptForPartitionKeyedRecord = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_delete_kept_for_partition_keyed_record" }
+TestFilterWriteRequestForSplit_SessionMetadata = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_session_metadata" }
+TestFilterWriteRequestForSplit_AllFiltered = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_all_filtered" }
+TestFilterWriteRequestForSplit_Nil = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_write_request_for_split_nil" }
+TestFilterDBForSplit_ChunkedCommits = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_chunked_commits" }
+TestFilterDBForSplit_ReadFailure = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_read_failure" }
+TestFilterDBForSplitKeepsUnknownInternalKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_keeps_unknown_internal_keys" }
+TestFilterDBForSplitPlacesUnreadableRecordByKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_places_unreadable_record_by_key" }
+TestFilterDBForSplitFailsOnCorruptedNotificationBatch = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_on_corrupted_notification_batch" }
+TestFilterDBForSplitFailsWhenStorageFails = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_when_storage_fails" }
+TestFilterDBForSplitFailsWhenChunkFailsToBeCommitted = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_when_chunk_fails_to_be_committed" }
 TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a record without its value into an entry of the pool, and copies out the strings that would point into the buffer, which the test overwrites. Rust decodes a record as a view of its bytes, which the borrow checker keeps alive and unchanged while the view lives: nothing is copied, and nothing outlives the bytes. The tests that read the records check the fields, e.g. test_db_get_client_identity." }
 TestDeserializeMetadataFailureDropsValue = { not_applicable = "As TestDeserializeMetadata, for the entry of the pool, which must not keep the value of a record that fails to decode. Such a record gives no view: the read fails, as test_db_get_fails_on_corrupted_record checks." }
 TestApplyPutDetachesRequestValue = { not_applicable = "Go's put fills an entry of the pool with the value of the request, then detaches it, so that the next decode into the entry doesn't write into the payload of the request. Rust has no pool of entries: a put encodes its record from the views of the request into the batch, and the borrow checker keeps the request from being written while it is borrowed." }
