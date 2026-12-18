@@ -20,24 +20,31 @@ use std::cell::RefCell;
 use std::fs::{self, File};
 use std::future::pending;
 use std::net::{Ipv4Addr, TcpListener as StdListener};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, ready};
 use std::time::Duration;
 
-use buffa::Message;
+use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_io::compat::AsyncStream;
 use futures_io::AsyncBufRead;
 use h2::RecvStream;
 use h2::client::{ResponseFuture, SendRequest};
-use oxia_common::constant::ProtocolError;
+use oxia_common::compare::Encoder;
+use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
 use oxia_common::security::TlsOptions;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::io::oxia::proto::v1::{GetRequest, GetRequestView, GetResponse, WriteResponse};
+use oxia_proto::replication::{
+    BecomeLeaderRequest, BecomeLeaderResponse, GetStatusRequest, GetStatusResponse, LogEntryView,
+    NewTermRequest, NewTermResponse,
+};
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -45,11 +52,17 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
 use super::*;
+use crate::controller::statemachine::apply_log_entry;
+use crate::controller::statemachine::tests::write_entry;
+use crate::db::kvstore::GetBuf;
+use crate::db::tests::{put, puts};
+use crate::db::{Db, NoOpCallback};
 use crate::router::no_shard::tests::ok;
 use crate::router::service::tests::{
     FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
 };
 use crate::router::stream::ShardEnd;
+use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 /// The close goes in Go's order, each step on every core before the next one:
 /// the health checks say NOT_SERVING and end; the table closes, and the ports,
@@ -414,6 +427,95 @@ fn test_server_new_fails_when_snapshots_cannot_be_removed() {
     );
 }
 
+/// A leader whose log no longer starts at 0, as after a trimming, sends a
+/// snapshot of its database through the real `SendSnapshot` path to a
+/// follower that is empty, and to one behind the first entry of its log: the
+/// follower installs it, gets the entries after it, and the leader commits
+/// them with the follower's acknowledgments.
+#[test]
+fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
+    // The leader's database holds the entries up to 9, and its log the
+    // entries 10 and 11 alone
+    const APPLIED: i64 = 9;
+    const HEAD: i64 = 11;
+    for follower_head in [INVALID_OFFSET, 3] {
+        let _ports = ports();
+        let leader_dir = DataDir::new(&format!("snapshot-leader{follower_head}"));
+        let follower_dir = DataDir::new(&format!("snapshot-follower{follower_head}"));
+        seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+        seed_shard(&follower_dir, 0..=follower_head, follower_head);
+        let leader = Server::new(options(1, &leader_dir)).unwrap();
+        let follower = Server::new(options(1, &follower_dir)).unwrap();
+        let follower_address = format!("127.0.0.1:{}", follower.internal_port());
+        let (leader_port, follower_port) = (leader.internal_port(), follower.internal_port());
+        Runtime::block_on_compio(|runtime| async move {
+            let leader = connect(&runtime, leader_port).await;
+            let follower = connect(&runtime, follower_port).await;
+            let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(2)).await;
+            assert_eq!(head.head_entry_id.offset, follower_head);
+            let _: NewTermResponse = coordinate(&leader, NEW_TERM, &new_term_request(2)).await;
+            let become_leader = BecomeLeaderRequest {
+                namespace: DEFAULT_NAMESPACE.into(),
+                shard: 0,
+                term: 2,
+                replication_factor: 2,
+                follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+                    .into_iter()
+                    .collect(),
+                ..BecomeLeaderRequest::default()
+            };
+            let _: BecomeLeaderResponse = coordinate(&leader, BECOME_LEADER, &become_leader).await;
+
+            let status = GetStatusRequest {
+                shard: 0,
+                ..GetStatusRequest::default()
+            };
+            for _ in 0..1000 {
+                let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
+                if leader.commit_offset >= HEAD {
+                    break;
+                }
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+            let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
+            assert!(leader.commit_offset >= HEAD, "the follower never caught up");
+            let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
+            assert!(follower.head_offset >= HEAD, "{follower:?}");
+        })
+        .unwrap();
+        leader.close().unwrap();
+        follower.close().unwrap();
+
+        // The follower holds the records of the snapshot
+        Runtime::block_on_compio(|runtime| async move {
+            let (db, wal) = open_shard(&runtime, &follower_dir, Encoder::Hierarchical).await;
+            assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
+            assert_eq!(wal.first_offset(), APPLIED + 1);
+            assert!(wal.last_offset() >= HEAD);
+            for offset in 0..=APPLIED {
+                let request = GetRequest {
+                    key: format!("key-{offset}").into(),
+                    include_value: true,
+                    ..GetRequest::default()
+                };
+                let bytes = request.encode_to_vec();
+                let mut response = GetResponse::default();
+                db.get(
+                    &GetRequestView::decode_view(&bytes).unwrap(),
+                    &mut GetBuf::new(),
+                    &mut response,
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.value.as_deref(), Some(b"value".as_slice()));
+            }
+            wal.close().await.unwrap();
+            db.close().await.unwrap();
+        })
+        .unwrap();
+    }
+}
+
 /// The start refuses TLS and authentication, which the server doesn't
 /// support yet, rather than serve without them, before it writes anything.
 #[test]
@@ -506,6 +608,8 @@ fn test_server_start_fails_when_compio_fails() {
 
 const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 
@@ -583,6 +687,106 @@ fn closed_calls() -> Status {
     Status::new(Code::Unavailable, "the shard closed")
 }
 
+/// Writes the shard 0 of the default namespace of the server in `dir`, before
+/// it starts: its log holds the writes of `entries`, of term 1, and its
+/// database applied those up to `applied`, as a trimming of the log leaves
+/// them. Each write puts `key-<offset>`. The server is bound to [`INSTANCE`].
+fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i64) {
+    Runtime::block_on_compio(|runtime| async move {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+        let (db, wal) = open_shard(&runtime, dir, Encoder::Hierarchical).await;
+        let mut previous_crc = Some(1);
+        for offset in 0..=entries.end().max(&applied).to_owned() {
+            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+            if entries.contains(&offset) {
+                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
+            }
+            if offset <= applied {
+                let bytes = entry.encode_to_vec();
+                let view = LogEntryView::decode_view(&bytes).unwrap();
+                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
+                    .await
+                    .unwrap();
+            }
+        }
+        wal.sync().await.unwrap();
+        wal.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// Opens the database and the log of the shard 0 of the default namespace of
+/// the server in `dir`, as the server does.
+async fn open_shard(
+    runtime: &Runtime,
+    dir: &DataDir,
+    encoder: Encoder,
+) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(FileFs, runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: dir.0.clone(),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    );
+    let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, 0, Some(encoder))
+        .await
+        .unwrap();
+    let wal_factory = wal::Factory::new(
+        FileFs,
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.0.join("wal"),
+            ..wal::FactoryOptions::default()
+        },
+    );
+    let wal = wal_factory
+        .new_wal(DEFAULT_NAMESPACE, 0, NoTrimming)
+        .await
+        .unwrap();
+    (db, wal)
+}
+
+/// The commit offset of a log that the test writes, which nothing trims.
+struct NoTrimming;
+
+impl CommitOffsetProvider for NoTrimming {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+}
+
+/// The `NewTerm` of the shard 0 of the default namespace for `term`.
+fn new_term_request(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard: 0,
+        term,
+        ..NewTermRequest::default()
+    }
+}
+
+/// Calls `path` of the coordination service through `client` with `request`,
+/// as the coordinator of [`INSTANCE`], and returns its answer, which must be
+/// `Ok`.
+async fn coordinate<Res: Message + Default>(
+    client: &SendRequest<Bytes>,
+    path: &str,
+    request: &impl Message,
+) -> Res {
+    let (call, _send) = start(client, path, &INSTANCE, &[&request.encode_to_vec()]).await;
+    let (messages, (code, message, _)) = answer(call).await;
+    assert_eq!(code, "0", "{path}: {message}");
+    Res::decode_from_slice(&messages[0]).unwrap()
+}
 /// The request of `NewTerm` for `shard`.
 fn new_term(shard: u8) -> [u8; 2] {
     [0x10, shard]
