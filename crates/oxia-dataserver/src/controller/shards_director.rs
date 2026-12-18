@@ -29,6 +29,7 @@ use std::rc::{Rc, Weak};
 
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
+use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
 use oxia_runtime::Runtime;
@@ -57,6 +58,10 @@ pub struct ShardsDirector<F: Fs, R> {
     /// The leaders of the core's shards, by shard, as Go's director's
     /// `leaders`: each shard's slot keeps its own entry.
     leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
+    /// The leaders and the followers of the core's shards, which the cores add
+    /// up, as Go's director counts those of the server.
+    leaders_count: UpDownCounter,
+    followers_count: UpDownCounter,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
@@ -78,6 +83,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             rpc,
             assignments,
             leaders: RefCell::default(),
+            leaders_count: new_up_down_counter(
+                "oxia_server_leaders_count",
+                "The number of leader controller in a dataserver",
+                Unit("count"),
+                &[],
+            ),
+            followers_count: new_up_down_counter(
+                "oxia_server_followers_count",
+                "The number of follower controller in a dataserver",
+                Unit("count"),
+                &[],
+            ),
         })
     }
 
@@ -382,16 +399,28 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     }
 
     fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
-        let mut leaders = self.director.leaders.borrow_mut();
+        let director = &*self.director;
+        let mut leaders = director.leaders.borrow_mut();
         match &controller {
             Controller::Leader(leader) => {
                 leaders.insert(self.shard, Rc::downgrade(leader));
+                director.leaders_count.inc();
             }
-            Controller::None | Controller::Follower(_) => {
+            Controller::Follower(_) => {
+                leaders.remove(&self.shard);
+                director.followers_count.inc();
+            }
+            Controller::None => {
                 leaders.remove(&self.shard);
             }
         }
-        self.controller.replace(controller)
+        let replaced = self.controller.replace(controller);
+        match &replaced {
+            Controller::Leader(_) => director.leaders_count.dec(),
+            Controller::Follower(_) => director.followers_count.dec(),
+            Controller::None => {}
+        }
+        replaced
     }
 
     async fn new_follower(
