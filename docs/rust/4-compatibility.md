@@ -191,6 +191,7 @@ itself. What Oxia asks, in `newKVPebble`:
 | Memtable | 4 MiB. |
 | Blocks | 16 KiB, with a bloom filter of 10 bits per key, on every level. |
 | Compression | None in L0, Snappy below. |
+| L0 compaction | From two sublevels: Pebble scores L0 at twice its depth over `L0CompactionThreshold` (4) and compacts it at a score of one, where roble counts the depth itself, so the Rust server asks it for two. |
 | Cache | One for the whole process: `storage.database.readCacheSizeMB`, 100 by default, plus room for the memtables. |
 
 The cache is where the two differ: roble's caches belong to a thread

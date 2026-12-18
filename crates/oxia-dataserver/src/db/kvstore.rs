@@ -22,7 +22,9 @@
 //!
 //! roble's defaults are the options that Go gives Pebble: 4 MiB memtables,
 //! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
-//! Snappy below, and the format of `FormatVirtualSSTables`.
+//! Snappy below, and the format of `FormatVirtualSSTables`. L0 is compacted
+//! from two sublevels, where Pebble's score of L0, twice its depth over
+//! `L0CompactionThreshold` (4), reaches one.
 //!
 //! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
 //! chunk by chunk, and a [`SnapshotLoader`] installs it in place of the
@@ -72,6 +74,8 @@ mod snapshot_reader;
 
 pub use snapshot::{Snapshot, SnapshotChunk};
 pub use snapshot_reader::{SnapshotReader, open_snapshot_reader};
+
+const L0_COMPACTION_THRESHOLD: u64 = 2;
 
 /// The directory of the stores when the options give none.
 const DEFAULT_DATA_DIR: &str = "data";
@@ -291,6 +295,7 @@ impl<F: Fs> Factory<F> {
         let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.options.wal())
+            .l0_compaction_threshold(L0_COMPACTION_THRESHOLD)
             .create_if_missing(true);
         if let Some(provider) = &self.meter_provider {
             // The labels of Go's `metric.LabelsForShard`
