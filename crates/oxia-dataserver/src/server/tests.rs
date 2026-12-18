@@ -45,8 +45,9 @@ use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, Int32HashRange, ReadRequest as PbReadRequest,
-    ReadResponse, Status as PbStatus, WriteRequest as PbWriteRequest, WriteResponse,
+    GetRequest, GetRequestView, GetResponse, Int32HashRange, NamespaceShardsAssignment,
+    ReadRequest as PbReadRequest, ReadResponse, ShardAssignment, ShardAssignments,
+    Status as PbStatus, WriteRequest as PbWriteRequest, WriteResponse,
 };
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
@@ -865,6 +866,126 @@ fn test_server_split_as_the_coordinator_drives_it() {
     }
 }
 
+/// A server that leads a shard and takes a write serves Go's metrics of it on
+/// `/metrics`: those of the gRPC calls, of the log, of the database and of
+/// its store, roble's, and the target's.
+#[test]
+fn test_server_serves_the_go_metrics() {
+    let _ports = ports();
+    let dir = DataDir::new("go-metrics");
+    let mut options = options(1, &dir);
+    // The client of the test calls the authority `a:1`
+    options.feature_flags.authority_validation = Some(false);
+    let server = Server::new(options).unwrap();
+    let (internal, public) = (server.internal_port(), server.public_port());
+    Runtime::block_on_compio(|runtime| async move {
+        let coordinator = connect(&runtime, internal).await;
+        bind(&coordinator).await;
+        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
+        let become_leader = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: 0,
+            term: 1,
+            replication_factor: 1,
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
+        let leader = ShardAssignment {
+            shard: 0,
+            leader: format!("127.0.0.1:{public}").into_bytes(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![leader],
+            ..NamespaceShardsAssignment::default()
+        };
+        let assignments = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            ..ShardAssignments::default()
+        };
+        let assignments = assignments.encode_to_vec();
+        let messages: [&[u8]; 1] = [&assignments];
+        let (pushed, _send) =
+            start(&coordinator, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
+        let (_, (code, message, _)) = answer(pushed).await;
+        assert_eq!(code, "0", "{message}");
+        let client = connect(&runtime, public).await;
+        let write = PbWriteRequest {
+            puts: vec![put("key", "value")],
+            ..PbWriteRequest::default()
+        };
+        let headers = [("shard-id", "0"), ("namespace", DEFAULT_NAMESPACE)];
+        let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
+        let (messages, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        assert_eq!(messages.len(), 1);
+    })
+    .unwrap();
+
+    let response = get_metrics(server.metrics.as_ref().unwrap().port());
+    let text = response.split_once("\r\n\r\n").unwrap().1;
+    for (name, kind) in [
+        ("grpc_server_started_total", "counter"),
+        ("grpc_server_handled_total", "counter"),
+        ("grpc_server_msg_received_total", "counter"),
+        ("grpc_server_msg_sent_total", "counter"),
+        ("oxia_server_wal_append_bytes_total", "counter"),
+        ("oxia_server_wal_append_latency_milliseconds", "histogram"),
+        ("oxia_server_wal_sync_latency_milliseconds", "histogram"),
+        ("oxia_server_wal_read_bytes_total", "counter"),
+        ("oxia_server_wal_trim_count_total", "counter"),
+        ("oxia_server_wal_write_errors_count_total", "counter"),
+        ("oxia_server_wal_entries_count", "gauge"),
+        ("oxia_server_db_puts_count_total", "counter"),
+        (
+            "oxia_server_db_batch_write_latency_milliseconds",
+            "histogram",
+        ),
+        ("oxia_server_kv_write_ops_count_total", "counter"),
+        (
+            "oxia_server_kv_batch_commit_latency_milliseconds",
+            "histogram",
+        ),
+        ("oxia_server_kv_batch_size_bytes", "histogram"),
+        ("oxia_server_kv_batch_count", "histogram"),
+        ("target_info", "gauge"),
+    ] {
+        assert!(
+            text.contains(&format!("\n# TYPE {name} {kind}\n")),
+            "{name}\n{text}"
+        );
+    }
+    let write_stream = text.lines().find(|line| {
+        line.starts_with("grpc_server_handled_total{")
+            && line.contains("grpc_code=\"OK\"")
+            && line.contains("grpc_method=\"WriteStream\"")
+            && line.contains("grpc_service=\"io.oxia.proto.v1.OxiaClient\"")
+            && line.contains("grpc_type=\"bidi_stream\"")
+    });
+    let handled: f64 = write_stream
+        .unwrap()
+        .rsplit_once(' ')
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    assert!(handled >= 1.0, "{handled}");
+    let puts = text.lines().find(|line| {
+        line.starts_with("oxia_server_db_puts_count_total{")
+            && line.contains("oxia_namespace=\"default\"")
+            && line.contains("shard=\"0\"")
+    });
+    let puts: f64 = puts.unwrap().rsplit_once(' ').unwrap().1.parse().unwrap();
+    assert!(puts >= 1.0, "{puts}");
+    let roble = text.lines().any(|line| {
+        line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
+    });
+    assert!(roble, "no metric of roble's:\n{text}");
+    server.close().unwrap();
+}
+
 /// The start refuses TLS and authentication, which the server doesn't
 /// support yet, rather than serve without them, before it writes anything.
 /// The ports serve TLS with the options of each, and the public one checks
@@ -1074,6 +1195,8 @@ const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAssignments";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";

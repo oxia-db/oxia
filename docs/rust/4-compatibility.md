@@ -477,6 +477,12 @@ What the ported tests define (D5). The parts that no file or message shows:
   - **The Go runtime's metrics are gone**, and the `oxia-golang` dashboard with them.
   - **`oxia_build_info`** keeps `version` and `commit`. Its third label, `go_version`,
     becomes `rust_version`: no dashboard here, nor the Helm chart, reads it.
+  - **A series is exported from when what it measures starts**, at zero, where Go
+    exports one once it is first recorded: nanometer makes the series of a counter or
+    a histogram with its handle. A gauge that is set still waits for its first value.
+  - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
+    Rust SDK sizes each instrument's table to its limit up front. Past it, the series
+    of a metric fold into one, `otel.metric.overflow`.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
   are logged at start, as the Go server's banner and `oxia version` give them today.
