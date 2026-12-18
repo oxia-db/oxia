@@ -132,6 +132,12 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
 
+["oxiad/common/logging"]
+TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
+TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
+TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
+# Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
+
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
 TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_non_scalar" }
