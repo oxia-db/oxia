@@ -205,11 +205,11 @@ TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::t
 
 ["oxiad/common/metric"]
 TestMustNewMeterProviderPanicsOnRegisterFailure = { not_applicable = "Go registers its exporter in the registry of client_golang, which may refuse it. The Rust exporter collects through a reader of its own, with no registry." }
-# Owed: TestPrometheusMetrics, for the endpoint that serves the metrics, which comes with PrometheusMetrics. test_gather_matches_go checks what it serves.
-# Owed: TestStartServesMetricsOverTLS, for the endpoint over TLS, which comes with PrometheusMetrics.
-# Owed: TestStartRejectsTLSConfigWithoutCertificates, for the endpoint over TLS, which comes with PrometheusMetrics.
-# Owed: TestStartReturnsListenError, for the endpoint's bind, which comes with PrometheusMetrics.
-# Owed: TestPrometheusMetricsServeLogsFailure, for the endpoint's serving, which comes with PrometheusMetrics.
+TestPrometheusMetrics = { ported = "oxia_common::metric::metrics::tests::test_prometheus_metrics" }
+TestStartServesMetricsOverTLS = { ported = "oxia_common::metric::metrics::tests::test_start_serves_metrics_over_tls" }
+TestStartRejectsTLSConfigWithoutCertificates = { not_applicable = "Go's tls.Config may have no certificate. A rustls ServerConfig always has its certificate's resolver, which try_into_server_tls_conf builds from the files." }
+TestStartReturnsListenError = { ported = "oxia_common::metric::metrics::tests::test_start_returns_listen_error" }
+TestPrometheusMetricsServeLogsFailure = { not_applicable = "Go's Serve fails when its listener is closed under it. The Rust server's listener is its thread's own, which nothing else closes: close ends the accepts." }
 # Owed: TestNoCardinalityLimit, for more than 2000 series of a metric: Go turns the SDK's limit off, where the Rust SDK sizes each instrument's table to its limit up front. test_gather_matches_go checks the series of a shard.
 
 ["oxiad/common/option"]

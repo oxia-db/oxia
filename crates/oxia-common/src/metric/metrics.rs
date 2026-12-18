@@ -14,10 +14,27 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt::Write as _;
+use std::future::poll_fn;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::{Pin, pin};
+use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Weak};
+use std::task::Poll;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use bytes::Bytes;
+use compio::net::TcpListener;
+use compio_tls::TlsAcceptor;
+use compio_tls::rustls::ServerConfig;
+use http::header::CONTENT_TYPE;
+use http::{HeaderValue, Request, Response, StatusCode};
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::service::service_fn;
 use opentelemetry::{Key, KeyValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -28,8 +45,19 @@ use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{
     InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
 };
+use oxia_runtime::Runtime;
+use tokio::sync::oneshot;
 
 use super::histogram::HistogramProducer;
+use crate::rpc::grpc_server::{self, Backoff};
+use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
+
+/// Why the metrics don't start when their thread ends before it reports its
+/// start, which it does only if it panics.
+const THREAD_STOPPED: &str = "the metrics thread stopped";
+
+/// The content type of the text format of Prometheus, as promhttp gives it.
+const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// The provider that Oxia's metrics, and roble's, are recorded through, as Go's
 /// global meter provider: one per process.
@@ -106,6 +134,227 @@ impl MetricReader for SharedReader {
     fn temporality(&self, kind: InstrumentKind) -> Temporality {
         self.0.temporality(kind)
     }
+}
+
+/// The server of the metrics, as Go's `PrometheusMetrics`: it serves
+/// [`gather`] on `/metrics`, over HTTP/1.1, on a thread of its own, until it is
+/// closed or dropped.
+#[derive(Debug)]
+pub struct PrometheusMetrics {
+    port: u16,
+    stop: Option<oneshot::Sender<Infallible>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Why the server of the metrics couldn't start: its address couldn't be
+/// bound.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to start the metrics server on {bind_address}: {source}")]
+pub struct StartError {
+    /// The address that it was to bind.
+    pub bind_address: String,
+    /// Why: the address isn't one, or the system refused it.
+    pub source: io::Error,
+}
+
+impl PrometheusMetrics {
+    /// Starts serving the metrics on `bind_address`, `host:port`, as Go's
+    /// `Start`, with `tls` if it is given.
+    ///
+    /// # Errors
+    ///
+    /// If the address can't be bound, or if the thread can't start compio.
+    pub fn start(
+        bind_address: &str,
+        tls: Option<Arc<ServerConfig>>,
+    ) -> Result<PrometheusMetrics, StartError> {
+        let start_error = |source| StartError {
+            bind_address: bind_address.to_owned(),
+            source,
+        };
+        let (bound, started) = mpsc::channel();
+        let (stop, stopped) = oneshot::channel();
+        let address = bind_address.to_owned();
+        let thread = thread::Builder::new()
+            .name("oxia-metrics".to_owned())
+            .spawn(move || {
+                let served = Runtime::block_on_compio(|runtime| {
+                    serve(runtime, address, tls, bound.clone(), stopped)
+                });
+                if let Err(error) = served {
+                    // The receiver waits for the start
+                    let _ = bound.send(Err(error));
+                }
+            })
+            .expect("failed to spawn thread");
+        let started = started.recv();
+        let started = started.unwrap_or(Err(io::Error::other(THREAD_STOPPED)));
+        match started {
+            Ok(port) => Ok(PrometheusMetrics {
+                port,
+                stop: Some(stop),
+                thread: Some(thread),
+            }),
+            Err(error) => {
+                let _ = thread.join();
+                Err(start_error(error))
+            }
+        }
+    }
+
+    /// The port that the metrics are served on, as Go's `Port`.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Stops serving, as Go's `Close`: the port is free once it returns.
+    pub fn close(mut self) {
+        self.stop_serving();
+    }
+
+    fn stop_serving(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for PrometheusMetrics {
+    fn drop(&mut self) {
+        self.stop_serving();
+    }
+}
+
+/// Binds `address`, reports its port or why it couldn't, and serves until
+/// `stopped` ends.
+async fn serve(
+    runtime: Runtime,
+    address: String,
+    tls: Option<Arc<ServerConfig>>,
+    bound: mpsc::Sender<io::Result<u16>>,
+    stopped: oneshot::Receiver<Infallible>,
+) {
+    let socket = match grpc_server::bind("metrics", &address, std::num::NonZeroUsize::MIN).await {
+        Ok(mut sockets) => sockets.pop().expect("checked: a socket for each server"),
+        Err(error) => {
+            let _ = bound.send(Err(error.source));
+            return;
+        }
+    };
+    let local = socket.local_addr().expect("a bound socket has an address");
+    let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    tracing::info!(
+        "Serving Prometheus metrics at {scheme}://localhost:{}/metrics",
+        local.port()
+    );
+    let _ = bound.send(Ok(local.port()));
+    let acceptor = tls.map(|tls| {
+        let mut config = (*tls).clone();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        TlsAcceptor::from(Arc::new(config))
+    });
+    accept_loop(&runtime, &listener, acceptor, stopped).await;
+    // compio closes a socket that is dropped on its runtime later, which ends
+    // with this thread: the port is free once it returns
+    let _ = listener.close().await;
+}
+
+/// Serves the connections of `listener` until `stopped` ends, or an accept
+/// fails for good. An accept that fails for a while, as when the files run
+/// out, is retried after a delay, as Go's `http.Server.Serve` does.
+async fn accept_loop(
+    runtime: &Runtime,
+    listener: &TcpListener,
+    acceptor: Option<TlsAcceptor>,
+    stopped: oneshot::Receiver<Infallible>,
+) {
+    let mut stopped = pin!(stopped);
+    let mut backoff = Backoff::default();
+    loop {
+        let error = match until_stopped(stopped.as_mut(), listener.accept()).await {
+            None => return,
+            Some(Ok((stream, peer))) => {
+                backoff.reset();
+                tcp::set_options(&stream);
+                runtime
+                    .spawn(serve_connection(stream, peer, acceptor.clone()))
+                    .detach();
+                continue;
+            }
+            Some(Err(error)) => error,
+        };
+        let Some(delay) = backoff.after(&error) else {
+            tracing::error!(%error, "Failed to serve metrics");
+            return;
+        };
+        tracing::warn!(%error, ?delay, "Accept failed, retrying");
+        if until_stopped(stopped.as_mut(), runtime.sleep(delay))
+            .await
+            .is_none()
+        {
+            return;
+        }
+    }
+}
+
+/// The output of `future`, unless `stopped` ends first.
+async fn until_stopped<T>(
+    mut stopped: Pin<&mut oneshot::Receiver<Infallible>>,
+    future: impl Future<Output = T>,
+) -> Option<T> {
+    let mut future = pin!(future);
+    poll_fn(|cx| {
+        if stopped.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        future.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+async fn serve_connection(
+    stream: compio::net::TcpStream,
+    peer: SocketAddr,
+    tls: Option<TlsAcceptor>,
+) {
+    let builder = hyper::server::conn::http1::Builder::new();
+    let service = service_fn(handle);
+    let served = match tls {
+        None => builder
+            .serve_connection(HyperIo(TcpIo::new(stream)), service)
+            .await
+            .map_err(|error| error.to_string()),
+        Some(acceptor) => match acceptor.accept(stream).await {
+            Ok(stream) => builder
+                .serve_connection(HyperIo(TlsIo::new(stream)), service)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    if let Err(error) = served {
+        tracing::debug!(%peer, %error, "Failed to serve a connection of the metrics");
+    }
+}
+
+async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let (status, content_type, body) = if request.uri().path() == "/metrics" {
+        (StatusCode::OK, TEXT_CONTENT_TYPE, gather())
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            "404 page not found\n".to_owned(),
+        )
+    };
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    Ok(response)
 }
 
 /// A family of the text format: the series of a metric, under one name.

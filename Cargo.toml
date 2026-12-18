@@ -63,6 +63,11 @@ compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 futures-io = "0.3"
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
+# The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
+# as Go's net/http does, on the transport's TCP and TLS, and the body of its
+# responses.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1"] }
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
 # RustCrypto, as the crate has no ring backend, and without its PEM keys.

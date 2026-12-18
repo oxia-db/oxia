@@ -138,3 +138,39 @@ impl AsyncWrite for TlsIo {
         futures_io::AsyncWrite::poll_close(Pin::new(&mut self.0), cx)
     }
 }
+
+/// The IO of a connection, with hyper's traits.
+pub(crate) struct HyperIo<I>(pub(crate) I);
+
+impl<I: AsyncRead + Unpin> hyper::rt::Read for HyperIo<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut bytes = [0; 8192];
+        let len = bytes.len().min(buf.remaining());
+        let mut read = ReadBuf::new(&mut bytes[..len]);
+        ready!(Pin::new(&mut self.0).poll_read(cx, &mut read))?;
+        buf.put_slice(read.filled());
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<I: AsyncWrite + Unpin> hyper::rt::Write for HyperIo<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
