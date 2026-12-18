@@ -22,6 +22,7 @@
 
 mod common;
 mod completion;
+mod server;
 mod version;
 
 use std::io::{self, Write};
@@ -65,6 +66,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Version(version::Cmd),
+    Server(server::Cmd),
     Completion(completion::Cmd),
 }
 
@@ -104,6 +106,7 @@ fn run(cli: Cli, out: &mut impl Write) -> io::Result<()> {
     match cli.command {
         _ if cli.version => write!(out, "{}", Info::current()),
         Some(Command::Version(cmd)) => cmd.exec(out),
+        Some(Command::Server(cmd)) => cmd.exec(),
         Some(Command::Completion(cmd)) => {
             cmd.exec(&mut Cli::command(), out);
             Ok(())

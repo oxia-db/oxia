@@ -64,7 +64,7 @@ fn test_server_close_closes_in_go_order() {
     let (held, mut holding) = unbounded_channel();
     let new_shards = {
         let barrier = Arc::clone(&barrier);
-        move || holding_calls(held.clone(), Arc::clone(&barrier))
+        move |_: &Runtime| holding_calls(held.clone(), Arc::clone(&barrier))
     };
     let server = Server::start(options(2, &dir), new_shards).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
@@ -113,7 +113,7 @@ fn test_server_close_waits_for_the_calls_left() {
     let release = Arc::new(Semaphore::new(0));
     let new_shards = {
         let release = Arc::clone(&release);
-        move || keeping_calls(held.clone(), Arc::clone(&release))
+        move |_: &Runtime| keeping_calls(held.clone(), Arc::clone(&release))
     };
     let server = Server::start(options(1, &dir), new_shards).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
@@ -145,7 +145,7 @@ fn test_server_close_waits_for_the_calls_left() {
 fn test_server_close_stops_every_core_once_one_stops() {
     let _ports = ports();
     let dir = DataDir::new("stop");
-    let new_shards = || {
+    let new_shards = |_: &Runtime| {
         serving_and_closing(drop_call, |shard| -> Task {
             if shard.id == 2 {
                 panic!("the close of shard 2");
@@ -178,7 +178,7 @@ fn test_server_close_stops_every_core_once_one_stops() {
 fn test_server_close_reports_the_panic_of_a_task() {
     let _ports = ports();
     let dir = DataDir::new("task");
-    let new_shards = || serving(|shard, _| panic!("the call of shard {}", shard.id));
+    let new_shards = |_: &Runtime| serving(|shard, _| panic!("the call of shard {}", shard.id));
     let server = Server::start(options(1, &dir), new_shards).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
@@ -204,7 +204,7 @@ fn test_server_close_reports_the_panic_of_a_core() {
     let _ports = ports();
     let dir = DataDir::new("core");
     let (dropped, mut drops) = unbounded_channel();
-    let new_shards = move || {
+    let new_shards = move |_: &Runtime| {
         // Dropped with the shards of its core, once the core has stopped
         let dropped = Dropped(dropped.clone());
         move |shard: i64, _: Entry<FakeShard>| -> FakeShard {
@@ -239,7 +239,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
     for (validation, status) in [(None, not_initialized), (Some(false), not_leader)] {
         let mut options = options(1, &dir);
         options.feature_flags.authority_validation = validation;
-        let server = Server::start(options, || serving(drop_call)).unwrap();
+        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
         let public_port = server.public_port();
         Runtime::block_on_compio(|runtime| async move {
             let client = connect(&runtime, public_port).await;
@@ -262,7 +262,7 @@ fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
         assert!(manifest.set_instance_id("cluster-a").await.unwrap());
     })
     .unwrap();
-    let new_shards = || serving(|_, end| end.close(ok()));
+    let new_shards = |_: &Runtime| serving(|_, end| end.close(ok()));
     let server = Server::start(options(2, &dir), new_shards).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
@@ -297,13 +297,13 @@ fn test_server_start_releases_what_it_started_on_error() {
         .bind_address
         .clone_from(&public_address);
     options.server.internal.bind_address = internal_address.to_string();
-    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the public gRPC server on {public_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     drop(StdListener::bind(internal_address).unwrap());
     // A retry binds the same internal address and opens the same directory
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, || serving(drop_call)).unwrap();
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
     assert_eq!(server.internal_port(), internal_address.port());
     server.close().unwrap();
 }
@@ -323,11 +323,11 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
         .internal
         .bind_address
         .clone_from(&internal_address);
-    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, || serving(drop_call)).unwrap();
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
     server.close().unwrap();
 }
 
@@ -341,7 +341,7 @@ fn test_server_start_fails_without_its_manifest() {
     fs::write(&file, b"").unwrap();
     let mut options = options(1, &dir);
     options.storage.database.dir = file.join("db");
-    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
 }
 
@@ -356,7 +356,7 @@ fn test_server_start_fills_the_defaults() {
         options.server.cores = 1;
         options.server.public.bind_address = "127.0.0.1:0".to_owned();
         options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-        let server = Server::start(options, || serving(drop_call)).unwrap();
+        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
         server.close().unwrap();
         assert!(Path::new("data/db/MANIFEST").exists());
         return;
@@ -385,7 +385,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
 
-    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
 
     assert!(matches!(error, StartError::Options(_)), "{error:?}");
     assert!(
@@ -428,7 +428,7 @@ fn test_server_start_refuses_tls_and_authentication() {
         let mut options = options(1, &dir);
         set(&mut options);
 
-        let error = Server::start(options, || serving(drop_call)).unwrap_err();
+        let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
 
         assert!(
             matches!(error, StartError::Unsupported(what) if what == expected),
@@ -449,7 +449,7 @@ fn test_server_start_fails_when_a_core_panics() {
     let _ports = ports();
     let dir = DataDir::new("panic");
     let new_shards =
-        || -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
+        |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
     let error = Server::start(options(2, &dir), new_shards).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -466,7 +466,7 @@ fn test_server_start_fails_when_compio_fails() {
     if std::env::var_os(CHILD).is_some() {
         let dir = DataDir::new("compio");
         let _files = exhaust_files();
-        let error = Server::start(options(1, &dir), || serving(drop_call)).unwrap_err();
+        let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
         let failed = io::Error::from(Errno::MFILE);
         let expected = format!("failed to start compio on oxia-control: {failed}");
         assert_eq!(error.to_string(), expected);

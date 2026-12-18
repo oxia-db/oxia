@@ -292,7 +292,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         assert_eq!(next_offset(&lc), 4);
         for key in ["key-0", "key-1", "key-2"] {
             assert_eq!(
-                get(&*lc.db().unwrap(), key).await.status,
+                get(&lc.db().unwrap(), key).await.status,
                 Status::OK,
                 "{key}"
             );
@@ -325,7 +325,7 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
         // Each key holds the version of its only put: applied again, the
         // first two would take new versions, and push the others' along
         for (offset, key) in ["key-0", "key-1", "key-2", "key-3"].into_iter().enumerate() {
-            let found = get(&*lc.db().unwrap(), key).await;
+            let found = get(&lc.db().unwrap(), key).await;
             let version = found.version.as_option().unwrap();
             assert_eq!(version.version_id, offset as i64, "{key}");
             assert_eq!(version.modifications_count, 0, "{key}");
@@ -445,7 +445,7 @@ fn test_leader_controller_write() {
             assert_eq!(version.created_timestamp, version.modified_timestamp);
         }
         for key in ["a", "b"] {
-            let found = get(&*lc.db().unwrap(), key).await;
+            let found = get(&lc.db().unwrap(), key).await;
             assert_eq!(found.status, Status::OK, "{key}");
             assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
         }
@@ -484,7 +484,7 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(get(&*lc.db().unwrap(), "b").await.status, Status::OK);
+        assert_eq!(get(&lc.db().unwrap(), "b").await.status, Status::OK);
 
         let err = lc.write(sequential_put(&[1])).await.unwrap_err();
         assert!(
@@ -521,7 +521,7 @@ fn test_leader_controller_write_larger_than_wal_segment() {
             assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
         }
         assert_eq!(
-            get(&*lc.db().unwrap(), "large").await.status,
+            get(&lc.db().unwrap(), "large").await.status,
             Status::KEY_NOT_FOUND
         );
 

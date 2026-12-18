@@ -29,6 +29,10 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 clap_complete.workspace = true
+# SIGINT and SIGTERM, which shut the data server down
+compio = { workspace = true, features = ["signal"] }
+libc.workspace = true
+oxia-dataserver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

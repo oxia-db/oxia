@@ -49,6 +49,8 @@ use roble::FileFs;
 use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;
+use crate::controller::shards_director::ShardsDirector;
+use crate::db::kvstore::{self, StoreEnv};
 use crate::manifest::{Manifest, ManifestError};
 use crate::option::{Options, OptionsError, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
@@ -57,6 +59,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::{ShardTable, ToControl};
+use crate::wal::{self, TrimmerOptions};
 
 #[cfg(test)]
 mod tests;
@@ -77,7 +80,7 @@ pub struct Server {
 impl Server {
     /// Starts a server with `options`, as Go's `New`, and returns once every
     /// core serves. As Go, it fills the defaults of the options, and checks
-    /// them before it writes anything. Each core calls `new_shards` once, on
+    /// them before it writes anything. Each core calls `new_shards` once, with its runtime, on
     /// its thread, for what makes the shards that the table places on it, each
     /// with the entry that it leaves by.
     ///
@@ -90,7 +93,7 @@ impl Server {
     /// then ended, and its ports are free.
     pub fn start<S, N>(
         mut options: Options,
-        new_shards: impl Fn() -> N + Clone + Send + 'static,
+        new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
     ) -> Result<Server, StartError>
     where
         S: Shard,
@@ -102,9 +105,53 @@ impl Server {
         // The threads are then generic over the shard alone
         let factories = (0..options.server.cores().get()).map(|_| {
             let new_shards = new_shards.clone();
-            Box::new(move || Box::new(new_shards()) as NewShard<S>) as Factory<S>
+            Box::new(move |runtime: &Runtime| Box::new(new_shards(runtime)) as NewShard<S>)
+                as Factory<S>
         });
         start_threads(options, factories.collect())
+    }
+
+    /// Starts a data server with `options`, as Go's `New`: each core runs the
+    /// shards that the coordinator assigns to it, with their databases in
+    /// the options' database directory and their logs in its log directory.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`start`](Self::start).
+    pub fn new(mut options: Options) -> Result<Server, StartError> {
+        options.fill_defaults();
+        let storage = options.storage.clone();
+        let cores = options.server.cores().get();
+        Server::start(options, move |runtime: &Runtime| {
+            let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+            let kv_factory = kvstore::Factory::new(
+                StoreEnv::new(FileFs, runtime.clone()),
+                kvstore::FactoryOptions {
+                    data_dir: storage.database.dir.clone(),
+                    cache_size_mb: (cache_size_mb / cores).max(1),
+                    // The log of the shard holds the writes
+                    use_wal: false,
+                    sync_data: false,
+                },
+            );
+            let wal_factory = wal::Factory::new(
+                FileFs,
+                runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: storage.wal.dir.clone(),
+                    log: wal::Options {
+                        sync_data: storage.wal.is_sync_enabled(),
+                        ..wal::Options::default()
+                    },
+                    trimmer: TrimmerOptions {
+                        retention: storage.wal.retention.to_duration(),
+                        ..TrimmerOptions::default()
+                    },
+                },
+            );
+            let director = ShardsDirector::new(runtime.clone(), kv_factory, wal_factory);
+            move |shard, entry| director.new_shard(shard, entry)
+        })
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -206,7 +253,7 @@ fn check_supported(options: &Options) -> Result<(), StartError> {
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
 /// What a core calls, on its thread, for what makes its shards.
-type Factory<S> = Box<dyn FnOnce() -> NewShard<S> + Send>;
+type Factory<S> = Box<dyn FnOnce(&Runtime) -> NewShard<S> + Send>;
 
 /// Starts the server with `options`, each core with its factory of
 /// `factories`, as [`Server::start`].
@@ -598,7 +645,7 @@ async fn run_core<S: Shard>(
 /// that the control thread sends, until it sends no more.
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     let state = Rc::new(CoreState {
-        shards: Shards::new(core.id, core.table, (core.new_shards)()),
+        shards: Shards::new(core.id, core.table, (core.new_shards)(&runtime)),
         streams: Streams::new(core.id, core.inboxes),
         assignments: ShardAssignmentsDispatcher::new(),
         instance_id: core.instance_id.map_or_else(OnceCell::new, OnceCell::from),

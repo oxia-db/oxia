@@ -18,8 +18,10 @@
 pub mod assignment;
 pub mod controller;
 pub mod db;
+mod internal_rpc_server;
 pub mod manifest;
 pub mod option;
+mod public_rpc_server;
 pub mod router;
 pub mod server;
 pub mod wal;

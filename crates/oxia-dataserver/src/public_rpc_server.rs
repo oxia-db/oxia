@@ -1,0 +1,288 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The calls of the public port that are for a shard, from
+//! `public_rpc_server.go`. The router has answered the others, and checked
+//! the shard and the authority of these.
+
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Poll;
+
+use buffa::{Message, MessageView};
+use bytes::Bytes;
+use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::{
+    GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
+    ReadRequestView, ReadResponse, WriteRequest,
+};
+use oxia_proto::replication::Feature;
+use roble::Fs;
+use tokio::sync::mpsc;
+
+use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::shards_director::ShardDirector;
+use crate::internal_rpc_server::{decode_error, ok, request, respond};
+use crate::router::stream::{ShardEnd, ToShard};
+
+const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
+const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
+const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
+const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
+
+/// Serves `stream`, a call of the public port to the shard of `director`.
+pub(crate) async fn serve<F: Fs + 'static>(director: &ShardDirector<F>, stream: ShardEnd) {
+    let status = match director.get_leader() {
+        Err(error) => Err(Status::from(error)),
+        Ok(leader) => match stream.head().method.name {
+            "Write" => write(&leader, &stream).await,
+            "WriteStream" => write_stream(&leader, &stream).await,
+            "Read" => read(&leader, &stream).await,
+            "List" => list(&leader, &stream).await,
+            "RangeScan" => range_scan(&leader, &stream).await,
+            name => Err(Status::new(
+                Code::Unimplemented,
+                format!("method {name} not implemented"),
+            )),
+        },
+    };
+    stream.close(status.err().unwrap_or_else(ok));
+}
+
+async fn write<F: Fs + 'static>(
+    leader: &LeaderController<F>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
+    validate_keys(&request)?;
+    let response = leader.write(request).await?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+async fn write_stream<F: Fs + 'static>(
+    leader: &LeaderController<F>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let (pending, mut responses) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
+    let receiving = async move {
+        loop {
+            stream.grant(1);
+            let message = match stream.next().await {
+                ToShard::Message(message) => message,
+                ToShard::HalfClose => return Ok(()),
+                ToShard::Cancel => return Err(cancelled()),
+            };
+            let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
+            validate_keys(&request)?;
+            let written = leader.propose_write(request).await?;
+            if pending.send(written).await.is_err() {
+                return Ok(());
+            }
+        }
+    };
+    let sending = async {
+        while let Some(written) = responses.recv().await {
+            let response = written.await?;
+            stream
+                .send(Bytes::from(response.encode_to_vec()))
+                .await
+                .map_err(|_| cancelled())?;
+        }
+        Ok::<(), Status>(())
+    };
+    let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
+    let mut received = false;
+    poll_fn(|cx| {
+        if !received && let Poll::Ready(result) = receiving.as_mut().poll(cx) {
+            result?;
+            received = true;
+        }
+        sending.as_mut().poll(cx)
+    })
+    .await
+}
+
+async fn read<F: Fs + 'static>(
+    leader: &LeaderController<F>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = ReadRequestView::decode_view(&message).map_err(decode_error)?;
+    let mut batch = ReadResponse::default();
+    let mut bytes = 0;
+    leader
+        .read(&request, async |response: &GetResponse| {
+            bytes += size_bytes(response.value.as_ref().map_or(0, Vec::len));
+            batch.gets.push(response.clone());
+            if bytes >= MAX_TOTAL_READ_VALUE_SIZE {
+                bytes = 0;
+                send(stream, std::mem::take(&mut batch).encode_to_vec()).await?;
+            }
+            Ok(())
+        })
+        .await?;
+    if !batch.gets.is_empty() {
+        send(stream, batch.encode_to_vec()).await?;
+    }
+    Ok(())
+}
+
+async fn list<F: Fs + 'static>(
+    leader: &LeaderController<F>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let mut request = ListRequestView::decode_view(&message).map_err(decode_error)?;
+    request.end_inclusive = includes_range_end(leader, request.end_inclusive);
+    let end_inclusive = request.end_inclusive;
+    let new_batch = || ListResponse {
+        end_inclusive,
+        ..ListResponse::default()
+    };
+    let mut batch = new_batch();
+    let mut bytes = 0;
+    let mut sent = false;
+    leader
+        .list(&request, async |key: &[u8]| {
+            bytes += size_bytes(key.len());
+            batch.keys.push(key.to_vec());
+            if bytes >= MAX_TOTAL_LIST_KEY_SIZE {
+                bytes = 0;
+                sent = true;
+                send(
+                    stream,
+                    std::mem::replace(&mut batch, new_batch()).encode_to_vec(),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await?;
+    if !batch.keys.is_empty() || (end_inclusive && !sent) {
+        send(stream, batch.encode_to_vec()).await?;
+    }
+    Ok(())
+}
+
+async fn range_scan<F: Fs + 'static>(
+    leader: &LeaderController<F>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let mut request = RangeScanRequestView::decode_view(&message).map_err(decode_error)?;
+    request.end_inclusive = includes_range_end(leader, request.end_inclusive);
+    let end_inclusive = request.end_inclusive;
+    let new_batch = || RangeScanResponse {
+        end_inclusive,
+        ..RangeScanResponse::default()
+    };
+    let mut batch = new_batch();
+    let mut bytes = 0;
+    let mut sent = false;
+    leader
+        .range_scan(&request, async |record: &GetResponse| {
+            bytes += record.value.as_ref().map_or(0, Vec::len);
+            batch.records.push(record.clone());
+            if batch.records.len() >= MAX_TOTAL_SCAN_BATCH_COUNT
+                || bytes >= MAX_TOTAL_READ_VALUE_SIZE
+            {
+                bytes = 0;
+                sent = true;
+                send(
+                    stream,
+                    std::mem::replace(&mut batch, new_batch()).encode_to_vec(),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await?;
+    if !batch.records.is_empty() || (end_inclusive && !sent) {
+        send(stream, batch.encode_to_vec()).await?;
+    }
+    Ok(())
+}
+
+fn includes_range_end<F: Fs + 'static>(leader: &LeaderController<F>, end_inclusive: bool) -> bool {
+    end_inclusive && leader.is_feature_enabled(Feature::FEATURE_RANGE_END_INCLUSIVE)
+}
+
+/// Checks that the keys of `request` are UTF-8, as Go's `ValidateKeys`.
+fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
+    let invalid = |what: &str, key: &[u8]| {
+        Status::new(
+            Code::InvalidArgument,
+            format!(
+                "oxia: {what} is not valid UTF-8: {:?}",
+                key.escape_ascii().to_string()
+            ),
+        )
+    };
+    for put in &request.puts {
+        if std::str::from_utf8(&put.key).is_err() {
+            return Err(invalid("put key", &put.key));
+        }
+    }
+    for delete in &request.deletes {
+        if std::str::from_utf8(&delete.key).is_err() {
+            return Err(invalid("delete key", &delete.key));
+        }
+    }
+    for range in &request.delete_ranges {
+        if std::str::from_utf8(&range.start_inclusive).is_err()
+            || std::str::from_utf8(&range.end_exclusive).is_err()
+        {
+            return Err(Status::new(
+                Code::InvalidArgument,
+                format!(
+                    "oxia: delete range bound is not valid UTF-8: [{:?}, {:?})",
+                    range.start_inclusive.escape_ascii().to_string(),
+                    range.end_exclusive.escape_ascii().to_string()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that a field of `len` bytes takes, as protowire's `SizeBytes`.
+fn size_bytes(len: usize) -> usize {
+    let mut varint = 1;
+    let mut value = len >> 7;
+    while value != 0 {
+        varint += 1;
+        value >>= 7;
+    }
+    varint + len
+}
+
+async fn send(stream: &ShardEnd, message: Vec<u8>) -> Result<(), LeaderError> {
+    stream
+        .send(Bytes::from(message))
+        .await
+        .map_err(|_| LeaderError::Cancelled)
+}
+
+fn cancelled() -> Status {
+    Status::new(Code::Canceled, "context canceled")
+}

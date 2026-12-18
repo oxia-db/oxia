@@ -444,6 +444,22 @@ impl<F: Fs + 'static> LeaderController<F> {
     ///   failed to apply, before it was applied: the next leader applies it.
     /// - Those of the log, and of the database.
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
+        self.propose_write(request).await?.await
+    }
+
+    /// Appends `request` to the log, as [`write`](Self::write) does, and
+    /// returns what waits for it to be applied: the writes proposed one after
+    /// the other are applied, and answered, in that order, as Go's write
+    /// stream answers them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](Self::write), when it appends, and then when it
+    /// waits.
+    pub async fn propose_write(
+        &self,
+        request: WriteRequest,
+    ) -> Result<impl Future<Output = Result<WriteResponse, LeaderError>> + '_, LeaderError> {
         let value = LogEntryValue {
             value: WriteRequests {
                 writes: vec![request],
@@ -457,10 +473,12 @@ impl<F: Fs + 'static> LeaderController<F> {
             let _role = self.role.read().await;
             self.propose(value.encode_to_vec(), Some(answer)).await?
         };
-        self.sync().await?;
-        answered
-            .await
-            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        Ok(async move {
+            self.sync().await?;
+            answered
+                .await
+                .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        })
     }
 
     /// Appends the entry of `value` to the log, and queues it to be applied,
@@ -684,9 +702,9 @@ impl<F: Fs + 'static> LeaderController<F> {
         for get in request.gets.iter() {
             response = GetResponse::default();
             if get.secondary_index_name.is_some() {
-                secondary_index_get(&*self.db()?, &get, &mut index_buf, &mut response).await?;
+                secondary_index_get(&*self.db()?, get, &mut index_buf, &mut response).await?;
             } else {
-                self.db()?.get(&get, &mut buf, &mut response).await?;
+                self.db()?.get(get, &mut buf, &mut response).await?;
             }
             on_next(&response).await?;
         }

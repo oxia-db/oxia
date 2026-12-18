@@ -86,6 +86,7 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 ] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
+oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
 # A protobuf compiler in Rust, so that building needs no protoc.
