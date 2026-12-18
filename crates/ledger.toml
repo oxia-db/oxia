@@ -279,6 +279,17 @@ TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::route
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::test_internal_freeze_shard_get_leader_error" }
 TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_remove_observer" }
 TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_freeze_shard_error" }
+TestInternalNewTermFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_new_term_follower_error" }
+TestInternalNewTermLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_new_term_leader_error" }
+TestInternalBecomeLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_become_leader_error" }
+TestInternalNewTermGetOrCreateLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_new_term_get_or_create_leader_error" }
+TestInternalBecomeLeaderGetOrCreateLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_become_leader_get_or_create_leader_error" }
+TestInternalAddFollower = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_add_follower" }
+TestInternalTruncate = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_truncate" }
+TestInternalReplicateFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_replicate_follower_error" }
+TestInternalSendSnapshotFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_replicate_follower_error" }
+TestInternalGetStatusFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_get_status_follower_error" }
+TestInternalGetStatusDirectorError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_get_status_director_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
 TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_client_close" }
 TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_rejects_key_that_is_not_valid_utf8" }

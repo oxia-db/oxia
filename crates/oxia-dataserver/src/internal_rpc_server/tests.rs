@@ -20,8 +20,9 @@ use oxia_common::constant::{
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, FreezeShardResponse,
-    NewTermRequest, RemoveObserverRequest,
+    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, EntryId, FreezeShardRequest,
+    FreezeShardResponse, GetStatusRequest, NewTermRequest, RemoveObserverRequest, TruncateRequest,
+    TruncateResponse,
 };
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
@@ -30,9 +31,10 @@ use super::*;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::shards_director::ShardsDirector;
 use crate::db::kvstore::{self, FactoryOptions, StoreEnv};
+use crate::db::tests::Logs;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
+use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -43,6 +45,13 @@ const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 #[test]
 fn test_internal_remove_observer() {
@@ -204,6 +213,478 @@ fn test_set_split_hash_range() {
             director.get_follower().unwrap().close().await.unwrap();
         }
     });
+}
+
+#[test]
+fn test_internal_new_term_follower_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        let (response, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert!(response.is_some());
+
+        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        director.get_follower().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_new_term_leader_error() {
+    simulate(async |env| {
+        let director = env.leader(1, 2).await;
+        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_become_leader_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+
+        let (_, status) = env
+            .call(&director, BECOME_LEADER, &become_leader(1, 2))
+            .await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+
+        let (response, status) = env
+            .call(&director, BECOME_LEADER, &become_leader(1, 1))
+            .await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert!(response.is_some());
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_new_term_get_or_create_leader_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        Shard::close(Rc::clone(&director)).await;
+        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_internal_become_leader_get_or_create_leader_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        Shard::close(Rc::clone(&director)).await;
+        let (_, status) = env
+            .call(&director, BECOME_LEADER, &become_leader(1, 1))
+            .await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_internal_add_follower() {
+    simulate(async |env| {
+        let follower = env.shard(2);
+        follower
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        let request = AddFollowerRequest {
+            shard: 2,
+            term: 1,
+            follower_name: b"follower:6649".to_vec(),
+            ..AddFollowerRequest::default()
+        };
+        let (_, status) = env.call(&follower, ADD_FOLLOWER, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+
+        let leader = env.leader(1, 1).await;
+        let request = AddFollowerRequest {
+            shard: 1,
+            term: 2,
+            ..request
+        };
+        let (_, status) = env.call(&leader, ADD_FOLLOWER, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        follower.get_follower().unwrap().close().await.unwrap();
+        leader.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+/// A shard that the core runs, but doesn't lead, refuses the freeze.
+#[test]
+fn test_internal_freeze_shard_not_leader() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        let request = FreezeShardRequest {
+            shard: 1,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let (_, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        director.get_follower().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_truncate() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        let request = TruncateRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 2,
+            head_entry_id: EntryId {
+                term: -1,
+                offset: -1,
+                ..EntryId::default()
+            }
+            .into(),
+            ..TruncateRequest::default()
+        };
+        let (response, status) = env.call(&director, TRUNCATE, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let response = TruncateResponse::decode_from_slice(&response.unwrap()).unwrap();
+        assert_eq!(response.head_entry_id.offset, -1);
+
+        // The follower truncates once, when it is fenced
+        let (_, status) = env.call(&director, TRUNCATE, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidStatus)
+        );
+        director.get_follower().unwrap().close().await.unwrap();
+
+        // The leader of another term can't become the follower
+        let leader = env.leader(3, 1).await;
+        let request = TruncateRequest {
+            shard: 3,
+            ..request
+        };
+        let (_, status) = env.call(&leader, TRUNCATE, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        leader.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_replicate_follower_error() {
+    for path in [REPLICATE, SEND_SNAPSHOT] {
+        simulate(async |env| {
+            // The leader of another term can't become the follower
+            let director = env.leader(1, 2).await;
+            let (_, status) = env.stream(&director, path, &[]).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::InvalidTerm),
+                "{path}"
+            );
+            director.get_leader().unwrap().close().await.unwrap();
+        });
+    }
+}
+
+/// A follower that refuses the stream of the leader of a former term ends
+/// it.
+#[test]
+fn test_internal_replicate_fails_in_the_follower() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        let (_, status) = env.stream(&director, REPLICATE, &[]).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        director.get_follower().unwrap().close().await.unwrap();
+    });
+}
+
+/// The namespace of a replication stream is a header that comes once.
+#[test]
+fn test_internal_replicate_namespace_header() {
+    let cases: [(&[&str], &str); 2] = [
+        (&[], "Request must include 'namespace' metadata field"),
+        (
+            &[NAMESPACE, NAMESPACE],
+            "Request must include 'namespace' metadata field only once",
+        ),
+    ];
+    for path in [REPLICATE, SEND_SNAPSHOT] {
+        for (namespaces, message) in cases {
+            simulate(async |env| {
+                let director = env.shard(1);
+                let mut metadata = HeaderMap::new();
+                for namespace in namespaces {
+                    metadata.append(METADATA_NAMESPACE, namespace.parse().unwrap());
+                }
+                let head = Open {
+                    method: find(Port::Internal, path).unwrap(),
+                    shard: 1,
+                    term: Some(1),
+                    metadata,
+                    deadline: None,
+                };
+                let (caller, end) = env.streams.open_here(head, None);
+                serve(&director, end).await;
+                let ToCaller::Close(status) = caller.next().await else {
+                    panic!("the stream got a response")
+                };
+                assert_eq!(status.code(), Code::Unknown);
+                assert_eq!(status.message(), message);
+            });
+        }
+    }
+}
+
+#[test]
+fn test_internal_get_status_follower_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        Shard::close(Rc::clone(&director)).await;
+        let request = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let (_, status) = env.call(&director, GET_STATUS, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_internal_get_status_director_error() {
+    simulate(async |env| {
+        // Neither a follower nor a leader
+        let director = env.shard(1);
+        let request = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let (_, status) = env.call(&director, GET_STATUS, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotMember)
+        );
+        Shard::close(director).await;
+    });
+}
+
+#[test]
+fn test_internal_delete_shard() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let request = DeleteShardRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 1,
+            ..DeleteShardRequest::default()
+        };
+        let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert!(response.is_some());
+        Shard::close(director).await;
+    });
+}
+
+/// A coordinator that goes away before the shard reads its request ends the
+/// call without an answer, whatever the method.
+#[test]
+fn test_internal_call_cancelled_before_its_request() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let methods = [
+            NEW_TERM,
+            BECOME_LEADER,
+            TRUNCATE,
+            DELETE_SHARD,
+            ADD_FOLLOWER,
+            REMOVE_OBSERVER,
+            FREEZE_SHARD,
+            GET_STATUS,
+        ];
+        for path in methods {
+            let head = Open {
+                method: find(Port::Internal, path).unwrap(),
+                shard: 1,
+                term: None,
+                metadata: HeaderMap::new(),
+                deadline: None,
+            };
+            let (caller, end) = env.streams.open_here(head, None);
+            drop(caller);
+            serve(&director, end).await;
+        }
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+/// A request that isn't a message of the method ends the call, as grpc-go
+/// answers one that it can't decode.
+#[test]
+fn test_internal_call_with_a_request_that_does_not_decode() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let head = Open {
+            method: find(Port::Internal, NEW_TERM).unwrap(),
+            shard: 1,
+            term: None,
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        let (caller, end) = env
+            .streams
+            .open_here(head, Some(Bytes::from_static(b"\xff")));
+        serve(&director, end).await;
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a response")
+        };
+        assert_eq!(status.code(), Code::Internal);
+        assert!(
+            status
+                .message()
+                .starts_with("error decoding the request message"),
+            "{status}"
+        );
+        Shard::close(director).await;
+    });
+}
+
+/// A method that isn't for a shard, which the router answers itself.
+#[test]
+fn test_internal_method_not_for_a_shard() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let (_, status) = env.call(&director, HANDSHAKE, &new_term(1, 1)).await;
+        assert_eq!(status.code(), Code::Unimplemented, "{status}");
+        Shard::close(director).await;
+    });
+}
+
+/// The calls of the coordinator are logged, with their shard and term.
+#[test]
+fn test_internal_calls_log_their_requests() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let director = env.shard(1);
+            env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+            env.call(&director, BECOME_LEADER, &become_leader(1, 1))
+                .await;
+            let request = RemoveObserverRequest {
+                shard: 1,
+                term: 1,
+                ..RemoveObserverRequest::default()
+            };
+            env.call(&director, REMOVE_OBSERVER, &request).await;
+            let request = FreezeShardRequest {
+                shard: 1,
+                term: 1,
+                ..FreezeShardRequest::default()
+            };
+            env.call(&director, FREEZE_SHARD, &request).await;
+            director.get_leader().unwrap().close().await.unwrap();
+        });
+    });
+    for message in [
+        "Received NewTerm request",
+        "Received BecomeLeader request",
+        "Received RemoveObserver request",
+        "Received FreezeShard request",
+    ] {
+        assert!(
+            logs.iter().any(|line| line.contains(message)),
+            "{message}: {logs:?}"
+        );
+    }
+}
+
+fn new_term(shard: i64, term: i64) -> NewTermRequest {
+    NewTermRequest {
+        namespace: NAMESPACE.into(),
+        shard,
+        term,
+        ..NewTermRequest::default()
+    }
+}
+
+fn become_leader(shard: i64, term: i64) -> BecomeLeaderRequest {
+    BecomeLeaderRequest {
+        namespace: NAMESPACE.into(),
+        shard,
+        term,
+        replication_factor: 1,
+        ..BecomeLeaderRequest::default()
+    }
+}
+
+/// The lines that `run` logs from the module, from the info level on.
+fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    logs.text()
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::internal_rpc_server: "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The headers of a stream, besides the namespace.
