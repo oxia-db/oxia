@@ -1872,15 +1872,19 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
 #[test]
 fn test_follower_controller_install_snapshot_while_applying_committed_entries() {
     let mut logs = Vec::new();
-    for (seed, n) in (0..16).flat_map(|seed| [5, 10, 15].map(|n| (seed, n))) {
+    let cases = [true, false]
+        .map(|restarted| (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, seed, n))));
+    for (restarted, seed, n) in cases.into_iter().flatten() {
         logs.extend(capture_logs(|| {
             simulate_seed(seed, async |env| {
-                let fc = env.replicating_follower().await;
+                let mut fc = env.replicating_follower().await;
                 env.append_uncommitted_entries(&fc, 20).await;
-                fc.close().await.unwrap();
-                // Read back from the files of the log, once opened again
-                let fc = env.open().await;
-                truncate(&fc, 1, 1, 19).await.unwrap();
+                if restarted {
+                    // Read back from the files of the log, once opened again
+                    fc.close().await.unwrap();
+                    fc = env.open().await;
+                    truncate(&fc, 1, 1, 19).await.unwrap();
+                }
                 let chunks = env.snapshot_chunks(1).await;
                 let stream = env.append_entries(&fc, 1);
                 env.fs.pause_at(n);
@@ -1903,6 +1907,50 @@ fn test_follower_controller_install_snapshot_while_applying_committed_entries() 
     }
     let discarded = "Discarded the committed entries read before the snapshot install";
     assert!(logs.iter().any(|line| line.contains(discarded)));
+}
+
+/// The leader is gone before the follower answers the snapshot that it
+/// installed: the install fails, and the follower keeps the snapshot.
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
+    let mut failed = false;
+    for (k, n) in (3..=8).flat_map(|k| (1..=20).map(move |n| (k, n))) {
+        failed |= simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let chunks = env.snapshot_chunks(1).await;
+            let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+            let handler = {
+                let fc = Rc::clone(&fc);
+                env.runtime
+                    .spawn(async move { fc.install_snapshot(end).await })
+            };
+            for chunk in chunks {
+                caller.credit().await;
+                caller.send(Bytes::from(chunk.encode_to_vec()));
+            }
+            caller.credit().await;
+            caller.half_close();
+            // Gone while the follower installs the snapshot
+            for _ in 0..k {
+                yield_now().await;
+            }
+            env.fs.pause_at(n);
+            yield_now().await;
+            drop(caller);
+            let result = handler.await;
+            let unanswered = matches!(
+                result,
+                Err(FollowerError::Unavailable { context, .. }) if context == "failed to send snapshot response"
+            );
+            if unanswered {
+                assert_eq!(fc.commit_offset(), 99);
+            }
+            fc.close().await.unwrap();
+            unanswered
+        });
+    }
+    assert!(failed);
 }
 
 /// The log fails to read a committed entry that the state applier reads back
@@ -2868,4 +2916,18 @@ impl<F: Fs + 'static> FollowerController<F> {
             self.split_parent_hash_range.borrow().clone(),
         )
     }
+}
+
+/// Lets the other tasks that are ready run, once.
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await
 }

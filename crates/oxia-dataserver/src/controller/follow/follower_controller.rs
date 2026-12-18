@@ -1093,14 +1093,16 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<i64, FollowerError> {
         loop {
             let _lock = self.rw_mutex.read().await;
-            let synchronizer = self.log_synchronizer.borrow().clone();
-            let Some(synchronizer) = synchronizer.filter(|synchronizer| synchronizer.is_valid())
-            else {
+            let synchronizer = self
+                .log_synchronizer
+                .borrow()
+                .clone()
+                .filter(|synchronizer| {
+                    synchronizer.is_valid() && self.snapshot_generation.get() == snapshot_generation
+                });
+            let Some(synchronizer) = synchronizer else {
                 return Ok(i64::MAX);
             };
-            if self.snapshot_generation.get() != snapshot_generation {
-                return Ok(i64::MAX);
-            }
             let offset = self.commit_offset.get() + 1;
             if offset > max_inclusive {
                 return Ok(i64::MAX);
