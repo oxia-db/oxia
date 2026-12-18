@@ -25,5 +25,6 @@ pub mod quorum;
 pub mod rpc;
 pub mod security;
 pub mod sharding;
+pub mod time;
 pub mod url;
 pub mod validation;

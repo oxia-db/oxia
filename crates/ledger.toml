@@ -109,6 +109,11 @@ TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by 
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
 
+["common/time"]
+TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
+TestConcurrentBackOff_Context = { not_applicable = "Go exposes the context of the shared backoff to RetryNotify. The Rust backoff has no context: its task stops by being dropped." }
+# Owed: TestJitter, for the jitter, which comes with its first caller.
+
 ["common/validation"]
 TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
 TestIsSequenceValue = { ported = "oxia_common::validation::tests::test_is_sequence_value" }
