@@ -210,7 +210,7 @@ impl QuorumAckTracker {
         shared.ack_range(index as usize, shared.commit_offset.get() + 1, ack_offset);
         shared.cursors.set(index + 1);
         Ok(CursorAcker {
-            shared: Rc::clone(&self.shared),
+            shared: Some(Rc::clone(&self.shared)),
             index: index as usize,
             last_acked_offset: ack_offset,
         })
@@ -245,7 +245,8 @@ impl Drop for QuorumAckTracker {
 /// The acknowledgments of the cursor of a follower, as Go's `CursorAcker`.
 #[derive(Debug)]
 pub struct CursorAcker {
-    shared: Rc<Shared>,
+    /// The tracker, or none for the acker of an observer.
+    shared: Option<Rc<Shared>>,
     /// The index of the cursor: its bit in the acknowledgments of an entry.
     index: usize,
     /// The offset of the last entry that the cursor acknowledged.
@@ -262,7 +263,9 @@ impl CursorAcker {
     /// only a broken or hostile follower sends, nor does any once the tracker
     /// is closed.
     pub fn ack(&mut self, offset: i64) {
-        let shared = &*self.shared;
+        let Some(shared) = self.shared.as_deref() else {
+            return;
+        };
         if shared.closed.get() || offset > shared.head_offset.get() {
             return;
         }
@@ -270,6 +273,16 @@ impl CursorAcker {
         let from = self.last_acked_offset.max(shared.commit_offset.get()) + 1;
         shared.ack_range(self.index, from, offset);
         self.last_acked_offset = self.last_acked_offset.max(offset);
+    }
+}
+
+/// The acker of an observer, such as a member of a split child, as Go's
+/// `NewNoOpCursorAcker`: its acknowledgments don't count for the commit offset.
+pub fn new_no_op_cursor_acker() -> CursorAcker {
+    CursorAcker {
+        shared: None,
+        index: 0,
+        last_acked_offset: -1,
     }
 }
 

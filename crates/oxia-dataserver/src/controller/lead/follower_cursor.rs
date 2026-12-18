@@ -17,8 +17,10 @@
 //! A follower that is empty, or behind the first entry of the log, gets a
 //! snapshot of the leader's database first.
 //!
-//! Not ported yet: the cursors of the observers, such as the children of a
-//! split, and the metrics of the snapshots: Go's
+//! The cursor of an observer, such as a member of a split child, doesn't count
+//! for the commit offset, and seeds the observer with a snapshot.
+//!
+//! Not ported yet: the metrics of the snapshots: Go's
 //! `oxia_server_follower_cursor_snapshots_{started,completed,failed}`,
 //! `oxia_server_follower_cursor_snapshots_sent_bytes` and
 //! `oxia_server_follower_cursor_snapshots_transfer_time`, which come with the
@@ -32,15 +34,21 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
+use oxia_common::constant::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, ProtocolError,
+};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::time::backoff::BackOff;
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::quorum_ack_tracker::{CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker};
+use super::quorum_ack_tracker::{
+    CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker, new_no_op_cursor_acker,
+};
 use crate::db::kvstore::Snapshot;
 use crate::db::{Db, DbError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
@@ -97,6 +105,76 @@ impl FollowerCursor {
         advertise_commit: bool,
     ) -> Result<Self, QuorumAckError> {
         let acker = tracker.new_cursor_acker(ack_offset)?;
+        let role = Role {
+            observer: false,
+            advertise_commit,
+            split_metadata: Vec::new(),
+        };
+        Ok(Self::start(
+            runtime, follower, term, namespace, shard, provider, tracker, wal, db, ack_offset,
+            acker, role,
+        ))
+    }
+
+    /// Starts the cursor of `follower`, an observer that doesn't count for the
+    /// commit offset, as Go's `NewObserverFollowerCursor`: the member of a
+    /// split child, `shard`, that holds the entries up to `ack_offset`. Its
+    /// streams carry `split_hash_range`, the range of the child, and
+    /// `split_parent_hash_range`, the one of the parent if known, which the
+    /// observer filters what it gets with. An observer that holds no entry is
+    /// seeded with a snapshot that holds one, once the leader commits one, and
+    /// it always gets the advances of the commit offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_observer<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
+        runtime: &Runtime,
+        follower: &str,
+        term: i64,
+        namespace: &str,
+        shard: i64,
+        provider: Rc<R>,
+        tracker: &Rc<QuorumAckTracker>,
+        wal: Rc<Wal<F>>,
+        db: Rc<Db<F>>,
+        ack_offset: i64,
+        split_hash_range: Option<&Int32HashRange>,
+        split_parent_hash_range: Option<&Int32HashRange>,
+    ) -> Self {
+        let role = Role {
+            observer: true,
+            advertise_commit: false,
+            split_metadata: split_metadata(split_hash_range, split_parent_hash_range),
+        };
+        Self::start(
+            runtime,
+            follower,
+            term,
+            namespace,
+            shard,
+            provider,
+            tracker,
+            wal,
+            db,
+            ack_offset,
+            new_no_op_cursor_acker(),
+            role,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
+        runtime: &Runtime,
+        follower: &str,
+        term: i64,
+        namespace: &str,
+        shard: i64,
+        provider: Rc<R>,
+        tracker: &Rc<QuorumAckTracker>,
+        wal: Rc<Wal<F>>,
+        db: Rc<Db<F>>,
+        ack_offset: i64,
+        acker: CursorAcker,
+        role: Role,
+    ) -> Self {
         let offsets = Rc::new(Offsets {
             last_pushed: Cell::new(ack_offset),
             ack_offset: Cell::new(ack_offset),
@@ -113,7 +191,7 @@ impl FollowerCursor {
             wal,
             db,
             offsets: Rc::clone(&offsets),
-            advertise_commit,
+            role,
             back_off: RefCell::new(BackOff::new(runtime.clone())),
             closing: Cell::new(false),
             sending_snapshot: Cell::new(false),
@@ -134,12 +212,12 @@ impl FollowerCursor {
             })
             .await;
         });
-        Ok(FollowerCursor {
+        FollowerCursor {
             shard,
             offsets,
             close,
             run,
-        })
+        }
     }
 
     /// Stops the cursor, as Go's `Close`, and waits for its task to end: the
@@ -169,6 +247,52 @@ impl FollowerCursor {
     }
 }
 
+/// What kind of follower a cursor streams to.
+#[derive(Debug)]
+struct Role {
+    /// An observer, such as a member of a split child, which always gets the
+    /// advances of the commit offset.
+    observer: bool,
+    /// Whether a regular follower gets the advances of the commit offset too,
+    /// as the term pins `FEATURE_COMMIT_ADVERTISEMENT`.
+    advertise_commit: bool,
+    /// The headers of the streams of a split observer.
+    split_metadata: Vec<(&'static str, String)>,
+}
+
+/// The headers of the streams of a split observer, as Go's `withSplitMetadata`:
+/// the hash range of the child, and the one of the parent if known. None for
+/// any other follower.
+fn split_metadata(
+    split_hash_range: Option<&Int32HashRange>,
+    split_parent_hash_range: Option<&Int32HashRange>,
+) -> Vec<(&'static str, String)> {
+    let Some(range) = split_hash_range else {
+        return Vec::new();
+    };
+    let mut metadata = vec![
+        (
+            METADATA_SPLIT_HASH_RANGE_MIN,
+            range.min_hash_inclusive.to_string(),
+        ),
+        (
+            METADATA_SPLIT_HASH_RANGE_MAX,
+            range.max_hash_inclusive.to_string(),
+        ),
+    ];
+    if let Some(parent) = split_parent_hash_range {
+        metadata.push((
+            METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+            parent.min_hash_inclusive.to_string(),
+        ));
+        metadata.push((
+            METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
+            parent.max_hash_inclusive.to_string(),
+        ));
+    }
+    metadata
+}
+
 struct Cursor<F: Fs, R> {
     runtime: Runtime,
     term: i64,
@@ -181,7 +305,7 @@ struct Cursor<F: Fs, R> {
     wal: Rc<Wal<F>>,
     db: Rc<Db<F>>,
     offsets: Rc<Offsets>,
-    advertise_commit: bool,
+    role: Role,
     back_off: RefCell<BackOff>,
     closing: Cell<bool>,
     sending_snapshot: Cell<bool>,
@@ -221,8 +345,21 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     }
 
     async fn run_once(&self) -> Result<(), CursorError> {
+        // A member of a split child starts from a snapshot of the parent that
+        // holds an entry: installing it records the split filter, and the
+        // member's log starts after that entry
+        let seeding = self.role.observer && self.offsets.ack_offset.get() == INVALID_OFFSET;
+        if seeding {
+            self.tracker
+                .waiter()
+                .wait_for_head_offset_or_commit_advance(i64::MAX, INVALID_OFFSET)
+                .await?;
+        }
         if self.should_send_snapshot() {
             self.send_snapshot().await?;
+        }
+        if seeding && self.offsets.ack_offset.get() == INVALID_OFFSET {
+            return Err(CursorError::SnapshotWithoutEntry);
         }
         self.stream_entries().await
     }
@@ -232,7 +369,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         let wal_first_offset = self.wal.first_offset();
         let commit_offset = self.tracker.commit_offset();
         if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
-            if wal_first_offset == 0 {
+            // A split child must be seeded with a snapshot instead
+            if wal_first_offset == 0 && !self.role.observer {
                 return false;
             }
             tracing::info!(
@@ -265,7 +403,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn send_snapshot(&self) -> Result<(), CursorError> {
         let stream = self
             .provider
-            .send_snapshot(&self.follower, &self.namespace, self.shard, self.term, &[])
+            .send_snapshot(
+                &self.follower,
+                &self.namespace,
+                self.shard,
+                self.term,
+                &self.role.split_metadata,
+            )
             .await?;
         self.sending_snapshot.set(true);
         let result = match self.db.snapshot().await {
@@ -349,7 +493,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn stream_entries(&self) -> Result<(), CursorError> {
         let stream = self
             .provider
-            .get_replicate_stream(&self.follower, &self.namespace, self.shard, self.term, &[])
+            .get_replicate_stream(
+                &self.follower,
+                &self.namespace,
+                self.shard,
+                self.term,
+                &self.role.split_metadata,
+            )
             .await?;
         let current_offset = self.offsets.ack_offset.get();
         let mut reader = self.wal.reader(current_offset)?;
@@ -432,7 +582,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         current_offset: i64,
         last_sent_commit_offset: i64,
     ) -> Result<i64, CursorError> {
-        if !self.advertise_commit {
+        if !self.role.observer && !self.role.advertise_commit {
             waiter.wait_for_head_offset(current_offset + 1).await?;
             return Ok(last_sent_commit_offset);
         }
@@ -517,6 +667,10 @@ pub enum CursorError {
     /// The cursor closed while it sent a snapshot.
     #[error("the follower cursor closed")]
     Closed,
+    /// The snapshot that seeded a split child holds no entry of the parent:
+    /// the database had not applied the committed one yet.
+    #[error("the snapshot sent to the split child holds no entry of the parent")]
+    SnapshotWithoutEntry,
 }
 
 impl CursorError {

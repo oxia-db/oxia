@@ -30,10 +30,12 @@ use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
 use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
-    DeleteRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView, NotificationBatch,
-    NotificationsRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
+    DeleteRequest, GetResponse, GetSequenceUpdatesRequestView, Int32HashRange, ListRequestView,
+    NotificationBatch, NotificationsRequestView, RangeScanRequestView, ReadRequestView,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
@@ -94,8 +96,8 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// An entry that fails to apply, as the store fails, is applied again from the
 /// log until it is, or the term ends: the next entries wait for it.
 ///
-/// Not ported yet: the observers, the freeze and the splits, the status and the
-/// deletion of the shard, and the metrics.
+/// Not ported yet: the freeze and the splits, the status and the deletion of
+/// the shard, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -135,6 +137,10 @@ struct State {
     leader_election_head_entry_id: EntryId,
     /// The cursors of the followers of the term, by name.
     followers: HashMap<String, FollowerCursor>,
+    /// The cursors of the observers of the term, such as the members of a
+    /// split child, by the name of the observer and its shard, as Go's
+    /// `observers`.
+    observers: HashMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     leading: Option<Leading>,
 }
@@ -214,6 +220,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 replication_factor: 0,
                 leader_election_head_entry_id: invalid_entry_id(),
                 followers: HashMap::new(),
+                observers: HashMap::new(),
                 leading: None,
             }),
         }))
@@ -736,6 +743,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         for (_, cursor) in followers {
             cursor.close().await;
         }
+        let observers = std::mem::take(&mut self.state.borrow_mut().observers);
+        for (_, cursor) in observers {
+            cursor.close().await;
+        }
     }
 
     /// Attaches a follower to the shard that leads its term, as Go's
@@ -750,7 +761,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
     /// - [`LeaderError::FollowerMissingFeatures`]: the follower doesn't
     ///   support the features that the shard requires.
-    /// - [`LeaderError::ObserversNotSupported`]: the follower is an observer.
     /// - [`LeaderError::AllFollowersAttached`]: the replication factor has no
     ///   room for another follower.
     /// - [`LeaderError::FollowerAhead`]: the follower committed entries that
@@ -803,17 +813,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                     });
                 }
             }
-            if request.observer {
-                return Err(LeaderError::ObserversNotSupported);
+            let tracker = Rc::clone(&leading.tracker);
+            if !request.observer {
+                if state.followers.contains_key(&*follower) {
+                    return Ok(());
+                }
+                if state.followers.len() == state.replication_factor as usize - 1 {
+                    return Err(LeaderError::AllFollowersAttached);
+                }
             }
-            if state.followers.contains_key(&*follower) {
-                return Ok(());
-            }
-            if state.followers.len() == state.replication_factor as usize - 1 {
-                return Err(LeaderError::AllFollowersAttached);
-            }
-            Rc::clone(&leading.tracker)
+            tracker
         };
+        if request.observer {
+            return self
+                .add_observer_follower(request, &follower, &tracker)
+                .await;
+        }
         let head = entry_id_of(request.follower_head_entry_id.as_option());
         self.add_follower_cursor(&tracker, &follower, head, request.follower_commit_offset)
             .await
@@ -890,6 +905,105 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             "Added follower"
         );
         state.followers.insert(follower.to_owned(), cursor);
+        Ok(())
+    }
+
+    /// Attaches an observer, as Go's `addObserverFollower`: the member of the
+    /// shard of the request's target, such as a split child, or of this shard
+    /// without one. A node can observe for several shards, each with a cursor.
+    /// An observer already attached is left as it is.
+    async fn add_observer_follower(
+        &self,
+        request: &AddFollowerRequestView<'_>,
+        follower: &str,
+        tracker: &Rc<QuorumAckTracker>,
+    ) -> Result<(), LeaderError> {
+        let target_shard = request.target_shard.unwrap_or(self.shard);
+        let observer_key = format!("{follower}:{target_shard}");
+        if self.state.borrow().observers.contains_key(&observer_key) {
+            return Ok(());
+        }
+        let head = entry_id_of(request.follower_head_entry_id.as_option());
+        self.add_observer(
+            tracker,
+            observer_key,
+            follower,
+            head,
+            target_shard,
+            request.split_hash_range.as_option(),
+            request.split_parent_hash_range.as_option(),
+        )
+        .await
+    }
+
+    /// Attaches the cursor of the observer `follower` of `target_shard`, whose
+    /// log ends at `head`, once it is truncated where it diverges from the
+    /// leader's, as Go's `addObserver`. The cursor streams in the leader's
+    /// term, which the coordinator fences the child with.
+    #[allow(clippy::too_many_arguments)]
+    async fn add_observer(
+        &self,
+        tracker: &Rc<QuorumAckTracker>,
+        observer_key: String,
+        follower: &str,
+        head: EntryId,
+        target_shard: i64,
+        split_hash_range: Option<&Int32HashRangeView<'_>>,
+        split_parent_hash_range: Option<&Int32HashRangeView<'_>>,
+    ) -> Result<(), LeaderError> {
+        let term = self.term();
+        // The commit offset of an observer is of the shard it observes for,
+        // not of the leader's
+        let head = self
+            .truncate_follower_if_needed(tracker, follower, target_shard, &head, None)
+            .await
+            .inspect_err(|error| {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    follower,
+                    follower_head_term = head.term,
+                    follower_head_offset = head.offset,
+                    term,
+                    %error,
+                    "Failed to truncate observer follower"
+                );
+            })?;
+        let range = |view: &Int32HashRangeView<'_>| Int32HashRange {
+            min_hash_inclusive: view.min_hash_inclusive,
+            max_hash_inclusive: view.max_hash_inclusive,
+            ..Int32HashRange::default()
+        };
+        let split_hash_range = split_hash_range.map(range);
+        let split_parent_hash_range = split_parent_hash_range.map(range);
+        let cursor = FollowerCursor::new_observer(
+            &self.runtime,
+            follower,
+            term,
+            &self.namespace,
+            target_shard,
+            Rc::clone(&self.rpc),
+            tracker,
+            Rc::clone(&self.wal),
+            self.db()?,
+            head.offset,
+            split_hash_range.as_ref(),
+            split_parent_hash_range.as_ref(),
+        );
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            follower,
+            follower_head_term = head.term,
+            follower_head_offset = head.offset,
+            head_offset = self.wal.last_offset(),
+            term,
+            "Added observer follower"
+        );
+        self.state
+            .borrow_mut()
+            .observers
+            .insert(observer_key, cursor);
         Ok(())
     }
 
@@ -1803,9 +1917,6 @@ pub enum LeaderError {
     /// The replication factor has no room for another follower.
     #[error("all followers are already attached")]
     AllFollowersAttached,
-    /// An observer, such as a split child, which is not ported yet.
-    #[error("the observers are not supported yet")]
-    ObserversNotSupported,
     /// A call to a follower failed.
     #[error("{0}")]
     Rpc(#[from] Status),
@@ -1869,7 +1980,6 @@ impl From<LeaderError> for Status {
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
-            | LeaderError::ObserversNotSupported
             | LeaderError::SessionNotRegistered { .. }
             | LeaderError::Wal(_)
             | LeaderError::Db(_)

@@ -33,6 +33,43 @@ const NAMESPACE: &str = "default";
 const SHARD: i64 = 2;
 
 #[test]
+fn test_follower_cursor_split_metadata() {
+    let child = Int32HashRange {
+        min_hash_inclusive: 0,
+        max_hash_inclusive: 100,
+        ..Int32HashRange::default()
+    };
+    let parent = Int32HashRange {
+        min_hash_inclusive: 0,
+        max_hash_inclusive: 200,
+        ..Int32HashRange::default()
+    };
+    let pairs = |pairs: &[(&'static str, &str)]| {
+        pairs
+            .iter()
+            .map(|(key, value)| (*key, value.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(split_metadata(None, None), pairs(&[]));
+    assert_eq!(
+        split_metadata(Some(&child), None),
+        pairs(&[
+            (METADATA_SPLIT_HASH_RANGE_MIN, "0"),
+            (METADATA_SPLIT_HASH_RANGE_MAX, "100"),
+        ])
+    );
+    assert_eq!(
+        split_metadata(Some(&child), Some(&parent)),
+        pairs(&[
+            (METADATA_SPLIT_HASH_RANGE_MIN, "0"),
+            (METADATA_SPLIT_HASH_RANGE_MAX, "100"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "200"),
+        ])
+    );
+}
+
+#[test]
 fn test_follower_cursor() {
     simulate(async |mut env| {
         let tracker = Rc::new(QuorumAckTracker::new(3, INVALID_OFFSET, INVALID_OFFSET));
@@ -145,6 +182,93 @@ fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it()
             tracker.close();
         });
     }
+}
+
+#[test]
+fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
+    simulate(async |mut env| {
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        env.append_entries(2).await;
+        let mut regular = tracker.new_cursor_acker(0).unwrap();
+
+        let fc = env.observer(&tracker, 0);
+        let req = env.next_append().await;
+        assert_eq!(req.entry.offset, 1);
+        assert_eq!(req.commit_offset, 0);
+        assert_eq!(
+            *env.provider.metadata.borrow(),
+            vec![
+                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
+            ]
+        );
+
+        tracker.advance_head_offset(1);
+        regular.ack(1);
+        assert_eq!(tracker.commit_offset(), 1);
+
+        let req = env.next_append().await;
+        assert!(req.entry.as_option().is_none());
+        assert_eq!(req.commit_offset, 1);
+        assert_eq!(req.term, 1);
+
+        env.no_append().await;
+        fc.close().await;
+        tracker.close();
+    });
+}
+
+#[test]
+fn test_observer_follower_cursor_seeds_child_with_an_entry() {
+    simulate(async |mut env| {
+        let tracker = Rc::new(QuorumAckTracker::new(3, INVALID_OFFSET, INVALID_OFFSET));
+        env.append_entries(1).await;
+        let mut regular = tracker.new_cursor_acker(INVALID_OFFSET).unwrap();
+
+        let fc = env.observer(&tracker, INVALID_OFFSET);
+        env.runtime.sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            env.provider.snapshots.get(),
+            0,
+            "snapshot sent before the first commit"
+        );
+        assert!(
+            env.appends.try_recv().is_err(),
+            "entries sent before the first commit"
+        );
+
+        tracker.advance_head_offset(0);
+        regular.ack(0);
+
+        // The first snapshot is taken before the database applies entry 0
+        for ack_offset in [INVALID_OFFSET, 0] {
+            let chunks = env.next_snapshot().await;
+            assert!(chunks.iter().all(|chunk| chunk.term == 1));
+            env.snapshot_responses
+                .send(Ok(SnapshotResponse {
+                    ack_offset,
+                    ..SnapshotResponse::default()
+                }))
+                .unwrap();
+        }
+        assert_eq!(
+            *env.provider.snapshot_metadata.borrow(),
+            vec![
+                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
+            ]
+        );
+
+        env.append_entries(2).await;
+        tracker.advance_head_offset(1);
+        let mut req = env.next_append().await;
+        while req.entry.as_option().is_none() {
+            req = env.next_append().await;
+        }
+        assert_eq!(req.entry.offset, 1);
+        assert_eq!(env.provider.snapshots.get(), 2);
+        fc.close().await;
+    });
 }
 
 #[test]
@@ -488,6 +612,28 @@ impl Env {
         .unwrap()
     }
 
+    fn observer(&self, tracker: &Rc<QuorumAckTracker>, ack_offset: i64) -> FollowerCursor {
+        let range = Int32HashRange {
+            min_hash_inclusive: 0,
+            max_hash_inclusive: 100,
+            ..Int32HashRange::default()
+        };
+        FollowerCursor::new_observer(
+            &self.runtime,
+            "f1",
+            1,
+            NAMESPACE,
+            SHARD,
+            Rc::clone(&self.provider),
+            tracker,
+            Rc::clone(&self.wal),
+            Rc::clone(&self.db),
+            ack_offset,
+            Some(&range),
+            None,
+        )
+    }
+
     async fn next_snapshot(&mut self) -> Vec<SnapshotChunk> {
         let mut chunks = Vec::new();
         loop {
@@ -577,6 +723,8 @@ struct FakeProvider {
     snapshot_responses: Rc<Mutex<SnapshotResponses>>,
     get_replicate_stream: RefCell<Box<dyn FnMut() -> Result<(), Status>>>,
     send: Rc<SendHook>,
+    metadata: RefCell<Vec<(&'static str, String)>>,
+    snapshot_metadata: RefCell<Vec<(&'static str, String)>>,
 }
 
 impl ReplicateStreamProvider for FakeProvider {
@@ -595,7 +743,7 @@ impl ReplicateStreamProvider for FakeProvider {
             (follower, namespace, shard, term),
             ("f1", NAMESPACE, SHARD, 1)
         );
-        assert!(metadata.is_empty());
+        *self.metadata.borrow_mut() = metadata.to_vec();
         self.streams.set(self.streams.get() + 1);
         (self.get_replicate_stream.borrow_mut())()?;
         self.open.set(self.open.get() + 1);
@@ -619,7 +767,7 @@ impl ReplicateStreamProvider for FakeProvider {
             (follower, namespace, shard, term),
             ("f1", NAMESPACE, SHARD, 1)
         );
-        assert!(metadata.is_empty());
+        *self.snapshot_metadata.borrow_mut() = metadata.to_vec();
         self.snapshots.set(self.snapshots.get() + 1);
         self.open.set(self.open.get() + 1);
         Ok(FakeSnapshot {
@@ -764,6 +912,8 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             snapshot_responses: Rc::new(Mutex::new(snapshot_responses_rx)),
             get_replicate_stream: RefCell::new(Box::new(|| Ok(()))),
             send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
+            metadata: RefCell::default(),
+            snapshot_metadata: RefCell::default(),
         });
         test(Env {
             runtime: runtime.clone(),

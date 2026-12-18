@@ -299,6 +299,26 @@ fn test_quorum_ack_tracker_adding_cursors_rf3() {
 }
 
 #[test]
+fn test_no_op_cursor_acker_does_not_affect_quorum() {
+    let tracker = QuorumAckTracker::new(3, 1, INVALID_OFFSET);
+    assert_eq!(tracker.head_offset(), 1);
+    assert_eq!(tracker.commit_offset(), INVALID_OFFSET);
+
+    tracker.advance_head_offset(2);
+    tracker.advance_head_offset(3);
+
+    let mut c1 = tracker.new_cursor_acker(INVALID_OFFSET).unwrap();
+    let mut no_op = new_no_op_cursor_acker();
+
+    no_op.ack(2);
+    no_op.ack(3);
+    assert_eq!(tracker.commit_offset(), INVALID_OFFSET);
+
+    c1.ack(2);
+    assert_eq!(tracker.commit_offset(), 2);
+}
+
+#[test]
 fn test_quorum_ack_tracker_adding_cursors_rf5() {
     let tracker = QuorumAckTracker::new(5, 10, 5);
     assert_eq!(tracker.head_offset(), 10);

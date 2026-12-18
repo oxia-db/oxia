@@ -1474,47 +1474,80 @@ fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
 
 #[test]
 fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+    for observer in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_term_history().await;
+            env.rpc
+                .truncate_error
+                .replace(Some(GrpcStatus::new(Code::Unknown, "injected")));
+            let err = if observer {
+                add_observer(&lc, 3, "f1", (0, 0), None).await
+            } else {
+                add_follower(&lc, 3, "f1", (0, 0), None).await
+            }
+            .unwrap_err();
+            assert!(
+                matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
+                "{err}"
+            );
+            assert_eq!(GrpcStatus::from(err).message(), "injected");
+            let truncates = env.rpc.truncates.borrow().clone();
+            assert_eq!(
+                (
+                    truncates[0].1.head_entry_id.term,
+                    truncates[0].1.head_entry_id.offset
+                ),
+                (INVALID_TERM, INVALID_OFFSET)
+            );
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_add_observer_follower() {
     simulate(async |env| {
-        let lc = env.leader_with_term_history().await;
-        env.rpc
-            .truncate_error
-            .replace(Some(GrpcStatus::new(Code::Unknown, "injected")));
-        let err = add_follower(&lc, 3, "f1", (0, 0), None).await.unwrap_err();
-        assert!(
-            matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
-            "{err}"
-        );
-        assert_eq!(GrpcStatus::from(err).message(), "injected");
-        let truncates = env.rpc.truncates.borrow().clone();
-        assert_eq!(
-            (
-                truncates[0].1.head_entry_id.term,
-                truncates[0].1.head_entry_id.offset
-            ),
-            (INVALID_TERM, INVALID_OFFSET)
-        );
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        let request = become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        become_leader_with(&lc, &request).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+
+        add_follower(&lc, 5, "f2", invalid, None).await.unwrap();
+        // The replication factor has no room for another regular follower
+        let err = add_follower(&lc, 5, "f3", invalid, None).await.unwrap_err();
+        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+
+        // But it has for an observer, once
+        add_observer(&lc, 5, "observer-1", invalid, None)
+            .await
+            .unwrap();
+        add_observer(&lc, 5, "observer-1", invalid, None)
+            .await
+            .unwrap();
+        add_observer(&lc, 5, "observer-2", invalid, None)
+            .await
+            .unwrap();
+        assert_eq!(lc.state.borrow().observers.len(), 2);
+
         lc.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_leader_controller_add_follower_rejects_observers() {
+fn test_leader_controller_observer_closed_on_new_term() {
     simulate(async |env| {
-        let lc = env.leader_with_term_history().await;
-        let request = AddFollowerRequest {
-            shard: SHARD,
-            term: 3,
-            follower_name: b"f1".to_vec(),
-            observer: true,
-            ..AddFollowerRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let err = lc
-            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        let lc = env.leader(5).await;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 5, "observer-1", invalid, None)
             .await
-            .unwrap_err();
-        assert!(matches!(err, LeaderError::ObserversNotSupported), "{err}");
-        assert_eq!(GrpcStatus::from(err).code(), Code::Unknown);
+            .unwrap();
+
+        new_term(&lc, 6).await.unwrap();
+        assert_eq!(lc.term(), 6);
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().observers.is_empty());
+
         lc.close().await.unwrap();
     });
 }
@@ -2326,6 +2359,32 @@ async fn add_follower(
         }
         .into(),
         follower_commit_offset: commit_offset,
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn add_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    target_shard: Option<i64>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        observer: true,
+        target_shard,
         ..AddFollowerRequest::default()
     };
     let bytes = request.encode_to_vec();
