@@ -1,0 +1,661 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The follower of a shard, as `follower_controller.go` is in Go.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::fmt;
+use std::rc::{Rc, Weak};
+use std::time::UNIX_EPOCH;
+
+use buffa::{EnumValue, MessageView};
+use oxia_common::compare::Encoder;
+use oxia_common::constant::ProtocolError;
+use oxia_common::feature;
+use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::replication::{
+    DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
+    GetStatusResponse, KeySortingType, LogEntryView, NewTermOptionsView, NewTermRequestView,
+    NewTermResponse, ServingStatus, TruncateRequestView, TruncateResponse,
+};
+use oxia_runtime::Runtime;
+use roble::Fs;
+use tokio::sync::RwLock;
+
+use crate::controller::statemachine::StateMachineError;
+use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
+
+/// The follower of a shard, as Go's `followerController`. It takes the terms
+/// that the coordinator gives it, and truncates its log to the head the leader
+/// of the term chose.
+///
+/// Its gate, as Go's lock, is the read-write lock that the changes of term,
+/// of log and of database close.
+pub struct FollowerController<F: Fs> {
+    namespace: String,
+    shard: i64,
+    runtime: Runtime,
+    rw_mutex: RwLock<()>,
+    closed: Cell<bool>,
+    status: Cell<ServingStatus>,
+    term: Cell<i64>,
+    /// The commit offset already applied in the database.
+    commit_offset: Rc<Cell<i64>>,
+    /// The offset of the last entry appended, and not synced yet maybe.
+    last_appended_offset: Cell<i64>,
+    wal: Rc<Wal<F>>,
+    /// None once closed.
+    db: RefCell<Option<Rc<Db<F>>>>,
+}
+
+impl<F: Fs> fmt::Debug for FollowerController<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FollowerController")
+            .field("namespace", &self.namespace)
+            .field("shard", &self.shard)
+            .field("status", &self.status.get())
+            .field("term", &self.term.get())
+            .field("commit_offset", &self.commit_offset.get())
+            .field("closed", &self.closed.get())
+            .finish()
+    }
+}
+
+impl<F: Fs + 'static> FollowerController<F> {
+    /// Opens the follower of `shard` of `namespace`, as Go's
+    /// `NewFollowerController`: its database, with the key sorting of
+    /// `new_term_options`, or its own without one, then its log. It is fenced
+    /// if its database recorded a term, and else no member of the shard.
+    ///
+    /// # Errors
+    ///
+    /// - Those of [`Db::open`], of [`Db::read_term`], and of the reads of the
+    ///   database's commit offset.
+    /// - Those of [`wal::Factory::new_wal`].
+    pub async fn new(
+        kv_factory: &kvstore::Factory<F>,
+        wal_factory: &wal::Factory<F>,
+        runtime: Runtime,
+        namespace: &str,
+        shard: i64,
+        new_term_options: Option<&NewTermOptionsView<'_>>,
+    ) -> Result<Rc<Self>, FollowerError> {
+        let (raw_term, raw_commit_offset, db) =
+            init_database(kv_factory, namespace, shard, new_term_options).await?;
+        let commit_offset = Rc::new(Cell::new(raw_commit_offset));
+        let controller = Rc::new(OnceCell::new());
+        let provider = DbProvider {
+            commit_offset: Rc::clone(&commit_offset),
+            controller: Rc::clone(&controller),
+        };
+        let wal = match wal_factory.new_wal(namespace, shard, provider).await {
+            Ok(wal) => wal,
+            Err(err) => {
+                let _ = db.close().await;
+                return Err(err.into());
+            }
+        };
+        let mut last_appended_offset = wal.last_offset();
+        if last_appended_offset == INVALID_OFFSET {
+            last_appended_offset = raw_commit_offset;
+        }
+        let status = if raw_term != INVALID_TERM {
+            ServingStatus::FENCED
+        } else {
+            ServingStatus::NOT_MEMBER
+        };
+        let fc = Rc::new(FollowerController {
+            namespace: namespace.to_owned(),
+            shard,
+            runtime,
+            rw_mutex: RwLock::new(()),
+            closed: Cell::new(false),
+            status: Cell::new(status),
+            term: Cell::new(raw_term),
+            commit_offset,
+            last_appended_offset: Cell::new(last_appended_offset),
+            wal,
+            db: RefCell::new(Some(Rc::new(db))),
+        });
+        let _ = controller.set(Rc::downgrade(&fc));
+        tracing::info!(
+            namespace,
+            shard,
+            term = raw_term,
+            head_offset = last_appended_offset,
+            commit_offset = raw_commit_offset,
+            "Created follower"
+        );
+        Ok(fc)
+    }
+
+    /// Closes the follower, as Go's `Close`: it closes the log and the
+    /// database. Closing it again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Wal::close`] and of [`Db::close`]. Both are closed even when
+    /// the other fails.
+    pub async fn close(&self) -> Result<(), FollowerError> {
+        if self.closed.replace(true) {
+            return Ok(());
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term.get(),
+            "Closing follower controller"
+        );
+        let result = self.shut_down(false).await;
+        match &result {
+            Ok(()) => tracing::info!(
+                namespace = self.namespace,
+                shard = self.shard,
+                "Follower controller closed"
+            ),
+            Err(error) => tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                %error,
+                "Follower controller closed with error"
+            ),
+        }
+        result
+    }
+
+    async fn shut_down(&self, delete: bool) -> Result<(), FollowerError> {
+        let _lock = self.rw_mutex.write().await;
+        let db =
+            self.db.borrow_mut().take().and_then(Rc::into_inner).expect(
+                "the follower shuts down once, and holds its database alone under the lock",
+            );
+        let (wal, db) = if delete {
+            (self.wal.delete().await, db.delete().await)
+        } else {
+            (self.wal.close().await, db.close().await)
+        };
+        wal?;
+        db?;
+        Ok(())
+    }
+
+    /// The status of the shard.
+    pub fn status(&self) -> ServingStatus {
+        self.status.get()
+    }
+
+    /// The term of the shard, or [`INVALID_TERM`] before the first one.
+    pub fn term(&self) -> i64 {
+        self.term.get()
+    }
+
+    /// The offset of the last entry applied to the database.
+    pub fn commit_offset(&self) -> i64 {
+        self.commit_offset.get()
+    }
+
+    /// Fences the follower in the term of `request`, as Go's `NewTerm`: it
+    /// records the term, with its options, and returns the head of its log
+    /// and the commit offset of its database, for the election.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::InvalidTerm`]: the term is before the follower's.
+    /// - [`FollowerError::UnsupportedFeatures`]: the term pins features that
+    ///   this binary doesn't support.
+    /// - [`FollowerError::Unavailable`]: the database or the log failed.
+    pub async fn new_term(
+        &self,
+        req: &NewTermRequestView<'_>,
+    ) -> Result<NewTermResponse, FollowerError> {
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        let new_term = req.term;
+        let new_term_options = req.options.as_option();
+        if new_term < self.term.get() {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                current_term = self.term.get(),
+                new_term,
+                "Failed to fence with invalid term"
+            );
+            return Err(FollowerError::InvalidTerm {
+                term: new_term,
+                current: self.term.get(),
+            });
+        }
+        let _lock = self.rw_mutex.write().await;
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        if new_term < self.term.get() {
+            return Err(FollowerError::InvalidTerm {
+                term: new_term,
+                current: self.term.get(),
+            });
+        }
+
+        let unsupported = feature::unsupported(
+            new_term_options
+                .into_iter()
+                .flat_map(|options| options.features.iter().copied()),
+        );
+        if !unsupported.is_empty() {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                new_term,
+                ?unsupported,
+                "Rejecting new term: it pins features not supported by this binary"
+            );
+            return Err(FollowerError::UnsupportedFeatures {
+                term: new_term,
+                features: unsupported,
+            });
+        }
+
+        let db = self.db()?;
+        let db_option = TermOptions::of_new_term(new_term_options);
+        db.enable_notifications(db_option.notifications_enabled);
+        db.update_term(new_term, &db_option, self.now_millis())
+            .await
+            .map_err(|e| unavailable("persistent term failed", e))?;
+        self.term.set(new_term);
+        self.status.set(ServingStatus::FENCED);
+
+        self.wal
+            .sync()
+            .await
+            .map_err(|e| unavailable("wal sync failed", e))?;
+        let (head_entry_id, commit_offset) =
+            match get_log_state::<F, FollowerError>(&self.wal, &db).await {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(
+                        namespace = self.namespace,
+                        shard = self.shard,
+                        %error,
+                        new_term,
+                        "Failed to get the head entry"
+                    );
+                    return Err(unavailable("get head entry failed", error));
+                }
+            };
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = new_term,
+            head_term = head_entry_id.term,
+            head_offset = head_entry_id.offset,
+            commit_offset,
+            "Follower successfully initialized in new term"
+        );
+        Ok(NewTermResponse {
+            head_entry_id: head_entry_id.into(),
+            features_enabled: db.features().iter().map(EnumValue::from).collect(),
+            commit_offset: Some(commit_offset),
+            ..NewTermResponse::default()
+        })
+    }
+
+    /// Truncates the log after the head entry of `req`, which the leader of
+    /// the term chose, as Go's `Truncate`, and makes the fenced node a
+    /// follower.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::InvalidStatus`]: the follower isn't fenced.
+    /// - [`FollowerError::InvalidTerm`]: the term isn't the follower's.
+    /// - [`FollowerError::TruncateBelowCommitOffset`]: the head is before the
+    ///   entries applied to the database.
+    /// - [`FollowerError::Unavailable`]: the log failed.
+    pub async fn truncate(
+        &self,
+        req: &TruncateRequestView<'_>,
+    ) -> Result<TruncateResponse, FollowerError> {
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        let _lock = self.rw_mutex.write().await;
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        if self.status.get() != ServingStatus::FENCED {
+            return Err(FollowerError::InvalidStatus {
+                status: self.status.get(),
+            });
+        }
+        if req.term != self.term.get() {
+            return Err(FollowerError::InvalidTerm {
+                term: req.term,
+                current: self.term.get(),
+            });
+        }
+        let head_offset = req.head_entry_id.offset;
+        let commit_offset = self.commit_offset.get();
+        if head_offset < commit_offset {
+            return Err(FollowerError::TruncateBelowCommitOffset {
+                offset: head_offset,
+                commit_offset,
+            });
+        }
+        self.status.set(ServingStatus::FOLLOWER);
+        let head_offset = self.wal.truncate(head_offset).await.map_err(|e| {
+            let context = format!(
+                "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {}",
+                self.wal.last_offset()
+            );
+            unavailable(context, e)
+        })?;
+        self.last_appended_offset.set(head_offset);
+        Ok(TruncateResponse {
+            head_entry_id: EntryId {
+                term: req.term,
+                offset: head_offset,
+                ..EntryId::default()
+            }
+            .into(),
+            ..TruncateResponse::default()
+        })
+    }
+
+    /// The status of the follower, as Go's `GetStatus`.
+    ///
+    /// # Errors
+    ///
+    /// [`FollowerError::Closed`]: the follower is closed.
+    pub fn get_status(
+        &self,
+        _request: &GetStatusRequestView<'_>,
+    ) -> Result<GetStatusResponse, FollowerError> {
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        Ok(GetStatusResponse {
+            term: self.term.get(),
+            status: self.status.get().into(),
+            head_offset: self.last_appended_offset.get(),
+            commit_offset: self.commit_offset.get(),
+            ..GetStatusResponse::default()
+        })
+    }
+
+    /// Closes the follower, and removes its log and its database, as Go's
+    /// `Delete`.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::InvalidTerm`]: the term is before the follower's.
+    /// - [`FollowerError::Unavailable`]: the log or the database failed.
+    pub async fn delete(
+        &self,
+        request: &DeleteShardRequestView<'_>,
+    ) -> Result<DeleteShardResponse, FollowerError> {
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        if request.term < self.term.get() {
+            return Err(FollowerError::InvalidTerm {
+                term: request.term,
+                current: self.term.get(),
+            });
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term.get(),
+            "Deleting shard"
+        );
+        self.closed.set(true);
+        match self.shut_down(true).await {
+            Ok(()) => {
+                tracing::info!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    "Follower controller deleted"
+                );
+                Ok(DeleteShardResponse::default())
+            }
+            Err(error) => {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    %error,
+                    "Follower controller deleted with error"
+                );
+                Err(unavailable("delete follower failed", error))
+            }
+        }
+    }
+
+    fn db(&self) -> Result<Rc<Db<F>>, FollowerError> {
+        self.db.borrow().clone().ok_or(DbError::Closed.into())
+    }
+
+    fn now_millis(&self) -> u64 {
+        let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
+        now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+async fn init_database<F: Fs>(
+    kv_factory: &kvstore::Factory<F>,
+    namespace: &str,
+    shard: i64,
+    new_term_options: Option<&NewTermOptionsView<'_>>,
+) -> Result<(i64, i64, Db<F>), FollowerError> {
+    let key_sorting = new_term_options.and_then(|options| encoder_of(options.key_sorting));
+    let db = Db::open(kv_factory, namespace, shard, key_sorting).await?;
+    let read = async {
+        let (term, db_term_options) = db.read_term().await?;
+        let options = match new_term_options {
+            Some(options) => TermOptions::of_new_term(Some(options)),
+            None => db_term_options,
+        };
+        db.enable_notifications(options.notifications_enabled);
+        let commit_offset = db.read_commit_offset().await?;
+        Ok::<_, DbError>((term, commit_offset))
+    }
+    .await;
+    match read {
+        Ok((term, commit_offset)) => Ok((term, commit_offset, db)),
+        Err(error) => {
+            let _ = db.close().await;
+            Err(error.into())
+        }
+    }
+}
+
+fn encoder_of(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
+    match key_sorting.as_known() {
+        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
+        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
+        _ => None,
+    }
+}
+
+async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
+where
+    F: Fs,
+    E: From<WalError> + From<StateMachineError>,
+{
+    let mut reader = wal.reverse_reader();
+    if !reader.has_next() {
+        return Ok(EntryId {
+            term: INVALID_TERM,
+            offset: INVALID_OFFSET,
+            ..EntryId::default()
+        });
+    }
+    let mut buf = Vec::new();
+    let record = reader.read_next(&mut buf).await?;
+    let entry =
+        LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
+    Ok(EntryId {
+        term: entry.term,
+        offset: entry.offset,
+        ..EntryId::default()
+    })
+}
+
+async fn get_log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
+where
+    F: Fs,
+    E: From<WalError> + From<DbError> + From<StateMachineError>,
+{
+    let commit_offset = db.read_commit_offset().await?;
+    let mut head = get_last_entry_id_in_wal::<F, E>(wal).await?;
+    if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
+        head = EntryId {
+            term: INVALID_TERM,
+            offset: commit_offset,
+            ..EntryId::default()
+        };
+    }
+    Ok((head, commit_offset))
+}
+
+fn unavailable(context: impl Into<String>, source: impl Into<FollowerError>) -> FollowerError {
+    FollowerError::Unavailable {
+        context: context.into(),
+        source: Box::new(source.into()),
+    }
+}
+
+struct DbProvider<F: Fs> {
+    commit_offset: Rc<Cell<i64>>,
+    controller: Rc<OnceCell<Weak<FollowerController<F>>>>,
+}
+
+impl<F: Fs + 'static> CommitOffsetProvider for DbProvider<F> {
+    fn commit_offset(&self) -> i64 {
+        self.commit_offset.get()
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(fc) = self.controller.get().and_then(Weak::upgrade) else {
+            return Ok(());
+        };
+        let Ok(_lock) = fc.rw_mutex.try_read() else {
+            return Err(Box::new(FollowerError::Busy));
+        };
+        let db = fc.db()?;
+        Ok(db.flush().await?)
+    }
+}
+
+/// Why the follower of a shard fails a call.
+#[derive(Debug, thiserror::Error)]
+pub enum FollowerError {
+    /// The follower is closed, as Go's `ErrResourceConflict`.
+    #[error("{}", ProtocolError::ResourceConflict)]
+    Closed,
+    /// The follower changes its log or its database, and the trimming of the
+    /// log doesn't wait for it, as Go's wrapped `ErrResourceConflict`.
+    #[error("the follower is busy: {}", ProtocolError::ResourceConflict)]
+    Busy,
+    /// A truncation below the entries applied, as Go's wrapped
+    /// `ErrResourceConflict`.
+    #[error(
+        "truncating below the commit offset. truncate-offset: {offset} - commit-offset: \
+         {commit_offset}: {}",
+        ProtocolError::ResourceConflict
+    )]
+    TruncateBelowCommitOffset {
+        /// The head that the truncation asks for.
+        offset: i64,
+        /// The offset of the last entry applied.
+        commit_offset: i64,
+    },
+    /// The term is not the follower's, or before it, as Go's
+    /// `ErrInvalidTerm`.
+    #[error("{}", ProtocolError::InvalidTerm)]
+    InvalidTerm {
+        /// The term of the call.
+        term: i64,
+        /// The term of the follower.
+        current: i64,
+    },
+    /// The follower isn't in the status the call needs, as Go's
+    /// `ErrInvalidStatus`.
+    #[error("{}", ProtocolError::InvalidStatus)]
+    InvalidStatus {
+        /// The status of the follower.
+        status: ServingStatus,
+    },
+    /// A new term pins features that this binary doesn't support, as Go's
+    /// wrapped `ErrUnsupportedFeatures`.
+    #[error(
+        "term {term} pins features {features:?} not supported by this binary: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    UnsupportedFeatures {
+        /// The term.
+        term: i64,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// The log or the database failed, as Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
+    Unavailable {
+        /// What failed.
+        context: String,
+        /// Why.
+        source: Box<FollowerError>,
+    },
+    /// The log failed.
+    #[error("{0}")]
+    Wal(#[from] WalError),
+    /// The database failed.
+    #[error("{0}")]
+    Db(#[from] DbError),
+    /// An entry of the log doesn't decode.
+    #[error("{0}")]
+    Apply(#[from] StateMachineError),
+}
+
+impl FollowerError {
+    fn status(&self) -> Status {
+        let protocol = match self {
+            FollowerError::Closed
+            | FollowerError::Busy
+            | FollowerError::TruncateBelowCommitOffset { .. } => ProtocolError::ResourceConflict,
+            FollowerError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
+            FollowerError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
+            FollowerError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
+            FollowerError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
+            FollowerError::Wal(_) | FollowerError::Db(_) | FollowerError::Apply(_) => {
+                return Status::new(Code::Unknown, self.to_string());
+            }
+        };
+        protocol.status(self.to_string(), None)
+    }
+}
+
+impl From<FollowerError> for Status {
+    /// The status that Go's `IntoGrpcStatusError` gives the error.
+    fn from(error: FollowerError) -> Self {
+        error.status()
+    }
+}
+
+#[cfg(test)]
+mod tests;
