@@ -115,6 +115,8 @@ impl Server {
     /// Those of [`start`](Self::start).
     pub fn new(mut options: Options) -> Result<Server, StartError> {
         options.fill_defaults();
+        options.validate()?;
+        kvstore::cleanup_snapshots(&options.storage.database.dir).map_err(StartError::Snapshots)?;
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
         let cores = options.server.cores().get();
@@ -206,6 +208,10 @@ pub enum StartError {
     /// A thread stopped as it started.
     #[error(transparent)]
     Thread(#[from] ThreadError),
+    /// The snapshots that a previous run left in the database directory
+    /// couldn't be removed.
+    #[error("failed to delete database snapshots: {0}")]
+    Snapshots(io::Error),
 }
 
 /// Why a thread of a server stopped before the server closed.

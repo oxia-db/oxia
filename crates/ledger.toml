@@ -709,7 +709,9 @@ TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_
 TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
 # Owed: TestPebbleRejectsInvalidNamespace, for its check of the namespace of the snapshot loader, which comes with the loader. test_factory_new_kv_rejects_invalid_namespace checks the one of a new store.
 TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
-# Owed: TestNewPebbleKVFactoryUsesDefaultOptions, for its check that the factory removes the snapshots, which comes with the snapshots. test_factory_uses_default_options checks the default options, and the directory of the stores.
+TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
+TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved = { ported = "oxia_dataserver::db::kvstore::tests::test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed" }
+TestPebbleCleanupSnapshots = { ported = "oxia_dataserver::db::kvstore::tests::test_cleanup_snapshots" }
 TestPebbleFactoryTakeMemTableSlotFailsWhenAllTaken = { not_applicable = "As TestPebbleMemTableSlots." }
 TestPebbleNewKVFailsWhenMarkerCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_kv_fails_when_marker_cannot_be_created" }
 TestPebbleGetPanicsOnUnknownComparison = { not_applicable = "Comparison is an enum, which has no unknown value." }
@@ -736,6 +738,18 @@ TestFactoryOptionsEnsureDefaultsKeepsSetFields = { ported = "oxia_dataserver::db
 TestPebbleLoggerInfof = { not_applicable = "The adapter that gives Pebble the server's logger. roble logs through tracing, to the subscriber of the host (docs/rust/2-architecture.md §6)." }
 TestPebbleLoggerErrorf = { not_applicable = "As TestPebbleLoggerInfof." }
 TestPebbleLoggerFatalfPanicsAfterLogging = { not_applicable = "As TestPebbleLoggerInfof." }
+TestPebbleSnapshot = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot" }
+TestPebbleSnapshotPathsStayUniqueAcrossReopen = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_paths_stay_unique_across_reopen" }
+# Owed: TestPebbleDatabaseGenerationCountsReplacementsAndDeletions, for the generations of a database, which come with the checkpoints of the backups.
+TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_new_fails_when_checkpoint_directory_exists" }
+TestPebbleSnapshotNewFailsWhenMarkerIsMissing = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_new_fails_when_marker_is_missing" }
+TestPebbleSnapshotNewFailsOnFilesystemErrors = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_new_fails_on_filesystem_errors" }
+TestPebbleSnapshotNewFailsWhenFlushFails = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_new_fails_on_filesystem_errors" }
+TestPebbleSnapshotCloseClosesPartiallyReadFile = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_close_closes_partially_read_file" }
+TestPebbleSnapshotChunkFailsWhenFileIsMissing = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_chunk_fails_when_file_is_missing" }
+TestPebbleSnapshotChunkFailsWhenFileCannotBeOpened = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_chunk_fails_on_filesystem_errors" }
+TestPebbleSnapshotChunkFailsOnFilesystemErrors = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_chunk_fails_on_filesystem_errors" }
+TestPebbleSnapshotChunkClosesFileOfChunkMultipleSize = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_snapshot_chunk_closes_file_of_chunk_multiple_size" }
 TestPebbleSnapshot_Loader = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader" }
 TestPebbleSnapshotLoader_SurvivesMachineCrash = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_survives_machine_crash" }
 TestPebbleSnapshotLoader_RejectsPathTraversal = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_rejects_path_traversal" }

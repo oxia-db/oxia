@@ -395,6 +395,25 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     assert!(!dir.0.exists());
 }
 
+/// The start removes the snapshots that a previous run left, as Go's factory
+/// does, and fails when it can't.
+#[test]
+fn test_server_new_fails_when_snapshots_cannot_be_removed() {
+    let dir = DataDir::new("snapshots");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("snapshots"), b"not a directory").unwrap();
+
+    let error = Server::new(options(1, &dir)).unwrap_err();
+
+    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("failed to delete database snapshots"),
+        "{error}"
+    );
+}
+
 /// The start refuses TLS and authentication, which the server doesn't
 /// support yet, rather than serve without them, before it writes anything.
 #[test]

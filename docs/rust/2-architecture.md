@@ -71,7 +71,7 @@ What the Go server shares across shards, and what becomes of it:
 |---|---|
 | One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10). |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
-| One snapshot counter, for the names under `snapshots`. | One per shard: the path already has the shard's id. |
+| One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
 | One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
 | One meter provider, set when the process starts. | One per server, passed in (§6). |
 
@@ -295,9 +295,11 @@ bet on small shards.
 - Its write-stall metrics, which its own list of metrics still owes, now that the
   store's metrics are roble's ([compatibility](4-compatibility.md) §4).
 - The operations on directories that its filesystem doesn't have: renaming and removing
-  one. The conversion of a store to another key encoding, the restore of its backup, the
-  installation of a snapshot and the cleanup of the snapshots do them, and their tests
-  wait for them. Its `destroy` empties the directory of a store, which Go removes.
+  one. The conversion of a store to another key encoding, the restore of its backup and the
+  installation of a snapshot do them, and their tests wait for them. The server removes
+  the snapshots of a previous run with the standard library when it starts, before its
+  cores open their stores, and the directory of a snapshot it closes stays, empty, until
+  then. Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal

@@ -51,7 +51,7 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
-use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
+use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, Snapshot, WriteBatch};
 use self::notifications::{NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker};
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
@@ -598,6 +598,16 @@ impl<F: Fs> Db<F> {
     /// database applied.
     pub async fn flush(&self) -> Result<(), DbError> {
         self.kv.flush().await
+    }
+
+    /// Takes a snapshot of the database's files, which a leader sends to a
+    /// follower, as Go's `Snapshot`: see [`Kv::snapshot`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Kv::snapshot`].
+    pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
+        self.kv.snapshot().await
     }
 
     /// The offset of the last log entry that the database applied, or
@@ -1546,6 +1556,13 @@ pub enum DbError {
     InconsistentSnapshot {
         /// What doesn't follow.
         reason: &'static str,
+    },
+    /// The directory of a new snapshot holds files already, as Pebble refuses
+    /// a checkpoint into a directory that exists.
+    #[error("checkpoint dir {} already exists", dir.display())]
+    SnapshotExists {
+        /// The directory of the snapshot.
+        dir: PathBuf,
     },
 }
 
