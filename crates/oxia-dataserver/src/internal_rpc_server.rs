@@ -22,15 +22,17 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use oxia_common::constant::METADATA_NAMESPACE;
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
-    GetStatusRequestView, NewTermRequestView,
+    DeleteShardRequestView, GetStatusRequestView, NewTermRequestView, TruncateRequestView,
 };
 use roble::Fs;
 
-use crate::controller::shards_director::ShardDirector;
+use crate::controller::follow::follower_controller::FollowerError;
+use crate::controller::shards_director::{DirectorError, ShardDirector};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -40,7 +42,11 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
     stream: ShardEnd,
 ) {
     let status = match stream.head().method.name {
+        "Replicate" => return replicate(director, stream).await,
+        "SendSnapshot" => return send_snapshot(director, stream).await,
         "NewTerm" => new_term(director, &stream).await,
+        "Truncate" => truncate(director, &stream).await,
+        "DeleteShard" => delete_shard(director, &stream).await,
         "BecomeLeader" => become_leader(director, &stream).await,
         "AddFollower" => add_follower(director, &stream).await,
         "GetStatus" => get_status(director, &stream).await,
@@ -61,6 +67,17 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let request = NewTermRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
+    tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
+    match director.get_follower() {
+        Ok(follower) => {
+            let response = follower.new_term(&request).await.inspect_err(|error| {
+                tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
+            })?;
+            return respond(stream, response.encode_to_vec()).await;
+        }
+        Err(DirectorError::ShardNotMember { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
     let leader = director
         .get_or_create_leader(&namespace, request.options.as_option())
         .await?;
@@ -95,6 +112,111 @@ async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, BecomeLeaderResponse::default().encode_to_vec()).await
 }
 
+async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = TruncateRequestView::decode_view(&message).map_err(decode_error)?;
+    let namespace = String::from_utf8_lossy(request.namespace);
+    tracing::info!(%namespace, shard = request.shard, term = request.term, "Received Truncate request");
+    let follower = director
+        .get_or_create_follower(&namespace, request.term, None)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(shard = request.shard, %error, "Truncate failed: could not get follower controller");
+        })?;
+    let response = follower.truncate(&request).await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %error, "Truncate failed");
+    })?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+/// Serves `Replicate`: the follower answers the stream and closes it. The
+/// split headers of an observer are not ported yet.
+async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: ShardEnd,
+) {
+    let shard = director.shard();
+    let term = stream.head().term.unwrap_or(-1);
+    let namespace = match header(&stream, METADATA_NAMESPACE) {
+        Ok(namespace) => namespace,
+        Err(status) => return stream.close(status),
+    };
+    tracing::info!(%namespace, shard, "Received Replicate request");
+    let follower = match director
+        .get_or_create_follower(&namespace, term, None)
+        .await
+    {
+        Ok(follower) => follower,
+        Err(error) => {
+            tracing::warn!(%namespace, shard, %error, "Replicate failed: could not get follower controller");
+            return stream.close(error.into());
+        }
+    };
+    if let Err(error) = follower.append_entries(stream, term).await
+        && !matches!(error, FollowerError::Canceled)
+    {
+        tracing::warn!(%namespace, shard, %error, "Replicate failed");
+    }
+}
+
+/// Serves `SendSnapshot`: the follower answers the stream and closes it.
+async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: ShardEnd,
+) {
+    let shard = director.shard();
+    let term = stream.head().term.unwrap_or(-1);
+    let namespace = match header(&stream, METADATA_NAMESPACE) {
+        Ok(namespace) => namespace,
+        Err(status) => return stream.close(status),
+    };
+    tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
+    let follower = match director
+        .get_or_create_follower(&namespace, term, None)
+        .await
+    {
+        Ok(follower) => follower,
+        Err(error) => {
+            tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed: could not get follower controller");
+            return stream.close(error.into());
+        }
+    };
+    if let Err(error) = follower.install_snapshot(stream).await {
+        tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
+    }
+}
+
+async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
+    let response = director.delete_shard(&request).await?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+/// The only value of the header `name` of the call, as Go's `readHeader`.
+fn header(stream: &ShardEnd, name: &str) -> Result<String, Status> {
+    let mut values = stream.head().metadata.get_all(name).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        let message = if stream.head().metadata.contains_key(name) {
+            format!("Request must include '{name}' metadata field only once")
+        } else {
+            format!("Request must include '{name}' metadata field")
+        };
+        return Err(Status::new(Code::Unknown, message));
+    };
+    Ok(String::from_utf8_lossy(value.as_bytes()).into_owned())
+}
+
 async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
@@ -121,8 +243,14 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let Some(message) = request(stream).await else {
         return Ok(());
     };
-    GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
-    // The followers are not ported yet: the shard has a leader, or neither
+    let request = GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
+    match director.get_follower() {
+        Ok(follower) => {
+            return respond(stream, follower.get_status(&request)?.encode_to_vec()).await;
+        }
+        Err(DirectorError::ShardNotMember { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
     let leader = director.get_leader().map_err(|error| match error {
         ProtocolError::NodeIsNotLeader => ProtocolError::NodeIsNotMember,
         error => error,

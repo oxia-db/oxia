@@ -150,7 +150,8 @@ impl Server {
                 let rpc = ReplicationRpcProvider::new(runtime.clone(), move || {
                     instance_id.get().cloned().unwrap_or_default()
                 });
-                let director = ShardsDirector::new(runtime.clone(), kv_factory, wal_factory, rpc);
+                let director =
+                    ShardsDirector::new(runtime.clone(), Rc::new(kv_factory), wal_factory, rpc);
                 move |shard, entry| director.new_shard(shard, entry)
             },
         )

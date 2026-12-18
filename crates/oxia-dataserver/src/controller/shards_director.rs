@@ -19,7 +19,7 @@
 //! ([`Shards`](crate::router::shards::Shards)), which is the map of Go's
 //! director. What is left of the director is each shard's own slot: the
 //! controller that serves it, a leader or a follower, which the coordinator's
-//! calls create and switch, as Go's `GetOrCreateLeader` and
+//! and the leaders' calls create and switch, as Go's `GetOrCreateLeader` and
 //! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
 
 use std::cell::{Cell, RefCell};
@@ -27,11 +27,13 @@ use std::rc::Rc;
 
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
-use oxia_proto::replication::{KeySortingType, NewTermOptionsView};
+use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
+use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
 use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::db::kvstore;
 use crate::router::shards::{Entry, Shard};
@@ -45,7 +47,7 @@ use crate::{internal_rpc_server, public_rpc_server, wal};
 #[derive(Debug)]
 pub struct ShardsDirector<F: Fs, R> {
     runtime: Runtime,
-    kv_factory: kvstore::Factory<F>,
+    kv_factory: Rc<kvstore::Factory<F>>,
     wal_factory: wal::Factory<F>,
     rpc: Rc<R>,
 }
@@ -56,7 +58,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     /// through `rpc`.
     pub fn new(
         runtime: Runtime,
-        kv_factory: kvstore::Factory<F>,
+        kv_factory: Rc<kvstore::Factory<F>>,
         wal_factory: wal::Factory<F>,
         rpc: Rc<R>,
     ) -> Rc<Self> {
@@ -112,6 +114,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDire
 enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
     None,
     Leader(Rc<LeaderController<F, R>>),
+    Follower(Rc<FollowerController<F>>),
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
@@ -137,17 +140,36 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         }
         match &*self.controller.borrow() {
             Controller::Leader(leader) => Ok(Rc::clone(leader)),
-            Controller::None => Err(ProtocolError::NodeIsNotLeader),
+            Controller::None | Controller::Follower(_) => Err(ProtocolError::NodeIsNotLeader),
+        }
+    }
+
+    /// The follower of the shard, as Go's `GetFollower`.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down, and
+    /// [`DirectorError::ShardNotMember`] if the shard has no follower.
+    pub fn get_follower(&self) -> Result<Rc<FollowerController<F>>, DirectorError> {
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
+        match &*self.controller.borrow() {
+            Controller::Follower(follower) => Ok(Rc::clone(follower)),
+            Controller::None | Controller::Leader(_) => {
+                Err(DirectorError::ShardNotMember { shard: self.shard })
+            }
         }
     }
 
     /// The leader of the shard, which it opens if it has none, as Go's
-    /// `GetOrCreateLeader`, with the database's key sorting of `options`.
+    /// `GetOrCreateLeader`, with the database's key sorting of `options`. A
+    /// follower of the shard closes first.
     ///
     /// # Errors
     ///
     /// [`DirectorError::Closed`] once the server shut down, and those of
-    /// [`LeaderController::open`].
+    /// [`FollowerController::close`] and of [`LeaderController::open`].
     pub async fn get_or_create_leader(
         &self,
         namespace: &str,
@@ -157,8 +179,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         if self.closed.get() {
             return Err(DirectorError::Closed);
         }
-        if let Controller::Leader(leader) = &*self.controller.borrow() {
-            return Ok(Rc::clone(leader));
+        let follower = match &*self.controller.borrow() {
+            Controller::Leader(leader) => return Ok(Rc::clone(leader)),
+            Controller::Follower(follower) => Some(Rc::clone(follower)),
+            Controller::None => None,
+        };
+        if let Some(follower) = follower {
+            follower.close().await?;
+            *self.controller.borrow_mut() = Controller::None;
         }
         let key_sorting = options.and_then(|options| key_sorting(options));
         let leader = LeaderController::open(
@@ -176,15 +204,127 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         Ok(leader)
     }
 
+    /// The follower of the shard, which it opens if it has none, as Go's
+    /// `GetOrCreateFollower`, with the database's key sorting of `options`.
+    /// A leader of the shard closes first, if it is in `term`, or if `term`
+    /// is -1, that of a leader that predates the term of the streams.
+    ///
+    /// # Errors
+    ///
+    /// - [`DirectorError::Closed`] once the server shut down.
+    /// - [`DirectorError::InvalidTerm`]: the shard leads another term.
+    /// - Those of [`LeaderController::close`] and of
+    ///   [`FollowerController::new`].
+    pub async fn get_or_create_follower(
+        &self,
+        namespace: &str,
+        term: i64,
+        options: Option<&NewTermOptionsView<'_>>,
+    ) -> Result<Rc<FollowerController<F>>, DirectorError> {
+        let _lock = self.lock.lock().await;
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
+        let leader = match &*self.controller.borrow() {
+            Controller::Follower(follower) => return Ok(Rc::clone(follower)),
+            Controller::Leader(leader) => Some(Rc::clone(leader)),
+            Controller::None => None,
+        };
+        if let Some(leader) = leader {
+            if term >= 0 && term != leader.term() {
+                return Err(DirectorError::InvalidTerm {
+                    term,
+                    current: leader.term(),
+                });
+            }
+            leader.close().await?;
+            *self.controller.borrow_mut() = Controller::None;
+        }
+        let follower = self.new_follower(namespace, options).await?;
+        *self.controller.borrow_mut() = Controller::Follower(Rc::clone(&follower));
+        Ok(follower)
+    }
+
+    /// Deletes the shard, as Go's `DeleteShard`: its leader's, its follower's,
+    /// or, if it has neither, those of a follower opened to delete them. The
+    /// shard then leaves the table of the shards.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LeaderController::delete_shard`], of
+    /// [`FollowerController::new`] and of [`FollowerController::delete`].
+    pub async fn delete_shard(
+        &self,
+        request: &DeleteShardRequestView<'_>,
+    ) -> Result<DeleteShardResponse, DirectorError> {
+        let _lock = self.lock.lock().await;
+        let controller = std::mem::replace(&mut *self.controller.borrow_mut(), Controller::None);
+        let deleted = match &controller {
+            Controller::Leader(leader) => leader
+                .delete_shard(request)
+                .await
+                .map_err(DirectorError::from),
+            Controller::Follower(follower) => follower
+                .delete(request)
+                .await
+                .map(drop)
+                .map_err(DirectorError::from),
+            Controller::None => {
+                let namespace = String::from_utf8_lossy(request.namespace);
+                let follower = self.new_follower(&namespace, None).await?;
+                follower
+                    .delete(request)
+                    .await
+                    .map(drop)
+                    .map_err(DirectorError::from)
+            }
+        };
+        if let Err(error) = deleted {
+            if !matches!(controller, Controller::None) {
+                *self.controller.borrow_mut() = controller;
+            }
+            return Err(error);
+        }
+        self.closed.set(true);
+        if let Some(entry) = self.entry.take() {
+            entry.leave();
+        }
+        Ok(DeleteShardResponse::default())
+    }
+
+    async fn new_follower(
+        &self,
+        namespace: &str,
+        options: Option<&NewTermOptionsView<'_>>,
+    ) -> Result<Rc<FollowerController<F>>, DirectorError> {
+        Ok(FollowerController::new(
+            Rc::clone(&self.director.kv_factory),
+            &self.director.wal_factory,
+            self.director.runtime.clone(),
+            namespace,
+            self.shard,
+            options,
+        )
+        .await?)
+    }
+
     /// Closes the shard, as Go's director closes its controllers.
     async fn close_controller(&self) {
         let _lock = self.lock.lock().await;
         self.closed.set(true);
         let controller = std::mem::replace(&mut *self.controller.borrow_mut(), Controller::None);
-        if let Controller::Leader(leader) = controller
-            && let Err(error) = leader.close().await
-        {
-            tracing::warn!(shard = self.shard, %error, "Failed to close the leader controller");
+        match controller {
+            Controller::Leader(leader) => {
+                if let Err(error) = leader.close().await {
+                    tracing::warn!(shard = self.shard, %error, "Failed to close the leader controller");
+                }
+            }
+            Controller::Follower(follower) => {
+                if let Err(error) = follower.close().await {
+                    tracing::warn!(shard = self.shard, %error, "Failed to close the follower controller");
+                }
+            }
+            Controller::None => {}
         }
         drop(self.entry.take());
     }
@@ -224,16 +364,40 @@ pub enum DirectorError {
     /// The server shut down, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
-    /// The leader failed to open.
+    /// The shard has no follower, as Go's `ErrShardNotMember`.
+    #[error("not found: not member: shard {shard}")]
+    ShardNotMember {
+        /// The shard.
+        shard: i64,
+    },
+    /// The shard leads another term than the follower's, as Go's
+    /// `ErrInvalidTerm`.
+    #[error("{}", ProtocolError::InvalidTerm)]
+    InvalidTerm {
+        /// The term of the follower.
+        term: i64,
+        /// The term of the leader.
+        current: i64,
+    },
+    /// The leader failed.
     #[error("{0}")]
     Leader(#[from] LeaderError),
+    /// The follower failed.
+    #[error("{0}")]
+    Follower(#[from] FollowerError),
 }
 
 impl From<DirectorError> for oxia_common::rpc::grpc::Status {
     fn from(error: DirectorError) -> Self {
         match error {
             DirectorError::Closed => ProtocolError::ResourceUnavailable.into(),
+            DirectorError::InvalidTerm { .. } => ProtocolError::InvalidTerm.into(),
+            DirectorError::ShardNotMember { .. } => oxia_common::rpc::grpc::Status::new(
+                oxia_common::rpc::grpc::Code::Unknown,
+                error.to_string(),
+            ),
             DirectorError::Leader(error) => error.into(),
+            DirectorError::Follower(error) => error.into(),
         }
     }
 }

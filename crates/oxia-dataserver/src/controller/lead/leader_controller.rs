@@ -34,9 +34,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
-    AddFollowerRequestView, BecomeLeaderRequestView, EntryId, Feature, GetStatusResponse, LogEntry,
-    LogEntryView, NewTermRequestView, NewTermResponse, ServingStatus, TermFeatures,
-    TruncateRequest,
+    AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
+    GetStatusResponse, LogEntry, LogEntryView, NewTermRequestView, NewTermResponse, ServingStatus,
+    TermFeatures, TruncateRequest,
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
@@ -923,24 +923,77 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// even when the log fails to.
     pub async fn close(&self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
+        self.shut_down(false).await
+    }
+
+    /// Closes the shard, and removes its log and its database, as Go's
+    /// `DeleteShard`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidTerm`]: the term is before the shard's, which
+    ///   closes it.
+    /// - Those of [`Wal::delete`] and of [`Db::delete`].
+    pub async fn delete_shard(
+        &self,
+        request: &DeleteShardRequestView<'_>,
+    ) -> Result<(), LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        let term = self.term();
+        if request.term < term {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                new_term = request.term,
+                "Invalid term when deleting shard"
+            );
+            let _ = self.shut_down(false).await;
+            return Err(LeaderError::InvalidTerm {
+                term: request.term,
+                current: term,
+            });
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            "Deleting shard"
+        );
+        self.shut_down(true).await
+    }
+
+    async fn shut_down(&self, delete: bool) -> Result<(), LeaderError> {
         self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
         self.stop_leading().await;
         self.reads.wait_idle().await;
         let Some(db) = self.db.borrow_mut().take() else {
             return Ok(());
         };
-        let closed = self.wal.close().await;
+        let wal = if delete {
+            self.wal.delete().await
+        } else {
+            self.wal.close().await
+        };
         // The log's trimming held the database only weakly, and it ended
         // with the log; the applier and the reads ended before
         if let Some(db) = Rc::into_inner(db) {
-            db.close().await?;
+            if delete {
+                db.delete().await?;
+            } else {
+                db.close().await?;
+            }
         }
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
             "Closed leader controller"
         );
-        Ok(closed?)
+        Ok(wal?)
     }
 
     /// The database, until the shard closes.
@@ -1318,6 +1371,9 @@ pub enum LeaderError {
     /// The tracker of the offsets closed before the entries were committed.
     #[error("{0}")]
     Tracker(#[from] QuorumAckError),
+    /// The shard is closed, as Go's `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    Closed,
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
@@ -1335,7 +1391,9 @@ impl From<LeaderError> for Status {
             | LeaderError::MissingFeatures { .. }
             | LeaderError::FollowerMissingFeatures { .. } => ProtocolError::UnsupportedFeatures,
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
-            LeaderError::NotApplied { .. } => ProtocolError::ResourceUnavailable,
+            LeaderError::NotApplied { .. } | LeaderError::Closed => {
+                ProtocolError::ResourceUnavailable
+            }
             LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
             LeaderError::Rpc(status) => return status,
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
