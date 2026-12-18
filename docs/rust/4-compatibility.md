@@ -286,6 +286,9 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 
 - **Taken** by flushing the store and checkpointing it into
   `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
+  Closing it removes its files. The Rust server leaves the directory behind, empty, as
+  roble's filesystem removes no directory: the next start removes `snapshots`, as the
+  Go server's does.
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
