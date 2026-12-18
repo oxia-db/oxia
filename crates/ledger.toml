@@ -109,6 +109,24 @@ TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by 
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
 
+["common/security"]
+TestTrustedCertPool_MultipleCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_multiple_certs" }
+TestTrustedCertPool_SingleCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_single_cert" }
+TestTrustedCertPool_NoCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_no_certs" }
+TestTrustedCertPool_InvalidCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_invalid_cert" }
+TestTrustedCertPool_FileNotFound = { ported = "oxia_common::security::tests::test_trusted_cert_pool_file_not_found" }
+TestMakeCommonConfig_MinVersionBelowTLS12 = { ported = "oxia_common::security::tests::test_make_common_config_min_version_below_tls12" }
+TestMakeCommonConfig_MaxVersionBelowMin = { ported = "oxia_common::security::tests::test_make_common_config_max_version_below_min" }
+TestMakeCommonConfig_ValidVersions = { ported = "oxia_common::security::tests::test_make_common_config_valid_versions" }
+TestTLSOptionsMakeCommonConfigCipherSuites = { ported = "oxia_common::security::tests::test_tls_options_make_common_config_cipher_suites" }
+TestTLSOptionsTryIntoClientTLSConfInvalidVersion = { ported = "oxia_common::security::tests::test_tls_options_try_into_client_tls_conf_invalid_version" }
+TestTLSOptionsTryIntoClientTLSConfMissingTrustedCaFile = { ported = "oxia_common::security::tests::test_tls_options_try_into_client_tls_conf_missing_trusted_ca_file" }
+TestTryIntoClientTLSConf_ClientCertificate = { ported = "oxia_common::security::tests::test_try_into_client_tls_conf_client_certificate" }
+TestTryIntoServerTLSConf_RequiresCertificate = { ported = "oxia_common::security::tests::test_try_into_server_tls_conf_requires_certificate" }
+TestTLSOptionsTryIntoServerTLSConfInvalidVersion = { ported = "oxia_common::security::tests::test_tls_options_try_into_server_tls_conf_invalid_version" }
+TestTLSOptionsTryIntoServerTLSConfMissingTrustedCaFile = { ported = "oxia_common::security::tests::test_tls_options_try_into_server_tls_conf_missing_trusted_ca_file" }
+TestTryIntoServerTLSConf_ClientAuthTrust = { ported = "oxia_common::security::tests::test_try_into_server_tls_conf_client_auth_trust" }
+
 ["common/time"]
 TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
 TestConcurrentBackOff_Context = { not_applicable = "Go exposes the context of the shared backoff to RetryNotify. The Rust backoff has no context: its task stops by being dropped." }

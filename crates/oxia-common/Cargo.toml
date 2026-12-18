@@ -30,6 +30,7 @@ buffa-types.workspace = true
 bytes.workspace = true
 compio = { workspace = true, features = ["net"] }
 compio-io = { workspace = true, features = ["compat"] }
+compio-tls.workspace = true
 crc-fast.workspace = true
 futures-io.workspace = true
 h2.workspace = true
@@ -37,6 +38,8 @@ http.workspace = true
 libc.workspace = true
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
+pem.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 socket2.workspace = true
@@ -46,6 +49,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
+rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tracing-subscriber.workspace = true
 
