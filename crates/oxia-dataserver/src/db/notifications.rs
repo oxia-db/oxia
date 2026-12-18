@@ -377,10 +377,24 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, of `bytes`, which carries `notifications`
     /// notifications.
-    fn push(&mut self, offset: i64, bytes: impl IntoIterator<Item = u8>, notifications: usize) {
+    pub(super) fn push(
+        &mut self,
+        offset: i64,
+        bytes: impl IntoIterator<Item = u8>,
+        notifications: usize,
+    ) {
         self.bytes.extend(bytes);
         self.batches.push((offset, self.bytes.len()));
         self.notifications += notifications;
+    }
+
+    /// Adds the batch at `offset`, encoded in `bytes`, counting its
+    /// notifications.
+    pub(super) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
+        let (_, notifications) =
+            parse_notification_batch(bytes).map_err(DbError::CorruptedNotificationBatch)?;
+        self.push(offset, bytes.iter().copied(), notifications);
+        Ok(())
     }
 
     fn clear(&mut self) {
