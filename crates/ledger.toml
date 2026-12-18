@@ -491,7 +491,7 @@ TestApplyLogEntry_ControlRequest = { ported = "oxia_dataserver::controller::stat
 TestApplyLogEntry_InvalidBytes = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_invalid_bytes" }
 # Owed: TestApplyLogEntry_RejectedWrite, for its split child, which comes with the split filters. test_apply_log_entry_rejected_write checks the leader and the follower.
 TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_multiple_entries" }
-# Owed: TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay, for its replay of the log, which comes with the log's reader. test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay checks the commit offset that the database reads back.
+TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
 TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_error" }
 TestApplyLogEntryWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_error" }
 TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_unknown_type" }

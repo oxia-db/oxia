@@ -30,6 +30,7 @@ use crate::db::tests::{
     status_of, write_with,
 };
 use crate::db::{INVALID_OFFSET, NoOpCallback, Rejection};
+use crate::wal;
 
 /// A write applies as the follower receives it from the leader.
 #[test]
@@ -159,28 +160,67 @@ fn test_apply_log_entry_multiple_entries() {
 
 /// A control request records its offset as the commit offset, which the
 /// database reads back when it opens again: the replay of the log starts
-/// after it. Go's replay, from the log, comes with the log's reader.
+/// after it.
 #[test]
 fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        let wal_factory = wal::Factory::new(
+            stores.fs.clone(),
+            stores.runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                ..wal::FactoryOptions::default()
+            },
+        );
+        let wal = wal_factory.new_wal("default", 1, NoProvider).await.unwrap();
         let record_checksum = ControlRequest {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
         };
-        let entries = [
+        for entry in [
             write_entry(0, puts(vec![put("a", "0")])),
             control_entry(1, record_checksum),
-        ];
-        for entry in &entries {
-            apply(&mut db, entry, &mut NoOpCallback).await.unwrap();
+        ] {
+            wal.append(&entry).await.unwrap();
+        }
+
+        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
+        let mut buf = Vec::new();
+        while reader.has_next() {
+            let record = reader.read_next(&mut buf).await.unwrap();
+            let entry = LogEntry::decode_from_slice(record.payload).unwrap();
+            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
         }
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.read_commit_offset().await.unwrap(), 1);
+        let commit_offset = db.read_commit_offset().await.unwrap();
+        assert_eq!(commit_offset, 1);
         db.close().await.unwrap();
+
+        wal.clear().await.unwrap();
+        let next = write_entry(2, puts(vec![put("b", "1")]));
+        wal.append(&next).await.unwrap();
+        let mut reader = wal.reader(commit_offset).unwrap();
+        assert!(reader.has_next());
+        let record = reader.read_next(&mut buf).await.unwrap();
+        let entry = LogEntry::decode_from_slice(record.payload).unwrap();
+        assert_eq!(entry.offset, 2);
+        wal.close().await.unwrap();
     });
+}
+
+struct NoProvider;
+
+impl wal::CommitOffsetProvider for NoProvider {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
 }
 
 /// A control request that the database fails leaves the commit offset where

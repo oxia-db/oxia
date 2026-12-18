@@ -35,7 +35,7 @@ use oxia_proto::proto::{
     SplitFilterRequest, StorageEntry,
 };
 use oxia_proto::replication::{KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView};
-use oxia_runtime::Simulation;
+use oxia_runtime::{Runtime, Simulation};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
@@ -3741,6 +3741,7 @@ fn golden_term_options(encoder: Encoder) -> TermOptions {
 pub(crate) struct Stores {
     pub(crate) factory: Factory<SimFs>,
     pub(crate) fs: SimFs,
+    pub(crate) runtime: Runtime,
     env: StoreEnv<SimFs>,
     options: FactoryOptions,
 }
@@ -3788,6 +3789,7 @@ pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -
     let stores = Stores {
         factory: Factory::new(env.clone(), options.clone()),
         fs,
+        runtime: simulation.runtime(),
         env,
         options,
     };
