@@ -26,6 +26,7 @@ pub mod client_pool;
 pub mod connection;
 pub mod grpc;
 pub mod grpc_server;
+pub mod grpcmetrics;
 pub mod instance_id;
 pub mod metadata;
 pub(crate) mod tcp;

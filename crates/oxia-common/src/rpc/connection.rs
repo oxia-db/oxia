@@ -59,6 +59,7 @@ use crate::rpc::grpc::{
     Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
     code_of, content_subtype, decode_details, decode_message, encode_timeout, is_valid_bin_value,
 };
+use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
 use crate::rpc::tcp::{self, TcpIo, TlsIo};
 use crate::security::ClientTlsConfig;
@@ -236,16 +237,32 @@ impl Connection {
         metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Bytes, Status> {
-        let stream = self.new_stream(method, metadata, timeout).await?;
-        stream.send_msg(request).await?;
-        stream.close_send();
-        stream.recv_single().await
+        // As Go's interceptor of the unary calls counts them
+        let metrics = grpcmetrics::method_metrics(true, RpcType::Unary, method);
+        metrics.started();
+        metrics.sent();
+        let response = async {
+            let stream = self.open(method, metadata, timeout, None).await?;
+            stream.send_msg(request).await?;
+            stream.close_send();
+            stream.recv_single().await
+        };
+        let response = response.await;
+        if response.is_ok() {
+            metrics.received();
+        }
+        metrics.handled_with(response.as_ref().map_or_else(Status::code, |_| Code::Ok));
+        response
     }
 
     /// Opens a stream of `method`, `/<service>/<method>`, as grpc-go's
     /// `NewStream`: once the headers of its request go out, it returns. The
     /// call carries `metadata`, and fails with `DeadlineExceeded` if it hasn't
     /// completed within `timeout`.
+    ///
+    /// Its metrics count it as a call of `rpc_type`, as Go's interceptor of the
+    /// streams does: its messages, and how it ends, once a receive gives its
+    /// end.
     ///
     /// # Errors
     ///
@@ -256,8 +273,27 @@ impl Connection {
     pub async fn new_stream(
         self: &Rc<Self>,
         method: &str,
+        rpc_type: RpcType,
+        metadata: HeaderMap,
+        timeout: Option<Duration>,
+    ) -> Result<ClientStream, Status> {
+        let metrics = grpcmetrics::method_metrics(true, rpc_type, method);
+        metrics.started();
+        let opened = self
+            .open(method, metadata, timeout, Some(Rc::clone(&metrics)))
+            .await;
+        if let Err(status) = &opened {
+            metrics.handled_with(status.code());
+        }
+        opened
+    }
+
+    async fn open(
+        self: &Rc<Self>,
+        method: &str,
         mut metadata: HeaderMap,
         timeout: Option<Duration>,
+        metrics: Option<Rc<MethodMetrics>>,
     ) -> Result<ClientStream, Status> {
         let deadline = timeout.map(|timeout| self.runtime.now() + timeout);
         if let Some(supplier) = &self.metadata {
@@ -273,7 +309,9 @@ impl Connection {
             })?;
         let opened = async {
             let http2 = self.transport().await?;
-            http2.open(&self.runtime, uri, metadata, deadline).await
+            http2
+                .open(&self.runtime, uri, metadata, deadline, metrics)
+                .await
         };
         match deadline {
             Some(deadline) => {
@@ -550,6 +588,7 @@ impl Http2 {
         uri: Uri,
         metadata: HeaderMap,
         deadline: Option<Instant>,
+        metrics: Option<Rc<MethodMetrics>>,
     ) -> Result<ClientStream, Status> {
         let head = request_head(uri, metadata, deadline.map(|d| d - runtime.now()));
         let sent = async {
@@ -557,7 +596,9 @@ impl Http2 {
             send_request.send_request(head, false)
         };
         let (response, send) = sent.await.map_err(|error| self.status_of(&error, false))?;
-        Ok(ClientStream::new(runtime, self, deadline, response, send))
+        Ok(ClientStream::new(
+            runtime, self, deadline, response, send, metrics,
+        ))
     }
 
     /// Closes the connection: the calls on it fail.
@@ -739,6 +780,9 @@ pub struct ClientStream {
     http2: Rc<Http2>,
     deadline: Option<Instant>,
     state: RefCell<StreamState>,
+    /// The counters of the method, but for a unary call, which
+    /// [`Connection::invoke`] counts.
+    metrics: Option<Rc<MethodMetrics>>,
 }
 
 impl fmt::Debug for ClientStream {
@@ -756,11 +800,13 @@ impl ClientStream {
         deadline: Option<Instant>,
         response: ResponseFuture,
         send: SendStream<Chunk>,
+        metrics: Option<Rc<MethodMetrics>>,
     ) -> Self {
         ClientStream {
             runtime: runtime.clone(),
             http2,
             deadline,
+            metrics,
             state: RefCell::new(StreamState {
                 send,
                 send_closed: false,
@@ -786,8 +832,13 @@ impl ClientStream {
     /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
     pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
         let mut chunk = Some(Chunk::new(message)?);
-        self.with_deadline(|state, cx| state.poll_send(cx, &mut chunk, &self.http2))
-            .await
+        let sent = self
+            .with_deadline(|state, cx| state.poll_send(cx, &mut chunk, &self.http2))
+            .await;
+        if let (Ok(()), Some(metrics)) = (&sent, &self.metrics) {
+            metrics.sent();
+        }
+        sent
     }
 
     /// Ends the request, as grpc-go's `CloseSend`. It does nothing once the
@@ -811,8 +862,17 @@ impl ClientStream {
     /// connection that broke, or `Internal` for a response that ends in the
     /// middle of a message, or without trailers.
     pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
-        self.with_deadline(|state, cx| state.poll_recv(cx, &self.http2, self.expired()))
-            .await
+        let received = self
+            .with_deadline(|state, cx| state.poll_recv(cx, &self.http2, self.expired()))
+            .await;
+        if let Some(metrics) = &self.metrics {
+            match &received {
+                Ok(Some(_)) => metrics.received(),
+                Ok(None) => metrics.handled_with(Code::Ok),
+                Err(status) => metrics.handled_with(status.code()),
+            }
+        }
+        received
     }
 
     /// The single message of the response, after which the call ends with

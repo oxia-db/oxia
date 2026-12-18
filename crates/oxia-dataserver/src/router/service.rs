@@ -32,9 +32,10 @@ use bytes::Bytes;
 use oxia_common::constant::{LeaderHint, ProtocolError};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
+use oxia_common::rpc::grpcmetrics::{self, RpcType};
 
 use super::inbox::{Inbox, Sender, ToCore};
-use super::method::{self, Lookup, Method, Port};
+use super::method::{self, Kind, Lookup, Method, Port};
 use super::no_shard::{self, CoordinatorRequest};
 use super::shards::{Place, Shard, Shards};
 use super::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
@@ -74,6 +75,7 @@ pub struct PublicRouter<S> {
 impl<S> PublicRouter<S> {
     /// The router of the calls that `core` accepts.
     pub fn new(core: Rc<CoreState<S>>, validate_authority: bool) -> Self {
+        register(Port::Public);
         PublicRouter {
             core,
             validate_authority,
@@ -82,6 +84,10 @@ impl<S> PublicRouter<S> {
 }
 
 impl<S: Shard> Service for PublicRouter<S> {
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        rpc_type(Port::Public, method)
+    }
+
     async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
         let core = &*self.core;
         let found = async {
@@ -133,11 +139,16 @@ impl<S> InternalRouter<S> {
     /// inbox of the control thread for what the `coordinator` asks of the
     /// whole server.
     pub fn new(core: Rc<CoreState<S>>, coordinator: Sender<CoordinatorRequest>) -> Self {
+        register(Port::Internal);
         InternalRouter { core, coordinator }
     }
 }
 
 impl<S: Shard> Service for InternalRouter<S> {
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        rpc_type(Port::Internal, method)
+    }
+
     async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
         let core = &*self.core;
         let found = async {
@@ -166,6 +177,39 @@ impl<S: Shard> Service for InternalRouter<S> {
             Err(status) => status,
         }
     }
+}
+
+/// How the messages of `method` stream, if `port` serves it, for the metrics
+/// of its calls.
+fn rpc_type(port: Port, method: &str) -> Option<RpcType> {
+    method::find(port, method)
+        .ok()
+        .map(|method| rpc_type_of(method.kind))
+}
+
+fn rpc_type_of(kind: Kind) -> RpcType {
+    match kind {
+        Kind::Unary => RpcType::Unary,
+        Kind::ServerStreaming => RpcType::ServerStream,
+        Kind::ClientStreaming => RpcType::ClientStream,
+        Kind::BidiStreaming => RpcType::BidiStream,
+    }
+}
+
+/// Makes the series of the methods of `port` on the core, as Go's `Register`
+/// does for each gRPC server.
+fn register(port: Port) {
+    let methods: Vec<(RpcType, String)> = method::all(port)
+        .map(|method| {
+            let name = format!("/{}/{}", method.service, method.name);
+            (rpc_type_of(method.kind), name)
+        })
+        .collect();
+    grpcmetrics::register(
+        methods
+            .iter()
+            .map(|(rpc_type, name)| (*rpc_type, name.as_str())),
+    );
 }
 
 /// The status that ends a call that the core served itself.

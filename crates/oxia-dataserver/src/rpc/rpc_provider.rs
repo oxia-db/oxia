@@ -31,6 +31,7 @@ use oxia_common::constant::{
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::connection::GenericClientStream;
 use oxia_common::rpc::grpc::{Code, Status};
+use oxia_common::rpc::grpcmetrics::RpcType;
 use oxia_common::rpc::metadata::MetadataValueSupplier;
 use oxia_common::security::ClientTlsConfig;
 use oxia_proto::replication::{
@@ -204,7 +205,12 @@ impl ReplicationRpcProvider {
     ) -> Result<TruncateResponse, Status> {
         let connection = self.pool.get_replication_rpc(follower)?;
         let stream = connection
-            .new_stream(TRUNCATE, HeaderMap::new(), Some(RPC_TIMEOUT))
+            .new_stream(
+                TRUNCATE,
+                RpcType::Unary,
+                HeaderMap::new(),
+                Some(RPC_TIMEOUT),
+            )
             .await?;
         let stream = GenericClientStream::<TruncateRequest, TruncateResponse>::new(stream);
         stream.send(request).await?;
@@ -221,6 +227,7 @@ impl ReplicationRpcProvider {
     async fn open<Req: buffa::Message, Res: buffa::Message>(
         &self,
         method: &str,
+        rpc_type: RpcType,
         follower: &str,
         shard_headers: [(&'static str, String); 3],
         metadata: &[(&'static str, String)],
@@ -233,7 +240,9 @@ impl ReplicationRpcProvider {
                 .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
             headers.append(HeaderName::from_static(name), value);
         }
-        let stream = connection.new_stream(method, headers, None).await?;
+        let stream = connection
+            .new_stream(method, rpc_type, headers, None)
+            .await?;
         Ok(GenericClientStream::new(stream))
     }
 }
@@ -270,7 +279,8 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         metadata: &[(&'static str, String)],
     ) -> Result<Self::Replicate, Status> {
         let headers = shard_headers(namespace, shard, term);
-        self.open(REPLICATE, follower, headers, metadata).await
+        self.open(REPLICATE, RpcType::BidiStream, follower, headers, metadata)
+            .await
     }
 
     async fn send_snapshot(
@@ -282,6 +292,13 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         metadata: &[(&'static str, String)],
     ) -> Result<Self::Snapshot, Status> {
         let headers = shard_headers(namespace, shard, term);
-        self.open(SEND_SNAPSHOT, follower, headers, metadata).await
+        self.open(
+            SEND_SNAPSHOT,
+            RpcType::ClientStream,
+            follower,
+            headers,
+            metadata,
+        )
+        .await
     }
 }

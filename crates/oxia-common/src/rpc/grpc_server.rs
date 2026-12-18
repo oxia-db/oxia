@@ -60,6 +60,7 @@ use crate::rpc::grpc::{
     Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
     encode_details, encode_message,
 };
+use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 
 mod head;
 mod listener;
@@ -76,6 +77,15 @@ pub trait Service: 'static {
     /// ends first: when the client resets the call or goes away, when its
     /// deadline passes, or when a read or a send of a message fails.
     fn call<'a>(&'a self, call: Call<'a>) -> impl Future<Output = Status> + 'a;
+
+    /// How the messages of `method`, `/<service>/<method>`, stream, for the
+    /// metrics of its calls, which go-grpc-prometheus counts: None, by default,
+    /// for a method that the service doesn't have, whose calls aren't counted, as
+    /// grpc-go's interceptors don't see them.
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        let _ = method;
+        None
+    }
 }
 
 /// A call: the head of its request, and the messages that it reads and sends.
@@ -147,7 +157,11 @@ impl Requests<'_> {
     /// message longer than the limit, a compressed one, or one that the end of
     /// the request cuts short.
     pub async fn next(&mut self) -> Result<Option<Bytes>, Status> {
-        poll_fn(|cx| self.call.borrow_mut().poll_next(cx)).await
+        let next = poll_fn(|cx| self.call.borrow_mut().poll_next(cx)).await;
+        if let (Ok(Some(_)), Some(metrics)) = (&next, &self.call.borrow().metrics) {
+            metrics.received();
+        }
+        next
     }
 
     /// The message of a request to a method that isn't client streaming. As
@@ -187,6 +201,9 @@ impl Responses<'_> {
         let chunk = Chunk::new(message).map_err(|status| self.call.borrow_mut().fail(status))?;
         let mut chunk = Some(chunk);
         poll_fn(|cx| self.call.borrow_mut().poll_send(cx, &mut chunk)).await;
+        if let Some(metrics) = &self.call.borrow().metrics {
+            metrics.sent();
+        }
         Ok(())
     }
 }
@@ -335,6 +352,13 @@ async fn run_call<S: Service>(
     respond: SendResponse<Chunk>,
 ) {
     let deadline = start.timeout.map(|timeout| runtime.now() + timeout);
+    let method = head.uri.path_and_query().map_or("", PathAndQuery::as_str);
+    let metrics = service
+        .rpc_type(method)
+        .map(|rpc_type| grpcmetrics::method_metrics(false, rpc_type, method));
+    if let Some(metrics) = &metrics {
+        metrics.started();
+    }
     let state = RefCell::new(CallState {
         body,
         body_ended: false,
@@ -347,6 +371,7 @@ async fn run_call<S: Service>(
         outgoing: None,
         sender: None,
         failed: None,
+        metrics,
     });
     let outcome = {
         let call = Call {
@@ -427,6 +452,8 @@ struct CallState {
     sender: Option<Waker>,
     /// The status of the first read or send that failed, which ends the call.
     failed: Option<Status>,
+    /// The counters of the method, when the service has it.
+    metrics: Option<Rc<MethodMetrics>>,
 }
 
 impl CallState {
@@ -556,6 +583,13 @@ impl CallState {
 
     /// Ends the call with `outcome`, which is the last that it sends.
     fn finish(self, outcome: Outcome) {
+        if let Some(metrics) = &self.metrics {
+            metrics.handled_with(match &outcome {
+                Outcome::Done(status) => status.code(),
+                Outcome::Expired => Code::DeadlineExceeded,
+                Outcome::Gone => Code::Canceled,
+            });
+        }
         match (outcome, self.sending) {
             (Outcome::Done(status), Some(mut sending)) => sending
                 .send_trailers(trailers(&status))

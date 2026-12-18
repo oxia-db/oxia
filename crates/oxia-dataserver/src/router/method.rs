@@ -191,6 +191,15 @@ pub fn find(port: Port, path: &str) -> Result<&'static Method, Status> {
         .ok_or_else(|| unimplemented(format!("unknown method {name} for service {service}")))
 }
 
+/// The methods that `port` serves, with the health service's.
+pub fn all(port: Port) -> impl Iterator<Item = &'static Method> {
+    let methods = match port {
+        Port::Public => PUBLIC.as_flattened(),
+        Port::Internal => &INTERNAL,
+    };
+    methods.iter().chain(&HEALTH)
+}
+
 fn unimplemented(message: String) -> Status {
     Status::new(Code::Unimplemented, message)
 }

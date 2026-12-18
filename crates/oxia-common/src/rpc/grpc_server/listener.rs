@@ -48,6 +48,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use super::{Call, HANDSHAKE_TIMEOUT, Service, serve_connection_from};
 use crate::rpc::auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use crate::rpc::grpc::Status;
+use crate::rpc::grpcmetrics::RpcType;
 use crate::rpc::tcp::{self, TcpIo, TlsIo};
 
 #[cfg(test)]
@@ -337,6 +338,10 @@ impl<S: Service> Service for Authenticated<S> {
             return status;
         }
         self.service.call(call).await
+    }
+
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        self.service.rpc_type(method)
     }
 }
 

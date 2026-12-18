@@ -154,6 +154,14 @@ TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::conne
 TestWithOutgoingMetadataMergesValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_merges_values" }
 TestWithOutgoingMetadataKeepsContextWithoutValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_keeps_context_without_values" }
 
+["common/rpc/grpcmetrics"]
+TestUnary = { ported = "oxia_common::rpc::grpcmetrics::tests::test_unary" }
+TestServerStream = { ported = "oxia_common::rpc::grpcmetrics::tests::test_server_stream" }
+TestBidiStream = { ported = "oxia_common::rpc::grpcmetrics::tests::test_bidi_stream" }
+TestRegisterPreInitializesSeries = { ported = "oxia_common::rpc::grpcmetrics::tests::test_register_pre_initializes_series" }
+TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and code_of reads an unknown number as Unknown." }
+TestSplitMethodNameWithoutService = { ported = "oxia_common::rpc::grpcmetrics::tests::test_split_method_name_without_service" }
+
 ["common/security"]
 TestTrustedCertPool_MultipleCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_multiple_certs" }
 TestTrustedCertPool_SingleCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_single_cert" }
