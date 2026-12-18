@@ -24,14 +24,16 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
-    GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
-    ReadRequestView, ReadResponse, WriteRequest,
+    CloseSessionRequestView, CreateSessionRequestView, GetResponse, KeepAliveResponse,
+    ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse, ReadRequestView,
+    ReadResponse, SessionHeartbeatView, WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::lead::session_manager::SessionError;
 use crate::controller::shards_director::ShardDirector;
 use crate::internal_rpc_server::{cancelled, decode_error, ok, request, respond};
 use crate::router::stream::{ShardEnd, ToShard};
@@ -55,6 +57,9 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
             "Read" => read(&leader, &stream).await,
             "List" => list(&leader, &stream).await,
             "RangeScan" => range_scan(&leader, &stream).await,
+            "CreateSession" => create_session(&leader, &stream).await,
+            "KeepAlive" => keep_alive(&leader, &stream).await,
+            "CloseSession" => close_session(&leader, &stream).await,
             name => Err(Status::new(
                 Code::Unimplemented,
                 format!("method {name} not implemented"),
@@ -225,6 +230,66 @@ async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
         send(stream, batch.encode_to_vec()).await?;
     }
     Ok(())
+}
+
+async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = CreateSessionRequestView::decode_view(&message).map_err(decode_error)?;
+    let response = leader
+        .create_session(&request)
+        .await
+        .map_err(|error| complain("Failed to create session", error))?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = SessionHeartbeatView::decode_view(&message).map_err(decode_error)?;
+    tracing::debug!(
+        shard = request.shard,
+        session = request.session_id,
+        "Session keep alive"
+    );
+    leader
+        .keep_alive(request.session_id)
+        .await
+        .map_err(|error| complain("Failed to listen to heartbeats", error))?;
+    respond(stream, KeepAliveResponse::default().encode_to_vec()).await
+}
+
+async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = CloseSessionRequestView::decode_view(&message).map_err(decode_error)?;
+    let response = leader
+        .close_session(&request)
+        .await
+        .map_err(|error| match error {
+            LeaderError::Session(SessionError::SessionNotFound) => Status::from(error),
+            error => complain("Failed to close session", error),
+        })?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+/// The status of `error`, which is logged, as Go's `complain`.
+fn complain(message: &str, error: LeaderError) -> Status {
+    let status = Status::from(error);
+    tracing::warn!(error = %status.message(), "{message}");
+    status
 }
 
 fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(

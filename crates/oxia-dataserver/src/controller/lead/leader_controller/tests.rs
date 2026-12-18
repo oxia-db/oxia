@@ -599,7 +599,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let (failed, failure) = oneshot::channel();
             let (next, next_failure) = oneshot::channel();
-            lc.propose(value.clone(), Some(failed)).await.unwrap();
+            lc.propose(|_| value.clone(), Some(failed)).await.unwrap();
             let request = LogEntryValue {
                 value: WriteRequests {
                     writes: vec![puts(vec![put("a", "0")])],
@@ -608,7 +608,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
                 .into(),
                 ..LogEntryValue::default()
             };
-            lc.propose(request.encode_to_vec(), Some(next))
+            lc.propose(|_| request.encode_to_vec(), Some(next))
                 .await
                 .unwrap();
             lc.sync().await.unwrap();
@@ -646,7 +646,7 @@ fn test_leader_controller_logs_a_failed_apply() {
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let (failed, failure) = oneshot::channel();
-            lc.propose(LogEntryValue::default().encode_to_vec(), Some(failed))
+            lc.propose(|_| LogEntryValue::default().encode_to_vec(), Some(failed))
                 .await
                 .unwrap();
             lc.sync().await.unwrap();
@@ -1370,15 +1370,19 @@ fn test_leader_controller_add_follower_rejects_observers() {
     });
 }
 
-struct Env {
+pub(crate) struct Env {
     kv: Factory<SimFs>,
     wal: wal::Factory<SimFs>,
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
     rpc: Rc<FakeRpc>,
 }
 
 impl Env {
-    async fn open(&self) -> Lc {
+    pub(crate) async fn open(&self) -> Rc<Lc> {
+        self.open_with(Encoder::Hierarchical).await
+    }
+
+    pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
             &self.wal,
@@ -1386,7 +1390,7 @@ impl Env {
             Rc::clone(&self.rpc),
             NAMESPACE,
             SHARD,
-            Some(Encoder::Hierarchical),
+            Some(key_sorting),
         )
         .await
         .unwrap()
@@ -1446,7 +1450,7 @@ impl CommitOffsetProvider for NoProvider {
     }
 }
 
-fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let runtime = simulation.runtime();
@@ -1479,7 +1483,7 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     }))
 }
 
-async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
+pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
     let request = NewTermRequest {
         shard: SHARD,
         term,
@@ -1488,13 +1492,16 @@ async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
     new_term_with(lc, &request).await
 }
 
-async fn new_term_with(lc: &Lc, request: &NewTermRequest) -> Result<NewTermResponse, LeaderError> {
+pub(crate) async fn new_term_with(
+    lc: &Lc,
+    request: &NewTermRequest,
+) -> Result<NewTermResponse, LeaderError> {
     let bytes = request.encode_to_vec();
     lc.new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
         .await
 }
 
-async fn become_leader(
+pub(crate) async fn become_leader(
     lc: &Lc,
     term: i64,
     replication_factor: u32,
@@ -1510,7 +1517,10 @@ async fn become_leader(
     become_leader_with(lc, &request).await
 }
 
-async fn become_leader_with(lc: &Lc, request: &BecomeLeaderRequest) -> Result<(), LeaderError> {
+pub(crate) async fn become_leader_with(
+    lc: &Lc,
+    request: &BecomeLeaderRequest,
+) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
     lc.become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
         .await
@@ -1591,7 +1601,7 @@ fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
 }
 
 impl Env {
-    async fn eventually(&self, condition: impl Fn() -> bool) {
+    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
         for _ in 0..1000 {
             if condition() {
                 return;
@@ -1616,7 +1626,11 @@ impl Env {
         self.update_term(db_term).await;
     }
 
-    async fn leader_with_wal_after(&self, wal_first_offset: i64, wal_term_two_offset: i64) -> Lc {
+    async fn leader_with_wal_after(
+        &self,
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+    ) -> Rc<Lc> {
         self.seed(wal_first_offset, wal_term_two_offset, 2).await;
         let lc = self.open().await;
         new_term(&lc, 3).await.unwrap();
@@ -1626,7 +1640,7 @@ impl Env {
     /// The leader of term 3, of replication factor 2 and without followers,
     /// whose log holds the entries 0 and 1 of term 1 and the entry 2 of term
     /// 2, all committed.
-    async fn leader_with_term_history(&self) -> Lc {
+    async fn leader_with_term_history(&self) -> Rc<Lc> {
         let lc = self.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
@@ -1657,12 +1671,12 @@ impl Env {
     }
 }
 
-type Lc = LeaderController<SimFs, FakeRpc>;
+pub(crate) type Lc = LeaderController<SimFs, FakeRpc>;
 
 /// The followers of the leader: each acknowledges every entry it gets, unless
 /// the acknowledgments are manual.
 #[derive(Default)]
-struct FakeRpc {
+pub(crate) struct FakeRpc {
     manual_acks: Cell<bool>,
     appends: Rc<RefCell<Vec<(String, Append)>>>,
     acks: RefCell<HashMap<String, mpsc::UnboundedSender<Ack>>>,
@@ -1761,7 +1775,7 @@ impl ReplicationRpc for FakeRpc {
     }
 }
 
-struct FakeStream {
+pub(crate) struct FakeStream {
     follower: String,
     appends: Rc<RefCell<Vec<(String, Append)>>>,
     acks: Option<mpsc::UnboundedSender<Ack>>,
@@ -1881,4 +1895,29 @@ async fn add_follower_with_features(
     let bytes = request.encode_to_vec();
     lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
         .await
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
+    /// The sessions of the term that the shard leads.
+    pub(in crate::controller::lead) fn leading_sessions(&self) -> Rc<Sessions> {
+        Rc::clone(&self.state.borrow().leading.as_ref().unwrap().sessions)
+    }
+
+    /// The value of the record at `key`, or `None` if there is none.
+    pub(crate) async fn value_of(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let request = GetRequest {
+            key: key.to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = oxia_proto::io::oxia::proto::v1::GetRequestView::decode_view(&bytes).unwrap();
+        let mut response = GetResponse::default();
+        self.db()
+            .unwrap()
+            .get(&view, &mut GetBuf::new(), &mut response)
+            .await
+            .unwrap();
+        (response.status == Status::OK).then(|| response.value.unwrap_or_default())
+    }
 }

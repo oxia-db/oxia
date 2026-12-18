@@ -214,7 +214,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             key_sorting,
         )
         .await?;
-        let leader = Rc::new(leader);
         self.set_controller(Controller::Leader(Rc::clone(&leader)));
         Ok(leader)
     }

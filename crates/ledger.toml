@@ -180,6 +180,7 @@ TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver
 TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::router::service::tests::test_internal_replicate_rejects_wrong_instance_id" }
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::test_internal_freeze_shard_get_leader_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
+# Owed: TestPublicRpcServerCloseSessionError, for the warning of a close that fails otherwise, which needs a leader that fails it: the public server serves the leader controller itself, not a fake of it. oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading checks the errors of the close.
 # Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_get_info_accepts_matching_instance_id" }
@@ -430,12 +431,26 @@ TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = 
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
 TestShadowKeysRange = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_shadow_keys_range" }
-# Owed: TestSessionManager, for its run through the leader controller, which writes the sessions, expires them and deletes their ephemeral records, which come with it. test_validate_session_timeout checks the timeouts that a new session can have, and test_session_manager_close_session the calls for a session that was closed.
-# Owed: TestSessionManager_SessionCallsOnNodeNotLeading, for its run through the leader controller, whose terms stop the manager and restore the sessions, which comes with it. test_session_manager_stop checks that a stopped manager fails the keep-alive and the close with NodeIsNotLeader.
-# Owed: TestSessionManagerReopening_KeySorting, for its run through the leader controller, which creates the sessions and expires them, which comes with it. test_read_sessions_follows_key_sorting checks that a new leader restores the sessions with their timeouts, with both key sortings.
-# Owed: TestSessionManagerInitializeSkipsMalformedSessions, for its run through the leader controller, which comes with it. test_read_sessions_skips_malformed_sessions checks that a new leader restores the sessions that parse, and warns of the others.
-# Owed: TestSessionManagerInitializeFailsWhenReadsFail, for the election that fails, which comes with the leader controller. test_read_sessions_fails_when_reads_fail checks that the read of the sessions fails when the list of their keys or the read of an orphaned record fails.
-# Owed: TestSessionManager_DeleteOrphanedEphemeralRecords, for the deletion of the orphaned records, which the leader proposes, which comes with the leader controller. test_read_sessions_orphaned_records checks the records that a new leader finds orphaned.
+TestSessionManager = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_through_the_leader" }
+TestSessionManagerCreateSessionFailsWhenRegistrationIsRejected = { not_applicable = "Go replaces the callback of the writes to reject the put of the key of the session. The Rust callback can't be replaced, and rejects no put without a session: the check of the status is kept, as Go's." }
+TestSessionManagerCreateSessionFailsWhenMetadataFailsToMarshal = { not_applicable = "Go fails the encoding of the metadata through a hook of the manager. Encoding a message can't fail in Rust." }
+TestMultipleSessionsExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_multiple_sessions_expiry" }
+TestSessionManager_MassExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_mass_expiry" }
+TestSessionManager_CloseDuringExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_close_during_expiry" }
+TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_stop_during_expiry_proposal" }
+TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_stopped_manager_does_not_write" }
+TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_during_new_terms" }
+TestSessionManagerReopening = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_reopening" }
+TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_close_deletes_ephemeral_records" }
+TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_ephemeral_record" }
+TestSession_PutWithExpiredSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
+TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
+# Owed: TestSplitChild_SessionCreatedDuringCatchUp, TestSplitChild_RecordInternalKeysFollowPartitionKey, for the split children, which come with the splits.
+TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading" }
+TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_reopening_key_sorting" }
+TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_initialize_skips_malformed_sessions" }
+# Owed: TestSessionManagerInitializeFailsWhenReadsFail, for the election that fails, which needs the failpoints of the database in the leader's tests. test_read_sessions_fails_when_reads_fail checks that the read of the sessions fails when the list of their keys or the read of an orphaned record fails.
+TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_is_session_key" }
 # Owed: TestSessionManager_ActiveSessionsMetric, for the metric of the live sessions, which comes with Oxia's metrics. test_session_keep_alive_after_remove checks that a second removal of a session is a no-op.
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_shadow_skip_same_session_checksum" }
@@ -444,7 +459,7 @@ TestSession_KeepAliveAfterRemove = { ported = "oxia_dataserver::controller::lead
 TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
 TestSessionManager_CollectDueSessions = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_collect_due_sessions" }
 TestSessionManager_RequeueRefreshed = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_requeue_refreshed" }
-# Owed: TestSessionManagerExpireSessionsSkipsRefreshedBatch, for the expiry task, which comes with the leader controller. test_session_manager_requeue_refreshed checks that a due session that got a keep-alive is queued again, rather than expired.
+TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
 TestSessionHeap_Ordering = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_queue_ordering" }
 TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. The Rust manager is owned by the leader, on the core of the shard, whose tasks run one at a time: its calls can't race." }
 TestLeaderController_BecomeLeader_NoFencing = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_no_fencing" }
@@ -473,6 +488,8 @@ TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "ox
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheTruncationFails, for its observer, which comes with the observers. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_fails_when_the_truncation_fails checks the follower, and test_leader_controller_add_follower_rejects_observers the observer refused.
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
+TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }
+# Owed: TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails, for the append that fails, which needs the failpoints of the log. oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_orphaned_ephemeral_records checks that a new leader deletes the orphaned records.
 # Owed: TestLeaderController_Write, for the reads through the leader, which come with them. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write checks the writes, and the records in the database.
 # Owed: TestLeaderController_RejectedWrite, for the reads through the leader, which come with them. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_rejected_write checks the rejection and the commit offset.
 # Owed: TestLeaderController_WriteLargerThanWalSegment, for the reads through the leader, which come with them. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write_larger_than_wal_segment checks the refusal, and the records in the database.

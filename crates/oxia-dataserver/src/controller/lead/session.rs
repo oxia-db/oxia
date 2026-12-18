@@ -17,21 +17,30 @@
 //! it by its deadline, and one task expires the sessions whose deadline has
 //! passed, rather than a timer per session.
 //!
-//! Not ported yet: that task, Go's `expiryLoop` and `expireSessions`, which
-//! comes with the leader controller, since it deletes the sessions through the
-//! leader's writes. It sleeps until the earliest deadline, or until
-//! [`SessionManager::start_session`] queues an earlier one, takes the due
-//! sessions with [`SessionManager::collect_due_sessions`], and deletes them in
-//! batches of 128, each checked with [`SessionManager::requeue_refreshed`]
-//! right before its deletion.
+//! That task, Go's `expiryLoop` and `expireSessions`, sleeps until the earliest
+//! deadline, or until [`SessionManager::start_session`] queues an earlier one,
+//! takes the due sessions with [`SessionManager::collect_due_sessions`], and
+//! deletes them through the leader in batches of 128, each checked with
+//! [`SessionManager::requeue_refreshed`] right before its deletion.
 
 use std::cell::Cell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use oxia_runtime::Instant;
+use roble::Fs;
 
-use super::session_manager::SessionManager;
+use super::leader_controller::LeaderController;
+use super::session_manager::{SessionManager, Sessions};
+use crate::rpc::rpc_provider::ReplicationRpc;
+
+/// The sessions that the expiry task deletes in one write, as Go's
+/// `expiryBatchSize`.
+const EXPIRY_BATCH_SIZE: usize = 128;
+
+/// How long the expiry task sleeps with no session queued, as Go's
+/// `idleExpiryWait`.
+const IDLE_EXPIRY_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// A live session of the leader of a shard.
 ///
@@ -170,6 +179,71 @@ impl SessionManager {
     pub(super) fn unqueue(&mut self, session: &Session) {
         if let Some(queued_at) = session.queued_at.take() {
             self.queue.remove(&(queued_at, session.id));
+        }
+    }
+}
+
+impl Sessions {
+    /// The expiry task, as Go's `expiryLoop`: it expires the sessions whose
+    /// deadline has passed, and ends once the manager is stopped, or the
+    /// leader is gone.
+    pub(super) async fn expiry_loop<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        self: Rc<Self>,
+        leader: Weak<LeaderController<F, R>>,
+    ) {
+        loop {
+            let (due, next) = {
+                let mut manager = self.manager.borrow_mut();
+                if manager.stopped {
+                    return;
+                }
+                manager.collect_due_sessions(self.runtime.now())
+            };
+            if !due.is_empty() {
+                self.expire_sessions(&leader, &due).await;
+                continue;
+            }
+            let wait = next.map_or(IDLE_EXPIRY_WAIT, |next| next - self.runtime.now());
+            let _ = self.runtime.timeout(wait, self.wake.notified()).await;
+        }
+    }
+
+    /// Deletes the keys of the `due` sessions, as Go's `expireSessions`, in
+    /// batches, and removes them from the manager.
+    pub(super) async fn expire_sessions<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        &self,
+        leader: &Weak<LeaderController<F, R>>,
+        due: &[Rc<Session>],
+    ) {
+        for batch in due.chunks(EXPIRY_BATCH_SIZE) {
+            if self.is_stopped() {
+                return;
+            }
+            let expired = self
+                .manager
+                .borrow_mut()
+                .requeue_refreshed(batch, self.runtime.now());
+            if expired.is_empty() {
+                continue;
+            }
+            let Some(leader) = leader.upgrade() else {
+                return;
+            };
+            let ids: Vec<_> = expired.iter().map(|session| session.id).collect();
+            for session in &expired {
+                tracing::warn!(
+                    session_id = session.id,
+                    client_identity = %session.client_identity.escape_ascii(),
+                    "Session expired"
+                );
+            }
+            if let Err(error) = self.delete_sessions(&leader, &ids).await {
+                tracing::error!(%error, count = ids.len(), "Failed to delete expired sessions");
+            }
+            let mut manager = self.manager.borrow_mut();
+            for id in ids {
+                manager.remove_session(id);
+            }
         }
     }
 }
