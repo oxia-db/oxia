@@ -1376,6 +1376,7 @@ dependencies = [
  "h2",
  "http",
  "libc",
+ "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
  "oxia-alloc-counter",
