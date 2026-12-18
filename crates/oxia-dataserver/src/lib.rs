@@ -21,6 +21,7 @@ pub mod db;
 pub mod manifest;
 pub mod option;
 pub mod router;
+pub mod rpc;
 pub mod server;
 pub mod wal;
 
