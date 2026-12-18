@@ -2033,7 +2033,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 ..NotificationBatch::default()
             };
             on_next(offset, &confirmation.encode_to_vec()).await?;
-            let mut reader = db.notifications_reader(offset + 1);
+            let mut reader = db.notifications_reader(offset.wrapping_add(1));
             let mut batches = NotificationBatches::default();
             loop {
                 reader.wait().await?;

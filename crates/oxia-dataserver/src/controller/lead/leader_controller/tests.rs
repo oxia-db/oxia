@@ -1936,6 +1936,23 @@ fn test_leader_controller_notifications_resume_before_the_first_batch() {
     });
 }
 
+/// A subscription after the last offset wraps to the first one, as Go's
+/// int64 addition: it gets every batch.
+#[test]
+fn test_leader_controller_notifications_after_the_last_offset_wrap() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let (subscription, batches) = env.subscribe(&lc, Some(i64::MAX));
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[0].offset, i64::MAX);
+        assert_eq!(batches[1].offset, 0);
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_leader_controller_notifications_resume_after_trimmed() {
     simulate(async |env| {
