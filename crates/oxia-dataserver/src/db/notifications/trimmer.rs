@@ -13,23 +13,27 @@
 // limitations under the License.
 
 //! The trimmer of the notifications, as Go's `notifications_trimmer.go`: a
-//! pass deletes the notification batches past their retention.
-//!
-//! Not ported yet: the task that runs a pass every tenth of the retention,
-//! within 500 ms and 5 minutes, and logs the passes that fail.
+//! task of the database runs a pass every tenth of the retention, within
+//! 500 ms and 5 minutes, which deletes the notification batches past it.
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::DecodeOptions;
 use oxia_proto::io::oxia::proto::v1::NotificationBatchView;
+use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
+use tokio::sync::{Mutex, Notify};
 
 use super::super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv};
-use super::super::{Db, DbError, put_number};
+use super::super::{Db, DbError, Scratch, put_number};
 use super::{
-    LAST_NOTIFICATION_KEY, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, notification_key,
-    offset_of,
+    LAST_NOTIFICATION_KEY, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker,
+    notification_key, offset_of,
 };
+
+const MIN_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// The key of the batch at offset 0, which sorts before the keys of all the
 /// others.
@@ -55,35 +59,141 @@ impl<F: Fs> Db<F> {
         now: SystemTime,
         retention: Duration,
     ) -> Result<(), DbError> {
-        let mut scratch = self.scratch.lock().await;
-        let Some((first, last, first_timestamp)) = first_and_last(&self.kv).await? else {
-            return Ok(());
-        };
-        let cutoff = now - retention;
-        if retained(cutoff, first_timestamp) {
-            return Ok(());
-        }
-        let trimmed = last_expired(&self.kv, first, last, cutoff).await?;
-        let mut lower = Vec::new();
-        notification_key(first, &mut lower);
-        let mut upper = Vec::new();
-        notification_key(trimmed + 1, &mut upper);
-        let mut batch = self.kv.write_batch();
-        batch.delete_range(&lower, &upper)?;
-        let timestamp = now
-            .duration_since(UNIX_EPOCH)
-            .expect("now is past the time of the first batch");
-        put_number(
-            &mut batch,
-            &mut scratch.sizes,
-            TRIMMED_NOTIFICATIONS_KEY,
-            trimmed,
-            timestamp.as_millis() as u64,
-        )?;
-        batch.commit().await?;
-        self.notifications_tracker.trimmed(trimmed);
-        Ok(())
+        trim_notifications(
+            &self.kv,
+            &self.scratch,
+            &self.notifications_tracker,
+            now,
+            retention,
+        )
+        .await
     }
+}
+
+/// The task that trims the notification batches of a database, as Go's
+/// `notificationsTrimmer`, from the open of the database to its close. It
+/// holds the database only through a pass: when the database drops during
+/// one, the store closes once it ends.
+#[derive(Debug)]
+pub(in crate::db) struct NotificationsTrimmer {
+    stop: Rc<Notify>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl NotificationsTrimmer {
+    /// Starts trimming the batches of `kv` past `retention`, by the clock of
+    /// `runtime`, every tenth of it, within 500 ms and 5 minutes.
+    pub(in crate::db) fn start<F: Fs>(
+        runtime: &Runtime,
+        namespace: &str,
+        shard: i64,
+        kv: &Rc<Kv<F>>,
+        scratch: &Rc<Mutex<Scratch>>,
+        tracker: &Rc<Tracker>,
+        retention: Duration,
+    ) -> Self {
+        let interval = trimming_interval(retention);
+        let stop = Rc::new(Notify::new());
+        let namespace = namespace.to_owned();
+        let kv = Rc::downgrade(kv);
+        let scratch = Rc::downgrade(scratch);
+        let tracker = Rc::downgrade(tracker);
+        let runtime = runtime.clone();
+        let task = runtime.clone().spawn({
+            let stop = Rc::clone(&stop);
+            async move {
+                while runtime.timeout(interval, stop.notified()).await.is_err() {
+                    let (Some(kv), Some(scratch), Some(tracker)) =
+                        (kv.upgrade(), scratch.upgrade(), tracker.upgrade())
+                    else {
+                        return;
+                    };
+                    let now = runtime.system_time();
+                    if let Err(error) =
+                        trim_notifications(&kv, &scratch, &tracker, now, retention).await
+                    {
+                        tracing::warn!(
+                            namespace,
+                            shard,
+                            %error,
+                            "Failed to trim notifications"
+                        );
+                    }
+                }
+            }
+        });
+        NotificationsTrimmer {
+            stop,
+            task: Some(task),
+        }
+    }
+
+    /// Stops the trimming, and waits for the pass in progress to end.
+    pub(in crate::db) async fn close(mut self) {
+        self.stop.notify_one();
+        if let Some(task) = self.task.take() {
+            task.await;
+        }
+    }
+}
+
+impl Drop for NotificationsTrimmer {
+    /// Stops the trimming: the pass in progress, if any, runs to its end
+    /// rather than stopping halfway.
+    fn drop(&mut self) {
+        self.stop.notify_one();
+        if let Some(task) = self.task.take() {
+            task.detach();
+        }
+    }
+}
+
+/// The time between two passes over the batches of `retention`, as Go's
+/// `newNotificationsTrimmer` takes it.
+fn trimming_interval(retention: Duration) -> Duration {
+    (retention / 10).clamp(
+        MIN_NOTIFICATION_TRIMMING_INTERVAL,
+        MAX_NOTIFICATION_TRIMMING_INTERVAL,
+    )
+}
+
+/// A pass of [`Db::trim_notifications`] over `kv`, with `scratch` as the
+/// buffers of its write, which gives `tracker` the batches it deletes.
+async fn trim_notifications<F: Fs>(
+    kv: &Kv<F>,
+    scratch: &Mutex<Scratch>,
+    tracker: &Tracker,
+    now: SystemTime,
+    retention: Duration,
+) -> Result<(), DbError> {
+    let mut scratch = scratch.lock().await;
+    let Some((first, last, first_timestamp)) = first_and_last(kv).await? else {
+        return Ok(());
+    };
+    let cutoff = now - retention;
+    if retained(cutoff, first_timestamp) {
+        return Ok(());
+    }
+    let trimmed = last_expired(kv, first, last, cutoff).await?;
+    let mut lower = Vec::new();
+    notification_key(first, &mut lower);
+    let mut upper = Vec::new();
+    notification_key(trimmed + 1, &mut upper);
+    let mut batch = kv.write_batch();
+    batch.delete_range(&lower, &upper)?;
+    let timestamp = now
+        .duration_since(UNIX_EPOCH)
+        .expect("now is past the time of the first batch");
+    put_number(
+        &mut batch,
+        &mut scratch.sizes,
+        TRIMMED_NOTIFICATIONS_KEY,
+        trimmed,
+        timestamp.as_millis() as u64,
+    )?;
+    batch.commit().await?;
+    tracker.trimmed(trimmed);
+    Ok(())
 }
 
 /// The offsets of the first and the last batches that `kv` stores, and the

@@ -45,6 +45,8 @@ use oxia_proto::proto::StorageEntryView;
 mod cache;
 mod trimmer;
 
+pub(super) use self::trimmer::NotificationsTrimmer;
+
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
 pub(super) const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";

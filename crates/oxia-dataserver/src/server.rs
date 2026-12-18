@@ -135,6 +135,7 @@ impl Server {
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
+        let notifications_retention = storage.notification.retention.to_duration();
         let cores = options.server.cores().get();
         start_cores(
             options,
@@ -151,6 +152,7 @@ impl Server {
                         sync_data: false,
                     },
                 )
+                .notifications_retention(notifications_retention)
                 .meter_provider(Arc::new(metric::meter_provider().clone()));
                 let wal_factory = wal::Factory::new(
                     FileFs,

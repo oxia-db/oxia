@@ -23,8 +23,8 @@ use super::*;
 use crate::db::NoOpCallback;
 use crate::db::notifications::tests::cache_notifications;
 use crate::db::tests::{
-    NAMESPACE, batch_key, first_notification, offsets, put, put_raw, puts, read_notifications,
-    simulate, simulate_with_wal, stored_value, write, write_with,
+    Logs, NAMESPACE, batch_key, first_notification, offsets, put, put_raw, puts,
+    read_notifications, simulate, simulate_with_wal, stored_value, write, write_with,
 };
 
 /// The time of the passes that find every batch past its retention, in
@@ -33,8 +33,131 @@ use crate::db::tests::{
 const IDLE_NOW: u64 = 3_600_000;
 const IDLE_RETENTION: Duration = Duration::from_millis(1);
 
+/// The database trims its batches from its open on, every tenth of the
+/// retention, within 500 ms: Go's test moves its clock, this one waits.
 #[test]
 fn test_notifications_trimmer() {
+    for cached in [false, true] {
+        simulate(async |stores| {
+            let factory = stores
+                .cold_factory()
+                .notifications_retention(Duration::from_millis(10));
+            let mut db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            let opened = stores.runtime.now();
+            let start = millis(stores.runtime.system_time());
+            if cached {
+                cache_notifications(&db);
+            }
+            for offset in 0..100 {
+                write_at(&mut db, offset, start + 5 + offset as u64 * 10).await;
+            }
+
+            // The time from the open, and the first batch retained then: the
+            // passes every 500 ms delete those 10 ms or more before them
+            for (elapsed, first) in [(250, 0), (750, 49), (1250, 99), (1750, -1)] {
+                let elapsed = Duration::from_millis(elapsed);
+                stores.runtime.sleep_until(opened + elapsed).await;
+                let name = format!("cached: {cached}, elapsed: {elapsed:?}");
+                assert_eq!(first_notification(&db).await, first, "{name}");
+            }
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A pass that fails is logged, and the next one runs all the same.
+#[test]
+fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
+    assert_eq!(
+        trimming_interval(Duration::from_millis(1)),
+        MIN_NOTIFICATION_TRIMMING_INTERVAL
+    );
+    assert_eq!(
+        trimming_interval(Duration::from_secs(10)),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        trimming_interval(Duration::from_secs(60 * 60)),
+        MAX_NOTIFICATION_TRIMMING_INTERVAL
+    );
+    // As in test_db_process_write_logs_operations_at_debug_level: with a
+    // second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        simulate(async |stores| {
+            let factory = stores
+                .cold_factory()
+                .notifications_retention(Duration::from_millis(1));
+            let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            let opened = stores.runtime.now();
+            put_raw(&db, &batch_key(0), &[0xff]).await;
+            put_batch(&db, 1, 0).await;
+
+            // The passes at 500 ms and 1 s fail on the batch that doesn't
+            // decode, the one at 1.5 s trims it once it does
+            stores
+                .runtime
+                .sleep_until(opened + Duration::from_millis(1250))
+                .await;
+            assert_untrimmed(&db, "").await;
+            put_batch(&db, 0, 0).await;
+            stores
+                .runtime
+                .sleep_until(opened + Duration::from_millis(1750))
+                .await;
+            assert_eq!(db.trimmed_notifications_offset(), 1);
+            db.close().await.unwrap();
+        });
+    });
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::db::notifications::trimmer: "))
+        .collect();
+    let expected = format!(
+        " WARN oxia_dataserver::db::notifications::trimmer: Failed to trim notifications \
+         namespace=\"{NAMESPACE}\" shard=1 error={}",
+        DbError::CorruptedRecord {
+            key: batch_key(0),
+            source: buffa::DecodeError::UnexpectedEof,
+        }
+    );
+    assert_eq!(lines, [expected.as_str(), expected.as_str()]);
+}
+
+/// Closing the database stops the trimmer at once, rather than after its next
+/// pass, and the store closes: it opens again. So does dropping it. Not in the
+/// Go tests.
+#[test]
+fn test_notifications_trimmer_stops_when_database_closes() {
+    simulate(async |stores| {
+        let opened = stores.runtime.now();
+        let db = stores.open(Encoder::Natural).await;
+        db.close().await.unwrap();
+        assert_eq!(stores.runtime.now(), opened);
+
+        let db = stores.open(Encoder::Natural).await;
+        drop(db);
+        let db = stores.open(Encoder::Natural).await;
+        db.close().await.unwrap();
+        assert_eq!(stores.runtime.now(), opened);
+    });
+}
+
+#[test]
+fn test_notifications_trimmer_trim_notifications() {
     for cached in [false, true] {
         simulate(async |stores| {
             let mut db = stores.open(Encoder::Natural).await;
@@ -421,4 +544,9 @@ async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
 async fn assert_untrimmed(db: &Db<SimFs>, name: &str) {
     assert_eq!(db.trimmed_notifications_offset(), -1, "{name}");
     assert!(stored_value(db, &batch_key(0)).await.is_some(), "{name}");
+}
+
+/// `time` in milliseconds since the epoch.
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
 }

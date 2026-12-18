@@ -1683,6 +1683,46 @@ fn test_leader_controller_notifications_resume_echoes_requested_offset() {
 }
 
 #[test]
+fn test_leader_controller_notifications_resume_after_trimmed() {
+    simulate(async |env| {
+        let kv = Factory::new(
+            StoreEnv::new(env.fs.clone(), env.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        )
+        .notifications_retention(Duration::from_millis(300));
+        let env = Env {
+            kv: Rc::new(kv),
+            ..env
+        };
+        let lc = env.leader(1).await;
+        for key in ["a", "b", "c"] {
+            write(&lc, key).await.unwrap();
+        }
+        env.eventually(|| lc.db().unwrap().trimmed_notifications_offset() == 2)
+            .await;
+
+        let (subscription, batches) = env.subscribe(&lc, Some(0));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        assert_eq!(batches.borrow()[0].offset, 2);
+        assert!(batches.borrow()[0].notifications.is_empty());
+
+        // Dispatch then resumes after the deleted batches
+        write(&lc, "d").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[1].offset, 3);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_notifications_close_leader() {
     simulate(async |env| {
         let lc = env.leader(1).await;
