@@ -27,7 +27,8 @@ use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
-    DeleteShardRequestView, GetStatusRequestView, NewTermRequestView, TruncateRequestView,
+    DeleteShardRequestView, FreezeShardRequestView, GetStatusRequestView, NewTermRequestView,
+    RemoveObserverRequestView, TruncateRequestView,
 };
 use roble::Fs;
 
@@ -50,6 +51,8 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
         "BecomeLeader" => become_leader(director, &stream).await,
         "AddFollower" => add_follower(director, &stream).await,
         "GetStatus" => get_status(director, &stream).await,
+        "RemoveObserver" => remove_observer(director, &stream).await,
+        "FreezeShard" => freeze_shard(director, &stream).await,
         name => Err(Status::new(
             Code::Unimplemented,
             format!("method {name} not implemented"),
@@ -236,6 +239,54 @@ async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, AddFollowerResponse::default().encode_to_vec()).await
 }
 
+async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = RemoveObserverRequestView::decode_view(&message).map_err(decode_error)?;
+    let follower = String::from_utf8_lossy(request.follower_name);
+    tracing::info!(
+        shard = request.shard,
+        term = request.term,
+        %follower,
+        target_shard = request.target_shard,
+        "Received RemoveObserver request"
+    );
+    let leader = director.get_leader().inspect_err(|error| {
+        tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
+    })?;
+    let response = leader.remove_observer(&request).await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "RemoveObserver failed");
+    })?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = FreezeShardRequestView::decode_view(&message).map_err(decode_error)?;
+    tracing::info!(
+        shard = request.shard,
+        term = request.term,
+        frozen = request.frozen,
+        "Received FreezeShard request"
+    );
+    let leader = director.get_leader().inspect_err(|error| {
+        tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
+    })?;
+    let response = leader.freeze(&request).await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %error, "FreezeShard failed");
+    })?;
+    respond(stream, response.encode_to_vec()).await
+}
+
 async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
@@ -303,3 +354,6 @@ pub(crate) fn decode_error(error: buffa::DecodeError) -> Status {
 pub(crate) fn ok() -> Status {
     Status::new(Code::Ok, "")
 }
+
+#[cfg(test)]
+mod tests;

@@ -22,8 +22,8 @@ use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
 use oxia_proto::replication::{
-    Ack, AddFollowerRequest, Append, BecomeLeaderRequest, FollowerFeatures, NewTermOptions,
-    NewTermRequest, NewTermRequestView, TruncateResponse,
+    Ack, AddFollowerRequest, Append, BecomeLeaderRequest, FollowerFeatures, FreezeShardRequest,
+    NewTermOptions, NewTermRequest, NewTermRequestView, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::Disk;
@@ -1098,6 +1098,61 @@ fn test_leader_controller_add_follower_check_term() {
 }
 
 #[test]
+fn test_leader_controller_freeze() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.term(), 1);
+
+        // The writes are refused while frozen, and the head doesn't advance
+        let err = write(&lc, "b").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 0);
+
+        // The reads go on
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+
+        let err = freeze(&lc, 99, false).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        freeze(&lc, 1, false).await.unwrap();
+        let response = write(&lc, "b").await.unwrap();
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 1);
+
+        // A new term clears the freeze, and the fenced shard can't freeze
+        new_term(&lc, 2).await.unwrap();
+        assert!(!lc.state.borrow().frozen);
+        let err = freeze(&lc, 2, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidStatus { .. }), "{err}");
+
+        lc.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
+/// appended, and not synced, when the freeze comes, whose head offset covers
+/// it.
+#[test]
+fn test_leader_controller_freeze_covers_accepted_writes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        assert_eq!(lc.get_status().await.unwrap().head_offset, INVALID_OFFSET);
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        written.await.unwrap();
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_get_status() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -1553,6 +1608,35 @@ fn test_leader_controller_observer_closed_on_new_term() {
 }
 
 #[test]
+fn test_leader_controller_remove_observer() {
+    simulate(async |env| {
+        let lc = env.leader(5).await;
+        let target_shard = 10;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 5, "observer-1", invalid, Some(target_shard))
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.contains_key("observer-1:10"));
+
+        remove_observer(&lc, 5, "observer-1", target_shard)
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.is_empty());
+        // Idempotent
+        remove_observer(&lc, 5, "observer-1", target_shard)
+            .await
+            .unwrap();
+
+        let err = remove_observer(&lc, 4, "observer-1", target_shard)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_notifications() {
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -1810,6 +1894,33 @@ fn test_leader_controller_checkpoint_returns_snapshot_error() {
             "{err}"
         );
         lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_freeze_fails_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+/// A freeze returns once the writes accepted before it are synced: it fails
+/// when the sync fails.
+#[test]
+fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        let fs = roble::Env::fs(env.kv.env()).clone();
+        fs.fail_at(1);
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        fs.stop_failing();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        drop(written);
+        let _ = lc.close().await;
     });
 }
 
@@ -2390,6 +2501,60 @@ async fn add_observer(
     let bytes = request.encode_to_vec();
     lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
         .await
+}
+
+async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<FreezeShardResponse, LeaderError> {
+    let request = FreezeShardRequest {
+        shard: SHARD,
+        term,
+        frozen,
+        ..FreezeShardRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.freeze(&FreezeShardRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn remove_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    target_shard: i64,
+) -> Result<RemoveObserverResponse, LeaderError> {
+    let request = RemoveObserverRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        target_shard,
+        ..RemoveObserverRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.remove_observer(&RemoveObserverRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+/// The value of the record at `key` that a read of the leader returns.
+async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
+    let request = ReadRequest {
+        gets: vec![GetRequest {
+            key: key.as_bytes().to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        }],
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let value = RefCell::new(None);
+    lc.read(
+        &ReadRequestView::decode_view(&bytes).unwrap(),
+        async |response| {
+            *value.borrow_mut() = response.value.clone();
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    value.into_inner()
 }
 
 async fn add_follower_with_features(

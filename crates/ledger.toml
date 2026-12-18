@@ -235,6 +235,8 @@ TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_dataserver::rou
 TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::test_internal_protected_rpc_rejected_while_uninitialized" }
 TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::router::service::tests::test_internal_replicate_rejects_wrong_instance_id" }
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::test_internal_freeze_shard_get_leader_error" }
+TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_remove_observer" }
+TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
 # Owed: TestPublicRpcServerGetNotifications, TestPublicRpcServerGetNotificationsLeaderClosed, for the public server over a fake leader: it serves the leader controller itself. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_disabled and test_leader_controller_notifications_close_leader check the errors that end the stream.
 # Owed: TestPublicRpcServerGetSequenceUpdates, TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesStreamDone, TestPublicRpcServerGetSequenceUpdatesError, for the public server over a fake leader: it serves the leader controller itself. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates checks the keys of the waiter and its end with the shard, and test_leader_controller_get_sequence_updates_not_leader the refusal.
@@ -559,6 +561,11 @@ TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "ox
 TestLeaderControllerAddFollowerFailsWhenTheTruncationFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_fails_when_the_truncation_fails" }
 TestLeaderController_AddObserverFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_observer_follower" }
 TestLeaderController_ObserverClosedOnNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_observer_closed_on_new_term" }
+TestLeaderController_RemoveObserver = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_remove_observer" }
+TestLeaderController_Freeze = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze" }
+TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_covers_accepted_writes" }
+TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_closed" }
+TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
 TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }

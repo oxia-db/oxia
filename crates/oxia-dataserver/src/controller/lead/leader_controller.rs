@@ -43,8 +43,9 @@ use oxia_proto::proto::{
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
     AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
-    GetStatusResponse, LogEntry, LogEntryView, NewTermRequestView, NewTermResponse, ServingStatus,
-    TermFeatures, TruncateRequest,
+    FreezeShardRequestView, FreezeShardResponse, GetStatusResponse, LogEntry, LogEntryView,
+    NewTermRequestView, NewTermResponse, RemoveObserverRequestView, RemoveObserverResponse,
+    ServingStatus, TermFeatures, TruncateRequest,
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
@@ -96,8 +97,8 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// An entry that fails to apply, as the store fails, is applied again from the
 /// log until it is, or the term ends: the next entries wait for it.
 ///
-/// Not ported yet: the freeze and the splits, the status and the deletion of
-/// the shard, and the metrics.
+/// Not ported yet: the splits, the status and the deletion of the shard, and
+/// the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -143,6 +144,9 @@ struct State {
     observers: HashMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     leading: Option<Leading>,
+    /// Whether the leader refuses the new proposals, for a split, until a
+    /// new term or an unfreeze, as Go's `frozen`.
+    frozen: bool,
 }
 
 #[derive(Debug)]
@@ -222,6 +226,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 followers: HashMap::new(),
                 observers: HashMap::new(),
                 leading: None,
+                frozen: false,
             }),
         }))
     }
@@ -303,6 +308,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.term_options = term_options;
             state.status = ServingStatus::FENCED;
             state.replication_factor = 0;
+            // A leader of a new term doesn't keep the freeze of an aborted split
+            state.frozen = false;
         }
 
         // The head is the last entry synced: wait for the syncs in progress,
@@ -690,6 +697,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .as_ref()
                 .filter(|_| state.status == ServingStatus::LEADER)
                 .ok_or(LeaderError::NotLeader)?;
+            if state.frozen {
+                // The clients route their writes again, to the split children
+                // once the split completes
+                return Err(LeaderError::NotLeader);
+            }
             let offset = leading.tracker.peek_next_offset();
             let entry = LogEntry {
                 term: state.term,
@@ -1147,6 +1159,106 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             return offset == commit_offset;
         }
         offset + 1 >= wal_first_offset
+    }
+
+    /// Detaches the observer `follower_name` of `target_shard`, as Go's
+    /// `RemoveObserver`: its cursor closes. One not attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaderError::InvalidTerm`]: the term isn't the shard's.
+    pub async fn remove_observer(
+        &self,
+        request: &RemoveObserverRequestView<'_>,
+    ) -> Result<RemoveObserverResponse, LeaderError> {
+        let _role = self.role.write().await;
+        let term = self.term();
+        if request.term != term {
+            return Err(LeaderError::InvalidTerm {
+                term: request.term,
+                current: term,
+            });
+        }
+        let follower = String::from_utf8_lossy(request.follower_name);
+        let observer_key = format!("{follower}:{}", request.target_shard);
+        let observer = self.state.borrow_mut().observers.remove(&observer_key);
+        let Some(observer) = observer else {
+            return Ok(RemoveObserverResponse::default());
+        };
+        observer.close().await;
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            observer_key,
+            term,
+            "Removed observer follower"
+        );
+        Ok(RemoveObserverResponse::default())
+    }
+
+    /// Sets the write-freeze of the shard, as Go's `Freeze`. A frozen leader
+    /// refuses the new proposals, with [`LeaderError::NotLeader`] so that the
+    /// clients route their writes again, without fencing itself: the cursors
+    /// of its followers and observers keep streaming its log, while its head
+    /// stops advancing. A split freezes its parent so that the children reach
+    /// its last entry before it is fenced. A new term clears it.
+    ///
+    /// It returns the head offset, which while frozen is the last offset that
+    /// the children must reach: a freeze returns once the writes accepted
+    /// before it are synced.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`LeaderError::InvalidStatus`]: the shard doesn't lead.
+    /// - Those of the sync of the log.
+    pub async fn freeze(
+        &self,
+        request: &FreezeShardRequestView<'_>,
+    ) -> Result<FreezeShardResponse, LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if request.term != state.term {
+                return Err(LeaderError::InvalidTerm {
+                    term: request.term,
+                    current: state.term,
+                });
+            }
+            if state.status != ServingStatus::LEADER {
+                return Err(LeaderError::InvalidStatus {
+                    status: state.status,
+                });
+            }
+            state.frozen = request.frozen;
+        }
+        // The writes accepted before the freeze are in the log, but the head
+        // offset covers them only once they are synced
+        if request.frozen {
+            self.sync().await?;
+        }
+        let head_offset = self
+            .state
+            .borrow()
+            .leading
+            .as_ref()
+            .map_or(INVALID_OFFSET, |leading| leading.tracker.head_offset());
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            frozen = request.frozen,
+            term = request.term,
+            head_offset,
+            "Set shard write-freeze"
+        );
+        Ok(FreezeShardResponse {
+            head_offset,
+            ..FreezeShardResponse::default()
+        })
     }
 
     /// Creates a session, as Go's `CreateSession`: its key, which holds its
