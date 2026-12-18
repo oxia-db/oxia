@@ -74,6 +74,9 @@ use crate::db::{
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
+// Go's `split_deferred_filter.go` holds methods of the leader controller: its
+// port is a child of this module, for the controller's private state, in the
+// file next to this one, where Go has it
 #[path = "split_deferred_filter.rs"]
 pub(super) mod split_deferred_filter;
 
