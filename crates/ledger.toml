@@ -727,6 +727,10 @@ TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_dataserve
 TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option::tests::test_options_validate_rejects_same_wal_and_data_dir" }
 TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
 
+["oxiad/dataserver/rpc"]
+# Owed: TestReplicationRpcProviderGetReplicateStreamInvalidTarget, TestReplicationRpcProviderSendSnapshotInvalidTarget, TestReplicationRpcProviderTruncate, TestReplicationRpcProviderTruncateError, TestReplicationRpcProviderTruncateInvalidTarget, for the calls over the pool of connections, which come with ReplicationRpcProvider.
+# Owed: TestNewReplicationRpcProviderInvalidTLS, for the TLS of the replication, which comes with ReplicationRpcProvider and the server that makes it.
+
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The time a segment was opened, which the Go group reads off the segment to close it after five minutes. The Rust group keeps that time itself, from the runtime's clock: oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments covers it." }
 TestReadWriteSegment = { ported = "oxia_dataserver::wal::readwrite_segment::tests::test_read_write_segment" }
