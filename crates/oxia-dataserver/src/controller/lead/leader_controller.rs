@@ -43,10 +43,8 @@ use oxia_proto::io::oxia::proto::v1::{
     NotificationBatch, NotificationsRequestView, RangeScanRequestView, ReadRequestView,
     WriteRequest, WriteResponse,
 };
-use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::{
-    ControlRequest, FeatureEnableRequest, LogEntryValue, LogEntryValueView, RecordChecksumRequest,
-    WriteRequests,
+    ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
 };
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
@@ -66,6 +64,7 @@ use super::secondary_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
 use super::session_manager::{SessionError, Sessions, read_sessions};
+use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::{
@@ -1735,23 +1734,23 @@ async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
-            let mut checksum = None;
-            let mut result =
-                apply(&applying.db, &proposal.entry, &mut callback, &mut checksum).await;
+            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
             if !is_applied(&result) {
-                result = applying
-                    .retry_apply(offset, result, &mut callback, &mut checksum)
-                    .await;
+                result = applying.retry_apply(offset, result, &mut callback).await;
             }
             if is_applied(&result) {
                 applying.applied_offset.set(offset);
-                if let Some(checksum) = checksum {
+                if let Ok(ApplyResponse {
+                    checksum: Some(checksum),
+                    ..
+                }) = result
+                {
                     applying.metrics.record_checksums(checksum, proposal.crc);
                 }
             } else {
                 ended = true;
             }
-            result
+            result.map(|response| response.write_response)
         };
         if ended {
             applying.proposals.close();
@@ -1766,7 +1765,7 @@ async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
 
 /// Whether the apply of an entry that returned `result` is complete, as Go's
 /// `isApplied`: a rejected request has no effect, but its entry is applied.
-fn is_applied(result: &Result<WriteResponse, LeaderError>) -> bool {
+fn is_applied(result: &Result<ApplyResponse, LeaderError>) -> bool {
     matches!(
         result,
         Ok(_) | Err(LeaderError::Db(DbError::WriteRejected(_)))
@@ -1780,10 +1779,9 @@ impl<F: Fs> Applying<F> {
     async fn retry_apply(
         &self,
         offset: i64,
-        mut result: Result<WriteResponse, LeaderError>,
+        mut result: Result<ApplyResponse, LeaderError>,
         callback: &mut WrapperUpdateCallback,
-        checksum: &mut Option<Checksum>,
-    ) -> Result<WriteResponse, LeaderError> {
+    ) -> Result<ApplyResponse, LeaderError> {
         let mut backoff = BackOff::new(self.runtime.clone());
         while let Err(error) = &result
             && !is_applied(&result)
@@ -1814,7 +1812,7 @@ impl<F: Fs> Applying<F> {
                 // The failed apply can have modified the request, like the key
                 // of a sequential put: apply the entry as it was appended to
                 // the log
-                result = self.apply_from_wal(offset, callback, checksum).await;
+                result = self.apply_from_wal(offset, callback).await;
             }
         }
         result
@@ -1826,48 +1824,31 @@ impl<F: Fs> Applying<F> {
         &self,
         offset: i64,
         callback: &mut WrapperUpdateCallback,
-        checksum: &mut Option<Checksum>,
-    ) -> Result<WriteResponse, LeaderError> {
+    ) -> Result<ApplyResponse, LeaderError> {
         let mut reader = self.wal.reader(offset - 1)?;
         let mut buf = Vec::new();
         let record = reader.read_next(&mut buf).await?;
         let entry =
             LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
-        apply(&self.db, &entry, callback, checksum).await
+        apply(&self.db, &entry, callback).await
     }
 }
 
+/// Applies `entry` as the proposal that it holds: a rejected write is a
+/// database error, as the clients get it.
 async fn apply<F: Fs>(
     db: &Db<F>,
     entry: &LogEntry,
     callback: &mut WrapperUpdateCallback,
-    checksum: &mut Option<Checksum>,
-) -> Result<WriteResponse, LeaderError> {
-    let value =
-        LogEntryValueView::decode_view(&entry.value).map_err(StateMachineError::InvalidEntry)?;
-    let mut response = WriteResponse::default();
-    match value.value {
-        Some(log_entry_value::Value::Requests(requests)) => {
-            for write in requests.writes {
-                db.process_write(
-                    write,
-                    entry.offset,
-                    entry.timestamp,
-                    callback,
-                    &mut response,
-                )
-                .await?;
-            }
-        }
-        Some(log_entry_value::Value::ControlRequest(request)) => {
-            *checksum = Some(
-                db.process_control_request(*request, entry.offset, entry.timestamp, callback)
-                    .await?,
-            );
-        }
-        None => return Err(StateMachineError::UnknownEntryType.into()),
-    }
-    Ok(response)
+) -> Result<ApplyResponse, LeaderError> {
+    let proposal = LogProposal::from_log_entry(entry)?;
+    proposal
+        .apply(db, callback)
+        .await
+        .map_err(|error| match error {
+            StateMachineError::Db(error) => LeaderError::Db(error),
+            error => error.into(),
+        })
 }
 
 /// The reads in flight, which the close of the shard waits for, as Go's

@@ -711,6 +711,14 @@ TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dataserver::cont
 TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
 TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
 TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
+TestNewWriteProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a write proposal." }
+TestNewControlProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a control proposal." }
+TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
+TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
+TestControlProposalApplyReturnsDBError = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
+# Owed: TestNewProposalFromLogEntry, for an entry of more than one write request, which comes with the check that a leader appends one per entry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry checks the write and the control proposals.
+TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
+TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }

@@ -18,7 +18,8 @@
 //!
 //! A split child filters the entries of its parent to its hash range.
 //!
-//! Not ported yet: the proposals of the leader, which the leader applies itself.
+//! The proposals of the leader, which the leader applies itself, are in
+//! [`proposal`].
 
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
@@ -29,6 +30,8 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 use crate::db::{self, Db, UpdateCallback, filter_write_request_for_split};
+
+pub mod proposal;
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database
