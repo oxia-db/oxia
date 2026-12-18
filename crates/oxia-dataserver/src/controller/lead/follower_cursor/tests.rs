@@ -17,17 +17,16 @@ use std::time::Duration;
 use std::path::Path;
 
 use oxia_common::compare::Encoder;
-use oxia_proto::replication::{Ack, SnapshotChunk, SnapshotResponse};
+use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_runtime::Simulation;
 use roble::Disk;
 use roble::sim::SimFs;
-use tokio::sync::{Mutex, mpsc};
 
 use super::*;
 use crate::db::kvstore::tests::metric;
 use crate::db::kvstore::{self, StoreEnv};
 use crate::db::tests::{Logs, put, puts, write};
-use crate::rpc::rpc_provider::SendSnapshotClient;
+use crate::rpc::rpc_provider::tests::{FakeReplicationRpc, SnapshotEvent};
 use crate::wal::{self, CommitOffsetProvider};
 
 const NAMESPACE: &str = "default";
@@ -129,7 +128,7 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
         let fc = env.cursor(&tracker, n - 1, false);
         assert_eq!(env.next_append().await.entry.offset, n);
         assert_eq!(
-            env.provider.snapshots.get(),
+            env.provider.snapshots.borrow().len(),
             0,
             "the follower got a snapshot"
         );
@@ -150,7 +149,7 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
             assert_eq!(req.term, 1);
             assert_eq!(req.entry.offset, offset);
         }
-        assert_eq!(env.provider.snapshots.get(), 0);
+        assert_eq!(env.provider.snapshots.borrow().len(), 0);
         fc.close().await;
     });
 }
@@ -197,11 +196,21 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
         assert_eq!(req.entry.offset, 1);
         assert_eq!(req.commit_offset, 0);
         assert_eq!(
-            *env.provider.metadata.borrow(),
+            env.provider.streams.borrow().last().unwrap().metadata,
             vec![
                 (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
                 (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
             ]
+        );
+        let call = env.provider.streams.borrow().last().cloned().unwrap();
+        assert_eq!(
+            (
+                call.follower.as_str(),
+                call.namespace.as_str(),
+                call.shard,
+                call.term
+            ),
+            ("f1", NAMESPACE, SHARD, 1)
         );
 
         tracker.advance_head_offset(1);
@@ -229,12 +238,12 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         let fc = env.observer(&tracker, INVALID_OFFSET);
         env.runtime.sleep(Duration::from_millis(100)).await;
         assert_eq!(
-            env.provider.snapshots.get(),
+            env.provider.snapshots.borrow().len(),
             0,
             "snapshot sent before the first commit"
         );
         assert!(
-            env.appends.try_recv().is_err(),
+            env.provider.appends("f1").is_empty(),
             "entries sent before the first commit"
         );
 
@@ -245,19 +254,27 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         for ack_offset in [INVALID_OFFSET, 0] {
             let chunks = env.next_snapshot().await;
             assert!(chunks.iter().all(|chunk| chunk.term == 1));
-            env.snapshot_responses
-                .send(Ok(SnapshotResponse {
-                    ack_offset,
-                    ..SnapshotResponse::default()
-                }))
-                .unwrap();
+            env.provider.respond_snapshot(Ok(SnapshotResponse {
+                ack_offset,
+                ..SnapshotResponse::default()
+            }));
         }
         assert_eq!(
-            *env.provider.snapshot_metadata.borrow(),
+            env.provider.snapshots.borrow().last().unwrap().metadata,
             vec![
                 (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
                 (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
             ]
+        );
+        let call = env.provider.snapshots.borrow().last().cloned().unwrap();
+        assert_eq!(
+            (
+                call.follower.as_str(),
+                call.namespace.as_str(),
+                call.shard,
+                call.term
+            ),
+            ("f1", NAMESPACE, SHARD, 1)
         );
 
         env.append_entries(2).await;
@@ -267,7 +284,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
             req = env.next_append().await;
         }
         assert_eq!(req.entry.offset, 1);
-        assert_eq!(env.provider.snapshots.get(), 2);
+        assert_eq!(env.provider.snapshots.borrow().len(), 2);
         fc.close().await;
     });
 }
@@ -329,12 +346,10 @@ fn test_follower_cursor_send_snapshot() {
                 .iter()
                 .any(|chunk| chunk.name == b"oxia-key-encoding-format")
         );
-        env.snapshot_responses
-            .send(Ok(SnapshotResponse {
-                ack_offset: n - 1,
-                ..SnapshotResponse::default()
-            }))
-            .unwrap();
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: n - 1,
+            ..SnapshotResponse::default()
+        }));
 
         let first = env.next_append().await;
         assert_eq!(first.previous_entry_crc, Some(7));
@@ -377,14 +392,12 @@ fn test_follower_cursor_records_its_snapshots() {
             };
             env.next_snapshot().await;
             let failure = Status::new(Code::Unavailable, "unavailable");
-            env.snapshot_responses.send(Err(failure)).unwrap();
+            env.provider.respond_snapshot(Err(failure));
             env.next_snapshot().await;
-            env.snapshot_responses
-                .send(Ok(SnapshotResponse {
-                    ack_offset: 0,
-                    ..SnapshotResponse::default()
-                }))
-                .unwrap();
+            env.provider.respond_snapshot(Ok(SnapshotResponse {
+                ack_offset: 0,
+                ..SnapshotResponse::default()
+            }));
             env.eventually(|| fc.ack_offset() == 0).await;
 
             let prefix = if observer {
@@ -443,12 +456,10 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
         let fc = env.cursor(&tracker, n - 5, false);
         let chunks = env.next_snapshot().await;
         assert_eq!(chunks[0].term, 1);
-        env.snapshot_responses
-            .send(Ok(SnapshotResponse {
-                ack_offset: n - 1,
-                ..SnapshotResponse::default()
-            }))
-            .unwrap();
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: n - 1,
+            ..SnapshotResponse::default()
+        }));
         assert_eq!(env.next_append().await.entry.offset, n);
         fc.close().await;
     });
@@ -458,7 +469,7 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
-        simulate(async |mut env| {
+        simulate(async |env| {
             write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             env.db.flush().await.unwrap();
             if fail_read {
@@ -484,11 +495,12 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
             let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
             let fc = env.cursor(&tracker, INVALID_OFFSET, false);
-            env.eventually(|| env.provider.snapshots.get() >= 2).await;
+            env.eventually(|| env.provider.snapshots.borrow().len() >= 2)
+                .await;
             assert_eq!(fc.ack_offset(), INVALID_OFFSET);
             fc.close().await;
-            let first = env.snapshot_events.try_recv();
-            assert!(fail_read || first.is_err(), "a chunk was sent: {first:?}");
+            let first = env.provider.try_snapshot_event();
+            assert!(fail_read || first.is_none(), "a chunk was sent: {first:?}");
         });
     }
 }
@@ -498,7 +510,7 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
     simulate(async |mut env| {
         env.append_entries(2).await;
         let not_member = Cell::new(true);
-        *env.provider.get_replicate_stream.borrow_mut() = Box::new(move || {
+        *env.provider.get_replicate_stream.borrow_mut() = Box::new(move |_| {
             if not_member.replace(false) {
                 return Err(ProtocolError::NodeIsNotMember.into());
             }
@@ -528,7 +540,7 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
 
             let fc = env.cursor(&tracker, INVALID_OFFSET, false);
             assert_eq!(env.next_append().await.entry.offset, 0);
-            assert_eq!(env.provider.streams.get(), 2);
+            assert_eq!(env.provider.streams.borrow().len(), 2);
             fc.close().await;
         });
     }
@@ -560,7 +572,7 @@ fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {
         assert_eq!(req.entry.offset, 1);
         assert_eq!(req.commit_offset, 1);
         assert!(!fail_advertisement.get());
-        assert_eq!(env.provider.streams.get(), 2);
+        assert_eq!(env.provider.streams.borrow().len(), 2);
         fc.close().await;
     });
 }
@@ -570,16 +582,17 @@ fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     simulate(async |mut env| {
         env.append_entries(1).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
-        env.acks.send(Ok(None)).unwrap();
+        env.provider.reply("f1", Ok(None));
 
         let fc = env.cursor(&tracker, 0, false);
-        env.eventually(|| env.provider.streams.get() == 1).await;
+        env.eventually(|| env.provider.streams.borrow().len() == 1)
+            .await;
         env.runtime.sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
         tracker.advance_head_offset(1);
         assert_eq!(env.next_append().await.entry.offset, 1);
-        assert_eq!(env.provider.streams.get(), 1);
+        assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
     });
 }
@@ -592,7 +605,8 @@ fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
         env.append_entries(1).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
         let fc = env.cursor(&tracker, 0, true);
-        env.eventually(|| env.provider.streams.get() == 1).await;
+        env.eventually(|| env.provider.streams.borrow().len() == 1)
+            .await;
         env.runtime.sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
@@ -615,10 +629,12 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
             env.append_entries(1).await;
             let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
             let fc = env.cursor(&tracker, 0, false);
-            env.eventually(|| env.provider.streams.get() == 1).await;
+            env.eventually(|| env.provider.streams.borrow().len() == 1)
+                .await;
 
-            env.acks.send(Err(Status::new(code, "injected"))).unwrap();
-            env.eventually(|| env.provider.streams.get() == 2).await;
+            env.provider.reply("f1", Err(Status::new(code, "injected")));
+            env.eventually(|| env.provider.streams.borrow().len() == 2)
+                .await;
             fc.close().await;
         });
     }
@@ -660,22 +676,12 @@ fn test_follower_cursor_close_cancels_the_stream() {
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
         let fc = env.cursor(&tracker, 0, false);
-        env.eventually(|| env.provider.streams.get() == 1).await;
+        env.eventually(|| env.provider.streams.borrow().len() == 1)
+            .await;
         fc.close().await;
         assert_eq!(env.provider.open.get(), 0);
         env.no_append().await;
     });
-}
-
-type Acks = mpsc::UnboundedReceiver<Result<Option<Ack>, Status>>;
-
-type SnapshotResponses = mpsc::UnboundedReceiver<Result<SnapshotResponse, Status>>;
-
-/// What a follower gets of a snapshot: its chunks, then its end.
-#[derive(Debug)]
-enum SnapshotEvent {
-    Chunk(SnapshotChunk),
-    End,
 }
 
 struct Env {
@@ -683,11 +689,9 @@ struct Env {
     fs: SimFs,
     wal: Rc<Wal<SimFs>>,
     db: Rc<Db<SimFs>>,
-    provider: Rc<FakeProvider>,
-    appends: mpsc::UnboundedReceiver<Append>,
-    acks: mpsc::UnboundedSender<Result<Option<Ack>, Status>>,
-    snapshot_events: mpsc::UnboundedReceiver<SnapshotEvent>,
-    snapshot_responses: mpsc::UnboundedSender<Result<SnapshotResponse, Status>>,
+    provider: Rc<FakeReplicationRpc>,
+    /// The appends of `f1` that the test read.
+    appended: usize,
 }
 
 impl Env {
@@ -762,10 +766,9 @@ impl Env {
         loop {
             let event = self
                 .runtime
-                .timeout(Duration::from_secs(10), self.snapshot_events.recv())
+                .timeout(Duration::from_secs(10), self.provider.snapshot_event())
                 .await
-                .expect("the follower got no snapshot")
-                .unwrap();
+                .expect("the follower got no snapshot");
             match event {
                 SnapshotEvent::Chunk(chunk) => chunks.push(chunk),
                 SnapshotEvent::End => return chunks,
@@ -798,27 +801,27 @@ impl Env {
     }
 
     async fn next_append(&mut self) -> Append {
-        self.runtime
-            .timeout(Duration::from_secs(10), self.appends.recv())
+        let append = self
+            .runtime
+            .timeout(
+                Duration::from_secs(10),
+                self.provider.append("f1", self.appended),
+            )
             .await
-            .expect("the follower got no append")
-            .unwrap()
+            .expect("the follower got no append");
+        self.appended += 1;
+        append
     }
 
     async fn no_append(&mut self) {
-        let append = self
-            .runtime
-            .timeout(Duration::from_millis(100), self.appends.recv())
-            .await;
-        assert!(append.is_err(), "unexpected append: {append:?}");
+        self.runtime.sleep(Duration::from_millis(100)).await;
+        let appends = self.provider.appends("f1");
+        let unexpected = appends.get(self.appended);
+        assert!(unexpected.is_none(), "unexpected append: {unexpected:?}");
     }
 
     fn ack(&self, offset: i64) {
-        let ack = Ack {
-            offset,
-            ..Ack::default()
-        };
-        self.acks.send(Ok(Some(ack))).unwrap();
+        self.provider.ack("f1", offset);
     }
 
     async fn eventually(&self, condition: impl Fn() -> bool) {
@@ -829,146 +832,6 @@ impl Env {
             self.runtime.sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
-    }
-}
-
-type SendHook = RefCell<Box<dyn FnMut(&Append) -> Result<(), Status>>>;
-
-struct FakeProvider {
-    appends: mpsc::UnboundedSender<Append>,
-    acks: Rc<Mutex<Acks>>,
-    streams: Cell<u32>,
-    open: Rc<Cell<u32>>,
-    snapshots: Cell<u32>,
-    snapshot_sends: Rc<Cell<u32>>,
-    block_snapshot: Rc<Cell<bool>>,
-    snapshot_events: mpsc::UnboundedSender<SnapshotEvent>,
-    snapshot_responses: Rc<Mutex<SnapshotResponses>>,
-    get_replicate_stream: RefCell<Box<dyn FnMut() -> Result<(), Status>>>,
-    send: Rc<SendHook>,
-    metadata: RefCell<Vec<(&'static str, String)>>,
-    snapshot_metadata: RefCell<Vec<(&'static str, String)>>,
-}
-
-impl ReplicateStreamProvider for FakeProvider {
-    type Replicate = FakeStream;
-    type Snapshot = FakeSnapshot;
-
-    async fn get_replicate_stream(
-        &self,
-        follower: &str,
-        namespace: &str,
-        shard: i64,
-        term: i64,
-        metadata: &[(&'static str, String)],
-    ) -> Result<FakeStream, Status> {
-        assert!(follower == "f1" || follower.starts_with("snapshot-metrics-"));
-        assert_eq!((namespace, shard, term), (NAMESPACE, SHARD, 1));
-        *self.metadata.borrow_mut() = metadata.to_vec();
-        self.streams.set(self.streams.get() + 1);
-        (self.get_replicate_stream.borrow_mut())()?;
-        self.open.set(self.open.get() + 1);
-        Ok(FakeStream {
-            appends: self.appends.clone(),
-            acks: Rc::clone(&self.acks),
-            open: Rc::clone(&self.open),
-            send: Rc::clone(&self.send),
-        })
-    }
-
-    async fn send_snapshot(
-        &self,
-        follower: &str,
-        namespace: &str,
-        shard: i64,
-        term: i64,
-        metadata: &[(&'static str, String)],
-    ) -> Result<FakeSnapshot, Status> {
-        assert!(follower == "f1" || follower.starts_with("snapshot-metrics-"));
-        assert_eq!((namespace, shard, term), (NAMESPACE, SHARD, 1));
-        *self.snapshot_metadata.borrow_mut() = metadata.to_vec();
-        self.snapshots.set(self.snapshots.get() + 1);
-        self.open.set(self.open.get() + 1);
-        Ok(FakeSnapshot {
-            events: self.snapshot_events.clone(),
-            responses: Rc::clone(&self.snapshot_responses),
-            sends: Rc::clone(&self.snapshot_sends),
-            block: Rc::clone(&self.block_snapshot),
-            open: Rc::clone(&self.open),
-        })
-    }
-}
-
-struct FakeStream {
-    appends: mpsc::UnboundedSender<Append>,
-    acks: Rc<Mutex<Acks>>,
-    open: Rc<Cell<u32>>,
-    send: Rc<SendHook>,
-}
-
-impl ReplicateClient for FakeStream {
-    async fn send(&self, append: &Append) -> Result<(), Status> {
-        (self.send.borrow_mut())(append)?;
-        let _ = self.appends.send(append.clone());
-        Ok(())
-    }
-
-    async fn recv(&self) -> Result<Option<Ack>, Status> {
-        match self.acks.lock().await.recv().await {
-            Some(ack) => ack,
-            None => std::future::pending().await,
-        }
-    }
-}
-
-impl Drop for FakeStream {
-    fn drop(&mut self) {
-        self.open.set(self.open.get() - 1);
-    }
-}
-
-struct FakeSnapshot {
-    events: mpsc::UnboundedSender<SnapshotEvent>,
-    responses: Rc<Mutex<SnapshotResponses>>,
-    sends: Rc<Cell<u32>>,
-    block: Rc<Cell<bool>>,
-    open: Rc<Cell<u32>>,
-}
-
-impl SendSnapshotClient for FakeSnapshot {
-    async fn send(&self, chunk: &SnapshotChunk) -> Result<(), Status> {
-        self.sends.set(self.sends.get() + 1);
-        if self.block.get() {
-            std::future::pending::<()>().await;
-        }
-        let _ = self.events.send(SnapshotEvent::Chunk(chunk.clone()));
-        Ok(())
-    }
-
-    async fn close_and_recv(self) -> Result<SnapshotResponse, Status> {
-        let _ = self.events.send(SnapshotEvent::End);
-        match self.responses.lock().await.recv().await {
-            Some(response) => response,
-            None => std::future::pending().await,
-        }
-    }
-}
-
-impl Drop for FakeSnapshot {
-    fn drop(&mut self) {
-        self.open.set(self.open.get() - 1);
-    }
-}
-
-pub(crate) enum NoSnapshot {}
-
-impl SendSnapshotClient for NoSnapshot {
-    async fn send(&self, _: &SnapshotChunk) -> Result<(), Status> {
-        match *self {}
-    }
-
-    async fn close_and_recv(self) -> Result<SnapshotResponse, Status> {
-        match self {}
     }
 }
 
@@ -1016,35 +879,16 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
                 .await
                 .unwrap();
             let db = Rc::new(db);
-            let (appends, appends_rx) = mpsc::unbounded_channel();
-            let (acks, acks_rx) = mpsc::unbounded_channel();
-            let (snapshot_events, snapshot_events_rx) = mpsc::unbounded_channel();
-            let (snapshot_responses, snapshot_responses_rx) = mpsc::unbounded_channel();
-            let provider = Rc::new(FakeProvider {
-                appends,
-                acks: Rc::new(Mutex::new(acks_rx)),
-                streams: Cell::new(0),
-                open: Rc::default(),
-                snapshots: Cell::new(0),
-                snapshot_sends: Rc::default(),
-                block_snapshot: Rc::default(),
-                snapshot_events,
-                snapshot_responses: Rc::new(Mutex::new(snapshot_responses_rx)),
-                get_replicate_stream: RefCell::new(Box::new(|| Ok(()))),
-                send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
-                metadata: RefCell::default(),
-                snapshot_metadata: RefCell::default(),
-            });
+            let provider = Rc::new(FakeReplicationRpc::default());
+            provider.manual_acks.set(true);
+            *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
             test(Env {
                 runtime: runtime.clone(),
                 fs,
                 wal: Rc::clone(&wal),
                 db: Rc::clone(&db),
                 provider,
-                appends: appends_rx,
-                acks,
-                snapshot_events: snapshot_events_rx,
-                snapshot_responses,
+                appended: 0,
             })
             .await;
             wal.close().await.unwrap();

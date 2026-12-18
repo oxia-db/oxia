@@ -31,7 +31,7 @@ use roble::{Access, Disk, ReadBuf};
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::lead::leader_controller::tests::{
-    FakeRpc, become_leader, new_term as leader_new_term,
+    become_leader, new_term as leader_new_term,
 };
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir, kv_metric};
@@ -41,6 +41,7 @@ use crate::db::{NoOpCallback, read_checkpoint};
 use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 0;
@@ -722,7 +723,7 @@ fn test_follower_split_replay_after_crash_keeps_filter() {
             &crashed.kv,
             &crashed.wal,
             env.runtime.clone(),
-            Rc::new(FakeRpc::default()),
+            Rc::new(FakeReplicationRpc::default()),
             NAMESPACE,
             SHARD,
             None,

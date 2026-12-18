@@ -40,7 +40,7 @@ use oxia_proto::replication::{
 use oxia_runtime::Runtime;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);

@@ -22,23 +22,21 @@ use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
 use oxia_proto::replication::{
-    Ack, AddFollowerRequest, Append, BecomeLeaderRequest, FollowerFeatures, FreezeShardRequest,
-    NewTermOptions, NewTermRequest, NewTermRequestView, RemoveObserverRequest, TruncateResponse,
+    AddFollowerRequest, BecomeLeaderRequest, FollowerFeatures, FreezeShardRequest, NewTermOptions,
+    NewTermRequest, NewTermRequestView, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::Disk;
 use roble::sim::SimFs;
-use tokio::sync::mpsc;
 
 use super::*;
-use crate::controller::lead::follower_cursor::tests::NoSnapshot;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
-use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 
 const NAMESPACE: &str = "default";
@@ -1150,7 +1148,7 @@ fn test_leader_controller_add_follower_truncate() {
             assert_eq!(response.puts[0].status, Status::OK);
         }
 
-        env.rpc.truncated_head.replace(Some((5, 9)));
+        truncate_to(&env.rpc, 5, 9);
         add_follower(&lc, 6, "f2", (5, 12), None).await.unwrap();
         let truncates = env.rpc.truncates.borrow().clone();
         assert_eq!(truncates.len(), 1);
@@ -1456,9 +1454,7 @@ fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_lead
             let lc = env
                 .leader_with_wal_after(test.wal_first_offset, test.wal_term_two_offset)
                 .await;
-            env.rpc
-                .truncated_head
-                .replace(Some((3, test.truncate_offset.unwrap_or(INVALID_OFFSET))));
+            truncate_to(&env.rpc, 3, test.truncate_offset.unwrap_or(INVALID_OFFSET));
             let mut request = become_leader_request(3, 3, &[]);
             if !test.late {
                 request = become_leader_request(3, 3, &[("f1", 1, test.follower_offset)]);
@@ -1643,9 +1639,8 @@ fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     for observer in [false, true] {
         simulate(async |env| {
             let lc = env.leader_with_term_history().await;
-            env.rpc
-                .truncate_error
-                .replace(Some(GrpcStatus::new(Code::Unknown, "injected")));
+            *env.rpc.truncate.borrow_mut() =
+                Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
             let err = if observer {
                 add_observer(&lc, 3, "f1", (0, 0), None).await
             } else {
@@ -2364,7 +2359,7 @@ pub(crate) struct Env {
     fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
-    rpc: Rc<FakeRpc>,
+    rpc: Rc<FakeReplicationRpc>,
 }
 
 impl Env {
@@ -2722,7 +2717,7 @@ impl Env {
                     .snapshots
                     .borrow()
                     .iter()
-                    .any(|name| name == follower),
+                    .any(|call| call.follower == follower),
                 "the follower got no snapshot"
             );
             return;
@@ -2733,141 +2728,7 @@ impl Env {
     }
 }
 
-pub(crate) type Lc = LeaderController<SimFs, FakeRpc>;
-
-/// The followers of the leader: each acknowledges every entry it gets, unless
-/// the acknowledgments are manual.
-#[derive(Default)]
-pub(crate) struct FakeRpc {
-    manual_acks: Cell<bool>,
-    appends: Rc<RefCell<Vec<(String, Append)>>>,
-    acks: RefCell<HashMap<String, mpsc::UnboundedSender<Ack>>>,
-    truncates: RefCell<Vec<(String, TruncateRequest)>>,
-    truncate_error: RefCell<Option<GrpcStatus>>,
-    /// The head of a truncated follower, or the one of the request if none.
-    truncated_head: RefCell<Option<(i64, i64)>>,
-    /// The followers that a snapshot was sent to, which fails.
-    snapshots: RefCell<Vec<String>>,
-}
-
-impl FakeRpc {
-    fn entries(&self, follower: &str) -> Vec<LogEntry> {
-        self.appends
-            .borrow()
-            .iter()
-            .filter(|(name, _)| name == follower)
-            .filter_map(|(_, append)| append.entry.as_option().cloned())
-            .collect()
-    }
-
-    fn sent(&self, follower: &str) -> Vec<i64> {
-        self.entries(follower)
-            .iter()
-            .map(|entry| entry.offset)
-            .collect()
-    }
-
-    fn ack(&self, follower: &str, offset: i64) {
-        let ack = Ack {
-            offset,
-            ..Ack::default()
-        };
-        self.acks.borrow()[follower].send(ack).unwrap();
-    }
-}
-
-impl ReplicateStreamProvider for FakeRpc {
-    type Replicate = FakeStream;
-    type Snapshot = NoSnapshot;
-
-    async fn get_replicate_stream(
-        &self,
-        follower: &str,
-        _: &str,
-        _: i64,
-        _: i64,
-        _: &[(&'static str, String)],
-    ) -> Result<FakeStream, GrpcStatus> {
-        let (acks, received) = mpsc::unbounded_channel();
-        self.acks
-            .borrow_mut()
-            .insert(follower.to_owned(), acks.clone());
-        Ok(FakeStream {
-            follower: follower.to_owned(),
-            appends: Rc::clone(&self.appends),
-            acks: (!self.manual_acks.get()).then_some(acks),
-            received: tokio::sync::Mutex::new(received),
-        })
-    }
-
-    async fn send_snapshot(
-        &self,
-        follower: &str,
-        _: &str,
-        _: i64,
-        _: i64,
-        _: &[(&'static str, String)],
-    ) -> Result<NoSnapshot, GrpcStatus> {
-        self.snapshots.borrow_mut().push(follower.to_owned());
-        Err(GrpcStatus::new(Code::Unimplemented, "no snapshot"))
-    }
-}
-
-impl ReplicationRpc for FakeRpc {
-    async fn truncate(
-        &self,
-        follower: &str,
-        request: &TruncateRequest,
-    ) -> Result<TruncateResponse, GrpcStatus> {
-        self.truncates
-            .borrow_mut()
-            .push((follower.to_owned(), request.clone()));
-        if let Some(error) = self.truncate_error.borrow_mut().take() {
-            return Err(error);
-        }
-        let head = match *self.truncated_head.borrow() {
-            Some((term, offset)) => EntryId {
-                term,
-                offset,
-                ..EntryId::default()
-            },
-            None => (*request.head_entry_id).clone(),
-        };
-        Ok(TruncateResponse {
-            head_entry_id: head.into(),
-            ..TruncateResponse::default()
-        })
-    }
-}
-
-pub(crate) struct FakeStream {
-    follower: String,
-    appends: Rc<RefCell<Vec<(String, Append)>>>,
-    acks: Option<mpsc::UnboundedSender<Ack>>,
-    received: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ack>>,
-}
-
-impl ReplicateClient for FakeStream {
-    async fn send(&self, append: &Append) -> Result<(), GrpcStatus> {
-        self.appends
-            .borrow_mut()
-            .push((self.follower.clone(), append.clone()));
-        if let (Some(acks), Some(entry)) = (&self.acks, append.entry.as_option()) {
-            let _ = acks.send(Ack {
-                offset: entry.offset,
-                ..Ack::default()
-            });
-        }
-        Ok(())
-    }
-
-    async fn recv(&self) -> Result<Option<Ack>, GrpcStatus> {
-        match self.received.lock().await.recv().await {
-            Some(ack) => Ok(Some(ack)),
-            None => std::future::pending().await,
-        }
-    }
-}
+pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
 
 fn become_leader_request(
     term: i64,
@@ -3133,4 +2994,19 @@ fn sequential(delta: u64) -> oxia_proto::io::oxia::proto::v1::PutRequest {
         partition_key: Some("x".into()),
         ..put("a", [0])
     }
+}
+
+/// Makes the followers answer a truncation with the head `(term, offset)`.
+fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
+    *rpc.truncate.borrow_mut() = Box::new(move |_, _| {
+        let head = EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        Ok(TruncateResponse {
+            head_entry_id: head.into(),
+            ..TruncateResponse::default()
+        })
+    });
 }
