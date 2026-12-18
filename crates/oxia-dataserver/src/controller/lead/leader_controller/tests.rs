@@ -25,16 +25,17 @@ use oxia_proto::replication::{
     NewTermRequest, NewTermRequestView, TruncateResponse,
 };
 use oxia_runtime::Simulation;
+use roble::Disk;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use super::*;
 use crate::controller::lead::follower_cursor::tests::NoSnapshot;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
-use crate::db::NoOpCallback;
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, put, puts};
+use crate::db::{NoOpCallback, read_checkpoint};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 
@@ -1532,6 +1533,44 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
 }
 
 #[test]
+fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for _ in 0..3 {
+            write(&lc, "k").await.unwrap();
+        }
+
+        let checkpoint = lc.checkpoint().await.unwrap();
+        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap(), (2, 2));
+        checkpoint.snapshot.close().await.unwrap();
+
+        // The database is still the one of the checkpoint
+        let dir = lc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        let err = lc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::DatabaseReplaced), "{err}");
+
+        lc.close().await.unwrap();
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = lc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+#[test]
 fn test_leader_controller_get_sequence_updates() {
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -1574,8 +1613,30 @@ fn test_leader_controller_get_sequence_updates_not_leader() {
     });
 }
 
+#[test]
+fn test_leader_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        let fs = roble::Env::fs(env.kv.env());
+        fs.create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
-    kv: Factory<SimFs>,
+    kv: Rc<Factory<SimFs>>,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
     rpc: Rc<FakeRpc>,
@@ -1680,7 +1741,7 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
         },
     );
     simulation.block_on(test(Env {
-        kv,
+        kv: Rc::new(kv),
         wal,
         runtime,
         rpc: Rc::default(),

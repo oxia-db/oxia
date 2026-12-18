@@ -204,6 +204,11 @@ impl<F: Fs> Factory<F> {
         self
     }
 
+    /// What the stores run on.
+    pub fn env(&self) -> &StoreEnv<F> {
+        &self.env
+    }
+
     /// The directory of the store of a shard. The namespace must have passed
     /// [`validate_namespace`], which keeps the directory inside the data
     /// directory.

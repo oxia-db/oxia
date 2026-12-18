@@ -26,9 +26,9 @@ use roble::{Access, Disk, ReadBuf};
 
 use super::*;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::NoOpCallback;
 use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use crate::db::tests::{put, puts};
+use crate::db::{NoOpCallback, read_checkpoint};
 use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
@@ -1462,6 +1462,72 @@ fn test_follower_controller_reports_the_features_and_the_checksum_of_the_databas
         fc.close().await.unwrap();
         assert!(!fc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
         assert_eq!(fc.checksum(), Checksum(0));
+    });
+}
+
+#[test]
+fn test_follower_controller_checkpoint_reads_the_database() {
+    simulate(async |env| {
+        let fc = env.open().await;
+
+        let checkpoint = fc.checkpoint().await.unwrap();
+        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap(), (INVALID_OFFSET, INVALID_TERM));
+        checkpoint.snapshot.close().await.unwrap();
+
+        new_term(&fc, 4).await.unwrap();
+        let checkpoint = fc.checkpoint().await.unwrap();
+        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap().1, 4, "the term is recorded in the database");
+        checkpoint.snapshot.close().await.unwrap();
+
+        // The database is still the one of the checkpoint
+        let dir = fc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        let err = fc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FollowerError::DatabaseReplaced), "{err}");
+        assert_eq!(Status::from(err).code(), Code::Unknown);
+
+        fc.close().await.unwrap();
+        let err = fc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, FollowerError::ResourceUnavailable), "{err}");
+        let err = fc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FollowerError::ResourceUnavailable), "{err}");
+        assert_eq!(
+            ProtocolError::from_status(&Status::from(err)),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_follower_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        env.fs
+            .create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = fc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, FollowerError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
+        fc.close().await.unwrap();
     });
 }
 

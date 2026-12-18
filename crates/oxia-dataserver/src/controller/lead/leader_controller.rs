@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::poll_fn;
+use std::path::Path;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::task::Poll;
@@ -57,7 +58,8 @@ use super::session_manager::{SessionError, Sessions, read_sessions};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::{
-    Db, DbError, INVALID_TERM, NotificationBatches, SequenceWaiter, TermOptions, kvstore,
+    Checkpoint, Db, DbError, INVALID_TERM, NotificationBatches, SequenceWaiter, TermOptions,
+    kvstore,
 };
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
@@ -90,7 +92,7 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// syncs the log, and waits for its entry to be applied.
 ///
 /// Not ported yet: the observers, the retries of an entry that fails to apply,
-/// the freeze and the splits, the checkpoints, the status and the deletion of
+/// the freeze and the splits, the status and the deletion of
 /// the shard, the statistics of its status, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
@@ -101,6 +103,7 @@ pub struct LeaderController<F: Fs, R> {
     runtime: Runtime,
     /// The calls to the followers.
     rpc: Rc<R>,
+    kv_factory: Rc<kvstore::Factory<F>>,
     /// The database, until the shard closes.
     db: RefCell<Option<Rc<Db<F>>>>,
     wal: Rc<Wal<F>>,
@@ -159,7 +162,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   database's commit offset.
     /// - Those of [`wal::Factory::new_wal`].
     pub async fn open(
-        kv_factory: &kvstore::Factory<F>,
+        kv_factory: &Rc<kvstore::Factory<F>>,
         wal_factory: &wal::Factory<F>,
         runtime: Runtime,
         rpc: Rc<R>,
@@ -195,6 +198,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             shard,
             runtime,
             rpc,
+            kv_factory: Rc::clone(kv_factory),
             db: RefCell::new(Some(db)),
             wal,
             applied_offset,
@@ -1224,6 +1228,56 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         Ok(wal?)
     }
 
+    /// The offset of the last entry applied to the database, as Go's
+    /// `CommitOffset`.
+    pub fn commit_offset(&self) -> i64 {
+        self.applied_offset.get()
+    }
+
+    /// Takes a checkpoint of the database, for a backup, as Go's
+    /// `Checkpoint`. It waits for a change of term or of role to end first.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - Those of [`Db::snapshot`].
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, LeaderError> {
+        let _role = self.role.read().await;
+        let db = self.db.borrow().clone().ok_or(LeaderError::Closed)?;
+        let snapshot = db.snapshot().await?;
+        Ok(Checkpoint {
+            snapshot,
+            generation: self
+                .kv_factory
+                .database_generation(&self.namespace, self.shard),
+        })
+    }
+
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`:
+    /// no change of term or of role runs meanwhile, so the database stays
+    /// the one of the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::DatabaseReplaced`]: the database is not the one of
+    ///   `generation` any more.
+    pub async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, LeaderError> {
+        let _role = self.role.read().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        let factory = &self.kv_factory;
+        if factory.database_generation(&self.namespace, self.shard) != generation {
+            return Err(LeaderError::DatabaseReplaced);
+        }
+        Ok(f(&factory.database_dir(&self.namespace, self.shard)).await)
+    }
+
     /// The database, until the shard closes.
     fn db(&self) -> Result<Rc<Db<F>>, LeaderError> {
         self.db.borrow().clone().ok_or(LeaderError::NotLeader)
@@ -1765,6 +1819,10 @@ pub enum LeaderError {
     /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
     #[error("{}", ProtocolError::NotificationsNotEnabled)]
     NotificationsNotEnabled,
+    /// The database of the shard was replaced since a checkpoint, as Go's
+    /// wrapped `ErrUnavailable`.
+    #[error("the database of the shard was replaced: unavailable")]
+    DatabaseReplaced,
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
@@ -1799,7 +1857,8 @@ impl From<LeaderError> for Status {
             | LeaderError::Wal(_)
             | LeaderError::Db(_)
             | LeaderError::Apply(_)
-            | LeaderError::Tracker(_) => return Status::new(Code::Unknown, message),
+            | LeaderError::Tracker(_)
+            | LeaderError::DatabaseReplaced => return Status::new(Code::Unknown, message),
         };
         protocol.status(message, None)
     }

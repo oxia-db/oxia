@@ -248,7 +248,10 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-# Owed: TestShardsDirectorCheckpointFailsWhenClosed, TestShardsDirectorCommitOffsetFailsWhenClosed, TestShardsDirectorWithDatabaseFailsWhenClosed, for the director's lookups of the backup, which come with it.
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
+TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_checkpoint_fails_when_closed" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_with_database_fails_when_closed" }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }
@@ -313,8 +316,8 @@ TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dataserver::controlle
 # Owed: TestFollower_AppliesEntriesOnceSynced, for a log whose syncs lag, which comes with a hook of the log.
 # Owed: TestFollower_AppliesEntriesReplacedAfterTruncate, for the truncation of entries that the stream kept, which comes with a port of the scenario.
 # Owed: TestFollower_NewTermWaitsForPendingSyncs, for a sync held while a new term comes, which comes with a hook of the log.
-# Owed: TestFollowerControllerCheckpointReadsTheDatabase, for the checkpoints, which come with the snapshots of a store.
-# Owed: TestFollowerControllerCheckpointReturnsSnapshotError, for the checkpoints, which come with the snapshots of a store.
+TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_checkpoint_reads_the_database" }
+TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_checkpoint_returns_snapshot_error" }
 # Owed: TestFollowerControllerNewFollowerControllerAppliesNewTermOptions, for its check that the notifications are disabled, which comes with a read of the notifications that fails while they are. test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting opens a follower with the options of a term.
 TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
 # Owed: TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails, for a hook of the store. test_follower_closes_database_on_wal_failure fails each operation of the open.
@@ -487,6 +490,8 @@ TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_da
 TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }
 TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries" }
 TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader" }
+TestLeaderControllerCheckpointHoldsTheCommitOffsetAndTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_checkpoint_holds_the_commit_offset_and_term" }
+TestLeaderControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_checkpoint_returns_snapshot_error" }
 TestLeaderController_RefusesAFollowerWithCommittedEntriesItDoesntHave = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have" }
 TestLeaderControllerBecomeLeaderRejectsAFollowerOfAHigherTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term" }
 TestLeaderControllerBecomeLeaderRejectsMoreFollowersThanTheReplicationFactor = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor" }

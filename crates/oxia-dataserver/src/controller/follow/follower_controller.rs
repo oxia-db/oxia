@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -41,7 +42,7 @@ use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams, unless_can
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::get_log_state;
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
-use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::db::{Checkpoint, Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -64,7 +65,7 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// one entry at a time.
 ///
 /// Not ported yet: the splits, the conversion of the database to the key
-/// sorting of a term, the checkpoints, and the metrics.
+/// sorting of a term, and the metrics.
 pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
@@ -266,6 +267,60 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// The offset of the last entry applied to the database.
     pub fn commit_offset(&self) -> i64 {
         self.commit_offset.get()
+    }
+
+    /// Takes a checkpoint of the database, for a backup, as Go's
+    /// `Checkpoint`. It waits for a change of term, of log or of database to
+    /// end first.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::ResourceUnavailable`]: the follower is closed, or
+    ///   installs a snapshot.
+    /// - Those of [`Db::snapshot`].
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, FollowerError> {
+        let _lock = self.rw_mutex.read().await;
+        if self.closed.get() {
+            return Err(FollowerError::ResourceUnavailable);
+        }
+        let db = self
+            .db
+            .borrow()
+            .clone()
+            .ok_or(FollowerError::ResourceUnavailable)?;
+        let snapshot = db.snapshot().await?;
+        Ok(Checkpoint {
+            snapshot,
+            generation: self
+                .kv_factory
+                .database_generation(&self.namespace, self.shard),
+        })
+    }
+
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`:
+    /// no change of term, of log or of database runs meanwhile, so the
+    /// database stays the one of the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::ResourceUnavailable`]: the follower is closed, or
+    ///   installs a snapshot.
+    /// - [`FollowerError::DatabaseReplaced`]: the database is not the one of
+    ///   `generation` any more.
+    pub async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, FollowerError> {
+        let _lock = self.rw_mutex.read().await;
+        if self.closed.get() || self.db.borrow().is_none() {
+            return Err(FollowerError::ResourceUnavailable);
+        }
+        let factory = &self.kv_factory;
+        if factory.database_generation(&self.namespace, self.shard) != generation {
+            return Err(FollowerError::DatabaseReplaced);
+        }
+        Ok(f(&factory.database_dir(&self.namespace, self.shard)).await)
     }
 
     /// Serves the replication stream `stream` of the leader of `term`, or of a
@@ -1163,6 +1218,14 @@ pub enum FollowerError {
     /// The follower is closed, as Go's `ErrResourceConflict`.
     #[error("{}", ProtocolError::ResourceConflict)]
     Closed,
+    /// The follower is closed, or installs a snapshot, as Go's
+    /// `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    ResourceUnavailable,
+    /// The database of the shard was replaced since a checkpoint, as Go's
+    /// wrapped `ErrUnavailable`.
+    #[error("the database of the shard was replaced: unavailable")]
+    DatabaseReplaced,
     /// A replication stream is open, as Go's `ErrResourceConflict`.
     #[error("{}", ProtocolError::ResourceConflict)]
     Replicating,
@@ -1263,7 +1326,9 @@ impl FollowerError {
             FollowerError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             FollowerError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
             FollowerError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
-            FollowerError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
+            FollowerError::Unavailable { .. } | FollowerError::ResourceUnavailable => {
+                ProtocolError::ResourceUnavailable
+            }
             FollowerError::InvalidMessage(_) => {
                 return Status::new(Code::Internal, self.to_string());
             }
@@ -1271,7 +1336,10 @@ impl FollowerError {
             | FollowerError::Canceled
             | FollowerError::Wal(_)
             | FollowerError::Db(_)
-            | FollowerError::Apply(_) => return Status::new(Code::Unknown, self.to_string()),
+            | FollowerError::Apply(_)
+            | FollowerError::DatabaseReplaced => {
+                return Status::new(Code::Unknown, self.to_string());
+            }
         };
         protocol.status(self.to_string(), None)
     }

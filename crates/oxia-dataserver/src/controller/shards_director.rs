@@ -24,6 +24,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use oxia_common::compare::Encoder;
@@ -36,7 +37,7 @@ use tokio::sync::Mutex;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::db::kvstore;
+use crate::db::{Checkpoint, kvstore};
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -177,6 +178,70 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         }
     }
 
+    /// Takes a checkpoint of the database of the shard, as Go's `Checkpoint`,
+    /// through its leader or its follower.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down,
+    /// [`DirectorError::NotMember`] if the shard has no controller, and those
+    /// of [`LeaderController::checkpoint`] and
+    /// [`FollowerController::checkpoint`].
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, DirectorError> {
+        match self.hosting_controller()? {
+            Controller::Leader(leader) => Ok(leader.checkpoint().await?),
+            Controller::Follower(follower) => Ok(follower.checkpoint().await?),
+            Controller::None => Err(DirectorError::NotMember),
+        }
+    }
+
+    /// The offset of the last entry applied to the database of the shard, as
+    /// Go's `CommitOffset`.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down, and
+    /// [`DirectorError::NotMember`] if the shard has no controller.
+    pub fn commit_offset(&self) -> Result<i64, DirectorError> {
+        match self.hosting_controller()? {
+            Controller::Leader(leader) => Ok(leader.commit_offset()),
+            Controller::Follower(follower) => Ok(follower.commit_offset()),
+            Controller::None => Err(DirectorError::NotMember),
+        }
+    }
+
+    /// Runs `f` with the directory of the database of the shard, as Go's
+    /// `WithDatabase`, through its leader or its follower, while the
+    /// database is the one of the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down,
+    /// [`DirectorError::NotMember`] if the shard has no controller, and those
+    /// of [`LeaderController::with_database`] and
+    /// [`FollowerController::with_database`].
+    pub async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, DirectorError> {
+        match self.hosting_controller()? {
+            Controller::Leader(leader) => Ok(leader.with_database(generation, f).await?),
+            Controller::Follower(follower) => Ok(follower.with_database(generation, f).await?),
+            Controller::None => Err(DirectorError::NotMember),
+        }
+    }
+
+    fn hosting_controller(&self) -> Result<Controller<F, R>, DirectorError> {
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
+        Ok(match &*self.controller.borrow() {
+            Controller::Leader(leader) => Controller::Leader(Rc::clone(leader)),
+            Controller::Follower(follower) => Controller::Follower(Rc::clone(follower)),
+            Controller::None => Controller::None,
+        })
+    }
     /// The leader of the shard, which it opens if it has none, as Go's
     /// `GetOrCreateLeader`, with the database's key sorting of `options`. A
     /// follower of the shard closes first.
@@ -391,6 +456,9 @@ pub enum DirectorError {
     /// The server shut down, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
+    /// The shard has no controller, as Go's `ErrNodeIsNotMember`.
+    #[error("{}", ProtocolError::NodeIsNotMember)]
+    NotMember,
     /// The shard has no follower, as Go's `ErrShardNotMember`.
     #[error("not found: not member: shard {shard}")]
     ShardNotMember {
@@ -419,6 +487,7 @@ impl From<DirectorError> for oxia_common::rpc::grpc::Status {
         match error {
             DirectorError::Closed => ProtocolError::ResourceUnavailable.into(),
             DirectorError::InvalidTerm { .. } => ProtocolError::InvalidTerm.into(),
+            DirectorError::NotMember => ProtocolError::NodeIsNotMember.into(),
             DirectorError::ShardNotMember { .. } => oxia_common::rpc::grpc::Status::new(
                 oxia_common::rpc::grpc::Code::Unknown,
                 error.to_string(),
@@ -428,3 +497,6 @@ impl From<DirectorError> for oxia_common::rpc::grpc::Status {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
