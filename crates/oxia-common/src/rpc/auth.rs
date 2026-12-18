@@ -14,8 +14,8 @@
 
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
 //! of a port, the interface of the providers that check a token, the cache
-//! of the tokens they verified, and the interceptor that checks the bearer
-//! token of each call.
+//! of the tokens they verified, the interceptor that checks the bearer token
+//! of each call, and the verifier of the tokens of an OIDC issuer.
 //!
 //! Not ported yet: the OIDC provider, and the construction of a provider from
 //! the options, which come with it.
@@ -29,13 +29,14 @@ use serde::Deserialize;
 use crate::codec::null_as_default;
 
 mod interceptor;
+pub mod oidc;
 mod token_cache;
 
 pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 pub use token_cache::TokenCache;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The authentication of a port, as Go's `auth.Options`, with the keys of its
 /// configuration file.
@@ -77,6 +78,9 @@ pub enum AuthError {
     /// The token is refused: Go's `ErrUnauthenticated`, with its message.
     #[error("{0}")]
     Unauthenticated(String),
+    /// The verifier of an issuer refuses the token.
+    #[error("{0}")]
+    Verify(String),
 }
 
 impl AuthError {

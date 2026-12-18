@@ -220,6 +220,7 @@ TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported
 TestValidateTokenWithContext = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context" }
 TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
 TestRedactToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_redact_token" }
+TestOIDCProviderAuthenticateReadsUserNameOfVerifiedToken = { not_applicable = "It checks go-jose's JWS JSON serialization; Rust does standard OIDC verification on jsonwebtoken, which takes the compact form only, so such a token is refused." }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
