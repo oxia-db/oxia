@@ -2243,6 +2243,11 @@ fn test_snapshot_loader() {
             loader.add_chunk(name, 0, 1, content).await.unwrap();
         }
         loader.complete().await.unwrap();
+        let debug = format!("{loader:?}");
+        assert!(
+            debug.ends_with("writing: false, complete: true }"),
+            "{debug}"
+        );
         loader.close().await.unwrap();
 
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();

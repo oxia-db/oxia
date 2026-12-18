@@ -65,7 +65,12 @@ fn test_replication_rpc_provider_truncate() {
         let response = provider.truncate(&target(&server), &request).await.unwrap();
         let head = response.head_entry_id.as_option().unwrap();
         assert_eq!((head.term, head.offset), (2, 9));
-        assert_eq!(fake.events(), [r#"truncate Some("instance-1")"#]);
+        // The same, through the trait of the leaders' calls
+        let response = ReplicationRpc::truncate(&*provider, &target(&server), &request)
+            .await
+            .unwrap();
+        assert_eq!(response.head_entry_id.offset, 9);
+        assert_eq!(fake.events(), [r#"truncate Some("instance-1")"#; 2]);
         provider.close().await;
         server.close().await;
     });

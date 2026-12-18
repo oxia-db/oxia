@@ -124,6 +124,8 @@ fn test_snapshot_close_closes_partially_read_file() {
             snapshot.next();
         }
         assert!(snapshot.file.is_some());
+        let debug = format!("{snapshot:?}");
+        assert!(debug.ends_with("reading: true }"), "{debug}");
         let path = snapshot.base_path().to_owned();
         snapshot.close().await.unwrap();
         assert!(fs.list(&path).await.unwrap().is_empty());
