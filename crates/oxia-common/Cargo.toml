@@ -43,6 +43,7 @@ socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+twox-hash.workspace = true
 
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
