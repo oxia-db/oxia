@@ -25,6 +25,9 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+# The exponential backoff of the retries, as Go's cenkalti/backoff: without the
+# default features, which add the sleepers of tokio, std and the browser.
+backon = { version = "1.7", default-features = false }
 # The base64 of the headers whose names end in `-bin`, such as the details of a
 # gRPC status, which grpc-go writes without padding.
 base64 = "0.22.1"
