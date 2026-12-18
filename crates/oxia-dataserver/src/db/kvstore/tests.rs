@@ -105,7 +105,7 @@ fn test_factory_options_wal() {
 
 /// The options that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
-/// of the snapshots, which are not ported yet.
+/// of the snapshots, which `test_cleanup_snapshots` checks.
 #[test]
 fn test_factory_uses_default_options() {
     simulate(async |factory, fs| {
@@ -216,7 +216,7 @@ fn test_factory_new_kv_rejects_empty_namespace() {
 }
 
 /// From `TestPebbleRejectsInvalidNamespace`, without the snapshot loader,
-/// which is not ported yet.
+/// which `test_factory_new_snapshot_loader_rejects_empty_namespace` checks.
 #[test]
 fn test_factory_new_kv_rejects_invalid_namespace() {
     simulate(async |factory, fs| {
