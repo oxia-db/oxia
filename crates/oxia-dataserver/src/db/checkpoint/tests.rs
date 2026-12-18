@@ -1,0 +1,90 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use oxia_common::compare::Encoder;
+
+use super::*;
+use crate::db::TermOptions;
+use crate::db::tests::{put, puts, simulate, write};
+
+/// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
+#[test]
+fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.update_term(3, &TermOptions::default(), 0).await.unwrap();
+        for offset in 0..5 {
+            write(&db, &puts(vec![put("k", "v")]), offset)
+                .await
+                .unwrap();
+        }
+
+        let snapshot = db.snapshot().await.unwrap();
+        // The files are what the checkpoint is: a later write doesn't change
+        // them
+        write(&db, &puts(vec![put("k", "w")]), 5).await.unwrap();
+
+        let read = read_checkpoint(&stores.env, snapshot.base_path()).await;
+        assert_eq!(read.unwrap(), (4, 3));
+        let path = snapshot.base_path().to_owned();
+        snapshot.close().await.unwrap();
+        assert!(stores.fs.list(&path).await.unwrap().is_empty());
+        db.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestReadCheckpointFailsWithoutDatabase`.
+#[test]
+fn test_read_checkpoint_fails_without_database() {
+    simulate(async |stores| {
+        let err = read_checkpoint(&stores.env, Path::new("empty"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to open the checkpoint"),
+            "{err}"
+        );
+    });
+}
+
+/// As Go's `TestReadCheckpointFailsOnCorruptState`.
+#[test]
+fn test_read_checkpoint_fails_on_corrupt_state() {
+    for (key, message) in [
+        (
+            COMMIT_OFFSET_KEY,
+            "failed to read the commit offset of the checkpoint",
+        ),
+        (TERM_KEY, "failed to read the term of the checkpoint"),
+    ] {
+        simulate(async |stores| {
+            let kv = stores
+                .factory
+                .new_kv("ns", 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            let mut batch = kv.write_batch();
+            batch.put(key, &[0xff, 0xff]).unwrap();
+            batch.commit().await.unwrap();
+            let snapshot = kv.snapshot().await.unwrap();
+
+            let err = read_checkpoint(&stores.env, snapshot.base_path())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().starts_with(message), "{err}");
+            snapshot.close().await.unwrap();
+            kv.close().await.unwrap();
+        });
+    }
+}
