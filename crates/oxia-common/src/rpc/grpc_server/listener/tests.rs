@@ -380,6 +380,53 @@ fn test_grpc_server_close_ends_the_handshakes() {
     });
 }
 
+/// A record of TLS that doesn't decrypt ends its connection.
+#[test]
+fn test_grpc_server_ends_a_connection_whose_records_dont_decrypt() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-corrupt");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = ClientConnection::new(config, name).unwrap();
+        while tls.is_handshaking() || tls.wants_write() {
+            if tls.wants_write() {
+                let mut records = Vec::new();
+                tls.write_tls(&mut records).unwrap();
+                client.write_all(records).await.unwrap();
+                continue;
+            }
+            let compio::BufResult(read, records) = client.read(Vec::with_capacity(4096)).await;
+            read.unwrap();
+            tls.read_tls(&mut records.as_slice()).unwrap();
+            tls.process_new_packets().unwrap();
+        }
+
+        let corrupt = vec![0x17, 0x03, 0x03, 0x00, 0x20];
+        let corrupt = [corrupt, vec![7; 0x20]].concat();
+        client.write_all(corrupt).await.unwrap();
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if !matches!(read, Ok(1..)) {
+                break;
+            }
+        }
+        server.close().await;
+    });
+}
+
 /// A server dropped without close stops accepting, and its connections serve
 /// their calls until their clients close them.
 #[test]
