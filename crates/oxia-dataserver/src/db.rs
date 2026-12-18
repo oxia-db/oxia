@@ -1519,6 +1519,19 @@ pub enum DbError {
     /// The database is closed: its readers of the notifications end.
     #[error("the database is closed")]
     Closed,
+    /// A file of a snapshot isn't named as a file in the directory of the
+    /// store.
+    #[error("invalid snapshot chunk file name: {name:?}")]
+    InvalidSnapshotFile {
+        /// The name.
+        name: String,
+    },
+    /// The chunks of a snapshot don't follow each other.
+    #[error("Inconsistent snapshot: {reason}")]
+    InconsistentSnapshot {
+        /// What doesn't follow.
+        reason: &'static str,
+    },
     /// The directory of a new snapshot holds files already, as Pebble refuses
     /// a checkpoint into a directory that exists.
     #[error("checkpoint dir {} already exists", dir.display())]
