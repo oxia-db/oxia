@@ -718,13 +718,31 @@ TestSnapshotReaderGetRejectsRangeReads = { ported = "oxia_dataserver::db::kvstor
 TestSnapshotReaderGetReturnsReadError = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_snapshot_reader_get_returns_read_error" }
 TestPebbleMemTablesLeaveTheBlockCache = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_mem_tables_leave_the_block_cache" }
 TestPebbleMemTableSlots = { not_applicable = "The room that Go's factory adds to Pebble's cache for the memtables of the shards, which Pebble takes from its cache. roble's memtables take nothing from its cache, which test_factory_mem_tables_leave_the_block_cache checks." }
-TestPebbleDbConversionFromMarkerlessDb = { not_applicable = "The conversion of a store from the oldest key encoding, oxia-slash-spans, which roble can't read: the Rust server refuses a store without a marker, which a Go server of 0.15 or later converted when it opened it (D20). test_prepare_refuses_legacy_encoding checks the refusal." }
+TestPebbleDbConversionFromMarkerlessDb = { not_applicable = "The conversion of a store from the oldest key encoding, oxia-slash-spans, which roble can't read: the Rust server refuses a store without a marker, which a Go server of 0.15 or later converted when it opened it (D20). test_check_convert_db_refuses_legacy_encoding checks the refusal." }
 TestCreateMarkerLeavesUpToDateMarkerAlone = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_create_marker_leaves_up_to_date_marker_alone" }
 TestPebbleDbConversionSkipsUnknownMarker = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_skips_unknown_marker" }
 TestPebbleDbConversionFailsWhenMarkerIsUnreadable = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_marker_is_unreadable" }
 TestGetKeyEncoderFailsWhenMarkerIsUnreadable = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_get_key_encoder_fails_when_marker_is_unreadable" }
 TestGetKeyEncoderFailsOnUnknownMarker = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_get_key_encoder_fails_on_unknown_marker" }
 TestCreateMarkerFailsWhenPathIsUnderFile = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_create_marker_fails_when_path_is_under_file" }
+TestPebbleDbConversion = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion" }
+TestPebbleDbConversionFromHierarchicalDb = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_from_hierarchical_db" }
+TestPebbleDbConversionPreservesDataAfterCrash = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_preserves_data_after_crash" }
+TestPebbleDbCleanupBackupAfterCrashDuringFinalCleanup = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_cleanup_backup_after_crash_during_final_cleanup" }
+TestPebbleDbConversionFailureClosesDbs = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_failure_closes_dbs" }
+TestPebbleDbConversionReadFailure = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_read_failure" }
+TestPebbleDbConversionFailsWhenOldValueCannotBeRead = { not_applicable = "The values in the value blocks of a store in the oldest key encoding, oxia-slash-spans, which roble can't read (D20). test_kv_db_conversion_read_failure checks a read of the copy that fails." }
+TestPebbleDbConversionFailsWhenLeftoverBackupCannotBeRemoved = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_leftover_backup_cannot_be_removed" }
+TestPebbleDbConversionFailsWhenOldDbIsLocked = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_old_db_is_locked" }
+TestPebbleDbConversionFailsWhenTempDbCannotBeCreated = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_temp_db_cannot_be_created" }
+TestPebbleDbConversionFailsWhenDbCannotBeClosed = { not_applicable = "The close of a roble store can't fail: it waits for its tasks, and returns Ok. test_kv_db_conversion_failure_closes_dbs checks that a conversion that fails closes both stores." }
+TestPebbleDbConversionFailsWhenStaleTempDbCannotBeRemoved = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_stale_temp_db_cannot_be_removed" }
+TestPebbleDbConversionFailsWhenBackupCannotBeRemoved = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_cleanup_backup_after_crash_during_final_cleanup" }
+TestPebbleDbConversionRestoreBackupKeepsEncodingOnUnknownSorting = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_restore_backup_keeps_encoding_on_unknown_sorting" }
+TestPebbleDbConversionFailsWhenBackupCannotBeRestored = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_backup_cannot_be_restored" }
+TestPebbleDbConversionFailsWhenOldDbCannotBeBackedUp = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_old_db_cannot_be_backed_up" }
+TestPebbleDbConversionFailsWhenNewDbCannotBeRenamed = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_fails_when_new_db_cannot_be_renamed" }
+TestPebbleDbConversionCopyDataFailsWhenPebbleCallFails = { ported = "oxia_dataserver::db::kvstore::formats::tests::test_kv_db_conversion_copy_data_fails_when_flush_fails" }
 TestPebbleScanSkipsInternalRegionButKeepsKeysAfterIt = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_scan_skips_internal_region_but_keeps_keys_after_it" }
 TestPebbleGetAcrossInternalRegionNatural = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_across_internal_region_natural" }
 TestPebbleGetPastInternalRegionHierarchical = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_get_past_internal_region_hierarchical" }

@@ -219,7 +219,7 @@ impl<F: Fs> Snapshot<F> {
         };
         let removed = remove_all(&self.fs, &self.path).await;
         closed?;
-        removed
+        Ok(removed?)
     }
 }
 

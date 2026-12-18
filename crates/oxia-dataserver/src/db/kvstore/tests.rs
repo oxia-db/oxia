@@ -3005,3 +3005,210 @@ pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<Snapsho
     }
     chunks
 }
+
+/// Runs `test` on the runtime of a core, with a factory of stores on a
+/// filesystem on disk, in a directory of its own, with the options of Go's
+/// `NewFactoryOptionsForTest`. A conversion renames directories, which the
+/// simulated filesystem doesn't.
+pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
+    let dir = TempDir::new(name);
+    Runtime::block_on_compio(async |runtime| {
+        let fs = FaultFs::default();
+        let options = FactoryOptions {
+            data_dir: dir.0.join("data"),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        };
+        let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+        test(factory, fs).await
+    })
+    .unwrap()
+}
+
+/// A directory of its own, removed once dropped.
+pub(crate) struct TempDir(pub(crate) PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("oxia-kv-{name}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An operation of [`FaultFs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Create,
+    Open,
+    Remove,
+    Rename,
+    List,
+    Mkdir,
+    SyncDir,
+    DiskUsage,
+    Lock,
+    Read,
+}
+
+type Hook = Rc<dyn Fn(Op, &Path) -> bool>;
+
+/// The filesystem on disk, whose operations that a hook picks fail, as the Go
+/// tests' `errorfs`. A rename is picked by the path it renames.
+#[derive(Clone, Default)]
+pub(crate) struct FaultFs {
+    hook: Rc<RefCell<Option<Hook>>>,
+}
+
+impl FaultFs {
+    /// Fails the operations for which `hook` holds, from here on.
+    pub(crate) fn fail_when(&self, hook: impl Fn(Op, &Path) -> bool + 'static) {
+        *self.hook.borrow_mut() = Some(Rc::new(hook));
+    }
+
+    /// Fails no operation any more.
+    pub(crate) fn heal(&self) {
+        *self.hook.borrow_mut() = None;
+    }
+
+    fn check(&self, op: Op, path: &Path) -> roble::Result<()> {
+        let hook = self.hook.borrow().clone();
+        if hook.is_some_and(|hook| hook(op, path)) {
+            let error = format!("injected ({op:?}) {}", path.display());
+            return Err(roble::Error::Io(io::Error::other(error)));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for FaultFs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FaultFs")
+            .field("failing", &self.hook.borrow().is_some())
+            .finish()
+    }
+}
+
+impl Fs for FaultFs {
+    type Disk = FaultDisk;
+    type Lock = <FileFs as Fs>::Lock;
+
+    async fn create(&self, path: &Path) -> roble::Result<FaultDisk> {
+        self.check(Op::Create, path)?;
+        let disk = FileFs.create(path).await?;
+        Ok(self.disk(path, disk))
+    }
+
+    async fn open(&self, path: &Path, access: roble::Access) -> roble::Result<FaultDisk> {
+        self.check(Op::Open, path)?;
+        let disk = FileFs.open(path, access).await?;
+        Ok(self.disk(path, disk))
+    }
+
+    async fn remove(&self, path: &Path) -> roble::Result<()> {
+        self.check(Op::Remove, path)?;
+        FileFs.remove(path).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        self.check(Op::Rename, from)?;
+        FileFs.rename(from, to).await
+    }
+
+    async fn link(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        FileFs.link(from, to).await
+    }
+
+    async fn list(&self, dir: &Path) -> roble::Result<Vec<roble::DirEntry>> {
+        self.check(Op::List, dir)?;
+        FileFs.list(dir).await
+    }
+
+    async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
+        self.check(Op::Mkdir, dir)?;
+        FileFs.mkdir_all(dir).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
+        self.check(Op::SyncDir, dir)?;
+        FileFs.sync_dir(dir).await
+    }
+
+    async fn disk_usage(&self, dir: &Path) -> roble::Result<roble::DiskUsage> {
+        self.check(Op::DiskUsage, dir)?;
+        FileFs.disk_usage(dir).await
+    }
+
+    async fn lock(&self, path: &Path) -> roble::Result<Self::Lock> {
+        self.check(Op::Lock, path)?;
+        FileFs.lock(path).await
+    }
+}
+
+impl FaultFs {
+    fn disk(&self, path: &Path, disk: roble::FileDisk) -> FaultDisk {
+        FaultDisk {
+            disk,
+            path: path.to_path_buf(),
+            fs: self.clone(),
+        }
+    }
+}
+
+/// A file of [`FaultFs`], whose reads fail when its hook picks them.
+#[derive(Debug)]
+pub(crate) struct FaultDisk {
+    disk: roble::FileDisk,
+    path: PathBuf,
+    fs: FaultFs,
+}
+
+impl Disk for FaultDisk {
+    type Class = ();
+
+    async fn len(&self) -> roble::Result<u64> {
+        self.disk.len().await
+    }
+
+    async fn read(
+        &self,
+        buf: roble::ReadBuf,
+        offset: u64,
+        class: (),
+    ) -> (roble::Result<()>, roble::ReadBuf) {
+        if let Err(e) = self.fs.check(Op::Read, &self.path) {
+            return (Err(e), buf);
+        }
+        self.disk.read(buf, offset, class).await
+    }
+
+    async fn write(&self, buf: WriteBuf, offset: u64, class: ()) -> (roble::Result<()>, WriteBuf) {
+        self.disk.write(buf, offset, class).await
+    }
+
+    async fn sync(&self, class: ()) -> roble::Result<()> {
+        self.disk.sync(class).await
+    }
+
+    async fn sync_data(&self, class: ()) -> roble::Result<()> {
+        self.disk.sync_data(class).await
+    }
+
+    async fn set_len(&self, len: u64) -> roble::Result<()> {
+        self.disk.set_len(len).await
+    }
+
+    async fn close(self) -> roble::Result<()> {
+        self.disk.close().await
+    }
+}

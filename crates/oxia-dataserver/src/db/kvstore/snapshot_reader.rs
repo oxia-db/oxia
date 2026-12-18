@@ -50,7 +50,7 @@ pub async fn open_snapshot_reader<F: Fs>(
     env: &StoreEnv<F>,
     path: &Path,
 ) -> Result<SnapshotReader<F>, DbError> {
-    let encoder = formats::key_encoder(&env.fs, path)
+    let encoder = formats::get_key_encoder(&env.fs, path, None)
         .await
         .map_err(|source| DbError::SnapshotKeyEncoding {
             path: path.to_owned(),

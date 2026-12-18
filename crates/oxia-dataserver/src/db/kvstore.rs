@@ -28,11 +28,12 @@
 //! chunk by chunk, and a [`SnapshotLoader`] installs it in place of the
 //! follower's store, as Go's do.
 //!
-//! Not ported yet: the conversion of a store to another key encoding, and
-//! Oxia's own metrics of a store, such as `oxia_server_kv_write_ops`. The
-//! conversion moves and removes directories, which roble's filesystem doesn't
-//! do. The store's metrics are roble's (D21), which a factory exports when it
-//! is given a meter provider.
+//! A store whose key encoding isn't the one asked for is converted to it when
+//! it opens (`formats`).
+//!
+//! Not ported yet: Oxia's own metrics of a store, such as
+//! `oxia_server_kv_write_ops`. The store's metrics are roble's (D21), which a
+//! factory exports when it is given a meter provider.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -59,6 +60,7 @@ use roble::{
 pub use roble::Comparison;
 
 use super::DbError;
+use formats::DbConversion;
 
 mod formats;
 mod snapshot;
@@ -232,8 +234,21 @@ impl<F: Fs> Factory<F> {
     }
 
     /// Opens the store of a shard, which it creates if there is none, with the
-    /// key encoding `key_sorting`, or with its own when that is `None`
+    /// key encoding `key_sorting`, or with its own when that is `None`, as
+    /// Go's `NewKV`. A store in another encoding is converted to it, and a
+    /// conversion that stopped before it did is finished or undone
     /// (`formats`).
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::UnknownKeyEncoding`]: no key sorting is asked for, and the
+    ///   marker of the store names no encoding.
+    /// - [`DbError::LegacyEncoding`]: the store has no marker.
+    /// - [`DbError::Conversion`]: the conversion failed. The store is left as
+    ///   it was, or converted with its backup left for the next open to
+    ///   remove.
+    /// - [`DbError::Open`]: the marker or the store couldn't be opened.
     pub async fn new_kv(
         &self,
         namespace: &str,
@@ -242,7 +257,16 @@ impl<F: Fs> Factory<F> {
     ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
-        let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
+        let conversion = DbConversion::new(&self.env, &self.caches, &dir);
+        conversion.restore_backup().await?;
+        let encoder = formats::get_key_encoder(&self.env.fs, &dir, key_sorting).await?;
+        conversion.check_convert_db(encoder).await?;
+        formats::create_marker(&self.env.fs, &dir, encoder)
+            .await
+            .map_err(|source| DbError::Open {
+                dir: dir.clone(),
+                source,
+            })?;
         let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.options.wal())
@@ -1259,7 +1283,7 @@ impl<F: Fs> SnapshotLoader<F> {
         if self.complete {
             return Ok(());
         }
-        remove_all(&self.fs, &self.dir).await
+        Ok(remove_all(&self.fs, &self.dir).await?)
     }
 }
 
@@ -1285,11 +1309,11 @@ fn is_file_name(name: &str) -> bool {
 
 /// Removes the files in `dir`, as Go's `RemoveAll` does with the directory:
 /// roble's filesystem removes no directory, and a store has none inside.
-async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> Result<(), DbError> {
+async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
     let entries = match fs.list(dir).await {
         Ok(entries) => entries,
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e),
     };
     for entry in entries.iter().filter(|entry| !entry.is_dir) {
         fs.remove(&dir.join(&entry.name)).await?;
@@ -1298,4 +1322,4 @@ async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> Result<(), DbError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
