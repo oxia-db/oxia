@@ -430,6 +430,25 @@ fn test_oidc_provider_authenticate_rejects_non_string_issuer() {
     });
 }
 
+/// A token without its issuer, or with a null one, is of no issuer known.
+#[test]
+fn test_oidc_provider_authenticate_rejects_token_without_issuer() {
+    run(|runtime| async move {
+        let provider = empty_provider();
+        for claims in [r#"{}"#, r#"{"iss":null}"#] {
+            let token = format!("header.{}.signature", BASE64_URL.encode(claims));
+
+            let error = provider.authenticate(&runtime, &token).await.unwrap_err();
+
+            assert!(error.is_unauthenticated(), "{claims}: {error}");
+            assert!(
+                error.to_string().contains("unknown issuer"),
+                "{claims}: {error}"
+            );
+        }
+    });
+}
+
 #[test]
 fn test_oidc_provider_authenticate_rejects_missing_user_name_claim() {
     run(|runtime| async move {

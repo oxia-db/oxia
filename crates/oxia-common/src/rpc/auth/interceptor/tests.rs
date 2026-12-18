@@ -34,6 +34,17 @@ fn test_grpc_authentication_delegator_intercept_calls_handler_with_valid_token()
 }
 
 #[test]
+fn test_grpc_authentication_delegator_debug() {
+    let sim = Simulation::new(1);
+    let delegator =
+        GrpcAuthenticationDelegator::new(sim.runtime(), Rc::new(RecordingProvider::default()));
+    assert_eq!(
+        format!("{delegator:?}"),
+        "GrpcAuthenticationDelegator { .. }"
+    );
+}
+
+#[test]
 fn test_grpc_authentication_delegator_intercept_rejects_missing_token() {
     let provider = Rc::new(RecordingProvider::default());
     let sim = Simulation::new(1);

@@ -477,6 +477,92 @@ fn test_try_into_server_tls_conf_client_auth_trust() {
     }
 }
 
+/// The key pair of the files is read at each handshake: one that can't be
+/// read, or doesn't parse, leaves the handshake without a certificate.
+#[test]
+fn test_key_pair_files_load_errors() {
+    let dir = TempDir::new("key-pair-files");
+    let pair = dir.key_pair("server");
+    let files = |cert_file: &str, key_file: &str| KeyPairFiles {
+        cert_file: cert_file.to_owned(),
+        key_file: key_file.to_owned(),
+        provider: Arc::new(ring_provider()),
+    };
+    let missing = dir.path("missing.pem");
+    let not_pem = dir.write("not.pem", "not PEM");
+    let invalid_key = dir.write(
+        "invalid-key.pem",
+        &pem::encode(&pem::Pem::new("PRIVATE KEY", b"not a key".to_vec())),
+    );
+    let cases = [
+        (files(&missing, &pair.key_file), "No such file or directory"),
+        (
+            files(&not_pem, &pair.key_file),
+            "failed to find any PEM data in certificate input",
+        ),
+        (
+            files(&pair.cert_file, &not_pem),
+            "failed to find any PEM data in key input",
+        ),
+        (files(&pair.cert_file, &invalid_key), ""),
+    ];
+    for (files, expected) in cases {
+        let error = files.load().unwrap_err();
+        assert!(
+            matches!(error, TlsError::Read { .. } | TlsError::KeyPair(_)),
+            "{error}"
+        );
+        assert!(error.to_string().contains(expected), "{files:?}: {error}");
+        let (resolved, logs) = logging(|| files.resolve());
+        assert!(resolved.is_none());
+        assert!(
+            logs.contains("Failed to load the TLS certificate"),
+            "{logs}"
+        );
+    }
+    let files = files(&pair.cert_file, &pair.key_file);
+    assert!(format!("{files:?}").starts_with("KeyPairFiles { cert_file: "));
+    assert!(files.resolve().is_some());
+}
+
+/// A client that skips the verification of the server still checks the
+/// signatures of the handshake, of TLS 1.2 as of TLS 1.3.
+#[test]
+fn test_skip_server_verification_checks_the_signatures() {
+    let dir = TempDir::new("skip-verification");
+    for version in [VERSION_TLS12, VERSION_TLS13] {
+        let server = TlsOptions {
+            max_version: version,
+            ..dir.key_pair("server")
+        };
+        let server = server.try_into_server_tls_conf().unwrap().unwrap();
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            max_version: version,
+            ..TlsOptions::default()
+        };
+        let client = client.try_into_client_tls_conf().unwrap().unwrap();
+        let mut config = (*client.config).clone();
+        config.alpn_protocols.clear();
+        let name = rustls::pki_types::ServerName::try_from("server").unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut server = rustls::ServerConnection::new(server).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut bytes = Vec::new();
+            client.write_tls(&mut bytes).unwrap();
+            server.read_tls(&mut &bytes[..]).unwrap();
+            server.process_new_packets().unwrap();
+            let mut bytes = Vec::new();
+            server.write_tls(&mut bytes).unwrap();
+            client.read_tls(&mut &bytes[..]).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        let negotiated = client.protocol_version().map(u16::from);
+        assert_eq!(negotiated, Some(version));
+    }
+}
+
 #[test]
 fn test_client_tls_config_system() {
     let conf = ClientTlsConfig::system();
