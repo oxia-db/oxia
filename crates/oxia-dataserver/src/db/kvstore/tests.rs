@@ -22,6 +22,7 @@ use std::time::Duration;
 use super::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use super::*;
 use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches, poll_now};
+use crate::tests::OnDisk;
 use buffa::Message;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
@@ -3073,8 +3074,8 @@ pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, Fa
     .unwrap()
 }
 
-/// A directory of its own, removed once dropped.
-pub(crate) struct TempDir(pub(crate) PathBuf);
+/// A directory of its own, removed once dropped, for a store on disk.
+pub(crate) struct TempDir(pub(crate) PathBuf, OnDisk);
 
 impl TempDir {
     pub(crate) fn new(name: &str) -> Self {
@@ -3083,7 +3084,7 @@ impl TempDir {
         let dir = std::env::temp_dir().join(format!("oxia-kv-{name}-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
+        TempDir(dir, OnDisk::new())
     }
 }
 

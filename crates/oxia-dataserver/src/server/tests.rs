@@ -73,6 +73,7 @@ use crate::router::service::tests::{
     FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
 };
 use crate::router::stream::ShardEnd;
+use crate::tests::{OnDisk, output};
 use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 /// The close goes in Go's order, each step on every core before the next one:
@@ -447,16 +448,16 @@ fn test_server_start_fills_the_defaults() {
         assert!(Path::new("data/db/MANIFEST").exists());
         return;
     }
-    let dir = DataDir::new("defaults");
+    let dir = DataDir::for_child("defaults");
     fs::create_dir(&dir.0).unwrap();
     let (_, module) = module_path!().split_once("::").unwrap();
     let name = format!("{module}::test_server_start_fills_the_defaults");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .current_dir(&dir.0)
-        .output()
-        .unwrap();
+    let output = output(
+        Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(CHILD, "1")
+            .current_dir(&dir.0),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
@@ -1309,11 +1310,11 @@ fn test_server_start_fails_when_compio_fails() {
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let name = format!("{module}::test_server_start_fails_when_compio_fails");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+    let output = output(
+        Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(CHILD, "1"),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
@@ -1682,13 +1683,20 @@ fn ports() -> MutexGuard<'static, ()> {
 
 /// A directory of a test, which it doesn't have yet, and which goes once
 /// dropped.
-struct DataDir(PathBuf);
+struct DataDir(PathBuf, Option<OnDisk>);
 
 impl DataDir {
     fn new(name: &str) -> Self {
+        let mut dir = Self::for_child(name);
+        dir.1 = Some(OnDisk::new());
+        dir
+    }
+
+    /// One for a process of the test, which has no store on disk in this one.
+    fn for_child(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        DataDir(dir)
+        DataDir(dir, None)
     }
 }
 
