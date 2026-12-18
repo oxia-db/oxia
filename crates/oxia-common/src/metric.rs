@@ -13,13 +13,13 @@
 // limitations under the License.
 
 //! Oxia's metrics, as `common/metric` and `oxiad/common/metric` are in Go:
-//! counters and gauges under Go's names, units and labels, and the text
-//! format for Prometheus of what they record.
+//! counters, gauges and histograms under Go's names, units and labels, and
+//! the text format for Prometheus of what they record.
 //!
-//! The handles are nanometer's (docs/rust/1-goals.md): a counter is owned by
-//! the thread that records it, a core, and records with a plain load and
-//! store, allocating nothing. They are created on the core that records them,
-//! when the shard, the log or the connection that they measure is.
+//! The handles are nanometer's (docs/rust/1-goals.md): a counter or a histogram
+//! is owned by the thread that records it, a core, and records with a plain
+//! load and store, allocating nothing. They are created on the core that
+//! records them, when the shard, the log or the connection that they measure is.
 //!
 //! The metrics are those of the process, as Go's global meter provider has
 //! them: [`meter_provider`] is one per process, and [`gather`] gives all
@@ -27,12 +27,17 @@
 
 mod counter;
 mod gauge;
+mod histogram;
 mod meters;
 mod metrics;
 mod unit;
 
 pub use counter::{Counter, UpDownCounter, new_counter, new_up_down_counter};
 pub use gauge::{Gauge, SyncGauge, new_gauge, new_sync_gauge};
+pub use histogram::{
+    Histogram, HistogramProducer, LatencyHistogram, Timer, new_bytes_histogram,
+    new_count_histogram, new_latency_histogram,
+};
 pub use meters::{METER_NAME, get_meter, labels_for_shard};
 pub use metrics::{gather, meter_provider};
 pub use opentelemetry::KeyValue;

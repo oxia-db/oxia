@@ -13,9 +13,13 @@
 // limitations under the License.
 
 use opentelemetry::metrics::MeterProvider;
+use oxia_runtime::Simulation;
 
 use super::*;
-use crate::metric::{METER_NAME, Unit, labels_for_shard};
+use crate::metric::{
+    METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram,
+    new_latency_histogram,
+};
 
 /// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
 /// same metrics recorded the same way: testdata/go-metrics.txt.
@@ -54,33 +58,13 @@ fn test_gather_matches_go() {
         .with_unit("count")
         .build()
         .record(123, &shard);
-    meter
-        .f64_histogram("oxia_server_wal_append_latency")
-        .with_description("lat")
-        .with_unit(Unit::MILLISECONDS.0)
-        .with_boundaries(vec![
-            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0,
-            5000.0, 10000.0, 20000.0, 50000.0,
-        ])
-        .build()
-        .record(0.0, &shard);
-    meter
-        .u64_histogram("oxia_server_kv_batch_size")
-        .with_description("size")
-        .with_unit(Unit::BYTES.0)
-        .with_boundaries((4..=23).map(|power| f64::from(1 << power)).collect())
-        .build()
-        .record(100, &shard);
-    meter
-        .u64_histogram("oxia_server_kv_batch_count")
-        .with_description("count")
-        .with_unit(Unit::DIMENSIONLESS.0)
-        .with_boundaries(vec![
-            1.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 10000.0, 20000.0, 50000.0,
-            100000.0, 1e6,
-        ])
-        .build()
-        .record(3, &shard);
+    let sim = Simulation::new(1);
+    let runtime = sim.runtime();
+    new_latency_histogram("oxia_server_wal_append_latency", "lat", &shard)
+        .timer(&runtime)
+        .done();
+    new_bytes_histogram("oxia_server_kv_batch_size", "size", &shard).record(100);
+    new_count_histogram("oxia_server_kv_batch_count", "count", &shard).record(3);
     let build = [
         KeyValue::new("commit", "unknown"),
         KeyValue::new("go_version", "go1.27.0"),

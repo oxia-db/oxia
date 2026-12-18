@@ -109,7 +109,7 @@ TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by 
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
 
 ["common/metric"]
-TestAdder_Uncontended = { not_applicable = "Go's adder spreads the adds to a counter that goroutines share over stripes. A Rust counter is a nanometer handle that the core which adds to it owns, whose add is a load and a store: test_counter_add_allocates_nothing adds to one." }
+TestAdder_Uncontended = { not_applicable = "Go's adder spreads the adds to a counter that goroutines share over stripes. A Rust counter, a histogram's buckets included, is a nanometer handle that the core which adds to it owns, whose add is a load and a store: test_counter_add_allocates_nothing and test_histogram_record_allocates_nothing add to them." }
 TestAdder_Contended = { not_applicable = "Go's adder spreads the adds to a counter that goroutines share over stripes, which contention starts. A Rust counter is a nanometer handle owned by one core: nothing contends for it." }
 TestCounter_ExportedDataUnchanged = { ported = "oxia_common::metric::counter::tests::test_counter_exported_data" }
 TestNewCounterPanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, which the SDK takes, and nanometer has no error to return: test_gather_matches_go checks the names." }
@@ -118,8 +118,8 @@ TestCounter_MeterRestored = { not_applicable = "Go's SetMeter swaps the meter of
 TestPanicOnErrPanicsWithMetricName = { not_applicable = "Go's panicOnErr wraps the errors of the SDK. nanometer returns none." }
 TestGetAttrSetConvertsLabelTypes = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts. Rust's are typed KeyValues: test_labels_for_shard checks those of a shard, and test_gather_matches_go how they are exported." }
 TestGetAttrSetPanicsOnInvalidLabelType = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts or refuses. Rust's are typed KeyValues." }
-# Owed: TestHistogram_ExportedDataUnchanged, for Oxia's histograms, which come with histogram.rs. test_gather_matches_go checks how a histogram is exported.
-# Owed: TestTimer_RecordsElapsedTime, for the timer of a latency histogram, which comes with histogram.rs.
+TestHistogram_ExportedDataUnchanged = { ported = "oxia_common::metric::histogram::tests::test_histogram_exported_data" }
+TestTimer_RecordsElapsedTime = { ported = "oxia_common::metric::histogram::tests::test_timer_records_elapsed_time" }
 TestGaugeUnregisterStopsObserving = { ported = "oxia_common::metric::gauge::tests::test_gauge_unregister_stops_observing" }
 TestGaugeUnregisterLogsFailure = { not_applicable = "Go's Unregister logs the error of the SDK. Unregistering a Rust gauge drops nanometer's handle, which can't fail." }
 TestNewGaugeCallbackSkipsCanceledCollection = { not_applicable = "Go's callback checks the context of the collection, which may be canceled. A collection of the Rust SDK has no context." }
@@ -127,8 +127,8 @@ TestNewGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK ref
 TestNewGaugePanicsOnRegisterFailure = { not_applicable = "Go panics when the SDK refuses to register the callback. nanometer keeps the callbacks itself, with no error to return." }
 TestNewSyncGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, and nanometer has no error to return." }
 TestSyncGaugeRecord = { ported = "oxia_common::metric::gauge::tests::test_sync_gauge_record" }
-# Owed: TestElapsedMicrosMatchesMonotonicClock, for the clock of the timers, which comes with histogram.rs.
-# Owed: TestCalibrateReturnsZeroWithoutTicks, for the clock of the timers, which comes with histogram.rs.
+TestElapsedMicrosMatchesMonotonicClock = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer reads the clock of the core's runtime (docs/rust/2-architecture.md), virtual in the tests: test_timer_records_elapsed_time." }
+TestCalibrateReturnsZeroWithoutTicks = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer reads the clock of the core's runtime." }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
