@@ -767,8 +767,12 @@ TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option
 TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
-# Owed: TestReplicationRpcProviderGetReplicateStreamInvalidTarget, TestReplicationRpcProviderSendSnapshotInvalidTarget, TestReplicationRpcProviderTruncate, TestReplicationRpcProviderTruncateError, TestReplicationRpcProviderTruncateInvalidTarget, for the calls over the pool of connections, which come with ReplicationRpcProvider.
-# Owed: TestNewReplicationRpcProviderInvalidTLS, for the TLS of the replication, which comes with ReplicationRpcProvider and the server that makes it.
+# Owed: TestNewReplicationRpcProviderInvalidTLS, for the TLS of the replication, which the server makes from its options.
+TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
+TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
+TestReplicationRpcProviderTruncate = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_truncate" }
+TestReplicationRpcProviderTruncateError = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_truncate_error" }
+TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_truncate_invalid_target" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The time a segment was opened, which the Go group reads off the segment to close it after five minutes. The Rust group keeps that time itself, from the runtime's clock: oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments covers it." }
