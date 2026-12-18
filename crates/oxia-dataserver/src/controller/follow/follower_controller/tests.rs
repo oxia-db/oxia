@@ -1706,7 +1706,6 @@ fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() 
     for (reopened, n) in cases.into_iter().flatten() {
         let failed = simulate(async |env| {
             let fc = if reopened {
-                // The head entry and the commit offset are read from the files
                 env.follower_with_records().await.close().await.unwrap();
                 env.open().await
             } else {
@@ -1880,7 +1879,6 @@ fn test_follower_controller_install_snapshot_while_applying_committed_entries() 
                 let mut fc = env.replicating_follower().await;
                 env.append_uncommitted_entries(&fc, 20).await;
                 if restarted {
-                    // Read back from the files of the log, once opened again
                     fc.close().await.unwrap();
                     fc = env.open().await;
                     truncate(&fc, 1, 1, 19).await.unwrap();
@@ -1931,7 +1929,6 @@ fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
             }
             caller.credit().await;
             caller.half_close();
-            // Gone while the follower installs the snapshot
             for _ in 0..k {
                 yield_now().await;
             }

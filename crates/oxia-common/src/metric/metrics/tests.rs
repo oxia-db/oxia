@@ -524,12 +524,10 @@ fn test_start_and_accept_when_the_files_run_out() {
     let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
     assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
 
-    // A file for the socket of each client, and none for the servers'
     files.truncate(files.len() - 2);
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     let _waiting = TcpStream::connect(("127.0.0.1", stopped.port())).unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    // Closed while it waits to accept again
     stopped.close();
     drop(files);
     let response = exchange(&mut stream, "/metrics");
