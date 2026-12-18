@@ -24,18 +24,24 @@
 //! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
 //! Snappy below, and the format of `FormatVirtualSSTables`.
 //!
+//! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
+//! chunk by chunk, as Go's.
+//!
 //! Not ported yet: the conversion of a store to another key encoding, the
-//! snapshots of a store and their installation, and Oxia's own metrics of a
-//! store, such as `oxia_server_kv_write_ops`. The conversion and the snapshots
-//! move and remove directories, which roble's filesystem doesn't do. The
-//! store's metrics are roble's (D21), which a factory exports when it is given
-//! a meter provider.
+//! installation of a snapshot, and Oxia's own metrics of a store, such as
+//! `oxia_server_kv_write_ops`. The conversion and the installation move and
+//! remove directories, which roble's filesystem doesn't do. The store's
+//! metrics are roble's (D21), which a factory exports when it is given a meter
+//! provider.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::fmt;
 use std::future::Future;
+use std::io;
 use std::ops::Bound;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use opentelemetry::KeyValue;
@@ -43,23 +49,28 @@ use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
-use oxia_common::validation::validate_namespace;
+use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use oxia_runtime::Runtime;
-use roble::{
-    Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Snapshot, Wal,
-};
+use roble::{Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, Scan, Wal};
 
 pub use roble::Comparison;
 
 use super::DbError;
 
 mod formats;
+mod snapshot;
+
+pub use snapshot::{Snapshot, SnapshotChunk};
 
 /// The directory of the stores when the options give none.
 const DEFAULT_DATA_DIR: &str = "data";
 
 /// The size of the block cache when the options give none, in MiB.
 const DEFAULT_CACHE_SIZE_MB: usize = 100;
+
+/// The largest chunk of a file of a [`Snapshot`], in bytes, as Go's
+/// `MaxSnapshotChunkSize`.
+pub const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
 
 /// What the stores of a core run on: a filesystem, and the core's runtime,
 /// which runs their flushes and compactions.
@@ -146,6 +157,9 @@ pub struct Factory<F: Fs = FileFs> {
     /// What the stores export their metrics through. Without one, they record
     /// none, and read no clock for them.
     meter_provider: Option<Arc<dyn MeterProvider + Send + Sync>>,
+    /// Names the snapshots of the stores, across their reopens, so that a new
+    /// one never takes the directory of one that a caller still holds.
+    snapshot_counter: Rc<Cell<i64>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -161,6 +175,7 @@ impl<F: Fs> Factory<F> {
             options,
             caches,
             meter_provider: None,
+            snapshot_counter: Rc::default(),
         }
     }
 
@@ -215,9 +230,36 @@ impl<F: Fs> Factory<F> {
             ]);
         }
         match roble::open_with(&self.env, &dir, options).await {
-            Ok(db) => Ok(Kv { db, encoder }),
+            Ok(db) => Ok(Kv {
+                db,
+                encoder,
+                fs: self.env.fs.clone(),
+                snapshots_dir: self
+                    .options
+                    .data_dir
+                    .join(KEYWORD_NAMESPACE_SNAPSHOTS)
+                    .join(format!("shard-{shard}")),
+                snapshot_counter: Rc::clone(&self.snapshot_counter),
+                dir,
+            }),
             Err(source) => Err(DbError::Open { dir, source }),
         }
+    }
+}
+
+/// Removes the snapshots that a previous run of the server left in
+/// `data_dir`, the directory of the stores, as Go's factory does when it
+/// opens. The server calls it once, before its cores open their factories:
+/// roble's filesystem removes no directory, and the cores share the one of
+/// the snapshots.
+///
+/// # Errors
+///
+/// The filesystem failed to remove them.
+pub fn cleanup_snapshots(data_dir: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(data_dir.join(KEYWORD_NAMESPACE_SNAPSHOTS)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
 
@@ -264,6 +306,10 @@ impl IteratorOpts {
 pub struct Kv<F: Fs = FileFs> {
     db: Db<F>,
     encoder: Encoder,
+    fs: F,
+    dir: PathBuf,
+    snapshots_dir: PathBuf,
+    snapshot_counter: Rc<Cell<i64>>,
 }
 
 impl<F: Fs> Kv<F> {
@@ -572,6 +618,23 @@ impl<F: Fs> Kv<F> {
         Ok(self.db.disk_usage().await?)
     }
 
+    /// Takes a snapshot of the store, as Go's `Snapshot`: a checkpoint of its
+    /// files, with the marker of its key encoding, in a directory of its own
+    /// under the snapshots of the data directory, while the store takes writes
+    /// meanwhile. It flushes the store first, so that the snapshot holds every
+    /// write committed before it. [`Snapshot::close`] removes its files.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::SnapshotExists`]: the directory of the snapshot holds
+    ///   files already.
+    /// - [`DbError::Store`]: the flush, the checkpoint or the filesystem
+    ///   failed, which can leave a part of the snapshot behind, as Go does,
+    ///   until the server starts again.
+    pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
+        snapshot::new_snapshot(self).await
+    }
+
     /// A scan of the encoded keys from `lower` up to `upper`. Unless `opts`
     /// shows them, it leaves out the internal keys with the hierarchical
     /// encoding, where they run to the end of the keyspace: the regular keys
@@ -783,7 +846,7 @@ impl<F: Fs> KeyIter<F> {
 pub struct PrefixIter<F: Fs = FileFs> {
     /// The store as it was when the iterator was made, which the scan and the
     /// lookups read.
-    snapshot: Snapshot<F>,
+    snapshot: roble::Snapshot<F>,
     scan: Scan<F>,
     encoder: Encoder,
     ranges: PrefixRanges,
@@ -1024,6 +1087,15 @@ fn scan_bounds<'a>(
     let lower = encoder.encode(lower, lower_buf);
     let upper = encoder.encode(upper, upper_buf);
     (lower, (!upper.is_empty()).then_some(upper))
+}
+
+/// Removes the files in `dir`, as Go's `RemoveAll` does with the directory:
+/// roble's filesystem removes no directory, and a store has none inside.
+async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
+    for entry in fs.list(dir).await?.iter().filter(|entry| !entry.is_dir) {
+        fs.remove(&dir.join(&entry.name)).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

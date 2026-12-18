@@ -1516,6 +1516,13 @@ pub enum DbError {
     /// The database is closed: its readers of the notifications end.
     #[error("the database is closed")]
     Closed,
+    /// The directory of a new snapshot holds files already, as Pebble refuses
+    /// a checkpoint into a directory that exists.
+    #[error("checkpoint dir {} already exists", dir.display())]
+    SnapshotExists {
+        /// The directory of the snapshot.
+        dir: PathBuf,
+    },
 }
 
 #[cfg(test)]

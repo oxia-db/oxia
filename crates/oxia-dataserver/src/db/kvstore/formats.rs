@@ -39,7 +39,7 @@ use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 use super::DbError;
 
 /// The file of the marker, in the store's directory.
-const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
+pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 
 /// Chooses the key encoding of the store in `dir`, `key_sorting` or else the
 /// one of its marker, and marks the store with it: a new store, and a store
@@ -129,7 +129,7 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
 
 /// Whether the directory `dir` holds anything, which it doesn't if it doesn't
 /// exist.
-async fn holds_files<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
+pub(super) async fn holds_files<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
     match fs.list(dir).await {
         Ok(entries) => Ok(!entries.is_empty()),
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
