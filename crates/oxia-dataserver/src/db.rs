@@ -933,10 +933,15 @@ impl<F: Fs> Db<F> {
     }
 
     /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
-    /// the list of an index, as Go's `ListPrefix`: it counts as a read.
-    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+    /// the list of an index, as Go's `ListPrefix`: it counts as a read and as
+    /// a list, whose latency it records once dropped.
+    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<ListPrefixIter<F>, DbError> {
+        self.list_counter.inc();
         add_one(&self.read_ops_total);
-        self.key_prefix_iterator(prefix, end)
+        Ok(ListPrefixIter {
+            it: self.key_prefix_iterator(prefix, end)?,
+            timer: self.list_timer(),
+        })
     }
 
     /// Makes the batches committed durable, as Go's `Flush`: the log's
@@ -1059,6 +1064,35 @@ impl<F: Fs> DerefMut for ListIter<F> {
 }
 
 impl<F: Fs> Drop for ListIter<F> {
+    fn drop(&mut self) {
+        record_list(&self.timer);
+    }
+}
+
+/// The keys of the list of an index, from [`Db::list_prefix`], as Go's
+/// `listPrefixIterator`: a [`PrefixIter`] that records the latency of the list
+/// once dropped.
+#[derive(Debug)]
+pub struct ListPrefixIter<F: Fs = FileFs> {
+    it: PrefixIter<F>,
+    timer: ListTimer,
+}
+
+impl<F: Fs> Deref for ListPrefixIter<F> {
+    type Target = PrefixIter<F>;
+
+    fn deref(&self) -> &PrefixIter<F> {
+        &self.it
+    }
+}
+
+impl<F: Fs> DerefMut for ListPrefixIter<F> {
+    fn deref_mut(&mut self) -> &mut PrefixIter<F> {
+        &mut self.it
+    }
+}
+
+impl<F: Fs> Drop for ListPrefixIter<F> {
     fn drop(&mut self) {
         record_list(&self.timer);
     }

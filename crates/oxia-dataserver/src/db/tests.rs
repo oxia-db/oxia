@@ -702,6 +702,7 @@ fn test_db_records_its_metrics() {
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
+        drop(db.list_prefix(b"x", b"").unwrap());
         db.get_sequence_updates(b"seq").await.unwrap();
         let mut reader = db.notifications_reader(0);
         let mut batches = NotificationBatches::default();
@@ -717,12 +718,12 @@ fn test_db_records_its_metrics() {
             ("oxia_server_db_deletes_count_total", 1.0),
             ("oxia_server_db_delete_ranges_count_total", 1.0),
             ("oxia_server_db_gets_count_total", 1.0),
-            ("oxia_server_db_lists_count_total", 1.0),
+            ("oxia_server_db_lists_count_total", 2.0),
             ("oxia_server_db_range_scans_count_total", 1.0),
             ("oxia_server_db_get_sequence_updates_count_total", 1.0),
             ("oxia_server_db_batch_write_latency_milliseconds_count", 1.0),
             ("oxia_server_db_get_latency_milliseconds_count", 1.0),
-            ("oxia_server_db_list_latency_milliseconds_count", 2.0),
+            ("oxia_server_db_list_latency_milliseconds_count", 3.0),
             ("oxia_server_notifications_read_batches_count_total", 1.0),
             (
                 "oxia_server_notifications_read_count_total",

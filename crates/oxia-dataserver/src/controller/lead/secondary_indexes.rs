@@ -41,7 +41,9 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 
 use crate::db::kvstore::WriteBatch;
-use crate::db::{Db, DbError, Notifications, PrefixIter, UpdateCallback, set_not_found};
+use crate::db::{
+    Db, DbError, ListPrefixIter, Notifications, PrefixIter, UpdateCallback, set_not_found,
+};
 
 use super::leader_controller::split_deferred_filter::kept_index_entries;
 use super::session_manager;
@@ -360,7 +362,7 @@ pub async fn secondary_index_range_scan<F: Fs>(
 #[derive(Debug)]
 pub struct IndexListIter<F: Fs = FileFs> {
     /// The entries of the index, from the start of the range to its end.
-    it: PrefixIter<F>,
+    it: ListPrefixIter<F>,
     /// The encoding of the keys, which gives their order in the store.
     encoder: Encoder,
     /// With an inclusive end, the start of the entries of the end key, which
