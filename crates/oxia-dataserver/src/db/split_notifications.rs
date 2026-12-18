@@ -21,10 +21,14 @@
 use buffa::Message;
 use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{HashRange, NotificationBatch};
+use roble::Fs;
 use serde::{Deserialize, Serialize};
 
-use super::DbError;
+use super::kvstore::WriteBatch;
 use super::notifications::NotificationBatches;
+use super::{DbError, put_internal};
+
+pub(super) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
 
 /// The `last_offset` of the batches that a split child inherits at a split,
 /// until it writes a batch of its own: every batch it holds until then is
@@ -178,6 +182,21 @@ fn filter_notification_batch(
         return filtered.push_encoded(offset, batch);
     }
     filtered.push_encoded(offset, &nb.encode_to_vec())
+}
+
+pub(super) fn put_inherited_notifications<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    in_: &[InheritedNotificationsSplit],
+    timestamp: u64,
+) -> Result<(), DbError> {
+    let value = serde_json::to_vec(in_).expect("integers serialize");
+    put_internal(
+        batch,
+        &mut buffa::SizeCache::new(),
+        INHERITED_NOTIFICATIONS_KEY,
+        &value,
+        timestamp,
+    )
 }
 
 #[cfg(test)]

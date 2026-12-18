@@ -32,7 +32,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::{
     ControlRequest, ControlRequestView, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest,
-    SplitFilterRequest, StorageEntry,
+    StorageEntry,
 };
 use oxia_proto::replication::{KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView};
 use oxia_runtime::{Runtime, Simulation};
@@ -316,38 +316,32 @@ fn test_new_db_fails_on_corrupted_internal_record() {
     }
 }
 
-/// A store that a split left in a child is refused: the filters of the splits,
-/// which change how the child applies the writes, are not ported yet. Not in
-/// the Go tests.
+/// A store that a split left in a child with the filter of the entries of its
+/// parent is refused: that filter is not ported yet. Not in the Go tests.
 #[test]
 fn test_db_open_refuses_split_child() {
-    for key in SPLIT_KEYS {
-        simulate(async |stores| {
-            let db = stores.open(Encoder::Natural).await;
-            put_raw(&db, key, &entry_of("{}")).await;
-            db.close().await.unwrap();
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
+        db.close().await.unwrap();
 
-            let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
-                .await
-                .unwrap_err();
-            let expected = format!(
-                "the database is a split child's, with the record {}: the splits are not \
-                 supported yet",
-                key.escape_ascii()
-            );
-            assert_eq!(err.to_string(), expected);
-            assert!(
-                matches!(err, DbError::SplitChild { key: found } if found == key),
-                "{err}"
-            );
-            let kv = stores
-                .factory
-                .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
-            kv.close().await.unwrap();
-        });
-    }
+        let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap_err();
+        let expected = "the database is a split child's, with the record __oxia/split-filter: its \
+                        filter is not supported yet";
+        assert_eq!(err.to_string(), expected);
+        assert!(
+            matches!(err, DbError::SplitChild { key } if key == SPLIT_FILTER_KEY),
+            "{err}"
+        );
+        let kv = stores
+            .factory
+            .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        kv.close().await.unwrap();
+    });
 }
 
 /// Opening a database releases its store when it fails to read the state of
@@ -3015,26 +3009,20 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
     });
 }
 
-/// A control request of no known type fails, and records nothing, and so
-/// does a step of a split's filter, which is not ported yet. Go's message is
-/// "unknown control request type": this one covers the split's step too.
+/// A control request of no known type fails, and records nothing. Go's
+/// message is "unknown control request type".
 #[test]
 fn test_db_process_control_request_rejects_unknown_type() {
-    let split_filter = ControlRequest {
-        value: SplitFilterRequest::default().into(),
-        ..Default::default()
-    };
-    for request in [ControlRequest::default(), split_filter] {
-        simulate(async |stores| {
-            let db = stores.open(Encoder::Natural).await;
-            let err = control_at(&db, &request, 0, 0).await.unwrap_err();
-            assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
-            assert_eq!(err.to_string(), "unsupported control request");
-            assert!(std::error::Error::source(&err).is_none());
-            assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
-            db.close().await.unwrap();
-        });
-    }
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let request = ControlRequest::default();
+        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
+        assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
+        assert_eq!(err.to_string(), "unsupported control request");
+        assert!(std::error::Error::source(&err).is_none());
+        assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
+        db.close().await.unwrap();
+    });
 }
 
 /// A control request that records the checksum returns the checksum of the
@@ -3909,7 +3897,8 @@ async fn control_at(
 ) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
-    db.process_control_request(view, offset, timestamp).await
+    db.process_control_request(view, offset, timestamp, &mut NoOpCallback)
+        .await
 }
 
 /// Enables `features` with a control request at `offset`.

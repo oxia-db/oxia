@@ -498,6 +498,34 @@ TestSplitNotificationsRange = { ported = "oxia_dataserver::db::split_notificatio
 TestInheritedNotifications_Filter = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter" }
 TestInheritedNotificationsFilterFailsOnCorruptedBatch = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter_fails_on_corrupted_batch" }
 TestInheritedNotificationsFilterFailsWhenMarshalFails = { not_applicable = "A batch of notifications is encoded with buffa, which has no error to fail with." }
+TestDeferredSplitFilter_Reads = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_reads" }
+TestDeferredSplitFilter_ListSeek = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_list_seek" }
+TestDeferredSplitFilter_InternalKeys = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_internal_keys" }
+TestDeferredSplitFilter_Recovery = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_recovery" }
+TestDeferredSplitFilter_ParentWrites = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_parent_writes" }
+TestDeferredSplitFilter_ChildWrites = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_child_writes" }
+TestDeferredSplitFilter_Steps = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_steps" }
+TestDeferredSplitFilter_StepBytes = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_bytes" }
+TestDeferredSplitFilter_StepsHierarchicalKeys = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_steps_hierarchical_keys" }
+TestDeferredSplitFilter_StepKeepsChildRecords = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_keeps_child_records" }
+TestDeferredSplitFilter_UnreadableRecord = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_unreadable_record" }
+TestDeferredSplitFilter_RangeScanRacingLastStep = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_range_scan_racing_last_step" }
+TestEntryPartitionKeyRejectsMalformedEntry = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_entry_partition_key_rejects_malformed_entry" }
+TestDeferredSplitFilterChildWriteFailsWhenDropCallbackFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_child_write_fails_when_drop_callback_fails" }
+TestDeferredSplitFilterStepFailsWhenDropCallbackFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_fails_when_drop_callback_fails" }
+TestPrefixIteratorKeepsIndexEntry = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_prefix_iterator_keeps_index_entry" }
+TestDeferredSplitFilterGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_get_fails_on_corrupted_record" }
+TestDeferredSplitFilterGetRejectsUnknownComparison = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_get_rejects_unknown_comparison" }
+TestKeptRecordsIteratorError = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_kept_records_iterator_error" }
+TestDBSetDeferredSplitFilterFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_db_set_deferred_split_filter_fails_when_write_fails" }
+TestDBSetDeferredSplitFilterFailsWhenMarshalFails = { not_applicable = "The filter is integers and a string, which serde_json always encodes: the encoding has no error to fail with." }
+# Owed: TestPrefixIteratorKeepsIndexEntryFailsWhenRecordReadFails, TestDeferredSplitFilterGetFailsWhenReadFails, TestKeptRecordsIteratorFailsWhenValueReadFails, for a read of the store that fails, which comes with a hook of the store: the reads of a small store are served from the cache that its open fills. test_deferred_split_filter_get_fails_on_corrupted_record checks that a get of a split child returns the error of a read.
+TestDB_InheritedNotifications = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications" }
+TestDB_InheritedNotificationsFilterCompletion = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_filter_completion" }
+TestDB_InheritedNotificationsChildOfChild = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_child_of_child" }
+TestDBCloseInheritedNotificationsFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_close_inherited_notifications_fails_when_write_fails" }
+TestDBPutInheritedNotificationsFailsWhenMarshalFails = { not_applicable = "The inherited notifications are integers, which serde_json always encodes: the encoding has no error to fail with." }
+TestDBProcessControlRequestFailsWhenClosingInheritedNotificationsFails = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_process_control_request_fails_when_closing_inherited_notifications_fails" }
 TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
 TestDB_ShowInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_show_internal_keys" }
 TestFilterDBForSplit_UserKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_user_keys" }

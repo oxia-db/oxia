@@ -137,6 +137,7 @@ impl<'a> Proposal<'a> {
                         proposal.request,
                         proposal.offset,
                         proposal.timestamp,
+                        callback,
                     )
                     .await?,
                 );

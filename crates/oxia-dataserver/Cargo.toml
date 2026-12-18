@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 http.workspace = true
@@ -40,7 +41,6 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 compio = { workspace = true, features = ["net"] }
 compio-io = { workspace = true, features = ["compat"] }
 futures-io.workspace = true

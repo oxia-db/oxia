@@ -237,7 +237,7 @@ fn entry<'a>(index: &SecondaryIndexView<'a>) -> impl Iterator<Item = &'a u8> {
 /// Writes into `out` the key of the entry that `index` gives the record at
 /// `key`: the start of the keys of the entries, the name of the index, a '/',
 /// the secondary key, then the separator and the key of the record, escaped.
-fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
+pub(crate) fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
     out.clear();
     out.extend_from_slice(INDEX_KEY_PREFIX);
     out.extend_from_slice(index.index_name);
@@ -285,7 +285,7 @@ pub(crate) fn delete_entries<F: Fs>(
 /// so both can be empty, and the secondary key can hold the separator. Only
 /// the key of the record is escaped, which never gives a separator: the last
 /// one ends the secondary key.
-fn parse_secondary_index_key<'a>(
+pub(crate) fn parse_secondary_index_key<'a>(
     key: &'a [u8],
     primary_key: &mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, DbError> {
