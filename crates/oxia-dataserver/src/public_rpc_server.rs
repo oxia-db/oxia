@@ -125,14 +125,19 @@ async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
     let mut received = false;
-    poll_fn(|cx| {
+    let streaming = poll_fn(|cx| {
         if !received && let Poll::Ready(result) = receiving.as_mut().poll(cx) {
             result?;
             received = true;
         }
         sending.as_mut().poll(cx)
-    })
-    .await
+    });
+    // As Go's, a stream ends once the leader closes, with a status that the
+    // client retries on the shard's next leader
+    leader
+        .until_closed(streaming)
+        .await
+        .map_err(|_| Status::from(LeaderError::NotLeader))?
 }
 
 async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(

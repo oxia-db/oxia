@@ -203,8 +203,9 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
     });
 }
 
-/// Closing the leader ends the write streams open on it with a retryable
-/// error, so that the client retries its writes on the next leader.
+/// Closing the leader ends the write streams open on it, idle ones included,
+/// with a retryable error, so that the client retries its writes on the next
+/// leader, as Go's.
 #[test]
 fn test_write_stream_leader_controller_closed() {
     simulate(async |env| {
@@ -217,7 +218,6 @@ fn test_write_stream_leader_controller_closed() {
             panic!("the write got no response")
         };
         led.get_leader().unwrap().close().await.unwrap();
-        write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
         let (_, status) = finish(&caller).await;
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");

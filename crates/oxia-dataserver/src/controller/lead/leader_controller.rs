@@ -2051,6 +2051,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         self.reads.until_closed(dispatch).await
     }
 
+    /// Runs `call` until the shard closes, as Go's calls that monitor the
+    /// context of the leader.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaderError::Closed`]: the shard closed first.
+    pub async fn until_closed<T>(&self, call: impl Future<Output = T>) -> Result<T, LeaderError> {
+        self.reads.until_closed(async { Ok(call.await) }).await
+    }
+
     /// A waiter of the last key of the sequence of `request`, as Go's
     /// `GetSequenceUpdates`: it gets the last key that the database holds, if
     /// any, then the key of every write that commits one, until the shard
