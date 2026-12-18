@@ -31,7 +31,9 @@ use std::io::IoSlice;
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::alphabet;
+use base64::engine::DecodePaddingMode;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD_NO_PAD};
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use bytes::{Buf, Bytes, BytesMut};
@@ -197,6 +199,126 @@ pub fn encode_details(status: &Status) -> Option<String> {
     Some(STANDARD_NO_PAD.encode(status.encode_to_vec()))
 }
 
+/// The message of `grpc-message`, as grpc-go's `decodeGrpcMessage` reads it:
+/// `%` and two hexadecimal digits become their byte, and any other `%` stays
+/// as it is. Bytes that aren't UTF-8 become U+FFFD, where Go keeps them.
+pub fn decode_message(value: &[u8]) -> String {
+    fn hex(digit: u8) -> Option<u8> {
+        char::from(digit).to_digit(16).map(|value| value as u8)
+    }
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut i = 0;
+    while i < value.len() {
+        let escaped = match value[i..] {
+            [b'%', high, low, ..] => hex(high).zip(hex(low)),
+            _ => None,
+        };
+        match escaped {
+            Some((high, low)) => {
+                decoded.push(high << 4 | low);
+                i += 3;
+            }
+            None => {
+                decoded.push(value[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// The status that ends a call, from the values of its trailers, as grpc-go's
+/// `NewWithProto` makes it: `code` and `message`, with the details of the one
+/// `grpc-status-details-bin` in `details`, when it is a `google.rpc.Status`
+/// of the same code. Its message then replaces `message`. Details of another
+/// code make the status `Internal`, and any other value is ignored.
+pub fn decode_details(code: Code, message: String, details: &[&[u8]]) -> Status {
+    let [value] = details else {
+        return Status::new(code, message);
+    };
+    let decoded = decode_bin_value(value)
+        .and_then(|bytes| oxia_proto::google::rpc::Status::decode_from_slice(&bytes).ok());
+    let Some(proto) = decoded else {
+        return Status::new(code, message);
+    };
+    if proto.code != code as i32 {
+        let message = format!(
+            "grpc-status-details-bin mismatch: grpc-status={code}, grpc-message={message:?}, \
+             grpc-status-details-bin code={}",
+            proto.code
+        );
+        return Status::new(Code::Internal, message);
+    }
+    Status {
+        code,
+        message: proto.message,
+        details: proto.details,
+    }
+}
+
+/// The bytes of the value of a binary header, as grpc-go's `decodeBinHeader`
+/// decodes them, or None for one that [`is_valid_bin_value`] refuses.
+fn decode_bin_value(value: &[u8]) -> Option<Vec<u8>> {
+    const CONFIG: GeneralPurposeConfig = GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    const ENGINE: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, CONFIG);
+    if !is_valid_bin_value(value) {
+        return None;
+    }
+    ENGINE.decode(value).ok()
+}
+
+/// The code of the number that `grpc-status` carries, or `Unknown` for a
+/// number that no code has: grpc-go keeps the number, which no code of
+/// Oxia's is.
+pub fn code_of(number: u32) -> Code {
+    const CODES: [Code; 17] = [
+        Code::Ok,
+        Code::Canceled,
+        Code::Unknown,
+        Code::InvalidArgument,
+        Code::DeadlineExceeded,
+        Code::NotFound,
+        Code::AlreadyExists,
+        Code::PermissionDenied,
+        Code::ResourceExhausted,
+        Code::FailedPrecondition,
+        Code::Aborted,
+        Code::OutOfRange,
+        Code::Unimplemented,
+        Code::Internal,
+        Code::Unavailable,
+        Code::DataLoss,
+        Code::Unauthenticated,
+    ];
+    CODES.get(number as usize).copied().unwrap_or(Code::Unknown)
+}
+
+/// `timeout` as `grpc-timeout` carries it, as grpc-go's `EncodeDuration`
+/// writes it: in the finest unit that takes it in eight digits, rounded up.
+pub fn encode_timeout(timeout: Duration) -> String {
+    const MAX: u128 = 99_999_999;
+    let nanos = timeout.as_nanos();
+    if nanos == 0 {
+        return "0n".to_owned();
+    }
+    let units: [(u128, char); 5] = [
+        (1, 'n'),
+        (1_000, 'u'),
+        (1_000_000, 'm'),
+        (1_000_000_000, 'S'),
+        (60_000_000_000, 'M'),
+    ];
+    for (unit_nanos, unit) in units {
+        let count = nanos.div_ceil(unit_nanos);
+        if count <= MAX {
+            return format!("{count}{unit}");
+        }
+    }
+    format!("{}H", nanos.div_ceil(3_600_000_000_000))
+}
+
 /// The time that a call is given, from its `grpc-timeout`, or None when the
 /// value isn't one: one to eight digits, then the unit, `H`, `M`, `S`, `m`,
 /// `u` or `n`.
@@ -317,6 +439,15 @@ impl Chunk {
             sent: 0,
             message,
         })
+    }
+
+    /// No bytes, to end a stream with no message.
+    pub(crate) fn end() -> Self {
+        Chunk {
+            prefix: [0; PREFIX_LEN],
+            sent: PREFIX_LEN,
+            message: Bytes::new(),
+        }
     }
 }
 

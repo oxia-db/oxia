@@ -1,0 +1,1269 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::pending;
+use std::net::TcpListener as StdListener;
+use std::time::Duration;
+
+use h2::server::SendResponse;
+use oxia_proto::io::oxia::proto::v1::GetRequest;
+use oxia_runtime::Simulation;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+
+use super::*;
+use crate::constant::ProtocolError;
+use crate::rpc::grpc_server::{Call, GrpcServer, Service};
+
+#[test]
+fn test_connection_invoke_returns_the_response() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let message = Bytes::from(vec![7; 1 << 20]);
+        let response = connection
+            .invoke(UNARY, message.clone(), HeaderMap::new(), None)
+            .await;
+        assert_eq!(response, Ok(message));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_invoke_returns_the_status_of_the_server() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let status = invoke(&connection, "/test.Fake/Fail").await.unwrap_err();
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(status.message(), "oxia: invalid term");
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        let status = invoke(&connection, "/test.Fake/Percent").await.unwrap_err();
+        assert_eq!(status, Status::new(Code::Aborted, "100% \u{2713}"));
+        let status = invoke(&connection, "/test.Fake/Unknown").await.unwrap_err();
+        assert_eq!(status.code(), Code::Unimplemented);
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_invoke_fails_without_a_single_response() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        for method in ["/test.Fake/Empty", "/test.Fake/Twice"] {
+            let status = invoke(&connection, method).await.unwrap_err();
+            assert_eq!(status.code(), Code::Internal, "{method}");
+            assert!(
+                status.message().starts_with("cardinality violation"),
+                "{status}"
+            );
+        }
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_invoke_fails_with_unavailable_when_dial_fails() {
+    run(|runtime| async move {
+        let port = free_port();
+        let connection = connect(&runtime, &format!("127.0.0.1:{port}"));
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+        assert!(status.message().contains("Error while dialing"), "{status}");
+    });
+}
+
+#[test]
+fn test_connection_invoke_fails_with_deadline_exceeded() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let timeout = Some(Duration::from_millis(100));
+        let invoked = connection.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
+        assert_eq!(invoked.await, Err(deadline_exceeded()));
+        let fake = server_fake(&server);
+        until(&runtime, || {
+            fake.events().contains(&"hang ended".to_owned())
+        })
+        .await;
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_fails_with_deadline_exceeded_before_it_opens() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let opened = connection.new_stream(UNARY, HeaderMap::new(), Some(Duration::ZERO));
+        assert_eq!(opened.await.unwrap_err(), deadline_exceeded());
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_streams_a_client_streaming_call() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream("/test.Fake/Collect", HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
+        for key in ["a", "b", "c"] {
+            let request = GetRequest {
+                key: key.into(),
+                ..Default::default()
+            };
+            stream.send(&request).await.unwrap();
+        }
+        let response = stream.close_and_recv().await.unwrap();
+        assert_eq!(response.key, b"abc");
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_streams_both_ways_with_backpressure() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection.new_stream(BIDI, HeaderMap::new(), None).await;
+        let stream = Rc::new(stream.unwrap());
+        const COUNT: usize = 200;
+        let message = |i: usize| Bytes::from(vec![i as u8; 64 * 1024 + i]);
+        let sending = {
+            let stream = Rc::clone(&stream);
+            runtime.spawn(async move {
+                for i in 0..COUNT {
+                    stream.send_msg(message(i)).await.unwrap();
+                }
+                stream.close_send();
+            })
+        };
+        for i in 0..COUNT {
+            assert_eq!(stream.recv_msg().await, Ok(Some(message(i))), "{i}");
+        }
+        assert_eq!(stream.recv_msg().await, Ok(None));
+        sending.await;
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(HANG, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let mut sent = 0;
+        let message = Bytes::from(vec![0; 16 * 1024]);
+        while runtime
+            .timeout(Duration::from_millis(200), stream.send_msg(message.clone()))
+            .await
+            .is_ok()
+        {
+            sent += 1;
+            assert!(sent < 1000, "the window doesn't hold the sender back");
+        }
+        drop(stream);
+        let fake = server_fake(&server);
+        until(&runtime, || {
+            fake.events().contains(&"hang ended".to_owned())
+        })
+        .await;
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_sends_the_metadata() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let supplier: MetadataValueSupplier =
+            Rc::new(|| HashMap::from([("instance-id".to_owned(), "instance-1".to_owned())]));
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection =
+            Connection::new(&runtime, &target, Some(supplier), Rc::new(|_| {})).unwrap();
+        let mut metadata = HeaderMap::new();
+        metadata.insert("shard-id", HeaderValue::from_static("1"));
+        let timeout = Some(Duration::from_secs(60));
+        let invoked = connection.invoke(METADATA, Bytes::new(), metadata, timeout);
+        invoked.await.unwrap();
+        let events = fake.events();
+        let [event] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!(
+            event == r#"Some("1") Some("instance-1") Some("5")"#,
+            "{event}"
+        );
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_new_stream_refuses_a_malformed_method() {
+    run(|runtime| async move {
+        let connection = connect(&runtime, "127.0.0.1:1");
+        let status = connection
+            .new_stream("no slash", HeaderMap::new(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+        let supplier: MetadataValueSupplier =
+            Rc::new(|| HashMap::from([("bad key".to_owned(), String::new())]));
+        let connection =
+            Connection::new(&runtime, "127.0.0.1:1", Some(supplier), Rc::new(|_| {})).unwrap();
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+    });
+}
+
+#[test]
+fn test_connection_new_rejects_tls_and_malformed_targets() {
+    run(|runtime| async move {
+        for (target, code) in [
+            ("tls://oxia.test:6649", Code::Unimplemented),
+            ("%zz://invalid", Code::InvalidArgument),
+            ("localhost", Code::InvalidArgument),
+            ("user@localhost:1", Code::InvalidArgument),
+        ] {
+            let status = Connection::new(&runtime, target, None, Rc::new(|_| {})).unwrap_err();
+            assert_eq!(status.code(), code, "{target}");
+            assert!(
+                status.message().starts_with("error connecting to"),
+                "{target}"
+            );
+        }
+    });
+}
+
+#[test]
+fn test_connection_reconnects_to_restarted_server() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = connect(&runtime, &target);
+        assert!(invoke(&connection, UNARY).await.is_ok());
+        server.close().await;
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+        let server = GrpcServer::start(&runtime, "test", &target, Rc::clone(&fake)).await;
+        let server = server.unwrap();
+        let mut answered = false;
+        for _ in 0..100 {
+            if invoke(&connection, UNARY).await.is_ok() {
+                answered = true;
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(answered);
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_transport_shares_one_dial() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let first = connection.transport();
+        let second = connection.transport();
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert!(Rc::ptr_eq(&first, &second));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_close_stops_health_ping_in_flight() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        fake.health.set(Health::Blocking);
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let failed = Rc::new(Cell::new(false));
+        let on_failure: ConnectionFailureCallback = {
+            let failed = Rc::clone(&failed);
+            Rc::new(move |_| failed.set(true))
+        };
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            on_failure,
+            Duration::from_millis(1),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+        until(&runtime, || fake.events().contains(&"check".to_owned())).await;
+        connection.close();
+        until(&runtime, || {
+            fake.events().contains(&"check ended".to_owned())
+        })
+        .await;
+        assert!(!connection.disconnected.get());
+        assert!(!failed.get());
+        drop(server);
+    });
+}
+
+#[test]
+fn test_connection_close_fails_the_calls() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        connection.close();
+        connection.close();
+        assert_eq!(stream.recv_msg().await, Err(client_conn_closing()));
+        assert_eq!(invoke(&connection, UNARY).await, Err(client_conn_closing()));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_close_while_dialing_fails_the_call() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let invoked = invoke(&connection, UNARY);
+        let mut invoked = pin!(invoked);
+        assert!(poll_once(invoked.as_mut()).await.is_pending());
+        connection.close();
+        assert_eq!(invoked.await, Err(client_conn_closing()));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_drop_while_dialing_completes_the_dial() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let dial = {
+            let invoked = invoke(&connection, UNARY);
+            let mut invoked = pin!(invoked);
+            assert!(poll_once(invoked.as_mut()).await.is_pending());
+            let Transport::Connecting(dial) = &*connection.transport.borrow() else {
+                panic!("not dialing");
+            };
+            Rc::clone(dial)
+        };
+        drop(connection);
+        let dialed = poll_fn(|cx| dial.poll_result(cx)).await;
+        assert!(dialed.is_ok());
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, HealthCheckRequest>::new(stream);
+        let request = GetRequest {
+            key: vec![0xff],
+            ..Default::default()
+        };
+        stream.send(&request).await.unwrap();
+        let status = stream.recv().await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+        assert!(
+            status.message().starts_with("grpc: failed to unmarshal"),
+            "{status}"
+        );
+        assert_eq!(stream.recv().await, Err(status));
+        stream.close_send();
+        assert!(format!("{stream:?}").starts_with("ClientStream"));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_generic_client_stream_recv_takes_the_messages() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(BIDI, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
+        let request = GetRequest {
+            key: b"k".to_vec(),
+            ..Default::default()
+        };
+        stream.send(&request).await.unwrap();
+        assert_eq!(stream.recv().await.unwrap().unwrap().key, b"k");
+        stream.close_send();
+        assert_eq!(stream.recv().await, Ok(None));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_debug() {
+    run(|runtime| async move {
+        let connection = connect(&runtime, "127.0.0.1:1");
+        assert_eq!(connection.target(), "127.0.0.1:1");
+        let debug = format!("{connection:?}");
+        assert!(
+            debug.starts_with(r#"Connection { target: "127.0.0.1:1""#),
+            "{debug}"
+        );
+    });
+}
+
+#[test]
+fn test_client_stream_recv_msg_returns_the_server_reset() {
+    for (reason, expected) in [
+        (Reason::CANCEL, Code::Canceled),
+        (Reason::REFUSED_STREAM, Code::Unavailable),
+        (Reason::INTERNAL_ERROR, Code::Internal),
+    ] {
+        let status = simulate(|runtime| async move {
+            let (http2, server) = pair(&runtime).await;
+            let stream = open(&runtime, &http2, None).await;
+            let (_, mut respond) = server.next(&runtime).await;
+            respond.send_reset(reason);
+            stream.recv_msg().await.unwrap_err()
+        });
+        let message = format!("stream terminated by RST_STREAM with error code: {reason:?}");
+        assert_eq!(status, Status::new(expected, message));
+    }
+}
+
+#[test]
+fn test_client_stream_recv_msg_takes_a_cancel_after_the_deadline_as_deadline_exceeded() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, Some(Duration::from_millis(100))).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        runtime.sleep(Duration::from_millis(100)).await;
+        respond.send_reset(Reason::CANCEL);
+        stream.recv_msg().await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::DeadlineExceeded);
+}
+
+#[test]
+fn test_client_stream_recv_msg_reads_the_status_of_the_response() {
+    let ok = || response(&[("content-type", "application/grpc")]);
+    let cases: Vec<Case> = vec![
+        (
+            "trailers only",
+            response(&[
+                ("content-type", "application/grpc"),
+                ("grpc-status", "5"),
+                ("grpc-message", "gone%20away%"),
+            ]),
+            None,
+            b"",
+            Status::new(Code::NotFound, "gone away%"),
+        ),
+        (
+            "no trailers",
+            ok(),
+            None,
+            b"\0\0\0\0\0",
+            Status::new(
+                Code::Internal,
+                "server closed the stream without sending trailers",
+            ),
+        ),
+        (
+            "no grpc-status",
+            ok(),
+            Some(headers(&[("grpc-message", "why")])),
+            b"",
+            Status::new(Code::Unknown, "why"),
+        ),
+        (
+            "malformed grpc-status",
+            ok(),
+            Some(headers(&[("grpc-status", "x")])),
+            b"",
+            Status::new(Code::Unknown, r#"transport: malformed grpc-status: "x""#),
+        ),
+        (
+            "a code that grpc-go keeps",
+            ok(),
+            Some(headers(&[("grpc-status", "99")])),
+            b"",
+            Status::new(Code::Unknown, ""),
+        ),
+        (
+            "malformed binary trailer",
+            ok(),
+            Some(headers(&[("grpc-status", "0"), ("x-bin", "a")])),
+            b"",
+            Status::new(
+                Code::Internal,
+                "transport: malformed x-bin: illegal base64 data",
+            ),
+        ),
+        (
+            "malformed binary header",
+            response(&[("content-type", "application/grpc"), ("x-bin", "a")]),
+            None,
+            b"",
+            Status::new(
+                Code::Internal,
+                "transport: malformed x-bin: illegal base64 data",
+            ),
+        ),
+        (
+            "not gRPC",
+            response(&[("content-type", "text/html")]),
+            None,
+            b"",
+            Status::new(
+                Code::Unknown,
+                "unexpected HTTP status code received from server: 200 (OK); transport: \
+                 received unexpected content-type \"text/html\"",
+            ),
+        ),
+        (
+            "a partial message",
+            ok(),
+            Some(headers(&[("grpc-status", "0")])),
+            b"\0\0\0\0\x05ab",
+            Status::new(Code::Internal, "unexpected EOF"),
+        ),
+        (
+            "a message over the limit",
+            ok(),
+            None,
+            b"\0\x7f\0\0\0",
+            Status::new(
+                Code::ResourceExhausted,
+                "message of 2130706432 bytes is over the limit of 268435456 bytes",
+            ),
+        ),
+    ];
+    for (name, head, trailers, data, expected) in cases {
+        let status = simulate(|runtime| async move {
+            let (http2, server) = pair(&runtime).await;
+            let stream = open(&runtime, &http2, None).await;
+            let (_, mut respond) = server.next(&runtime).await;
+            let end = trailers.is_none() && data.is_empty();
+            let mut send = respond.send_response(head, end).unwrap();
+            if !data.is_empty() {
+                send.send_data(Bytes::copy_from_slice(data), trailers.is_none())
+                    .unwrap();
+            }
+            if let Some(trailers) = trailers {
+                send.send_trailers(trailers).unwrap();
+            }
+            let mut received = Vec::new();
+            let status = loop {
+                match stream.recv_msg().await {
+                    Ok(Some(message)) => received.push(message),
+                    Ok(None) => break Status::new(Code::Ok, ""),
+                    Err(status) => break status,
+                }
+            };
+            assert_eq!(
+                stream.recv_msg().await.err(),
+                Some(status.clone()),
+                "{name}"
+            );
+            status
+        });
+        assert_eq!(status, expected, "{name}");
+    }
+}
+
+#[test]
+fn test_client_stream_recv_msg_reads_the_details_of_the_status() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let expected: Status = ProtocolError::NodeIsNotLeader.into();
+        let details = crate::rpc::grpc::encode_details(&expected).unwrap();
+        let mut head = response(&[("content-type", "application/grpc"), ("grpc-status", "10")]);
+        let details = HeaderValue::try_from(details).unwrap();
+        head.headers_mut().insert(GRPC_STATUS_DETAILS_BIN, details);
+        respond.send_response(head, true).unwrap();
+        let status = stream.recv_msg().await.unwrap_err();
+        assert_eq!(status, expected);
+        status
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
+    );
+}
+
+#[test]
+fn test_client_stream_recv_msg_fails_when_the_connection_breaks() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, respond) = server.next(&runtime).await;
+        drop(respond);
+        drop(server);
+        stream.recv_msg().await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Unavailable, "{status}");
+}
+
+#[test]
+fn test_client_stream_recv_msg_fails_when_the_connection_breaks_mid_response() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let head = response(&[("content-type", "application/grpc")]);
+        let mut send = respond.send_response(head, false).unwrap();
+        send.send_data(Bytes::from_static(b"\0\0\0\0\x01a"), false)
+            .unwrap();
+        assert_eq!(stream.recv_msg().await, Ok(Some(Bytes::from_static(b"a"))));
+        drop(server);
+        stream.recv_msg().await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Unavailable, "{status}");
+}
+
+#[test]
+fn test_client_stream_send_msg_returns_the_status_once_the_call_ended() {
+    let (status, reset) = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let head = response(&[("content-type", "application/grpc"), ("grpc-status", "10")]);
+        respond.send_response(head, true).unwrap();
+        assert_eq!(stream.recv_msg().await.unwrap_err().code(), Code::Aborted);
+        let status = stream.send_msg(Bytes::new()).await.unwrap_err();
+        let reset = poll_fn(|cx| respond.poll_reset(cx)).await;
+        (status, reset.unwrap())
+    });
+    assert_eq!(status.code(), Code::Aborted);
+    assert_eq!(reset, Reason::NO_ERROR);
+}
+
+#[test]
+fn test_client_stream_send_msg_returns_the_server_reset() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let message = Bytes::from(vec![0; 100_000]);
+        stream.send_msg(message.clone()).await.unwrap();
+        let sending = stream.send_msg(message);
+        let mut sending = pin!(sending);
+        assert!(poll_once(sending.as_mut()).await.is_pending());
+        respond.send_reset(Reason::CANCEL);
+        sending.await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Canceled);
+}
+
+#[test]
+fn test_client_stream_send_msg_fails_after_close_send() {
+    let status = simulate(|runtime| async move {
+        let (http2, _server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        stream.close_send();
+        stream.close_send();
+        stream.send_msg(Bytes::new()).await.unwrap_err()
+    });
+    assert_eq!(
+        status,
+        Status::new(Code::Internal, "SendMsg called after CloseSend")
+    );
+}
+
+#[test]
+fn test_client_stream_send_msg_fails_with_deadline_exceeded_while_it_waits() {
+    let (status, reset) = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, Some(Duration::from_secs(1))).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let message = Bytes::from(vec![0; 100_000]);
+        stream.send_msg(message.clone()).await.unwrap();
+        let status = stream.send_msg(message).await.unwrap_err();
+        let reset = poll_fn(|cx| respond.poll_reset(cx)).await;
+        assert_eq!(stream.recv_msg().await, Err(status.clone()));
+        (status, reset.unwrap())
+    });
+    assert_eq!(status, deadline_exceeded());
+    assert_eq!(reset, Reason::CANCEL);
+}
+
+#[test]
+fn test_client_stream_drop_resets_the_call() {
+    let reset = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        drop(stream);
+        poll_fn(|cx| respond.poll_reset(cx)).await.unwrap()
+    });
+    assert_eq!(reset, Reason::CANCEL);
+}
+
+#[test]
+fn test_client_stream_recv_msg_wakes_the_sender_once_the_call_ends() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = Rc::new(open(&runtime, &http2, None).await);
+        let (_, mut respond) = server.next(&runtime).await;
+        let message = Bytes::from(vec![0; 100_000]);
+        stream.send_msg(message.clone()).await.unwrap();
+        let sending = {
+            let stream = Rc::clone(&stream);
+            runtime.spawn(async move { stream.send_msg(message).await })
+        };
+        runtime.sleep(Duration::from_millis(10)).await;
+        let head = response(&[("content-type", "application/grpc"), ("grpc-status", "10")]);
+        respond.send_response(head, true).unwrap();
+        assert_eq!(stream.recv_msg().await.unwrap_err().code(), Code::Aborted);
+        sending.await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Aborted);
+}
+
+#[test]
+fn test_client_stream_send_msg_wakes_the_receiver_once_the_call_ends() {
+    let (sent, received) = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = Rc::new(open(&runtime, &http2, None).await);
+        let (_, mut respond) = server.next(&runtime).await;
+        let receiving = {
+            let stream = Rc::clone(&stream);
+            runtime.spawn(async move { stream.recv_msg().await })
+        };
+        let message = Bytes::from(vec![0; 100_000]);
+        stream.send_msg(message.clone()).await.unwrap();
+        let sending = stream.send_msg(message);
+        let mut sending = pin!(sending);
+        assert!(poll_once(sending.as_mut()).await.is_pending());
+        let head = response(&[("content-type", "application/grpc")]);
+        let mut send = respond.send_response(head, false).unwrap();
+        send.send_data(Bytes::from_static(b"\0\0\0\0\x01a"), false)
+            .unwrap();
+        send.send_reset(Reason::CANCEL);
+        (sending.await, receiving.await)
+    });
+    assert_eq!(sent.unwrap_err().code(), Code::Canceled);
+    assert_eq!(received.unwrap_err().code(), Code::Canceled);
+}
+
+#[test]
+fn test_client_stream_recv_msg_takes_a_message_longer_than_the_window() {
+    let received = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        let head = response(&[("content-type", "application/grpc")]);
+        let mut send = respond.send_response(head, false).unwrap();
+        let message = Chunk::new(Bytes::from(vec![1; 200_000])).unwrap();
+        let mut data = Vec::new();
+        data.extend_from_slice(bytes::Buf::chunk(&message));
+        data.extend_from_slice(&[1; 200_000]);
+        let sending = runtime.spawn(async move {
+            let mut data = Bytes::from(data);
+            while !data.is_empty() {
+                send.reserve_capacity(data.len());
+                let capacity = poll_fn(|cx| send.poll_capacity(cx)).await.unwrap().unwrap();
+                send.send_data(data.split_to(capacity.min(data.len())), false)
+                    .unwrap();
+            }
+            send.send_trailers(headers(&[("grpc-status", "0")]))
+                .unwrap();
+        });
+        let received = stream.recv_msg().await;
+        sending.await;
+        assert_eq!(stream.recv_msg().await, Ok(None));
+        received
+    });
+    assert_eq!(received.unwrap().unwrap().len(), 200_000);
+}
+
+#[test]
+fn test_client_stream_debug() {
+    simulate(|runtime| async move {
+        let (http2, _server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        assert_eq!(format!("{stream:?}"), "ClientStream { deadline: None, .. }");
+    });
+}
+
+#[test]
+fn test_http2_open_fails_once_the_connection_broke() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        drop(server);
+        until(&runtime, || http2.ended.get()).await;
+        let uri = Uri::from_static("http://a:1/test.Fake/Unary");
+        let opened = Rc::clone(&http2).open(&runtime, uri, HeaderMap::new(), None);
+        opened.await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Unavailable, "{status}");
+}
+
+#[test]
+fn test_handshake_fails_on_a_broken_connection() {
+    let status = simulate(|runtime| async move {
+        let (client, server) = duplex(64);
+        drop(server);
+        handshake(&runtime, client).await.err().unwrap()
+    });
+    assert_eq!(status.code(), Code::Unavailable, "{status}");
+}
+
+#[test]
+fn test_keepalive_fails_a_connection_whose_server_doesnt_answer() {
+    simulate(|runtime| async move {
+        let (client, mut server) = duplex(1 << 16);
+        let http2 = handshake(&runtime, client).await.unwrap();
+        // A server that sends its settings, then nothing
+        server
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let reading = runtime.spawn(async move {
+            let mut buf = vec![0; 1 << 16];
+            while server.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        let expected = DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME + DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT;
+        runtime.sleep(expected - Duration::from_millis(100)).await;
+        assert!(!http2.ended.get());
+        runtime.sleep(Duration::from_millis(200)).await;
+        assert!(http2.ended.get());
+        reading.await;
+    });
+}
+
+#[test]
+fn test_keepalive_keeps_a_connection_whose_server_answers() {
+    simulate(|runtime| async move {
+        let (http2, _server) = pair(&runtime).await;
+        runtime.sleep(Duration::from_secs(60)).await;
+        assert!(!http2.ended.get());
+    });
+}
+
+#[test]
+fn test_keepalive_waits_while_the_server_sends() {
+    simulate(|runtime| async move {
+        let (client, mut server) = duplex(1 << 16);
+        let http2 = handshake(&runtime, client).await.unwrap();
+        server
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let (mut read, mut write) = tokio::io::split(server);
+        let reading = runtime.spawn(async move {
+            let mut buf = vec![0; 1 << 16];
+            while read.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        // A WINDOW_UPDATE every 2 s, and no answer to a ping
+        for _ in 0..30 {
+            runtime.sleep(Duration::from_secs(2)).await;
+            write
+                .write_all(&[0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+                .await
+                .unwrap();
+            assert!(!http2.ended.get());
+        }
+        drop(write);
+        drop(reading);
+    });
+}
+
+#[test]
+fn test_check_head() {
+    let check = |status: u16, content_type: Option<&'static str>| {
+        let mut headers = HeaderMap::new();
+        if let Some(content_type) = content_type {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+        check_head(StatusCode::from_u16(status).unwrap(), &headers).map_err(|s| s.code())
+    };
+    assert_eq!(check(200, Some("application/grpc")), Ok(()));
+    assert_eq!(check(503, Some("application/grpc+proto")), Ok(()));
+    for (status, code) in [
+        (400, Code::Internal),
+        (401, Code::Unauthenticated),
+        (403, Code::PermissionDenied),
+        (404, Code::Unimplemented),
+        (429, Code::Unavailable),
+        (502, Code::Unavailable),
+        (503, Code::Unavailable),
+        (504, Code::Unavailable),
+        (500, Code::Unknown),
+        (200, Code::Unknown),
+    ] {
+        assert_eq!(check(status, Some("text/plain")), Err(code), "{status}");
+    }
+    let status = check_head(StatusCode::NOT_FOUND, &HeaderMap::new()).unwrap_err();
+    assert_eq!(
+        status.message(),
+        "unexpected HTTP status code received from server: 404 (Not Found); malformed header: \
+         missing HTTP content-type"
+    );
+}
+
+#[test]
+fn test_reason_code() {
+    for (reason, code) in [
+        (Reason::NO_ERROR, Code::Internal),
+        (Reason::PROTOCOL_ERROR, Code::Internal),
+        (Reason::INTERNAL_ERROR, Code::Internal),
+        (Reason::FLOW_CONTROL_ERROR, Code::ResourceExhausted),
+        (Reason::SETTINGS_TIMEOUT, Code::Internal),
+        (Reason::STREAM_CLOSED, Code::Internal),
+        (Reason::FRAME_SIZE_ERROR, Code::Internal),
+        (Reason::REFUSED_STREAM, Code::Unavailable),
+        (Reason::CANCEL, Code::Canceled),
+        (Reason::COMPRESSION_ERROR, Code::Internal),
+        (Reason::CONNECT_ERROR, Code::Internal),
+        (Reason::ENHANCE_YOUR_CALM, Code::ResourceExhausted),
+        (Reason::INADEQUATE_SECURITY, Code::PermissionDenied),
+        (Reason::HTTP_1_1_REQUIRED, Code::Internal),
+        (Reason::from(42), Code::Unknown),
+    ] {
+        assert_eq!(reason_code(reason), code, "{reason:?}");
+    }
+}
+
+#[test]
+fn test_request_head() {
+    let uri = Uri::from_static("http://a:1/test.Fake/Unary");
+    let mut metadata = HeaderMap::new();
+    metadata.insert("shard-id", HeaderValue::from_static("1"));
+    let head = request_head(uri, metadata, Some(Duration::from_millis(1500)));
+    assert_eq!(head.method(), Method::POST);
+    let headers: Vec<_> = head
+        .headers()
+        .iter()
+        .map(|(name, value)| format!("{name}={}", value.to_str().unwrap()))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "shard-id=1".to_owned(),
+            "content-type=application/grpc".to_owned(),
+            "te=trailers".to_owned(),
+            format!("user-agent={USER_AGENT_VALUE}"),
+            "grpc-timeout=1500000u".to_owned(),
+        ]
+    );
+}
+
+/// The unary method of [`Fake`], which echoes its request.
+pub(crate) const UNARY: &str = "/test.Fake/Unary";
+/// The method of [`Fake`] that echoes each message of its request.
+const BIDI: &str = "/test.Fake/Bidi";
+/// The method of [`Fake`] that never answers.
+const HANG: &str = "/test.Fake/Hang";
+/// The method of [`Fake`] that records the metadata of its request.
+const METADATA: &str = "/test.Fake/Metadata";
+
+/// What [`Fake`] answers to the checks of its health.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Health {
+    Serving,
+    NotServing,
+    /// Fails this many checks, then serves.
+    Failing(u32),
+    /// Never answers.
+    Blocking,
+    /// Doesn't implement the checks.
+    Unimplemented,
+}
+
+/// A service of the tests: the health service, and methods that answer as
+/// their names say.
+pub(crate) struct Fake {
+    pub(crate) health: Cell<Health>,
+    events: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    pub(crate) fn new() -> Rc<Fake> {
+        Rc::new(Fake {
+            health: Cell::new(Health::Serving),
+            events: RefCell::default(),
+        })
+    }
+
+    pub(crate) fn events(&self) -> Vec<String> {
+        self.events.borrow().clone()
+    }
+
+    fn push(&self, event: &str) {
+        self.events.borrow_mut().push(event.to_owned());
+    }
+
+    async fn serve(&self, mut call: Call<'_>) -> Result<(), Status> {
+        let method = call.method().to_owned();
+        match method.as_str() {
+            HEALTH_CHECK => self.check(call).await,
+            UNARY => {
+                let message = call.requests.single().await?;
+                call.responses.send(message).await
+            }
+            "/test.Fake/Fail" => {
+                call.requests.single().await?;
+                Err(ProtocolError::InvalidTerm.into())
+            }
+            "/test.Fake/Percent" => Err(Status::new(Code::Aborted, "100% \u{2713}")),
+            "/test.Fake/Empty" => call.requests.single().await.map(drop),
+            "/test.Fake/Twice" => {
+                let message = call.requests.single().await?;
+                call.responses.send(message.clone()).await?;
+                call.responses.send(message).await
+            }
+            "/test.Fake/Collect" => {
+                let mut key = Vec::new();
+                while let Some(message) = call.requests.next().await? {
+                    key.extend(decode::<GetRequest>(&message)?.key);
+                }
+                let response = GetRequest {
+                    key,
+                    ..Default::default()
+                };
+                call.responses.send(response.encode_to_bytes()).await
+            }
+            BIDI => {
+                while let Some(message) = call.requests.next().await? {
+                    call.responses.send(message).await?;
+                }
+                Ok(())
+            }
+            HANG => {
+                let _ends = Ends(self, "hang ended");
+                pending().await
+            }
+            METADATA => {
+                let metadata = call.metadata();
+                let value = |name| metadata.get(name).map(|value| value.to_str().unwrap());
+                let timeout = value("grpc-timeout").map(|timeout| &timeout[..1]);
+                let seen = format!(
+                    "{:?} {:?} {:?}",
+                    value("shard-id"),
+                    value("instance-id"),
+                    timeout,
+                );
+                self.push(&seen);
+                call.requests.single().await?;
+                call.responses.send(Bytes::new()).await
+            }
+            _ => Err(Status::new(
+                Code::Unimplemented,
+                format!("unknown method {method}"),
+            )),
+        }
+    }
+
+    async fn check(&self, mut call: Call<'_>) -> Result<(), Status> {
+        decode::<HealthCheckRequest>(&call.requests.single().await?)?;
+        let status = match self.health.get() {
+            Health::Serving => ServingStatus::SERVING,
+            Health::NotServing => ServingStatus::NOT_SERVING,
+            Health::Failing(0) => {
+                self.health.set(Health::Serving);
+                ServingStatus::SERVING
+            }
+            Health::Failing(left) => {
+                self.health.set(Health::Failing(left - 1));
+                return Err(Status::new(Code::DeadlineExceeded, "health check too slow"));
+            }
+            Health::Blocking => {
+                self.push("check");
+                let _ends = Ends(self, "check ended");
+                return pending().await;
+            }
+            Health::Unimplemented => {
+                return Err(Status::new(Code::Unimplemented, "unknown service"));
+            }
+        };
+        let response = HealthCheckResponse {
+            status: status.into(),
+            ..Default::default()
+        };
+        call.responses.send(response.encode_to_bytes()).await
+    }
+}
+
+impl Service for Fake {
+    async fn call<'a>(&'a self, call: Call<'a>) -> Status {
+        match self.serve(call).await {
+            Ok(()) => Status::new(Code::Ok, ""),
+            Err(status) => status,
+        }
+    }
+}
+
+/// Records an event when dropped.
+struct Ends<'a>(&'a Fake, &'static str);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.push(self.1);
+    }
+}
+
+/// Runs `test` on a runtime of compio's.
+pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).unwrap();
+}
+
+/// Starts a server of `fake` on a port of 127.0.0.1.
+pub(crate) async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
+    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake)).await;
+    started.unwrap()
+}
+
+/// Starts a server of a new [`Fake`], and a connection to it.
+async fn serve(runtime: &Runtime) -> (ServerOf, Rc<Connection>) {
+    let fake = Fake::new();
+    let server = start(runtime, &fake).await;
+    let connection = connect(runtime, &format!("127.0.0.1:{}", server.port()));
+    (ServerOf(server, fake), connection)
+}
+
+/// A server, and its fake.
+struct ServerOf(GrpcServer, Rc<Fake>);
+
+impl ServerOf {
+    async fn close(self) {
+        self.0.close().await;
+    }
+}
+
+fn server_fake(server: &ServerOf) -> Rc<Fake> {
+    Rc::clone(&server.1)
+}
+
+/// A connection to `target`, whose failure does nothing.
+pub(crate) fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
+    Connection::new(runtime, target, None, Rc::new(|_| {})).unwrap()
+}
+
+/// Calls `method` of [`Fake`] with an empty request.
+async fn invoke(connection: &Rc<Connection>, method: &str) -> Result<Bytes, Status> {
+    connection
+        .invoke(method, Bytes::new(), HeaderMap::new(), None)
+        .await
+}
+
+/// A port of 127.0.0.1 that nothing listens on.
+fn free_port() -> u16 {
+    StdListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Waits until `done`, for 10 s at most.
+pub(crate) async fn until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        runtime.sleep(Duration::from_millis(1)).await;
+    }
+    panic!("not done after 10 s");
+}
+
+/// Polls `future` once.
+async fn poll_once<F: Future + Unpin>(mut future: F) -> Poll<F::Output> {
+    poll_fn(|cx| Poll::Ready(Pin::new(&mut future).poll(cx))).await
+}
+
+/// Runs `test` in a simulation.
+fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
+    let simulation = Simulation::new(0);
+    simulation.block_on(test(simulation.runtime()))
+}
+
+/// A call that a server of h2's accepted.
+type RawCall = (Request<RecvStream>, SendResponse<Bytes>);
+
+/// A response of a server, its trailers, its data, and the status that a
+/// client reads from them.
+type Case = (
+    &'static str,
+    Response<()>,
+    Option<HeaderMap>,
+    &'static [u8],
+    Status,
+);
+
+/// The calls that a server of h2's, driven by a task of its own, accepted.
+struct RawServer {
+    calls: Rc<RefCell<VecDeque<RawCall>>>,
+    _task: JoinHandle<()>,
+}
+
+impl RawServer {
+    async fn next(&self, runtime: &Runtime) -> RawCall {
+        until(runtime, || !self.calls.borrow().is_empty()).await;
+        self.calls.borrow_mut().pop_front().unwrap()
+    }
+}
+
+/// An HTTP/2 connection of the client to a server of h2's, in memory.
+async fn pair(runtime: &Runtime) -> (Rc<Http2>, RawServer) {
+    let (client, server) = duplex(1 << 20);
+    let accepted = runtime.spawn(h2::server::handshake(server));
+    let http2 = Rc::new(handshake(runtime, client).await.unwrap());
+    let mut connection: h2::server::Connection<DuplexStream, Bytes> = accepted.await.unwrap();
+    let calls = Rc::new(RefCell::new(VecDeque::new()));
+    let task = {
+        let calls = Rc::clone(&calls);
+        runtime.spawn(async move {
+            while let Some(Ok(call)) = connection.accept().await {
+                calls.borrow_mut().push_back(call);
+            }
+        })
+    };
+    (http2, RawServer { calls, _task: task })
+}
+
+/// Opens a stream on `http2`, with `timeout`.
+async fn open(runtime: &Runtime, http2: &Rc<Http2>, timeout: Option<Duration>) -> ClientStream {
+    let uri = Uri::from_static("http://a:1/test.Fake/Unary");
+    let deadline = timeout.map(|timeout| runtime.now() + timeout);
+    let opened = Rc::clone(http2).open(runtime, uri, HeaderMap::new(), deadline);
+    opened.await.unwrap()
+}
+
+/// A response with `fields`.
+fn response(fields: &[(&'static str, &'static str)]) -> Response<()> {
+    let mut response = Response::new(());
+    *response.headers_mut() = headers(fields);
+    response
+}
+
+fn headers(fields: &[(&'static str, &'static str)]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for &(name, value) in fields {
+        headers.append(name, HeaderValue::from_static(value));
+    }
+    headers
+}
