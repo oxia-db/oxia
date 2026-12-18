@@ -96,6 +96,19 @@ pub(super) async fn prepare<F: Fs>(
     Ok(encoder)
 }
 
+/// The key encoding that the marker of the store in `dir` names, as Go's
+/// `getKeyEncoder` without a key sorting: the hierarchical one without a
+/// marker, as the stores before the markers have.
+pub(super) async fn key_encoder<F: Fs>(fs: &F, dir: &Path) -> Result<Encoder, DbError> {
+    let Some(name) = read_marker(fs, dir).await? else {
+        return Ok(Encoder::Hierarchical);
+    };
+    Encoder::from_name(&name).map_err(|_| DbError::UnknownKeyEncoding {
+        dir: dir.to_path_buf(),
+        name,
+    })
+}
+
 /// The directory that a conversion of the Go server moves the store in `dir`
 /// to, as `makeDbBackupPath` names it.
 fn backup_dir(dir: &Path) -> PathBuf {

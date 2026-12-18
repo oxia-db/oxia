@@ -51,11 +51,15 @@ use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
-use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, Snapshot, WriteBatch};
+use self::kvstore::{
+    Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, Snapshot, SnapshotReader, WriteBatch,
+};
 use self::notifications::{NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker};
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 
+mod checkpoint;
+pub use self::checkpoint::{Checkpoint, read_checkpoint};
 pub mod kvstore;
 mod notifications;
 mod sequences;
@@ -1244,19 +1248,36 @@ fn put_number<F: Fs>(
     put_internal(batch, sizes, key, &ascii[..len], timestamp)
 }
 
+/// What a number is read from, as Go's `pointReader`: the store of a shard,
+/// or the files of a checkpoint.
+trait PointReader {
+    /// Reads the value of `key` into `buf`, and returns whether there is one.
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError>;
+}
+
+impl<F: Fs> PointReader for Kv<F> {
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        self.get(key, Comparison::Equal, IteratorOpts::NO_INTERNAL_KEYS, buf)
+            .await
+    }
+}
+
+impl<F: Fs> PointReader for SnapshotReader<F> {
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        self.get(key, Comparison::Equal, buf).await
+    }
+}
+
 /// The number that the database recorded in `key`, in ASCII, or `None` if it
 /// recorded none. Go reads it with `Sscanf`, which also takes the spaces
 /// before it and ignores what follows it, neither of which the database
 /// writes.
-async fn read_number<F: Fs>(
-    kv: &Kv<F>,
+async fn read_number(
+    kv: &impl PointReader,
     key: &'static [u8],
     buf: &mut GetBuf,
 ) -> Result<Option<i64>, DbError> {
-    if !kv
-        .get(key, Comparison::Equal, IteratorOpts::NO_INTERNAL_KEYS, buf)
-        .await?
-    {
+    if !kv.get_equal(key, buf).await? {
         return Ok(None);
     }
     let entry = decode_entry(key, buf.value())?;
@@ -1556,6 +1577,33 @@ pub enum DbError {
     InconsistentSnapshot {
         /// What doesn't follow.
         reason: &'static str,
+    },
+    /// The key encoding of a snapshot that a reader opens can't be read.
+    #[error("failed to read the key encoding of the snapshot at {}: {source}", path.display())]
+    SnapshotKeyEncoding {
+        /// The directory of the snapshot.
+        path: PathBuf,
+        /// Why.
+        source: Box<DbError>,
+    },
+    /// The files of a snapshot that a reader opens hold no store.
+    #[error("failed to open the snapshot at {}: {source}", path.display())]
+    OpenSnapshot {
+        /// The directory of the snapshot.
+        path: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// A read of a snapshot reader with another comparison than `Equal`.
+    #[error("a snapshot reader only supports point reads, got comparison {0:?}")]
+    PointReadsOnly(Comparison),
+    /// A checkpoint couldn't be read: `step` names what failed.
+    #[error("failed to {step}: {source}")]
+    ReadCheckpoint {
+        /// What failed, such as "open the checkpoint".
+        step: &'static str,
+        /// Why.
+        source: Box<DbError>,
     },
     /// The directory of a new snapshot holds files already, as Pebble refuses
     /// a checkpoint into a directory that exists.

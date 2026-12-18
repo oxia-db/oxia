@@ -34,9 +34,9 @@
 //! do. The store's metrics are roble's (D21), which a factory exports when it
 //! is given a meter provider.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -53,8 +53,7 @@ use oxia_common::crc::Checksum;
 use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use oxia_runtime::Runtime;
 use roble::{
-    Access, Caches, DEFAULT_OPEN_TABLES, Db, Disk, FileFs, Fs, IndexedBatch, Options, ReadBuf,
-    Scan, Wal, WriteBuf,
+    Caches, DEFAULT_OPEN_TABLES, Db, Disk, FileFs, Fs, IndexedBatch, Options, Scan, Wal, WriteBuf,
 };
 
 pub use roble::Comparison;
@@ -62,6 +61,11 @@ pub use roble::Comparison;
 use super::DbError;
 
 mod formats;
+mod snapshot;
+mod snapshot_reader;
+
+pub use snapshot::{Snapshot, SnapshotChunk};
+pub use snapshot_reader::{SnapshotReader, open_snapshot_reader};
 
 /// The directory of the stores when the options give none.
 const DEFAULT_DATA_DIR: &str = "data";
@@ -161,6 +165,8 @@ pub struct Factory<F: Fs = FileFs> {
     /// Names the snapshots of the stores, across their reopens, so that a new
     /// one never takes the directory of one that a caller still holds.
     snapshot_counter: Rc<Cell<i64>>,
+    /// The replacements of the store of each shard, by [`generation_key`].
+    generations: Rc<RefCell<HashMap<String, u64>>>,
 }
 
 impl<F: Fs> Factory<F> {
@@ -177,6 +183,7 @@ impl<F: Fs> Factory<F> {
             caches,
             meter_provider: None,
             snapshot_counter: Rc::default(),
+            generations: Rc::default(),
         }
     }
 
@@ -205,6 +212,18 @@ impl<F: Fs> Factory<F> {
             .data_dir
             .join(namespace)
             .join(format!("shard-{shard}"))
+    }
+
+    /// Counts the replacements of the store of `shard` of `namespace` since
+    /// the factory was made, as Go's `DatabaseGeneration`: a snapshot loader
+    /// made for it, or its deletion. A caller that took a checkpoint compares
+    /// it to tell whether the store on disk is still the one it checkpointed.
+    pub fn database_generation(&self, namespace: &str, shard: i64) -> u64 {
+        let generations = self.generations.borrow();
+        generations
+            .get(&generation_key(namespace, shard))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Opens the store of a shard, which it creates if there is none, with the
@@ -241,6 +260,8 @@ impl<F: Fs> Factory<F> {
                     .join(KEYWORD_NAMESPACE_SNAPSHOTS)
                     .join(format!("shard-{shard}")),
                 snapshot_counter: Rc::clone(&self.snapshot_counter),
+                generations: Rc::clone(&self.generations),
+                generation_key: generation_key(namespace, shard),
                 dir,
             }),
             Err(source) => Err(DbError::Open { dir, source }),
@@ -311,6 +332,8 @@ pub struct Kv<F: Fs = FileFs> {
     dir: PathBuf,
     snapshots_dir: PathBuf,
     snapshot_counter: Rc<Cell<i64>>,
+    generations: Rc<RefCell<HashMap<String, u64>>>,
+    generation_key: String,
 }
 
 impl<F: Fs> Kv<F> {
@@ -610,6 +633,7 @@ impl<F: Fs> Kv<F> {
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
     pub async fn delete(self) -> Result<(), DbError> {
+        database_replaced(&self.generations, &self.generation_key);
         self.db.destroy().await?;
         Ok(())
     }
@@ -633,36 +657,7 @@ impl<F: Fs> Kv<F> {
     ///   failed, which can leave a part of the snapshot behind, as Go does,
     ///   until the server starts again.
     pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
-        let n = self.snapshot_counter.get() + 1;
-        self.snapshot_counter.set(n);
-        let path = self.snapshots_dir.join(format!("snapshot-{n}"));
-        if formats::holds_files(&self.fs, &path).await? {
-            return Err(DbError::SnapshotExists { dir: path });
-        }
-        self.db.checkpoint(&path).await?;
-        self.fs
-            .link(
-                &self.dir.join(formats::MARKER_FILE_NAME),
-                &path.join(formats::MARKER_FILE_NAME),
-            )
-            .await?;
-        let mut files: Vec<String> = self
-            .fs
-            .list(&path)
-            .await?
-            .into_iter()
-            .filter(|entry| !entry.is_dir)
-            .map(|entry| entry.name.to_string_lossy().into_owned())
-            .collect();
-        files.sort();
-        Ok(Snapshot {
-            fs: self.fs.clone(),
-            path,
-            files: files.into(),
-            chunk_count: 0,
-            chunk_index: 0,
-            file: None,
-        })
+        snapshot::new_snapshot(self).await
     }
 
     /// A scan of the encoded keys from `lower` up to `upper`. Unless `opts`
@@ -1119,170 +1114,6 @@ fn scan_bounds<'a>(
     (lower, (!upper.is_empty()).then_some(upper))
 }
 
-/// A checkpoint of a store, which [`Kv::snapshot`] takes, read chunk by chunk,
-/// as Go's `pebbleSnapshot`: the files of the checkpoint in the order of their
-/// names, each in chunks of at most [`MAX_SNAPSHOT_CHUNK_SIZE`] bytes, and one
-/// chunk for an empty file.
-///
-/// ```ignore
-/// while snapshot.valid() {
-///     let chunk = snapshot.chunk().await?;
-///     // send the chunk
-///     snapshot.next();
-/// }
-/// snapshot.close().await?;
-/// ```
-///
-/// A snapshot dropped without [`close`](Self::close) leaves its files behind
-/// until the server starts again.
-pub struct Snapshot<F: Fs = FileFs> {
-    fs: F,
-    path: PathBuf,
-    files: VecDeque<String>,
-    chunk_count: i32,
-    chunk_index: i32,
-    /// The file being read, and its size.
-    file: Option<(F::Disk, u64)>,
-}
-
-impl<F: Fs> fmt::Debug for Snapshot<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Snapshot")
-            .field("path", &self.path)
-            .field("files", &self.files)
-            .field("chunk_count", &self.chunk_count)
-            .field("chunk_index", &self.chunk_index)
-            .field("reading", &self.file.is_some())
-            .finish()
-    }
-}
-
-/// A chunk of a file of a [`Snapshot`], as Go's `SnapshotChunk`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SnapshotChunk {
-    name: String,
-    index: i32,
-    total_count: i32,
-    content: Vec<u8>,
-}
-
-impl SnapshotChunk {
-    /// The name of the file, in the directory of the store.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The index of the chunk in its file, from 0.
-    pub fn index(&self) -> i32 {
-        self.index
-    }
-
-    /// The number of chunks of the file.
-    pub fn total_count(&self) -> i32 {
-        self.total_count
-    }
-
-    /// The bytes of the chunk.
-    pub fn content(&self) -> &[u8] {
-        &self.content
-    }
-
-    /// The bytes of the chunk, which the chunk gives away.
-    pub fn into_content(self) -> Vec<u8> {
-        self.content
-    }
-}
-
-impl<F: Fs> Snapshot<F> {
-    /// The directory of the snapshot's files, as Go's `BasePath`.
-    pub fn base_path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Whether there is a chunk to read, as Go's `Valid`.
-    pub fn valid(&self) -> bool {
-        !self.files.is_empty()
-    }
-
-    /// Moves to the next chunk, once the current one is read, and returns
-    /// whether there is one, as Go's `Next`.
-    #[allow(clippy::should_implement_trait)] // Go's Next, of a cursor, not an iterator
-    pub fn next(&mut self) -> bool {
-        self.chunk_index += 1;
-        if self.chunk_index == self.chunk_count {
-            self.chunk_index = 0;
-            self.files.pop_front();
-        }
-        self.valid()
-    }
-
-    /// Reads the current chunk, as Go's `Chunk`. The first chunk of a file
-    /// opens it, and the last closes it. The snapshot must be
-    /// [`valid`](Self::valid).
-    ///
-    /// # Errors
-    ///
-    /// [`DbError::Store`]: the file couldn't be opened, read or closed.
-    pub async fn chunk(&mut self) -> Result<SnapshotChunk, DbError> {
-        let name = self.files.front().expect("a valid snapshot").clone();
-        if self.chunk_index == 0 {
-            let disk = self
-                .fs
-                .open(&self.path.join(&name), Access::ReadOnly)
-                .await?;
-            let size = disk.len().await;
-            let size = match size {
-                Ok(size) => size,
-                Err(e) => {
-                    let _ = disk.close().await;
-                    return Err(e.into());
-                }
-            };
-            self.chunk_count = i32::try_from(size.div_ceil(MAX_SNAPSHOT_CHUNK_SIZE).max(1))
-                .expect("a file of less than 2 PiB");
-            self.file = Some((disk, size));
-        }
-        let (disk, size) = self.file.as_ref().expect("the file of the chunk is open");
-        let offset = self.chunk_index as u64 * MAX_SNAPSHOT_CHUNK_SIZE;
-        let len = size.saturating_sub(offset).min(MAX_SNAPSHOT_CHUNK_SIZE) as usize;
-        let mut content = Vec::new();
-        if len > 0 {
-            let (read, buf) = disk
-                .read(ReadBuf::with_len(len), offset, Default::default())
-                .await;
-            read?;
-            content = buf.into_vec();
-        }
-        if self.chunk_index == self.chunk_count - 1 {
-            let (disk, _) = self.file.take().expect("the file of the chunk is open");
-            disk.close().await?;
-        }
-        Ok(SnapshotChunk {
-            name,
-            index: self.chunk_index,
-            total_count: self.chunk_count,
-            content,
-        })
-    }
-
-    /// Closes the file being read, and removes the files of the snapshot, as
-    /// Go's `Close`. The empty directory stays until the server starts again:
-    /// roble's filesystem removes no directory.
-    ///
-    /// # Errors
-    ///
-    /// [`DbError::Store`]: the filesystem failed.
-    pub async fn close(mut self) -> Result<(), DbError> {
-        let closed = match self.file.take() {
-            Some((disk, _)) => disk.close().await,
-            None => Ok(()),
-        };
-        let removed = remove_all(&self.fs, &self.path).await;
-        closed?;
-        removed
-    }
-}
-
 /// Writes the files of a snapshot that a leader sends, chunk by chunk, in place
 /// of the store of a shard, as Go's `pebbleSnapshotLoader`: the files of a
 /// checkpoint of the leader's store, which roble and Pebble both open.
@@ -1328,6 +1159,9 @@ impl<F: Fs> Factory<F> {
         validate_namespace(namespace)?;
         let fs = self.env.fs.clone();
         let dir = self.database_dir(namespace, shard);
+        // The store is replaced from here on, whether or not the install
+        // completes
+        database_replaced(&self.generations, &generation_key(namespace, shard));
         remove_all(&fs, &dir).await?;
         fs.mkdir_all(&dir).await?;
         Ok(SnapshotLoader {
@@ -1422,6 +1256,16 @@ impl<F: Fs> SnapshotLoader<F> {
         }
         remove_all(&self.fs, &self.dir).await
     }
+}
+
+/// Records that the store of the shard of `key` is being replaced or deleted.
+fn database_replaced(generations: &RefCell<HashMap<String, u64>>, key: &str) {
+    *generations.borrow_mut().entry(key.to_owned()).or_default() += 1;
+}
+
+/// The key of the generations of the store of `shard` of `namespace`.
+fn generation_key(namespace: &str, shard: i64) -> String {
+    format!("{namespace}/{shard}")
 }
 
 /// Whether `name` is the name of a file in a directory, as the sender of a

@@ -2410,7 +2410,7 @@ fn test_kv_snapshot() {
             let path = copy_dir.join(chunk.name());
             let disk = match offsets.get(chunk.name()) {
                 None => fs.create(&path).await.unwrap(),
-                Some(_) => fs.open(&path, Access::ReadWrite).await.unwrap(),
+                Some(_) => fs.open(&path, roble::Access::ReadWrite).await.unwrap(),
             };
             let offset = offsets.entry(chunk.name().to_owned()).or_insert(0u64);
             let (written, _) = disk
@@ -2488,214 +2488,35 @@ fn test_kv_snapshot_paths_stay_unique_across_reopen() {
     });
 }
 
-/// As Go's `TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists`.
+/// As Go's `TestPebbleDatabaseGenerationCountsReplacementsAndDeletions`.
 #[test]
-fn test_kv_snapshot_new_fails_when_checkpoint_directory_exists() {
-    simulate(async |factory, fs| {
+fn test_database_generation_counts_replacements_and_deletions() {
+    simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
-        fs.create(Path::new("data/snapshots/shard-1/snapshot-1/a"))
-            .await
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
-        let err = kv.snapshot().await.unwrap_err();
-        assert!(matches!(err, DbError::SnapshotExists { .. }), "{err}");
+        assert_eq!(factory.database_generation(NAMESPACE, 1), 0);
         kv.close().await.unwrap();
-    });
-}
 
-/// As Go's `TestPebbleSnapshotNewFailsWhenMarkerIsMissing`.
-#[test]
-fn test_kv_snapshot_new_fails_when_marker_is_missing() {
-    simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        fs.remove(
-            &factory
-                .database_dir(NAMESPACE, 1)
-                .join(formats::MARKER_FILE_NAME),
-        )
-        .await
-        .unwrap();
-        let err = kv.snapshot().await.unwrap_err();
-        assert!(
-            matches!(&err, DbError::Store(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound),
-            "{err}"
-        );
-        kv.close().await.unwrap();
-    });
-}
-
-/// As Go's `TestPebbleSnapshotNewFailsOnFilesystemErrors` and
-/// `TestPebbleSnapshotNewFailsWhenFlushFails`: each operation of the
-/// filesystem that a snapshot runs, from the flush of the store to the list of
-/// its files, fails it when it fails.
-#[test]
-fn test_kv_snapshot_new_fails_on_filesystem_errors() {
-    let ops = simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        put_keys(&kv, 10).await;
-        let before = fs.ops();
-        let snapshot = kv.snapshot().await.unwrap();
-        let ops = fs.ops() - before;
-        snapshot.close().await.unwrap();
-        kv.close().await.unwrap();
-        ops
-    });
-    // The flush leaves the files it made obsolete to its next sweep when it
-    // fails to list or remove them: those two fail nothing
-    let mut not_failed = Vec::new();
-    for n in 1..=ops {
-        simulate(async |factory, fs| {
-            let kv = new_kv(&factory, Encoder::Natural).await;
-            put_keys(&kv, 10).await;
-            fs.fail_at(n);
-            if let Ok(snapshot) = kv.snapshot().await {
-                not_failed.push(n);
-                fs.stop_failing();
-                snapshot.close().await.unwrap();
-            }
-            fs.stop_failing();
-            let _ = kv.close().await;
-        });
-    }
-    assert_eq!(not_failed.len(), 2, "{not_failed:?} of {ops}");
-}
-
-/// As Go's `TestPebbleSnapshotCloseClosesPartiallyReadFile`: closing a
-/// snapshot in the middle of a file removes the files of the snapshot.
-#[test]
-fn test_kv_snapshot_close_closes_partially_read_file() {
-    simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        let mut batch = kv.write_batch();
-        let mut seed = 1u64;
-        for key in [b"big-1", b"big-2", b"big-3", b"big-4", b"big-5", b"big-6"] {
-            let value: Vec<u8> = (0..MAX_SNAPSHOT_CHUNK_SIZE / 4)
-                .map(|_| {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (seed >> 56) as u8
-                })
-                .collect();
-            batch.put(key, &value).unwrap();
-        }
-        batch.commit().await.unwrap();
-
-        let mut snapshot = kv.snapshot().await.unwrap();
-        loop {
-            assert!(snapshot.valid(), "no file spans several chunks");
-            if snapshot.chunk().await.unwrap().total_count() > 1 {
-                break;
-            }
-            snapshot.next();
-        }
-        assert!(snapshot.file.is_some());
-        let path = snapshot.base_path().to_owned();
-        snapshot.close().await.unwrap();
-        assert!(fs.list(&path).await.unwrap().is_empty());
-        kv.close().await.unwrap();
-    });
-}
-
-/// As Go's `TestPebbleSnapshotChunkFailsWhenFileIsMissing`.
-#[test]
-fn test_kv_snapshot_chunk_fails_when_file_is_missing() {
-    simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        let mut snapshot = kv.snapshot().await.unwrap();
-        assert!(snapshot.valid());
-        let first = snapshot.base_path().join(&snapshot.files[0]);
-        fs.remove(&first).await.unwrap();
-        let err = snapshot.chunk().await.unwrap_err();
-        assert!(
-            matches!(&err, DbError::Store(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound),
-            "{err}"
-        );
-        snapshot.close().await.unwrap();
-        kv.close().await.unwrap();
-    });
-}
-
-/// As Go's `TestPebbleSnapshotChunkFailsOnFilesystemErrors`, and
-/// `TestPebbleSnapshotChunkFailsWhenFileCannotBeOpened`, whose open fails
-/// here as the filesystem fails it: each operation of the read of a chunk
-/// fails it when it fails.
-#[test]
-fn test_kv_snapshot_chunk_fails_on_filesystem_errors() {
-    let ops = simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        let mut snapshot = kv.snapshot().await.unwrap();
-        let before = fs.ops();
-        snapshot.chunk().await.unwrap();
-        let ops = fs.ops() - before;
-        snapshot.close().await.unwrap();
-        kv.close().await.unwrap();
-        ops
-    });
-    assert!(ops >= 2, "{ops}");
-    for n in 1..=ops {
-        simulate(async |factory, fs| {
-            let kv = new_kv(&factory, Encoder::Natural).await;
-            let mut snapshot = kv.snapshot().await.unwrap();
-            fs.fail_at(n);
-            snapshot.chunk().await.unwrap_err();
-            fs.stop_failing();
-            snapshot.close().await.unwrap();
-            kv.close().await.unwrap();
-        });
-    }
-}
-
-/// As Go's `TestPebbleSnapshotChunkClosesFileOfChunkMultipleSize`: a file of
-/// a multiple of the chunk size takes as many chunks, and an empty file one.
-#[test]
-fn test_kv_snapshot_chunk_closes_file_of_chunk_multiple_size() {
-    simulate(async |_, fs| {
-        let path = PathBuf::from("snapshot");
-        let sizes = [
-            ("chunk-multiple", 2 * MAX_SNAPSHOT_CHUNK_SIZE as usize),
-            ("empty", 0),
-            ("small", 10),
-        ];
-        for (name, size) in sizes {
-            let disk = fs.create(&path.join(name)).await.unwrap();
-            let (written, _) = disk.write(WriteBuf::new(vec![7; size]), 0, ()).await;
-            written.unwrap();
-            disk.close().await.unwrap();
-        }
-        let mut snapshot = Snapshot {
-            fs: fs.clone(),
-            path,
-            files: sizes.iter().map(|(name, _)| name.to_string()).collect(),
-            chunk_count: 0,
-            chunk_index: 0,
-            file: None,
-        };
-
-        let chunks: Vec<_> = read_snapshot(&mut snapshot)
-            .await
-            .into_iter()
-            .map(|chunk| {
-                (
-                    chunk.name().to_owned(),
-                    chunk.index(),
-                    chunk.total_count(),
-                    chunk.content().len(),
-                )
-            })
-            .collect();
-        let max = MAX_SNAPSHOT_CHUNK_SIZE as usize;
+        let loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
         assert_eq!(
-            chunks,
-            [
-                ("chunk-multiple".to_owned(), 0, 2, max),
-                ("chunk-multiple".to_owned(), 1, 2, max),
-                ("empty".to_owned(), 0, 1, 0),
-                ("small".to_owned(), 0, 1, 10),
-            ]
+            factory.database_generation(NAMESPACE, 1),
+            1,
+            "a snapshot loader replaces the database from its creation"
         );
-        assert!(snapshot.file.is_none());
-        snapshot.close().await.unwrap();
+        assert_eq!(
+            factory.database_generation(NAMESPACE, 2),
+            0,
+            "other shards are not affected"
+        );
+        loader.close().await.unwrap();
+
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        assert_eq!(
+            factory.database_generation(NAMESPACE, 1),
+            1,
+            "reopening keeps the database"
+        );
+        kv.delete().await.unwrap();
+        assert_eq!(factory.database_generation(NAMESPACE, 1), 2);
     });
 }
 
@@ -2756,7 +2577,7 @@ pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) ->
 }
 
 /// The store of shard 1, with `encoder`.
-async fn new_kv(factory: &Factory<SimFs>, encoder: Encoder) -> Kv<SimFs> {
+pub(super) async fn new_kv(factory: &Factory<SimFs>, encoder: Encoder) -> Kv<SimFs> {
     factory.new_kv(NAMESPACE, 1, Some(encoder)).await.unwrap()
 }
 
@@ -3169,14 +2990,14 @@ async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
 }
 
 /// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
-async fn put_keys(kv: &Kv<SimFs>, count: usize) {
+pub(super) async fn put_keys(kv: &Kv<SimFs>, count: usize) {
     let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(kv, &keys).await;
 }
 
 /// Reads every chunk of `snapshot`, in order.
-async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
+pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
     let mut chunks = Vec::new();
     while snapshot.valid() {
         chunks.push(snapshot.chunk().await.unwrap());
