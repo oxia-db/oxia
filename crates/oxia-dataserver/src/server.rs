@@ -117,7 +117,7 @@ impl Server {
     {
         start_cores(
             options,
-            move |runtime: &Runtime, _: &InstanceId, _: &Assignments| new_shards(runtime),
+            move |runtime: &Runtime, _: &InstanceId, _: &Assignments| (new_shards(runtime), None),
         )
     }
 
@@ -179,7 +179,7 @@ impl Server {
                     runtime.clone(),
                     Rc::new(kv_factory),
                     wal_factory,
-                    rpc,
+                    Rc::clone(&rpc),
                     Rc::clone(assignments),
                 );
                 if !checksum_interval.is_zero() {
@@ -187,7 +187,12 @@ impl Server {
                         ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
                     runtime.spawn(scheduler.run()).detach();
                 }
-                move |shard, entry| director.new_shard(shard, entry)
+                let close: CloseShared =
+                    Box::new(move || Box::pin(async move { rpc.close().await }));
+                (
+                    move |shard, entry| director.new_shard(shard, entry),
+                    Some(close),
+                )
             },
         )
     }
@@ -301,8 +306,15 @@ pub enum ThreadError {
 /// What makes the shards of a core.
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
-/// What a core calls, on its thread, for what makes its shards.
-type Factory<S> = Box<dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> NewShard<S> + Send>;
+/// Closes what the shards of a core share, once its ports have closed, as Go's
+/// server closes its `ReplicationRpcProvider` last.
+type CloseShared = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>>>;
+
+/// What a core calls, on its thread, for what makes its shards, and what closes
+/// what they share.
+type Factory<S> = Box<
+    dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> (NewShard<S>, Option<CloseShared>) + Send,
+>;
 
 /// The id of the instance that a core's server is bound to, once it is.
 type InstanceId = Rc<OnceCell<String>>;
@@ -311,10 +323,14 @@ type InstanceId = Rc<OnceCell<String>>;
 type Assignments = Rc<ShardAssignmentsDispatcher>;
 
 /// Starts the server with `options`, as [`Server::start`], each core with what
-/// `new_shards` makes for it, from its runtime and its instance id.
+/// `new_shards` makes for it, from its runtime and its instance id: what makes
+/// its shards, and what closes what they share once its ports have closed.
 fn start_cores<S, N>(
     mut options: Options,
-    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> N + Clone + Send + 'static,
+    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> (N, Option<CloseShared>)
+    + Clone
+    + Send
+    + 'static,
 ) -> Result<Server, StartError>
 where
     S: Shard,
@@ -327,7 +343,8 @@ where
         let new_shards = new_shards.clone();
         Box::new(
             move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
-                Box::new(new_shards(runtime, instance_id, assignments)) as NewShard<S>
+                let (new_shard, close) = new_shards(runtime, instance_id, assignments);
+                (Box::new(new_shard) as NewShard<S>, close)
             },
         ) as Factory<S>
     });
@@ -701,7 +718,8 @@ enum Step {
     /// calls. The table has closed the copy of each core.
     Shards,
     /// The public port closes, and then the internal one: each waits for its
-    /// calls to end.
+    /// calls to end. Then what the shards shared closes: the connections of
+    /// their leaders to their followers.
     Ports,
 }
 
@@ -776,12 +794,9 @@ async fn run_core<S: Shard>(
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     let instance_id = Rc::new(core.instance_id.map_or_else(OnceCell::new, OnceCell::from));
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+    let (new_shard, close_shared) = (core.new_shards)(&runtime, &instance_id, &assignments);
     let state = Rc::new(CoreState {
-        shards: Shards::new(
-            core.id,
-            core.table,
-            (core.new_shards)(&runtime, &instance_id, &assignments),
-        ),
+        shards: Shards::new(core.id, core.table, new_shard),
         streams: Streams::new(core.id, core.inboxes),
         assignments,
         instance_id,
@@ -812,7 +827,13 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
     // Go closes the public server first
     let ports = vec![public, internal];
-    let mut closing = pin!(take_steps(&state, core.steps, ports, &core.events));
+    let mut closing = pin!(take_steps(
+        &state,
+        core.steps,
+        ports,
+        close_shared,
+        &core.events
+    ));
     poll_fn(|cx| {
         if closing.as_mut().poll(cx).is_ready() {
             return Poll::Ready(());
@@ -823,11 +844,13 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
 }
 
 /// Takes each step of the close that comes in `steps`, and tells the control
-/// thread once it has, until no more come. The `ports` close in their order.
+/// thread once it has, until no more come. The `ports` close in their order, and
+/// then `close_shared`.
 async fn take_steps<S: Shard>(
     state: &CoreState<S>,
     mut steps: Inbox<Step>,
     mut ports: Vec<GrpcServer>,
+    mut close_shared: Option<CloseShared>,
     events: &Sender<Event>,
 ) {
     while let Some(step) = steps.next().await {
@@ -837,6 +860,9 @@ async fn take_steps<S: Shard>(
             Step::Ports => {
                 for port in mem::take(&mut ports) {
                     port.close().await;
+                }
+                if let Some(close) = close_shared.take() {
+                    close().await;
                 }
             }
         }

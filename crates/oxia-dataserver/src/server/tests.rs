@@ -163,6 +163,37 @@ fn test_server_close_waits_for_the_calls_left() {
     closed.join().unwrap().unwrap();
 }
 
+/// What the shards of a core share closes once its ports have closed, as Go's
+/// `Close` closes the `ReplicationRpcProvider` last.
+#[test]
+fn test_server_close_closes_what_the_shards_share_after_the_ports() {
+    let _ports = ports();
+    let dir = DataDir::new("shared");
+    let port = Arc::new(Mutex::new(None));
+    let (closed, mut closes) = unbounded_channel();
+    let new_shards = {
+        let port = Arc::clone(&port);
+        move |_: &Runtime, _: &InstanceId, _: &Assignments| {
+            let port = Arc::clone(&port);
+            let closed = closed.clone();
+            let close: CloseShared = Box::new(move || {
+                Box::pin(async move {
+                    let port = port.lock().unwrap().expect("the server started");
+                    let free = StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
+                    closed.send(free).unwrap();
+                })
+            });
+            (serving(drop_call), Some(close))
+        }
+    };
+    let server = start_cores(options(1, &dir), new_shards).unwrap();
+    *port.lock().unwrap() = Some(server.public_port());
+    assert!(closes.try_recv().is_err());
+    server.close().unwrap();
+    assert_eq!(closes.try_recv(), Ok(true));
+    assert!(closes.try_recv().is_err());
+}
+
 /// A core that stops in the middle of the close stops the others, in the
 /// middle of a step too: the close of the shard of the first core never ends,
 /// and that of the other core panics.
