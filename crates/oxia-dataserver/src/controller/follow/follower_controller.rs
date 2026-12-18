@@ -1122,12 +1122,13 @@ impl<F: Fs + 'static> FollowerController<F> {
         max_inclusive: i64,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<(), FollowerError> {
-        let mut reader = {
+        let (mut reader, mut offset) = {
             let _lock = self.rw_mutex.read().await;
             if self.snapshot_generation.get() != snapshot_generation {
                 return Ok(());
             }
-            self.wal.reader(self.commit_offset.get()).map_err(|error| {
+            let commit_offset = self.commit_offset.get();
+            let reader = self.wal.reader(commit_offset).map_err(|error| {
                 tracing::error!(
                     namespace = self.namespace,
                     shard = self.shard,
@@ -1135,10 +1136,11 @@ impl<F: Fs + 'static> FollowerController<F> {
                     "Error opening reader used for applying committed entries"
                 );
                 error
-            })?
+            })?;
+            (reader, commit_offset + 1)
         };
         let mut buf = Vec::new();
-        while reader.has_next() {
+        while offset <= max_inclusive && reader.has_next() {
             let record = match reader.read_next(&mut buf).await {
                 Ok(record) => record,
                 Err(error) => {
@@ -1159,9 +1161,6 @@ impl<F: Fs + 'static> FollowerController<F> {
                 offset = entry.offset,
                 "Reading entry"
             );
-            if entry.offset > max_inclusive {
-                return Ok(());
-            }
             let _lock = self.rw_mutex.read().await;
             if self.snapshot_generation.get() != snapshot_generation {
                 tracing::info!(
@@ -1174,9 +1173,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             }
             self.apply_entry_view(&entry, record.payload_crc, callback)
                 .await?;
-            if entry.offset == max_inclusive {
-                return Ok(());
-            }
+            offset += 1;
         }
         Ok(())
     }
