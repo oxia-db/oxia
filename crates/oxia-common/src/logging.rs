@@ -15,8 +15,8 @@
 //! The logger of the servers, from `oxiad/common/logging`: what they log, at
 //! a level that a server changes while it runs, as its options change.
 //!
-//! Its lines are tracing's, as text or JSON, not zerolog's as Go's are: they
-//! aren't kept word for word (D23).
+//! Not ported yet: Go's format of the values of the logs, its time and its
+//! durations, which is zerolog's.
 
 use std::io;
 use std::sync::{Mutex, OnceLock, PoisonError};
