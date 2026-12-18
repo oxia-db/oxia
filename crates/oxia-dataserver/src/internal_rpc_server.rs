@@ -72,6 +72,7 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = NewTermRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
+    director.settle().await;
     match director.get_follower() {
         Ok(follower) => {
             let response = follower.new_term(&request).await.inspect_err(|error| {
@@ -321,6 +322,7 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         return Ok(());
     };
     let request = GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
+    director.settle().await;
     match director.get_follower() {
         Ok(follower) => {
             return respond(stream, follower.get_status(&request)?.encode_to_vec()).await;

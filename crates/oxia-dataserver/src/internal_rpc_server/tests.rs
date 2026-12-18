@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
 use http::HeaderMap;
 use oxia_common::constant::{
@@ -31,7 +35,7 @@ use super::*;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::shards_director::ShardsDirector;
 use crate::db::kvstore::{self, FactoryOptions, StoreEnv};
-use crate::db::tests::Logs;
+use crate::db::tests::{Logs, poll_now};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::{Shard, Shards};
@@ -501,6 +505,45 @@ fn test_internal_get_status_follower_error() {
     });
 }
 
+/// A status asked while the shard becomes a follower waits for the follower,
+/// as Go's `GetFollower` waits for the lock of the director: the shard is
+/// never without a controller in between.
+#[test]
+fn test_internal_get_status_while_the_shard_becomes_a_follower() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+
+        let request = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let (_, status) = env
+            .call_while_becoming_a_follower(&director, GET_STATUS, &request)
+            .await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        Shard::close(director).await;
+    });
+}
+
+/// A new term while the shard becomes a follower is the follower's, as Go's
+/// `NewTerm` waits for the lock of the director to get it: the follower stays.
+#[test]
+fn test_internal_new_term_while_the_shard_becomes_a_follower() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+
+        let (_, status) = env
+            .call_while_becoming_a_follower(&director, NEW_TERM, &new_term(1, 2))
+            .await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let follower = director.get_follower().unwrap();
+        assert_eq!(follower.term(), 2);
+        Shard::close(director).await;
+    });
+}
+
 #[test]
 fn test_internal_get_status_director_error() {
     simulate(async |env| {
@@ -694,6 +737,7 @@ type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
 
 struct Env {
     runtime: Runtime,
+    fs: SimFs,
     shards: Rc<Shards<Sd>>,
     streams: Rc<Streams>,
     _inbox: Inbox<ToCore>,
@@ -786,6 +830,44 @@ impl Env {
         (None, status)
     }
 
+    /// Calls `path` of the shard of `director` with `request` while the shard,
+    /// whose leader is fenced, becomes a follower: once the leader is closed,
+    /// and while the follower opens its files.
+    async fn call_while_becoming_a_follower(
+        &self,
+        director: &Rc<Sd>,
+        path: &str,
+        request: &impl Message,
+    ) -> (Option<Bytes>, Status) {
+        let mut creating = pin!(director.get_or_create_follower(NAMESPACE, 1, None));
+        let between = || director.get_follower().is_err() && director.get_leader().is_err();
+        while !between() {
+            self.fs.pause_at(1);
+            assert!(poll_now(creating.as_mut()).is_pending());
+            self.runtime.sleep(Duration::from_millis(1)).await;
+        }
+        let mut call = pin!(self.call(director, path, request));
+        let mut created = false;
+        // The call first, while the follower opens: the operation that
+        // resumes is counted already
+        self.fs.pause_at(2);
+        let answer = poll_fn(|cx| {
+            if let Poll::Ready(answer) = call.as_mut().poll(cx) {
+                return Poll::Ready(answer);
+            }
+            if !created && let Poll::Ready(created_follower) = creating.as_mut().poll(cx) {
+                created_follower.unwrap();
+                created = true;
+            }
+            Poll::Pending
+        })
+        .await;
+        if !created {
+            creating.await.unwrap();
+        }
+        answer
+    }
+
     /// Calls `path` of the shard of `director` with `request`: its response,
     /// if any, and the status it ends with.
     async fn call(
@@ -834,7 +916,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
         },
     ));
     let wal = wal::Factory::new(
-        fs,
+        fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: "wal".into(),
@@ -852,6 +934,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
     let streams = Streams::new(CoreId(0), vec![sender]);
     simulation.block_on(test(Env {
         runtime,
+        fs: fs.clone(),
         shards,
         streams,
         _inbox: core_inbox,

@@ -187,6 +187,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         }
     }
 
+    /// Waits for the change of the shard's controller in progress, if any, as
+    /// Go's `GetFollower` and `GetLeader` wait for the lock of the director.
+    /// What [`get_follower`](Self::get_follower) and
+    /// [`get_leader`](Self::get_leader) read after it, with no await in
+    /// between, is a controller, and not the shard between two of them.
+    pub async fn settle(&self) {
+        drop(self.lock.lock().await);
+    }
+
     /// The follower of the shard, as Go's `GetFollower`.
     ///
     /// # Errors
