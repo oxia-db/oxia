@@ -177,6 +177,15 @@ fn test_split_method_name_without_service() {
     );
 }
 
+/// The counters of a method show its labels.
+#[test]
+fn test_method_metrics_debug() {
+    let metrics = method_metrics(true, RpcType::Unary, EMPTY_CALL);
+    let debug = format!("{metrics:?}");
+    assert!(debug.starts_with("MethodMetrics { labels: ["), "{debug}");
+    assert!(debug.contains("EmptyCall"), "{debug}");
+}
+
 #[test]
 fn test_rpc_type_of() {
     assert_eq!(RpcType::of(false, false), RpcType::Unary);

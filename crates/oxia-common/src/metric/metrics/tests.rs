@@ -17,6 +17,7 @@ use std::net::TcpStream;
 
 use compio_tls::rustls::pki_types::ServerName;
 use compio_tls::rustls::{ClientConnection, StreamOwned};
+use opentelemetry::metrics::MeterProvider;
 use oxia_runtime::Simulation;
 
 use super::*;
@@ -264,6 +265,129 @@ fn test_start_returns_listen_error() {
         )),
         "{error}"
     );
+}
+
+/// The units of UCUM that Go's exporter names with a word.
+#[test]
+fn test_unit_suffix() {
+    let cases = [
+        ("d", "days"),
+        ("h", "hours"),
+        ("min", "minutes"),
+        ("us", "microseconds"),
+        ("ns", "nanoseconds"),
+        ("KiBy", "kibibytes"),
+        ("MiBy", "mebibytes"),
+        ("GiBy", "gibibytes"),
+        ("TiBy", "tibibytes"),
+        ("KBy", "kilobytes"),
+        ("MBy", "megabytes"),
+        ("GBy", "gigabytes"),
+        ("TBy", "terabytes"),
+        ("m", "meters"),
+        ("V", "volts"),
+        ("A", "amperes"),
+        ("J", "joules"),
+        ("W", "watts"),
+        ("g", "grams"),
+        ("Cel", "celsius"),
+        ("Hz", "hertz"),
+        ("%", "percent"),
+        ("m/m", "meters_per_minute"),
+        ("By/h", "bytes_per_hour"),
+        ("By/d", "bytes_per_day"),
+        ("By/w", "bytes_per_week"),
+        ("By/mo", "bytes_per_month"),
+        ("By/y", "bytes_per_year"),
+        ("By/op", "bytes_per_op"),
+        ("_/s", "per_second"),
+        ("By/{request}", "bytes"),
+    ];
+    for (unit, expected) in cases {
+        assert_eq!(unit_suffix(unit, false), expected, "{unit}");
+    }
+}
+
+#[test]
+fn test_sanitize_label() {
+    assert_eq!(sanitize_label("shard.id"), "shard_id");
+    assert_eq!(sanitize_label("1st"), "key_1st");
+}
+
+#[test]
+fn test_write_labels_without_labels() {
+    let mut text = String::new();
+    write_labels(&mut text, &[], None);
+    assert_eq!(text, "");
+}
+
+/// The reader of the provider passes its calls to the one that [`gather`]
+/// collects through.
+#[test]
+fn test_shared_reader() {
+    let reader = SharedReader(Arc::new(ManualReader::builder().build()));
+    let provider = SdkMeterProvider::builder()
+        .with_reader(SharedReader(Arc::clone(&reader.0)))
+        .build();
+    provider
+        .meter("test")
+        .u64_counter("counter")
+        .build()
+        .add(1, &[]);
+    let mut metrics = ResourceMetrics::default();
+    reader.collect(&mut metrics).unwrap();
+    assert_eq!(metrics.scope_metrics().count(), 1);
+    reader.force_flush().unwrap();
+    reader
+        .shutdown_with_timeout(Duration::from_secs(1))
+        .unwrap();
+    provider.shutdown().unwrap();
+}
+
+/// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
+/// and the port serves the next ones.
+#[test]
+fn test_start_closes_connections_in_error() {
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    stream.write_all(b"garbage\r\n\r\n").unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
+    metrics.close();
+
+    let dir = TempDir::new("metrics-tls-errors");
+    let authority = Authority::new("ca");
+    let (cert, key) = authority.issue("localhost", &["localhost"]);
+    let options = TlsOptions {
+        cert_file: dir.write("cert.pem", &cert),
+        key_file: dir.write("key.pem", &key),
+        ..TlsOptions::default()
+    };
+    let tls = options.try_into_server_tls_conf().unwrap();
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    // Not TLS
+    let response = get(metrics.port(), "/metrics");
+    assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    // TLS, but not HTTP
+    let client = TlsOptions {
+        enabled: Some(true),
+        trusted_ca_file: dir.write("ca.pem", &authority.pem),
+        server_name: "localhost".to_owned(),
+        ..TlsOptions::default()
+    };
+    let client = client.try_into_client_tls_conf().unwrap().unwrap();
+    let mut config = (*client.config).clone();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connection =
+        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    let mut stream = StreamOwned::new(connection, tcp);
+    stream.write_all(b"garbage\r\n\r\n").unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    metrics.close();
 }
 
 /// The response of a GET of `path`, on a connection of its own.
