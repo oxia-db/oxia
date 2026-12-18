@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, Status};
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetResponse, KeyComparisonType, NotificationBatch, NotificationType, Status,
+};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
@@ -1370,6 +1372,164 @@ fn test_leader_controller_add_follower_rejects_observers() {
     });
 }
 
+#[test]
+fn test_leader_controller_notifications() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        let confirmation = batches.borrow()[0].clone();
+        assert_eq!(confirmation.offset, INVALID_OFFSET);
+        assert!(confirmation.notifications.is_empty());
+
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batch = batches.borrow()[1].clone();
+        assert_eq!(batch.offset, 0);
+        assert_eq!(batch.notifications.len(), 1);
+        assert_eq!(batch.notifications[0].key.as_deref(), Some(&b"a"[..]));
+        let notification = batch.notifications[0].value.as_option().unwrap();
+        assert_eq!(notification.r#type, NotificationType::KEY_CREATED);
+        assert_eq!(notification.version_id, Some(0));
+
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!subscription.is_finished());
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_resume_echoes_requested_offset() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for key in ["a", "b", "c"] {
+            write(&lc, key).await.unwrap();
+        }
+        let (_subscription, batches) = env.subscribe(&lc, Some(1));
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[0].offset, 1);
+        assert!(batches[0].notifications.is_empty());
+        assert_eq!(batches[1].offset, 2);
+        assert_eq!(batches[1].notifications.len(), 1);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"c"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_close_leader() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(batches.borrow().len(), 1);
+        assert!(!subscription.is_finished());
+
+        lc.close().await.unwrap();
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        assert_eq!(
+            ProtocolError::from_status(&GrpcStatus::from(err)),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_new_term() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!subscription.is_finished());
+
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(
+            batches.borrow()[1].notifications[0].key.as_deref(),
+            Some(&b"a"[..])
+        );
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_when_not_ready() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_disabled() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let request = NewTermRequest {
+            shard: SHARD,
+            term: 1,
+            options: NewTermOptions::default().into(),
+            ..NewTermRequest::default()
+        };
+        new_term_with(&lc, &request).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotificationsNotEnabled), "{err}");
+        let status = GrpcStatus::from(err);
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NotificationsNotEnabled)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for key in ["a", "b"] {
+            write(&lc, key).await.unwrap();
+        }
+        let (_subscription, batches) = env.subscribe(&lc, None);
+        env.eventually(|| !batches.borrow().is_empty()).await;
+        assert_eq!(batches.borrow()[0].offset, 1);
+        write(&lc, "c").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(batches.borrow()[1].offset, 2);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let request = NotificationsRequestView {
+            shard: SHARD,
+            ..NotificationsRequestView::default()
+        };
+        let err = lc
+            .get_notifications(&request, async |_, _: &[u8]| Err(LeaderError::Cancelled))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
     kv: Factory<SimFs>,
     wal: wal::Factory<SimFs>,
@@ -1919,5 +2079,63 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .await
             .unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
+    }
+}
+
+/// A subscription to the notifications of a leader: its task, which dropping
+/// cancels, and how it ended, once it did.
+struct Subscription {
+    _task: JoinHandle<()>,
+    ended: Rc<RefCell<Option<Result<(), LeaderError>>>>,
+}
+
+impl Subscription {
+    fn is_finished(&self) -> bool {
+        self.ended.borrow().is_some()
+    }
+
+    async fn join(self, env: &Env) -> Result<(), LeaderError> {
+        env.eventually(|| self.is_finished()).await;
+        self.ended.borrow_mut().take().unwrap()
+    }
+}
+
+impl Env {
+    /// The leader of `term`, of replication factor 1.
+    async fn leader(&self, term: i64) -> Rc<Lc> {
+        let lc = self.open().await;
+        new_term(&lc, term).await.unwrap();
+        become_leader(&lc, term, 1, &[]).await.unwrap();
+        lc
+    }
+
+    /// Subscribes to the notifications of `lc` after `start`.
+    fn subscribe(
+        &self,
+        lc: &Rc<Lc>,
+        start: Option<i64>,
+    ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
+        let batches = Rc::new(RefCell::new(Vec::new()));
+        let ended = Rc::new(RefCell::new(None));
+        let task = self.runtime.spawn({
+            let (lc, batches, ended) = (Rc::clone(lc), Rc::clone(&batches), Rc::clone(&ended));
+            async move {
+                let request = NotificationsRequestView {
+                    shard: SHARD,
+                    start_offset_exclusive: start,
+                    ..NotificationsRequestView::default()
+                };
+                let result = lc
+                    .get_notifications(&request, async |offset, bytes: &[u8]| {
+                        let batch = NotificationBatch::decode(&mut &bytes[..]).unwrap();
+                        assert_eq!(batch.offset, offset);
+                        batches.borrow_mut().push(batch);
+                        Ok(())
+                    })
+                    .await;
+                *ended.borrow_mut() = Some(result);
+            }
+        });
+        (Subscription { _task: task, ended }, batches)
     }
 }

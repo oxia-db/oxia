@@ -25,8 +25,8 @@ use bytes::Bytes;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, GetResponse, KeepAliveResponse,
-    ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse, ReadRequestView,
-    ReadResponse, SessionHeartbeatView, WriteRequest,
+    ListRequestView, ListResponse, NotificationsRequestView, RangeScanRequestView,
+    RangeScanResponse, ReadRequestView, ReadResponse, SessionHeartbeatView, WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -57,6 +57,7 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
             "Read" => read(&leader, &stream).await,
             "List" => list(&leader, &stream).await,
             "RangeScan" => range_scan(&leader, &stream).await,
+            "GetNotifications" => get_notifications(&leader, &stream).await,
             "CreateSession" => create_session(&leader, &stream).await,
             "KeepAlive" => keep_alive(&leader, &stream).await,
             "CloseSession" => close_session(&leader, &stream).await,
@@ -232,6 +233,24 @@ async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
     Ok(())
 }
 
+async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = NotificationsRequestView::decode_view(&message).map_err(decode_error)?;
+    tracing::debug!(shard = request.shard, "Get notifications");
+    // The codec sends the encoded batch as it is
+    let notifications = leader.get_notifications(&request, async |_, batch: &[u8]| {
+        send(stream, batch.to_vec()).await
+    });
+    until_cancelled(stream, notifications)
+        .await?
+        .map_err(|error| complain("Failed to handle notifications request", error))
+}
+
 async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leader: &LeaderController<F, R>,
     stream: &ShardEnd,
@@ -353,4 +372,21 @@ async fn send(stream: &ShardEnd, message: Vec<u8>) -> Result<(), LeaderError> {
         .send(Bytes::from(message))
         .await
         .map_err(|_| LeaderError::Cancelled)
+}
+
+/// Runs `call` until the client of `stream` cancels it, after its request,
+/// as Go's streams end with their context.
+async fn until_cancelled<T>(stream: &ShardEnd, call: impl Future<Output = T>) -> Result<T, Status> {
+    let cancelled_by_client = async { while stream.next().await != ToShard::Cancel {} };
+    let (mut call, mut cancelled_by_client) = (pin!(call), pin!(cancelled_by_client));
+    poll_fn(|cx| {
+        if let Poll::Ready(output) = call.as_mut().poll(cx) {
+            return Poll::Ready(Ok(output));
+        }
+        cancelled_by_client
+            .as_mut()
+            .poll(cx)
+            .map(|()| Err(cancelled()))
+    })
+    .await
 }
