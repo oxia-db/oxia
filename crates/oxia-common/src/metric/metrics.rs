@@ -29,6 +29,8 @@ use opentelemetry_sdk::metrics::{
     InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
 };
 
+use super::histogram::HistogramProducer;
+
 /// The provider that Oxia's metrics, and roble's, are recorded through, as Go's
 /// global meter provider: one per process.
 pub fn meter_provider() -> &'static SdkMeterProvider {
@@ -50,7 +52,11 @@ struct Collection {
 }
 
 static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
-    let reader = Arc::new(ManualReader::builder().build());
+    let reader = Arc::new(
+        ManualReader::builder()
+            .with_producer(HistogramProducer::default())
+            .build(),
+    );
     let provider = SdkMeterProvider::builder()
         .with_reader(SharedReader(Arc::clone(&reader)))
         .with_resource(resource())
