@@ -600,7 +600,7 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     let state = Rc::new(CoreState {
         shards: Shards::new(core.id, core.table, (core.new_shards)()),
         streams: Streams::new(core.id, core.inboxes),
-        assignments: ShardAssignmentsDispatcher::new(),
+        assignments: Rc::new(ShardAssignmentsDispatcher::new()),
         instance_id: core.instance_id.map_or_else(OnceCell::new, OnceCell::from),
     });
     // Go starts the internal server first
