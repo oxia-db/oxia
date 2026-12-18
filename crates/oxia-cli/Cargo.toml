@@ -29,11 +29,11 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 clap_complete.workspace = true
+# The logger, as Go's -l and -j
+oxia-common.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-# --log-json, as Go's -j
-tracing-subscriber = { workspace = true, features = ["json"] }
 
 [lints]
 workspace = true

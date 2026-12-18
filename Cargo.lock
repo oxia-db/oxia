@@ -1146,10 +1146,10 @@ version = "0.0.0-dev"
 dependencies = [
  "clap",
  "clap_complete",
+ "oxia-common",
  "serde",
  "serde_json",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1178,6 +1178,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "twox-hash",
 ]
 
 [[package]]

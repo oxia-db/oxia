@@ -105,9 +105,17 @@ TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_common::constant::errors::tes
 TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_common::constant::errors::tests::test_from_status_skips_foreign_error_info" }
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
+["common/hash"]
+TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
+
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
+
+["common/time"]
+TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
+TestConcurrentBackOff_Context = { not_applicable = "Go exposes the context of the shared backoff to RetryNotify. The Rust backoff has no context: its task stops by being dropped." }
+# Owed: TestJitter, for the jitter, which comes with its first caller.
 
 ["common/validation"]
 TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
@@ -123,6 +131,12 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 ["oxiad/common/feature"]
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
+
+["oxiad/common/logging"]
+TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
+TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
+TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
+# Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
 
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
