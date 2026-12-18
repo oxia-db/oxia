@@ -15,8 +15,6 @@
 //! The standard verification of an OIDC ID token, on `jsonwebtoken`: its
 //! signature with the issuer's keys, and its `iss`, `aud`, `exp` and `nbf`
 //! claims.
-//!
-//! Not ported yet: the fetching of the keys that an issuer publishes.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -90,6 +88,14 @@ impl IdTokenVerifier {
             audiences: audiences.to_vec(),
             keys: keys.into_iter().filter(usable).collect(),
         }
+    }
+
+    /// Whether a key may verify a token of `key_id`: one of that key id, or
+    /// one without a key id, or any key for a token without one.
+    pub fn has_key(&self, key_id: Option<&str>) -> bool {
+        self.keys
+            .iter()
+            .any(|(id, _)| id.is_none() || key_id.is_none() || id.as_deref() == key_id)
     }
 
     /// Verifies `raw`, a JWT in its compact form: its signature with the

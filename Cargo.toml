@@ -65,13 +65,15 @@ futures-io = "0.3"
 h2 = "0.4.21"
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
 # as Go's net/http does, on the transport's TCP and TLS, and the body of its
-# responses.
+# responses; and its client, which fetches the discovery document and the keys
+# of an OIDC issuer.
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1"] }
+hyper = { version = "1", features = ["client", "http1"] }
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
-# RustCrypto, as the crate has no ring backend, and without its PEM keys.
-jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+# RustCrypto, as the crate has no ring backend, and its PEM keys, which the
+# static key files of the issuers hold.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # The requests and responses that h2 takes and returns.
 http = "1"
 # The numbers of the errors of an accept that grpc-go retries.

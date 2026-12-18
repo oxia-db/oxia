@@ -15,10 +15,10 @@
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
 //! of a port, the interface of the providers that check a token, the cache
 //! of the tokens they verified, the interceptor that checks the bearer token
-//! of each call, and the verifier of the tokens of an OIDC issuer.
+//! of each call, and the OIDC provider.
 //!
-//! Not ported yet: the OIDC provider, and the construction of a provider from
-//! the options, which come with it.
+//! Not ported yet: the construction of a provider from the options, Go's
+//! `NewAuthenticationProvider`.
 
 use std::future::Future;
 use std::pin::Pin;

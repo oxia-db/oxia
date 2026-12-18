@@ -105,6 +105,18 @@ shares one cache between its goroutines. An OIDC ID token is verified with
 - A token signed with ES512 (P-521) is refused: `jsonwebtoken` doesn't support it.
 - `exp` and `nbf` are checked with a leeway of 60 s, where go-oidc gives `exp` none
   and `nbf` 5 minutes.
+- Only the compact form of a JWT is taken, not the JWS JSON serialization; its parts
+  must be strict unpadded base64url.
+- The issuer of the discovery document must be the configured one exactly: there is
+  no exception for Google's `accounts.google.com`. Any asymmetric algorithm that
+  `jsonwebtoken` supports is taken, whatever `id_token_signing_alg_values_supported`
+  lists, and the key's type must match it.
+- The keys are fetched by each core, on its first token, and again when a token names
+  a key id that they don't have, at most once every 30 s; go-oidc fetches them again
+  whenever a signature fails, without a limit. A key that can't be parsed is skipped.
+- A user name claim must be a string: go-oidc's `null` as an empty name is refused.
+- The documents are fetched over HTTP/1.1 without following redirects, and at most
+  1 MiB of each is read.
 
 **The gRPC client.** The connections that a server dials, such as to replicate, are
 gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
