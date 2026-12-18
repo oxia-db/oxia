@@ -109,24 +109,24 @@ TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by 
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
 
 ["common/metric"]
-# Owed: TestAdder_Uncontended, for the counters, which come with counter.rs.
-# Owed: TestAdder_Contended, for the counters, which come with counter.rs.
-# Owed: TestCounter_ExportedDataUnchanged, for the counters, which come with counter.rs.
-# Owed: TestNewCounterPanicsOnInvalidName, for the counters, which come with counter.rs.
-# Owed: TestNewUpDownCounterPanicsOnInvalidName, for the counters, which come with counter.rs.
-# Owed: TestCounter_MeterRestored, for the counters, which come with counter.rs.
-# Owed: TestPanicOnErrPanicsWithMetricName, for the counters, which come with counter.rs.
+TestAdder_Uncontended = { not_applicable = "Go's adder spreads the adds to a counter that goroutines share over stripes. A Rust counter is a nanometer handle that the core which adds to it owns, whose add is a load and a store: test_counter_add_allocates_nothing adds to one." }
+TestAdder_Contended = { not_applicable = "Go's adder spreads the adds to a counter that goroutines share over stripes, which contention starts. A Rust counter is a nanometer handle owned by one core: nothing contends for it." }
+TestCounter_ExportedDataUnchanged = { ported = "oxia_common::metric::counter::tests::test_counter_exported_data" }
+TestNewCounterPanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, which the SDK takes, and nanometer has no error to return: test_gather_matches_go checks the names." }
+TestNewUpDownCounterPanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, which the SDK takes, and nanometer has no error to return: test_gather_matches_go checks the names." }
+TestCounter_MeterRestored = { not_applicable = "Go's SetMeter swaps the meter of the process, which its tests do. The Rust metrics have one provider for the process, as nanometer's registry is one, which nothing swaps." }
+TestPanicOnErrPanicsWithMetricName = { not_applicable = "Go's panicOnErr wraps the errors of the SDK. nanometer returns none." }
 TestGetAttrSetConvertsLabelTypes = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts. Rust's are typed KeyValues: test_labels_for_shard checks those of a shard, and test_gather_matches_go how they are exported." }
 TestGetAttrSetPanicsOnInvalidLabelType = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts or refuses. Rust's are typed KeyValues." }
 # Owed: TestHistogram_ExportedDataUnchanged, for Oxia's histograms, which come with histogram.rs. test_gather_matches_go checks how a histogram is exported.
 # Owed: TestTimer_RecordsElapsedTime, for the timer of a latency histogram, which comes with histogram.rs.
-# Owed: TestGaugeUnregisterStopsObserving, for the gauges, which come with gauge.rs.
-# Owed: TestGaugeUnregisterLogsFailure, for the gauges, which come with gauge.rs.
-# Owed: TestNewGaugeCallbackSkipsCanceledCollection, for the gauges, which come with gauge.rs.
-# Owed: TestNewGaugePanicsOnInvalidName, for the gauges, which come with gauge.rs.
-# Owed: TestNewGaugePanicsOnRegisterFailure, for the gauges, which come with gauge.rs.
-# Owed: TestNewSyncGaugePanicsOnInvalidName, for the gauges, which come with gauge.rs.
-# Owed: TestSyncGaugeRecord, for the gauges, which come with gauge.rs.
+TestGaugeUnregisterStopsObserving = { ported = "oxia_common::metric::gauge::tests::test_gauge_unregister_stops_observing" }
+TestGaugeUnregisterLogsFailure = { not_applicable = "Go's Unregister logs the error of the SDK. Unregistering a Rust gauge drops nanometer's handle, which can't fail." }
+TestNewGaugeCallbackSkipsCanceledCollection = { not_applicable = "Go's callback checks the context of the collection, which may be canceled. A collection of the Rust SDK has no context." }
+TestNewGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, and nanometer has no error to return." }
+TestNewGaugePanicsOnRegisterFailure = { not_applicable = "Go panics when the SDK refuses to register the callback. nanometer keeps the callbacks itself, with no error to return." }
+TestNewSyncGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, and nanometer has no error to return." }
+TestSyncGaugeRecord = { ported = "oxia_common::metric::gauge::tests::test_sync_gauge_record" }
 # Owed: TestElapsedMicrosMatchesMonotonicClock, for the clock of the timers, which comes with histogram.rs.
 # Owed: TestCalibrateReturnsZeroWithoutTicks, for the clock of the timers, which comes with histogram.rs.
 

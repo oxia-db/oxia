@@ -12,11 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::LazyLock;
+
 use opentelemetry::KeyValue;
+
+use super::metrics::meter_provider;
 
 /// The name of the meter of Oxia's metrics, which the exporter gives them as
 /// their `otel_scope_name`.
 pub const METER_NAME: &str = "oxia";
+
+/// The meter of Oxia's metrics, as Go's `GetMeter`: on the provider of the
+/// process, [`meter_provider`].
+pub fn get_meter() -> &'static nanometer::Meter {
+    static METER: LazyLock<nanometer::Meter> =
+        LazyLock::new(|| nanometer::Meter::new(meter_provider(), METER_NAME));
+    &METER
+}
 
 /// The labels of the metrics of a shard, as Go's `LabelsForShard`.
 pub fn labels_for_shard(namespace: &str, shard: i64) -> [KeyValue; 2] {
