@@ -1,0 +1,848 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::Duration;
+
+use buffa::{Message, MessageView};
+use oxia_common::compare::Encoder;
+use oxia_common::hash::xxh332;
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRequest, GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType,
+    ListRequest, ListRequestView, NotificationType, PutRequest, RangeScanRequest,
+    RangeScanRequestView, SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
+};
+use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
+use roble::sim::SimFs;
+
+use super::*;
+use crate::controller::lead::WrapperUpdateCallback;
+use crate::controller::lead::leader_controller::tests::{
+    Env, Lc, SHARD, become_leader, new_term, read_all, simulate,
+};
+use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
+use crate::controller::lead::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
+use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
+use crate::db::split_deferred_filter::tests::{control, step_request};
+use crate::db::tests::{notification_batch, text};
+use crate::db::{Db, DeferredSplitFilter as Filter};
+
+/// The leader of a split child deletes the records outside its hash range,
+/// with their secondary index entries and their shadow keys, once elected, in
+/// several steps, and then no longer holds the filter: a split can start
+/// again.
+#[test]
+fn test_leader_controller_deferred_split_filter() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let mut write = split_child_records(5, &left, &right);
+        // More records than a step deletes
+        let (bulk_left, bulk_right) = split_keys_with("bulk-{}", 1500);
+        for key in bulk_left.iter().chain(&bulk_right) {
+            write.puts.push(PutRequest {
+                key: key.as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                ..PutRequest::default()
+            });
+        }
+        new_split_child_db(&env, &write)
+            .await
+            .close()
+            .await
+            .unwrap();
+
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        env.eventually(|| lc.db().unwrap().deferred_split_filter().is_none())
+            .await;
+
+        let db = lc.db().unwrap();
+        for put in &write.puts[1..] {
+            let kept = in_child(&put.key);
+            assert_eq!(stored(&db, &put.key).await, kept, "{}", text(&put.key));
+            if let Some(index) = put.secondary_indexes.first() {
+                let index_key = index_key_of(&put.key, "idx", &text(&index.secondary_key));
+                assert_eq!(stored(&db, &index_key).await, kept, "{}", text(&put.key));
+            }
+            if let Some(session_id) = put.session_id {
+                let shadow = shadow_of(session_id, &put.key);
+                assert_eq!(stored(&db, &shadow).await, kept, "{}", text(&put.key));
+            }
+        }
+        assert!(stored(&db, &session_of(5)).await);
+        drop(db);
+
+        // A split can start again
+        let request = observer_request();
+        add_split_observer(&lc, &request).await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+/// The leader of a split child doesn't start deleting the records outside its
+/// hash range until a majority of the child holds its entries, and the child
+/// can't be split meanwhile.
+#[test]
+fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        // No follower holds the entries of the leader
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+
+        env.runtime
+            .sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+        assert_eq!(
+            lc.wal.last_offset(),
+            -1,
+            "the leader proposed a step of the filter"
+        );
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+
+        let err = add_split_observer(&lc, &observer_request())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::SplitFilterPending), "{err}");
+
+        // The reads skip the records outside the hash range
+        let gets = [&left[0], &right[0]]
+            .map(|key| GetRequest {
+                key: key.as_bytes().to_vec(),
+                ..GetRequest::default()
+            })
+            .to_vec();
+        let responses = read_all(&lc, gets).await.unwrap();
+        assert_eq!(responses[0].status.as_known(), Some(Status::OK));
+        assert_eq!(responses[1].status.as_known(), Some(Status::KEY_NOT_FOUND));
+        lc.close().await.unwrap();
+    });
+}
+
+/// The secondary indexes of a split child skip the records outside its hash
+/// range until it deletes them, in every query.
+#[test]
+fn test_secondary_indexes_deferred_split_filter() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+        // The kept entries of the index, in its order
+        let mut kept: Vec<(String, String)> = write.puts[1..]
+            .iter()
+            .filter(|put| in_child(&put.key))
+            .map(|put| {
+                (
+                    text(&put.secondary_indexes[0].secondary_key),
+                    text(&put.key),
+                )
+            })
+            .collect();
+        kept.sort_by(|a, b| compare(&db, &a.0, &b.0).then_with(|| compare(&db, &a.1, &b.1)));
+        let primaries: Vec<String> = kept.iter().map(|(_, primary)| primary.clone()).collect();
+
+        assert_eq!(index_list(&db, "sec-", "sec-~", false).await, primaries);
+        assert_eq!(index_range_scan(&db, "sec-", "sec-~").await, primaries);
+
+        // A range with an inclusive end, from a secondary key to the same one,
+        // has the kept entries of the key, which sort after the end bound
+        for i in -1..=7 {
+            let key = format!("sec-{i:02}");
+            let expected: Vec<String> = kept
+                .iter()
+                .filter(|(secondary, _)| *secondary == key)
+                .map(|(_, primary)| primary.clone())
+                .collect();
+            assert_eq!(index_list(&db, &key, &key, true).await, expected, "{key}");
+        }
+
+        // A get finds the closest kept entry, by the comparison of the request
+        for i in -1..=7 {
+            let probe = format!("sec-{i:02}");
+            for comparison in [
+                KeyComparisonType::EQUAL,
+                KeyComparisonType::FLOOR,
+                KeyComparisonType::LOWER,
+                KeyComparisonType::CEILING,
+                KeyComparisonType::HIGHER,
+            ] {
+                let mut expected: Option<&(String, String)> = None;
+                for entry in &kept {
+                    let order = compare(&db, &entry.0, &probe);
+                    let other_key = expected.is_none_or(|e| entry.0 != e.0);
+                    let matches = match comparison {
+                        KeyComparisonType::EQUAL => order.is_eq() && expected.is_none(),
+                        KeyComparisonType::FLOOR => order.is_le() && other_key,
+                        KeyComparisonType::LOWER => order.is_lt() && other_key,
+                        KeyComparisonType::CEILING => order.is_ge() && expected.is_none(),
+                        _ => order.is_gt() && expected.is_none(),
+                    };
+                    if matches {
+                        expected = Some(entry);
+                    }
+                }
+                let response = index_get(&db, &probe, comparison).await;
+                let context = format!("{comparison:?} {probe}");
+                let Some(expected) = expected else {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::KEY_NOT_FOUND),
+                        "{context}"
+                    );
+                    continue;
+                };
+                assert_eq!(response.status.as_known(), Some(Status::OK), "{context}");
+                assert_eq!(
+                    response.secondary_index_key.as_deref(),
+                    Some(expected.0.as_bytes()),
+                    "{context}"
+                );
+                assert!(in_child(response.key.as_deref().unwrap()), "{context}");
+            }
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// When a session ends on a split child that still holds the ephemeral
+/// records of the other child, the child deletes them, but notifies the
+/// deletion of its own records only. It notifies all of them for an entry of
+/// its parent.
+#[test]
+fn test_session_delete_deferred_split_filter_notifications() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let mut write = split_child_records(5, &left, &right);
+        // A second session, ended by an entry of the parent
+        let other_session = 6;
+        let (other_left, other_right) = split_keys_with("other-{}", 1);
+        write.puts.push(PutRequest {
+            key: session_of(other_session),
+            value: session_metadata(),
+            ..PutRequest::default()
+        });
+        for key in [&other_left[0], &other_right[0]] {
+            write.puts.push(PutRequest {
+                key: key.as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                session_id: Some(other_session),
+                ..PutRequest::default()
+            });
+        }
+        let db = new_split_child_db(&env, &write).await;
+        db.enable_notifications(true);
+
+        let end_session = |id| WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: session_of(id),
+                ..DeleteRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        apply(&db, &end_session(other_session), 2, true).await;
+        apply(&db, &end_session(5), 3, false).await;
+
+        let deleted = async |offset| {
+            let batch = notification_batch(&db, offset).await.unwrap();
+            let mut keys: Vec<String> = batch
+                .notifications
+                .iter()
+                .inspect(|entry| {
+                    assert_eq!(
+                        entry.value.r#type.as_known(),
+                        Some(NotificationType::KEY_DELETED)
+                    );
+                })
+                .map(|entry| text(entry.key.as_deref().unwrap()))
+                .collect();
+            keys.sort();
+            keys
+        };
+        let mut parent_deleted = vec![other_left[0].clone(), other_right[0].clone()];
+        parent_deleted.sort();
+        assert_eq!(deleted(2).await, parent_deleted);
+        let mut expected: Vec<String> = write
+            .puts
+            .iter()
+            .filter(|put| put.session_id == Some(5) && in_child(&put.key))
+            .map(|put| text(&put.key))
+            .collect();
+        expected.sort();
+        assert_eq!(deleted(3).await, expected);
+
+        // All the ephemeral records of the sessions are gone
+        for put in write.puts.iter().filter(|put| put.session_id.is_some()) {
+            assert!(!stored(&db, &put.key).await, "{}", text(&put.key));
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// A list of an index that starts before the last step of the filter skips
+/// the entries of the records that the step deletes, which its iterator still
+/// holds.
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+
+        let request = list_request("sec-", "sec-~", false);
+        let bytes = request.encode_to_vec();
+        let mut it = secondary_index_list(&db, &ListRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+        let step = step_request(write.puts.len() as u32, 0);
+        control(&db, &step, 2, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+        assert!(db.deferred_split_filter().is_none());
+        let mut listed = Vec::new();
+        while it.is_valid() {
+            listed.push(text(it.key()));
+            it.next().await.unwrap();
+        }
+        drop(it);
+        let mut expected = left.clone();
+        expected.sort();
+        listed.sort();
+        assert_eq!(listed, expected);
+        db.close().await.unwrap();
+    });
+}
+
+/// The check of an entry of an index reads its record as it was when the
+/// query started: a record of the other child that a write of the child
+/// replaced since, without the entry, still has it, and isn't kept.
+#[test]
+fn test_secondary_indexes_deferred_split_filter_replaced_record() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+        let filter = db.deferred_split_filter().unwrap();
+
+        let mut it = db.key_prefix_iterator(b"__oxia/idx/idx/", b"").unwrap();
+        let replace = WriteRequest {
+            puts: vec![PutRequest {
+                key: right[0].as_bytes().to_vec(),
+                value: b"child".to_vec(),
+                partition_key: Some(left[0].as_bytes().to_vec()),
+                ..PutRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        apply(&db, &replace, 2, false).await;
+        // The record of the other child with the only entry of sec-05
+        let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
+        assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
+        drop(it);
+        assert!(index_list(&db, "sec-05", "sec-06", false).await.is_empty());
+        db.close().await.unwrap();
+    });
+}
+
+/// The queries of a secondary index of a split child check the entries, and
+/// read their records, as they were when the query started: a record deleted
+/// since, or moved to another secondary key, comes as it was, with its entry.
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_writes() {
+    for scan in [false, true] {
+        simulate(async |env| {
+            let (left, right) = split_keys_with("key-{}", 5);
+            let db = new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
+            // The record of sec-01 is deleted, and the one of sec-02 moves to
+            // sec-99, with another value
+            let race = WriteRequest {
+                puts: vec![PutRequest {
+                    key: left[2].as_bytes().to_vec(),
+                    value: b"moved".to_vec(),
+                    secondary_indexes: vec![index("sec-99")],
+                    ..PutRequest::default()
+                }],
+                deletes: vec![DeleteRequest {
+                    key: left[1].as_bytes().to_vec(),
+                    ..DeleteRequest::default()
+                }],
+                ..WriteRequest::default()
+            };
+            let mut keys = Vec::new();
+            if scan {
+                let request = RangeScanRequest {
+                    secondary_index_name: Some(b"idx".to_vec()),
+                    start_inclusive: b"sec-".to_vec(),
+                    end_exclusive: b"sec-~".to_vec(),
+                    ..RangeScanRequest::default()
+                };
+                let bytes = request.encode_to_vec();
+                let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+                let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+                apply(&db, &race, 2, false).await;
+                while it.is_valid() {
+                    let record = it.record();
+                    let key = text(record.key.as_deref().unwrap());
+                    let secondary = format!("sec-{:02}", keys.len());
+                    assert_eq!(
+                        record.secondary_index_key.as_deref(),
+                        Some(secondary.as_bytes())
+                    );
+                    assert_eq!(
+                        record.value.as_deref(),
+                        Some(format!("value-{key}").as_bytes())
+                    );
+                    keys.push(key);
+                    it.next().await.unwrap();
+                }
+            } else {
+                let request = list_request("sec-", "sec-~", false);
+                let bytes = request.encode_to_vec();
+                let view = ListRequestView::decode_view(&bytes).unwrap();
+                let mut it = secondary_index_list(&db, &view).await.unwrap();
+                apply(&db, &race, 2, false).await;
+                while it.is_valid() {
+                    keys.push(text(it.key()));
+                    it.next().await.unwrap();
+                }
+            }
+            // The kept records come in the order of their secondary keys
+            assert_eq!(keys, left, "scan: {scan}");
+            db.close().await.unwrap();
+        });
+    }
+}
+
+/// A query of an index of a split child stops at the end of the query: the
+/// entries of the other child past it don't matter.
+#[test]
+fn test_secondary_indexes_deferred_split_filter_query_end() {
+    simulate(async |env| {
+        // An entry of the child, followed by many of the other child
+        let (left, right) = split_keys_with("key-{}", 100);
+        let mut write = WriteRequest {
+            puts: vec![PutRequest {
+                key: left[0].as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                secondary_indexes: vec![index("a")],
+                ..PutRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        for (i, key) in right.iter().enumerate() {
+            write.puts.push(PutRequest {
+                key: key.as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                secondary_indexes: vec![index(&format!("b-{i:03}"))],
+                ..PutRequest::default()
+            });
+        }
+        let db = new_split_child_db(&env, &write).await;
+        assert_eq!(
+            index_list(&db, "a", "b", false).await,
+            vec![left[0].clone()]
+        );
+        for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
+            let response = index_get(&db, "a", comparison).await;
+            assert_eq!(
+                response.key.as_deref(),
+                Some(left[0].as_bytes()),
+                "{comparison:?}"
+            );
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// A shard that holds records outside its hash range, without the feature to
+/// delete them, keeps them: only the members that support the feature can
+/// apply the steps of the filter.
+#[test]
+fn test_leader_controller_start_deferred_split_filter_without_feature() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let db = env.open_shard_db().await;
+        apply(&db, &split_child_records(5, &left, &right), 1, false).await;
+        db.set_deferred_split_filter(child_filter(), None, 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        // With a single replica, a step would be proposed right away
+        env.runtime
+            .sleep(5 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert_eq!(
+            lc.wal.last_offset(),
+            -1,
+            "the leader proposed a step of the filter"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// A new term that comes while the leader waits for a majority of the shard to
+/// hold its entries stops the wait: the deletion doesn't start in the old
+/// term.
+#[test]
+fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        env.runtime
+            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+
+        new_term(&lc, 3).await.unwrap();
+        assert_eq!(lc.split_filter_quorum(2, 0), (false, false));
+        env.runtime
+            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.term(), 3);
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert_eq!(
+            lc.wal.last_offset(),
+            -1,
+            "the leader proposed a step of the filter"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion of the records outside the hash range stops once the node no
+/// longer leads the term, and retries a step that fails while it leads it.
+#[test]
+fn test_leader_controller_apply_deferred_split_filter() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        // No follower holds the entries of the leader: the deletion that the
+        // election started waits for them, and doesn't run
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        let last_offset = lc.wal.last_offset();
+
+        // Another term
+        lc.apply_deferred_split_filter(3).await;
+
+        // A frozen shard refuses the steps: the deletion retries them until
+        // the term ends
+        lc.state.borrow_mut().frozen = true;
+        let stopped = Rc::new(std::cell::Cell::new(false));
+        let deletion = {
+            let (lc, stopped) = (Rc::clone(&lc), Rc::clone(&stopped));
+            env.runtime.spawn(async move {
+                lc.apply_deferred_split_filter(2).await;
+                stopped.set(true);
+            })
+        };
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!stopped.get(), "the deletion stopped while the shard leads");
+        new_term(&lc, 3).await.unwrap();
+        deletion.await;
+
+        assert_eq!(
+            lc.wal.last_offset(),
+            last_offset,
+            "a step of the filter was proposed"
+        );
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        lc.close().await.unwrap();
+    });
+}
+
+/// The hash range of the split children of these tests: the left half.
+fn child_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: u32::MAX / 2,
+        ..HashRange::default()
+    }
+}
+
+fn in_child(key: &[u8]) -> bool {
+    let hash = xxh332(key);
+    let range = child_range();
+    hash >= range.min && hash <= range.max
+}
+
+fn child_filter() -> Filter {
+    let range = child_range();
+    Filter {
+        min_hash: range.min,
+        max_hash: range.max,
+        parent_term: 1,
+        cursor: Vec::new(),
+    }
+}
+
+/// `count` keys that `format` gives, with its `{}` replaced by a number,
+/// whose hash is in the range of the child, and `count` whose hash is not.
+pub(crate) fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
+    let (mut kept, mut others) = (Vec::new(), Vec::new());
+    for i in 0.. {
+        if kept.len() == count && others.len() == count {
+            break;
+        }
+        let key = format.replace("{}", &i.to_string());
+        if in_child(key.as_bytes()) {
+            if kept.len() < count {
+                kept.push(key);
+            }
+        } else if others.len() < count {
+            others.push(key);
+        }
+    }
+    (kept, others)
+}
+
+fn session_metadata() -> Vec<u8> {
+    SessionMetadata {
+        timeout_ms: 10_000,
+        ..SessionMetadata::default()
+    }
+    .encode_to_vec()
+}
+
+pub(crate) fn index(secondary_key: &str) -> SecondaryIndex {
+    SecondaryIndex {
+        index_name: b"idx".to_vec(),
+        secondary_key: secondary_key.as_bytes().to_vec(),
+        ..SecondaryIndex::default()
+    }
+}
+
+/// The write of the records of both children, with secondary indexes, and the
+/// ephemeral records of the session `session_id`.
+fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> WriteRequest {
+    let mut write = WriteRequest {
+        puts: vec![PutRequest {
+            key: session_of(session_id),
+            value: session_metadata(),
+            ..PutRequest::default()
+        }],
+        ..WriteRequest::default()
+    };
+    for (i, key) in left.iter().chain(right).enumerate() {
+        write.puts.push(PutRequest {
+            key: key.as_bytes().to_vec(),
+            value: format!("value-{key}").into_bytes(),
+            secondary_indexes: vec![index(&format!("sec-{:02}", i % 7))],
+            session_id: (i % 2 == 0).then_some(session_id),
+            ..PutRequest::default()
+        });
+    }
+    write
+}
+
+impl Env {
+    /// The database of the shard of the leader of these tests.
+    async fn open_shard_db(&self) -> Db<SimFs> {
+        Db::open(&self.kv, "default", SHARD, Some(Encoder::Hierarchical))
+            .await
+            .unwrap()
+    }
+}
+
+/// The database of a split child that holds all the records of its parent,
+/// written by `write`, until it deletes those outside [`child_range`].
+pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<SimFs> {
+    let db = env.open_shard_db().await;
+    let enable = oxia_proto::proto::ControlRequest {
+        value: FeatureEnableRequest {
+            features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+            ..FeatureEnableRequest::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    control(&db, &enable, 0, &mut WrapperUpdateCallback::default())
+        .await
+        .unwrap();
+    apply(&db, write, 1, false).await;
+    db.set_deferred_split_filter(child_filter(), None, 0)
+        .await
+        .unwrap();
+    db
+}
+
+/// Applies `request` at `offset` with the leader's callback, as the parent
+/// applied it if `parent`.
+async fn apply(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
+    let bytes = request.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let callback = &mut WrapperUpdateCallback::default();
+    let response = &mut WriteResponse::default();
+    if parent {
+        db.process_split_parent_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    } else {
+        db.process_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    }
+}
+
+/// Whether the store holds `key`, whether the child keeps it or not.
+async fn stored(db: &Db<SimFs>, key: &[u8]) -> bool {
+    db.raw_kv()
+        .get(
+            key,
+            Comparison::Equal,
+            IteratorOpts::SHOW_INTERNAL_KEYS,
+            &mut GetBuf::new(),
+        )
+        .await
+        .unwrap()
+}
+
+fn compare(db: &Db<SimFs>, a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
+    db.raw_kv()
+        .compare_keys(a.as_bytes(), b.as_bytes(), &mut a_buf, &mut b_buf)
+}
+
+fn list_request(start: &str, end: &str, end_inclusive: bool) -> ListRequest {
+    ListRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        end_inclusive,
+        ..ListRequest::default()
+    }
+}
+
+/// The keys of the records that a list of the index `idx` returns.
+async fn index_list(db: &Db<SimFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let bytes = list_request(start, end, end_inclusive).encode_to_vec();
+    let mut it = secondary_index_list(db, &ListRequestView::decode_view(&bytes).unwrap())
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+/// The keys of the records that a range scan of the index `idx` returns.
+async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String> {
+    let request = RangeScanRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        ..RangeScanRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut it = secondary_index_range_scan(db, &view).await.unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        assert_eq!(it.record().status.as_known(), Some(Status::OK));
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+/// The record that a get of the index `idx` returns.
+pub(crate) async fn index_get(
+    db: &Db<SimFs>,
+    key: &str,
+    comparison: KeyComparisonType,
+) -> GetResponse {
+    let request = GetRequest {
+        key: key.as_bytes().to_vec(),
+        secondary_index_name: Some(b"idx".to_vec()),
+        comparison_type: comparison.into(),
+        ..GetRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let mut response = GetResponse::default();
+    secondary_index_get(
+        db,
+        &GetRequestView::decode_view(&bytes).unwrap(),
+        &mut IndexGetBuf::default(),
+        &mut response,
+    )
+    .await
+    .unwrap();
+    response
+}
+
+/// The request of an observer of the child shard 3 of a split.
+fn observer_request() -> oxia_proto::replication::AddFollowerRequest {
+    oxia_proto::replication::AddFollowerRequest {
+        shard: SHARD,
+        term: 2,
+        follower_name: b"child".to_vec(),
+        follower_head_entry_id: oxia_proto::replication::EntryId {
+            term: -1,
+            offset: -1,
+            ..Default::default()
+        }
+        .into(),
+        observer: true,
+        target_shard: Some(3),
+        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
+            max_hash_inclusive: 10,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+async fn add_split_observer(
+    lc: &Lc,
+    request: &oxia_proto::replication::AddFollowerRequest,
+) -> Result<(), LeaderError> {
+    let bytes = request.encode_to_vec();
+    let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
+    lc.add_follower(&view).await
+}

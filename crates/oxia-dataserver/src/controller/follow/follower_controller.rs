@@ -45,7 +45,8 @@ use crate::controller::statemachine::{
     StateMachineError, apply_log_entry, apply_log_entry_with_split_filter,
 };
 use crate::db::{
-    Checkpoint, Db, DbError, INVALID_TERM, SplitFilter, TermOptions, filter_db_for_split, kvstore,
+    Checkpoint, Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, TermOptions,
+    filter_db_for_split, kvstore,
 };
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
@@ -834,9 +835,15 @@ impl<F: Fs + 'static> FollowerController<F> {
         let split_hash_range = self.split_hash_range.borrow().clone();
         if let Some(hash_range) = split_hash_range {
             let db = self.db()?;
-            filter_split_snapshot(&db, &hash_range, self.now_millis())
-                .await
-                .map_err(|e| unavailable("failed to filter snapshot for split", e))?;
+            let parent_hash_range = self.split_parent_hash_range.borrow().clone();
+            filter_split_snapshot(
+                &db,
+                &hash_range,
+                parent_hash_range.as_ref(),
+                self.now_millis(),
+            )
+            .await
+            .map_err(|e| unavailable("failed to filter snapshot for split", e))?;
         }
 
         let response = SnapshotResponse {
@@ -1174,7 +1181,13 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let db = self.db()?;
         let response = &mut WriteResponse::default();
-        let split_hash_range = self.split_hash_range.borrow().clone();
+        // A split child that holds all the records of its parent applies the
+        // parent's entries as they are
+        let split_hash_range = self
+            .split_hash_range
+            .borrow()
+            .clone()
+            .filter(|_| db.deferred_split_filter().is_none());
         match split_hash_range {
             Some(hash_range) => {
                 apply_log_entry_with_split_filter(&db, entry, callback, &hash_range, response)
@@ -1246,12 +1259,36 @@ async fn state_applier<F: Fs + 'static>(fc: Weak<FollowerController<F>>) {
 /// child applies otherwise than as the follower of the parent, such as when it
 /// replays them after a restart. The database forgets the checksum, which the
 /// filter deleted.
+///
+/// When the term of the parent pins `FEATURE_SPLIT_DEFERRED_FILTER`, the child
+/// keeps all the records of its parent until the split completes, and only
+/// records the deferred filter, which it applies afterwards: the parent accepts
+/// as observers only the members of a child that support the features of its
+/// term, and every member gets a snapshot of the same term. The range of the
+/// parent, `parent_hash_range`, if known, places the notifications that such a
+/// child inherits.
 async fn filter_split_snapshot<F: Fs>(
     db: &Db<F>,
     hash_range: &HashRange,
+    parent_hash_range: Option<&HashRange>,
     timestamp: u64,
 ) -> Result<(), DbError> {
-    let (parent_term, _) = db.read_term().await?;
+    let (parent_term, term_options) = db.read_term().await?;
+    let deferred = term_options
+        .features
+        .iter()
+        .any(|f| f.as_known() == Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER));
+    if deferred {
+        let filter = DeferredSplitFilter {
+            min_hash: hash_range.min,
+            max_hash: hash_range.max,
+            parent_term,
+            cursor: Vec::new(),
+        };
+        return db
+            .set_deferred_split_filter(filter, parent_hash_range, timestamp)
+            .await;
+    }
     filter_db_for_split(db.raw_kv(), hash_range).await?;
     db.reset_checksum();
     let filter = SplitFilter {

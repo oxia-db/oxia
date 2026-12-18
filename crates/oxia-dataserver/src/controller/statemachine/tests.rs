@@ -64,6 +64,54 @@ fn test_apply_log_entry_control_request() {
     });
 }
 
+/// A split child that holds all the records of its parent applies the
+/// parent's entries as the parent applied them, with the records of the other
+/// child, and its own entries as if those records were gone.
+#[test]
+fn test_apply_log_entry_deferred_split_filter() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let apply_put = async |db: &mut Db<SimFs>, term, offset, put: PutRequest| {
+            let mut entry = write_entry(offset, puts(vec![put]));
+            entry.term = term;
+            apply(db, &entry, &mut NoOpCallback).await.unwrap();
+        };
+        // The lower half of the hash space holds the key "a", and not "d"
+        apply_put(&mut db, 1, 0, put("d", "parent")).await;
+        let filter = db::DeferredSplitFilter {
+            max_hash: 0x7FFF_FFFF,
+            parent_term: 1,
+            ..Default::default()
+        };
+        db.set_deferred_split_filter(filter, None, 0).await.unwrap();
+        assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
+
+        // An entry of the parent finds "d", and its put takes a version id
+        let update = PutRequest {
+            expected_version_id: Some(0),
+            ..put("d", "updated")
+        };
+        apply_put(&mut db, 1, 1, update).await;
+        apply_put(&mut db, 2, 2, put("a", "child")).await;
+        let a = get(&db, &get_value("a")).await.unwrap();
+        assert_eq!(a.version.version_id, 2);
+
+        // An entry of the child doesn't find "d"
+        let create = PutRequest {
+            partition_key: Some(b"a".to_vec()),
+            expected_version_id: Some(-1),
+            ..put("d", "child")
+        };
+        apply_put(&mut db, 2, 3, create).await;
+        let d = get(&db, &get_value("d")).await.unwrap();
+        assert_eq!(d.status.as_known(), Some(Status::OK));
+        assert_eq!(d.value.as_deref(), Some(b"child".as_slice()));
+        assert_eq!(d.version.version_id, 3);
+        assert_eq!(d.version.modifications_count, 0);
+        db.close().await.unwrap();
+    });
+}
+
 /// An entry whose value doesn't decode fails to apply.
 #[test]
 fn test_apply_log_entry_invalid_bytes() {

@@ -246,7 +246,7 @@ async fn apply<F: Fs>(
             }
         }
         Some(log_entry_value::Value::ControlRequest(request)) => {
-            db.process_control_request(*request, entry.offset, entry.timestamp)
+            db.process_control_request(*request, entry.offset, entry.timestamp, callback)
                 .await?;
         }
         None => return Err(StateMachineError::UnknownEntryType.into()),

@@ -34,11 +34,11 @@ mod secondary_indexes;
 pub mod session;
 pub mod session_manager;
 
-pub(crate) use self::secondary_indexes::delete_entries;
 pub use self::secondary_indexes::{
     IndexGetBuf, IndexListIter, IndexRangeScanIter, WrapperUpdateCallback, secondary_index_get,
     secondary_index_list, secondary_index_range_scan,
 };
+pub(crate) use self::secondary_indexes::{delete_entries, index_key, parse_secondary_index_key};
 
 #[cfg(test)]
 mod tests;

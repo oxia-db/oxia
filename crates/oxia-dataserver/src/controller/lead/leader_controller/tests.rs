@@ -41,7 +41,7 @@ use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 
 const NAMESPACE: &str = "default";
-const SHARD: i64 = 1;
+pub(crate) const SHARD: i64 = 1;
 
 #[test]
 fn test_leader_controller_not_initialized() {
@@ -1925,7 +1925,7 @@ fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
 }
 
 pub(crate) struct Env {
-    kv: Rc<Factory<SimFs>>,
+    pub(crate) kv: Rc<Factory<SimFs>>,
     fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
@@ -2159,7 +2159,10 @@ async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
 }
 
 /// The records that `gets` read through the leader, as Go's `readAll`.
-async fn read_all(lc: &Lc, gets: Vec<GetRequest>) -> Result<Vec<GetResponse>, LeaderError> {
+pub(crate) async fn read_all(
+    lc: &Lc,
+    gets: Vec<GetRequest>,
+) -> Result<Vec<GetResponse>, LeaderError> {
     let request = ReadRequest {
         shard: Some(SHARD),
         gets,
@@ -2477,7 +2480,7 @@ async fn add_follower(
         .await
 }
 
-async fn add_observer(
+pub(crate) async fn add_observer(
     lc: &Lc,
     term: i64,
     follower: &str,

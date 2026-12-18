@@ -38,7 +38,8 @@ use roble::Fs;
 
 use self::cache::Cache;
 use super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
-use super::{DbError, INVALID_OFFSET, push_hex16};
+use super::{DbError, DeferredSplitFilter, INVALID_OFFSET, push_hex16};
+use oxia_proto::proto::StorageEntryView;
 
 mod cache;
 mod trimmer;
@@ -81,6 +82,10 @@ pub struct Notifications {
     /// The batch, encoded: the write puts these bytes in its batch, and the
     /// tracker caches them once it commits.
     encoded: Vec<u8>,
+    /// The deferred filter of a split child that still holds records outside
+    /// its hash range, for the writes of its own terms (see
+    /// [`Notifications::deleted_record`]).
+    split_filter: Option<DeferredSplitFilter>,
 }
 
 /// A notification, whose key and range end are in [`Notifications::bytes`].
@@ -120,6 +125,33 @@ impl Notifications {
     /// Records that the write deleted `key`.
     pub fn deleted(&mut self, key: &[u8]) {
         self.add(NotificationType::KEY_DELETED, key, None, None);
+    }
+
+    /// Whether the deletion of a record that the write didn't read, such as an
+    /// ephemeral record of a session that ends, is notified with
+    /// [`Notifications::deleted_record`], rather than
+    /// [`Notifications::deleted`], as Go's `NeedsDeletedRecord`.
+    pub fn needs_deleted_record(&self) -> bool {
+        self.enabled && self.split_filter.is_some()
+    }
+
+    /// Records that the write deleted the record at `key`, whose entry is
+    /// `entry`, if it found it, as Go's `DeletedRecord`: a split child that
+    /// still holds records outside its hash range doesn't notify the deletion
+    /// of one it doesn't keep, which doesn't exist for its clients.
+    pub fn deleted_record(&mut self, key: &[u8], entry: Option<&StorageEntryView<'_>>) {
+        if let (Some(filter), Some(entry)) = (&self.split_filter, entry)
+            && !filter.keeps(key, entry)
+        {
+            return;
+        }
+        self.deleted(key);
+    }
+
+    /// Sets the deferred filter of a split child, for the writes of its own
+    /// terms, or none.
+    pub(super) fn set_split_filter(&mut self, filter: Option<DeferredSplitFilter>) {
+        self.split_filter = filter;
     }
 
     /// Records that the write deleted the keys from `start` up to `end`. An
@@ -377,10 +409,24 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, of `bytes`, which carries `notifications`
     /// notifications.
-    fn push(&mut self, offset: i64, bytes: impl IntoIterator<Item = u8>, notifications: usize) {
+    pub(super) fn push(
+        &mut self,
+        offset: i64,
+        bytes: impl IntoIterator<Item = u8>,
+        notifications: usize,
+    ) {
         self.bytes.extend(bytes);
         self.batches.push((offset, self.bytes.len()));
         self.notifications += notifications;
+    }
+
+    /// Adds the batch at `offset`, encoded in `bytes`, counting its
+    /// notifications.
+    pub(super) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
+        let (_, notifications) =
+            parse_notification_batch(bytes).map_err(DbError::CorruptedNotificationBatch)?;
+        self.push(offset, bytes.iter().copied(), notifications);
+        Ok(())
     }
 
     fn clear(&mut self) {

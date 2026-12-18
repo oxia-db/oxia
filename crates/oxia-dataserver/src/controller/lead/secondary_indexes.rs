@@ -42,6 +42,7 @@ use roble::{FileFs, Fs};
 use crate::db::kvstore::WriteBatch;
 use crate::db::{Db, DbError, Notifications, PrefixIter, UpdateCallback, set_not_found};
 
+use super::leader_controller::split_deferred_filter::kept_index_entries;
 use super::session_manager;
 
 /// The start of the keys of the entries of the secondary indexes.
@@ -237,7 +238,7 @@ fn entry<'a>(index: &SecondaryIndexView<'a>) -> impl Iterator<Item = &'a u8> {
 /// Writes into `out` the key of the entry that `index` gives the record at
 /// `key`: the start of the keys of the entries, the name of the index, a '/',
 /// the secondary key, then the separator and the key of the record, escaped.
-fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
+pub(crate) fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
     out.clear();
     out.extend_from_slice(INDEX_KEY_PREFIX);
     out.extend_from_slice(index.index_name);
@@ -285,7 +286,7 @@ pub(crate) fn delete_entries<F: Fs>(
 /// so both can be empty, and the secondary key can hold the separator. Only
 /// the key of the record is escaped, which never gives a separator: the last
 /// one ends the secondary key.
-fn parse_secondary_index_key<'a>(
+pub(crate) fn parse_secondary_index_key<'a>(
     key: &'a [u8],
     primary_key: &mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, DbError> {
@@ -414,8 +415,14 @@ impl<F: Fs> IndexListIter<F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
+        // The split filter is taken before the iterator, which holds the
+        // entries of its time; the iterator stops at the end, so the kept
+        // entries need none
+        let split_filter = db.deferred_split_filter();
+        let mut entries = db.list_prefix(&prefix, &read_end)?;
+        kept_index_entries(split_filter, &mut entries, b"");
         let mut it = Self {
-            it: db.list_prefix(&prefix, &read_end)?,
+            it: entries,
             encoder,
             end_key_entries,
             encoded_end,
@@ -566,9 +573,33 @@ pub async fn secondary_index_get<F: Fs>(
 ) -> Result<(), DbError> {
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
-    // hierarchical key sorting groups by level (see `IndexListIter::new`)
+    // hierarchical key sorting groups by level (see `IndexListIter::new`).
+    // The split filter is taken before it, as it holds the entries of its time
+    let split_filter = db.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
+    if split_filter.is_some() {
+        let end = secondary_get_skip_end(&buf.prefix, request);
+        kept_index_entries(split_filter, &mut it, &end);
+    }
     get_from(&mut it, db.encoder(), request, buf, response).await
+}
+
+/// The entry of the index whose entries start with `prefix` up to which a get
+/// of `request` looks for an entry of a record that a split child keeps, as
+/// Go's `secondaryGetSkipEnd` (see `kept_index_entries`): an EQUAL or FLOOR get
+/// finds an entry of the secondary key of the request, or one before, so it
+/// stops after the entries of the key, which sort before the key followed by
+/// the byte after the separator. The other gets go as far as they need, and so
+/// does a FLOOR get of a key with the separator or NUL: it can find an entry of
+/// a shorter key that the key extends, after these entries.
+fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8> {
+    let comparison = request.comparison_type.as_known();
+    let floor_of_plain_key = comparison == Some(KeyComparisonType::FLOOR)
+        && !request.key.iter().any(|&b| b == NUL || b == SEPARATOR);
+    if comparison == Some(KeyComparisonType::EQUAL) || floor_of_plain_key {
+        return [prefix, request.key, &[ENTRIES_END]].concat();
+    }
+    Vec::new()
 }
 
 /// The working space of the gets through an index: a caller that keeps it

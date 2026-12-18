@@ -68,6 +68,8 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
 mod applier;
+#[path = "split_deferred_filter.rs"]
+pub(super) mod split_deferred_filter;
 
 use self::applier::{Answer, Applying, Proposal, Proposals, apply_committed};
 
@@ -97,8 +99,10 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// An entry that fails to apply, as the store fails, is applied again from the
 /// log until it is, or the term ends: the next entries wait for it.
 ///
-/// Not ported yet: the splits, the status and the deletion of the shard, and
-/// the metrics.
+/// A split child that holds records outside its hash range deletes them once it
+/// leads (`split_deferred_filter`).
+///
+/// Not ported yet: the status and the deletion of the shard, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -509,6 +513,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
         self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
             .await;
+        self.start_deferred_split_filter(term, self.applied_offset.get());
         Ok(())
     }
 
@@ -930,6 +935,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         follower: &str,
         tracker: &Rc<QuorumAckTracker>,
     ) -> Result<(), LeaderError> {
+        if request.split_hash_range.as_option().is_some()
+            && self.db()?.deferred_split_filter().is_some()
+        {
+            return Err(LeaderError::SplitFilterPending);
+        }
         let target_shard = request.target_shard.unwrap_or(self.shard);
         let observer_key = format!("{follower}:{target_shard}");
         if self.state.borrow().observers.contains_key(&observer_key) {
@@ -2029,6 +2039,16 @@ pub enum LeaderError {
     /// The replication factor has no room for another follower.
     #[error("all followers are already attached")]
     AllFollowersAttached,
+    /// A split of a shard that still holds records of its own split outside
+    /// its hash range, as Go's `errSplitFilterPending`: the children would
+    /// apply the steps of its deferred filter with their own filter, and keep
+    /// other records than the shard. The split can start once the filter
+    /// completed.
+    #[error(
+        "the shard still holds records outside its hash range since its split: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    SplitFilterPending,
     /// A call to a follower failed.
     #[error("{0}")]
     Rpc(#[from] Status),
@@ -2082,6 +2102,7 @@ impl From<LeaderError> for Status {
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
             LeaderError::NotApplied { .. }
             | LeaderError::Closed
+            | LeaderError::SplitFilterPending
             | LeaderError::Db(DbError::NotificationsTrimmed { .. }) => {
                 ProtocolError::ResourceUnavailable
             }

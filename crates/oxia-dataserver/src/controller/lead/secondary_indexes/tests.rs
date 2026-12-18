@@ -985,6 +985,65 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     });
 }
 
+/// A get of a split child that walks back from the requested key finds the
+/// entries of the shorter keys that it extends, past those of the records
+/// that the child doesn't keep. The child keeps the record of "a", and not
+/// the one of "b".
+#[test]
+fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
+    use crate::controller::lead::leader_controller::split_deferred_filter::tests::{
+        index, index_get, new_split_child_db, split_keys_with,
+    };
+    crate::controller::lead::leader_controller::tests::simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 1);
+        let write = WriteRequest {
+            puts: [(&left[0], "a"), (&right[0], "b")]
+                .into_iter()
+                .map(|(key, secondary_key)| PutRequest {
+                    key: key.as_bytes().to_vec(),
+                    value: key.as_bytes().to_vec(),
+                    secondary_indexes: vec![index(secondary_key)],
+                    ..PutRequest::default()
+                })
+                .collect(),
+            ..WriteRequest::default()
+        };
+        let child = new_split_child_db(&env, &write).await;
+        let cases = [
+            (KeyComparisonType::FLOOR, "b\x01", Some(&left[0])),
+            (KeyComparisonType::LOWER, "b\x01", Some(&left[0])),
+            (KeyComparisonType::FLOOR, "b\x00", Some(&left[0])),
+            (KeyComparisonType::LOWER, "b\x00", Some(&left[0])),
+            (KeyComparisonType::CEILING, "a\x01", None),
+        ];
+        for (comparison, key, expected) in cases {
+            let response = index_get(&child, key, comparison).await;
+            match expected {
+                Some(expected) => {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::OK),
+                        "{comparison:?}"
+                    );
+                    assert_eq!(
+                        response.key.as_deref(),
+                        Some(expected.as_bytes()),
+                        "{comparison:?}"
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::KEY_NOT_FOUND),
+                        "{comparison:?}"
+                    );
+                }
+            }
+        }
+        child.close().await.unwrap();
+    });
+}
+
 /// Every record is indexed by its own key, so a list or a range scan through
 /// the index returns the same records as one of the keys, in either key
 /// sorting. The hierarchical sorting groups the entries of an index by level,

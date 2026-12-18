@@ -16,7 +16,8 @@ use std::path::Path;
 
 use http::HeaderMap;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, WriteRequest,
+    GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, PutRequest,
+    WriteRequest,
 };
 use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, NewTermOptions, NewTermRequest,
@@ -33,7 +34,7 @@ use crate::controller::lead::leader_controller::tests::{
 };
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
-use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
+use crate::db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use crate::db::tests::{delete_range, list, put, puts};
 use crate::db::{NoOpCallback, read_checkpoint};
 use crate::router::inbox::{Inbox, inbox};
@@ -2170,6 +2171,165 @@ impl<F: Fs + 'static> Env<F> {
     }
 }
 
+/// A split child seeded by a parent whose term pins
+/// FEATURE_SPLIT_DEFERRED_FILTER keeps all the records of the parent, and
+/// applies the parent's entries as the parent did, with the records of the
+/// other child: a conditional write on one of them takes a version id, as on
+/// the parent. Its reads skip those records, and it records the filter that it
+/// applies once the split completes, which survives a crash.
+#[test]
+fn test_follower_split_deferred_filter() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        let options = TermOptions {
+            features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+            ..TermOptions::default()
+        };
+        env.install_split_test_snapshot(&fc, 1, &options).await;
+
+        let range = split_test_hash_range();
+        let expected_filter = DeferredSplitFilter {
+            min_hash: range.min,
+            max_hash: range.max,
+            parent_term: 1,
+            cursor: Vec::new(),
+        };
+        let db = fc.db().unwrap();
+        assert_eq!(
+            db.deferred_split_filter().as_deref(),
+            Some(&expected_filter)
+        );
+        assert_eq!(db.split_filter(), None);
+        let snapshot = [
+            ("a", "snapshot-a"),
+            ("b", "snapshot-b"),
+            ("c", "snapshot-c"),
+            ("e", "snapshot-e"),
+        ];
+        assert_split_test_keys(&fc, &snapshot).await;
+        // The records of the other child are still there
+        for key in ["d", "f"] {
+            let mut buf = GetBuf::new();
+            let found = db
+                .raw_kv()
+                .get(
+                    key.as_bytes(),
+                    Comparison::Equal,
+                    IteratorOpts::NO_INTERNAL_KEYS,
+                    &mut buf,
+                )
+                .await
+                .unwrap();
+            assert!(found, "{key}");
+        }
+        drop(db);
+
+        let stream = env.append_entries(&fc, 1);
+        // "d" was written at offset 3, with the version 3
+        let request = puts(vec![PutRequest {
+            expected_version_id: Some(3),
+            ..put("d", "wal-d")
+        }]);
+        let mut entry = write_entry(6, request);
+        entry.term = 1;
+        stream
+            .add_request(Append {
+                term: 1,
+                entry: entry.into(),
+                commit_offset: INVALID_OFFSET,
+                ..Append::default()
+            })
+            .await;
+        stream
+            .add_request(add_request(1, 7, &[("a", "wal-a")], 7))
+            .await;
+        env.eventually(|| fc.commit_offset() == 7).await;
+        let db = fc.db().unwrap();
+        let response = crate::db::tests::get(&db, &crate::db::tests::get_value("a"))
+            .await
+            .unwrap();
+        assert_eq!(response.version.version_id, 7);
+        drop(db);
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "wal-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let fc = crashed.open().await;
+        let db = fc.db().unwrap();
+        assert_eq!(
+            db.deferred_split_filter().as_deref(),
+            Some(&expected_filter)
+        );
+        drop(db);
+        assert_split_test_keys(&fc, &snapshot).await;
+        fc.close().await.unwrap();
+    });
+}
+
+/// A split child that keeps all the records of its parent inherits the
+/// notifications of the parent, as its sibling does: it delivers those whose
+/// key hash is on its side of the split, which the range of the parent tells
+/// for a child that reaches neither bound of the hash space. Here the high
+/// half of the low half of the hash space.
+#[test]
+fn test_follower_split_deferred_filter_notifications() {
+    let parent = HashRange {
+        min: 0,
+        max: 0x7FFF_FFFF,
+        ..HashRange::default()
+    };
+    let cases = [
+        (Some(parent), vec!["b", "c", "d", "f"]),
+        // Without it, the child delivers them all, as its sibling does
+        (None, SPLIT_TEST_KEYS.to_vec()),
+    ];
+    for (parent_range, keys) in cases {
+        simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let child = HashRange {
+                min: 0x4000_0000,
+                max: 0x7FFF_FFFF,
+                ..HashRange::default()
+            };
+            fc.set_split_hash_range(child, parent_range.clone(), 1)
+                .await;
+            let options = TermOptions {
+                notifications_enabled: true,
+                features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+                ..TermOptions::default()
+            };
+            env.install_split_test_snapshot(&fc, 1, &options).await;
+
+            let db = fc.db().unwrap();
+            let mut reader = db.notifications_reader(0);
+            let batches = crate::db::tests::read_notifications(&db, &mut reader)
+                .await
+                .unwrap()
+                .unwrap();
+            let notified: Vec<String> = batches
+                .iter()
+                .flat_map(crate::db::tests::notification_keys)
+                .collect();
+            assert_eq!(notified, keys, "{parent_range:?}");
+            drop(db);
+            fc.close().await.unwrap();
+        });
+    }
+}
+
 /// The keys of the snapshot of the split tests, written at the offsets 0..5.
 const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
@@ -2185,7 +2345,10 @@ fn split_test_hash_range() -> HashRange {
 
 /// Checks that the database of `fc` holds the records of `expected`, and none
 /// of the other keys of [`SPLIT_TEST_KEYS`], as Go's `assertSplitTestKeys`.
-async fn assert_split_test_keys<F: Fs + 'static>(fc: &FollowerController<F>, expected: &[(&str, &str)]) {
+async fn assert_split_test_keys<F: Fs + 'static>(
+    fc: &FollowerController<F>,
+    expected: &[(&str, &str)],
+) {
     for key in SPLIT_TEST_KEYS {
         let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
         assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");

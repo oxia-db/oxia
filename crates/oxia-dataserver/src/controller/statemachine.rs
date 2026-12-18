@@ -55,15 +55,25 @@ pub async fn apply_log_entry<F: Fs>(
     match value.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
-                .process_control_request(*request, entry.offset, entry.timestamp)
+                .process_control_request(*request, entry.offset, entry.timestamp, callback)
                 .await?;
             Ok(Some(checksum))
         }
         Some(log_entry_value::Value::Requests(requests)) => {
+            // A split child that holds all the records of its parent applies the
+            // parent's entries as the parent applied them
+            let parent_entry = db
+                .deferred_split_filter()
+                .is_some_and(|filter| entry.term <= filter.parent_term);
             for write in requests.writes {
-                let applied = db
-                    .process_write(write, entry.offset, entry.timestamp, callback, response)
-                    .await;
+                let (offset, timestamp) = (entry.offset, entry.timestamp);
+                let applied = if parent_entry {
+                    db.process_split_parent_write(write, offset, timestamp, callback, response)
+                        .await
+                } else {
+                    db.process_write(write, offset, timestamp, callback, response)
+                        .await
+                };
                 match applied {
                     Ok(()) | Err(db::DbError::WriteRejected(_)) => {}
                     Err(e) => return Err(e.into()),
@@ -92,7 +102,7 @@ pub async fn apply_log_entry_with_split_filter<F: Fs>(
     match value.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
-                .process_control_request(*request, entry.offset, entry.timestamp)
+                .process_control_request(*request, entry.offset, entry.timestamp, callback)
                 .await?;
             Ok(Some(checksum))
         }

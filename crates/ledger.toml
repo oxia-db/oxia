@@ -364,8 +364,8 @@ TestFollower_SplitHashRangeFiltering = { ported = "oxia_dataserver::controller::
 TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_snapshot_filter_survives_crash" }
 TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_replay_after_crash_keeps_filter" }
 TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_ends_at_new_term" }
-# Owed: TestFollower_SplitDeferredFilter, for the deferred split filter, which comes with the splits.
-# Owed: TestFollower_SplitDeferredFilterNotifications, for the deferred split filter, which comes with the splits.
+TestFollower_SplitDeferredFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_deferred_filter" }
+TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_deferred_filter_notifications" }
 # Owed: TestFollower_CrashAfterWalTrim, for the crash of a follower after its log's trimming, which comes with a test of the trimming through the follower.
 TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_rejected_write" }
 TestFollower_CumulativeAcks = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_cumulative_acks" }
@@ -478,7 +478,7 @@ TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia
 TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
 TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
 TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
-# Owed: TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild, for its split child, which comes with the split filters.
+TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
 # Owed: TestSecondaryIndices_ListFollowsKeySorting, for its run through the leader controller and its session, which come with them. test_secondary_indices_list_follows_key_sorting checks the lists and the range scans, through the index and of the keys, on the database, with the key of the session.
 # Owed: TestSecondaryIndexListAndRangeScanEndInclusive, for its run through the leader controller and its session, which come with them. test_secondary_index_list_and_range_scan_end_inclusive checks the lists and the range scans, through the index and of the keys, on the database, with the key of the session.
 TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
@@ -573,6 +573,20 @@ TestLeaderController_Freeze = { ported = "oxia_dataserver::controller::lead::lea
 TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_covers_accepted_writes" }
 TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_closed" }
 TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
+# Owed: TestLeaderController_SplitChildCopiesParent, for the snapshot that the leader's tests send an observer, which their fake of the followers refuses: oxia_dataserver::server::tests::test_server_split_as_the_coordinator_drives_it checks a child seeded by its parent and applying its entries, through the servers. oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_parent_writes checks that the child applies the parent's writes as the parent does.
+TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter" }
+TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter_waits_for_quorum" }
+TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter" }
+TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_session_delete_deferred_split_filter_notifications" }
+# Owed: TestSecondaryIndexes_DeferredSplitFilterRacingLastStep, for its FLOOR get, which comes with a hook of the database that runs the step after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step checks the list.
+TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_replaced_record" }
+# Owed: TestSecondaryIndexesDeferredSplitFilterRacingWrites, for its get, which comes with a hook of the database that writes after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes checks the list and the range scan.
+# Owed: TestSecondaryIndexes_DeferredSplitFilterQueryEnd, for the count of the checks of the entries and of the reads, which comes with a hook of the database. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_query_end checks the results of the list and of the gets.
+TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_without_feature" }
+TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
+TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter" }
+# Owed: TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails, for a check of an entry that fails, which comes with a hook of the database.
+# Owed: TestLeaderControllerReportsTheObserverAckOffsetGauge, for the gauge of the ack offset of an observer, which comes with the metrics of the data server.
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
 TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }
@@ -609,6 +623,7 @@ TestApplyLogEntry_ControlRequest = { ported = "oxia_dataserver::controller::stat
 TestApplyLogEntry_InvalidBytes = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_invalid_bytes" }
 TestApplyLogEntry_RejectedWrite = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_rejected_write" }
 TestApplyLogEntry_SplitFilter = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_split_filter" }
+TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_deferred_split_filter" }
 TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_multiple_entries" }
 TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
 TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_error" }
@@ -716,13 +731,45 @@ TestFilterDBForSplitFailsWhenStorageFails = { ported = "oxia_dataserver::db::spl
 TestFilterDBForSplitFailsWhenChunkFailsToBeCommitted = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_fails_when_chunk_fails_to_be_committed" }
 TestDBSetSplitFilterFailsWhenMarshalFails = { not_applicable = "The filter is three integers, which serde_json always encodes: the encoding has no error to fail with." }
 TestDBSetSplitFilterFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_filter::tests::test_db_set_split_filter_fails_when_write_fails" }
+TestDeferredSplitFilter_Reads = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_reads" }
+TestDeferredSplitFilter_ListSeek = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_list_seek" }
+TestDeferredSplitFilter_InternalKeys = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_internal_keys" }
+TestDeferredSplitFilter_Recovery = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_recovery" }
+TestDeferredSplitFilter_ParentWrites = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_parent_writes" }
+TestDeferredSplitFilter_ChildWrites = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_child_writes" }
+TestDeferredSplitFilter_Steps = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_steps" }
+TestDeferredSplitFilter_StepBytes = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_bytes" }
+TestDeferredSplitFilter_StepsHierarchicalKeys = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_steps_hierarchical_keys" }
+TestDeferredSplitFilter_StepKeepsChildRecords = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_keeps_child_records" }
+TestDeferredSplitFilter_UnreadableRecord = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_unreadable_record" }
+TestDeferredSplitFilter_RangeScanRacingLastStep = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_range_scan_racing_last_step" }
+TestEntryPartitionKeyRejectsMalformedEntry = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_entry_partition_key_rejects_malformed_entry" }
+TestDeferredSplitFilterChildWriteFailsWhenDropCallbackFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_child_write_fails_when_drop_callback_fails" }
+TestDeferredSplitFilterStepFailsWhenDropCallbackFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_step_fails_when_drop_callback_fails" }
+TestPrefixIteratorKeepsIndexEntry = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_prefix_iterator_keeps_index_entry" }
+TestDeferredSplitFilterGetFailsOnCorruptedRecord = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_get_fails_on_corrupted_record" }
+TestDeferredSplitFilterGetRejectsUnknownComparison = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_get_rejects_unknown_comparison" }
+TestKeptRecordsIteratorError = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_kept_records_iterator_error" }
+TestDBSetDeferredSplitFilterFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_db_set_deferred_split_filter_fails_when_write_fails" }
+TestDBSetDeferredSplitFilterFailsWhenMarshalFails = { not_applicable = "The filter is integers and a string, which serde_json always encodes: the encoding has no error to fail with." }
+# Owed: TestPrefixIteratorKeepsIndexEntryFailsWhenRecordReadFails, TestDeferredSplitFilterGetFailsWhenReadFails, TestKeptRecordsIteratorFailsWhenValueReadFails, for a read of the store that fails, which comes with a hook of the store: the reads of a small store are served from the cache that its open fills. test_deferred_split_filter_get_fails_on_corrupted_record checks that a get of a split child returns the error of a read.
+TestSplitNotificationsRange = { ported = "oxia_dataserver::db::split_notifications::tests::test_split_notifications_range" }
+TestInheritedNotifications_Filter = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter" }
+TestInheritedNotificationsFilterFailsOnCorruptedBatch = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter_fails_on_corrupted_batch" }
+TestInheritedNotificationsFilterFailsWhenMarshalFails = { not_applicable = "A batch of notifications is encoded with buffa, which has no error to fail with." }
+TestDB_InheritedNotifications = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications" }
+TestDB_InheritedNotificationsFilterCompletion = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_filter_completion" }
+TestDB_InheritedNotificationsChildOfChild = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_child_of_child" }
+TestDBCloseInheritedNotificationsFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_close_inherited_notifications_fails_when_write_fails" }
+TestDBPutInheritedNotificationsFailsWhenMarshalFails = { not_applicable = "The inherited notifications are integers, which serde_json always encodes: the encoding has no error to fail with." }
+TestDBProcessControlRequestFailsWhenClosingInheritedNotificationsFails = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_process_control_request_fails_when_closing_inherited_notifications_fails" }
 TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
 TestDB_ShowInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_show_internal_keys" }
 TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a record without its value into an entry of the pool, and copies out the strings that would point into the buffer, which the test overwrites. Rust decodes a record as a view of its bytes, which the borrow checker keeps alive and unchanged while the view lives: nothing is copied, and nothing outlives the bytes. The tests that read the records check the fields, e.g. test_db_get_client_identity." }
 TestDeserializeMetadataFailureDropsValue = { not_applicable = "As TestDeserializeMetadata, for the entry of the pool, which must not keep the value of a record that fails to decode. Such a record gives no view: the read fails, as test_db_get_fails_on_corrupted_record checks." }
 TestApplyPutDetachesRequestValue = { not_applicable = "Go's put fills an entry of the pool with the value of the request, then detaches it, so that the next decode into the entry doesn't write into the payload of the request. Rust has no pool of entries: a put encodes its record from the views of the request into the batch, and the borrow checker keeps the request from being written while it is borrowed." }
 TestNewDBFailsOnInvalidNamespace = { ported = "oxia_dataserver::db::tests::test_new_db_fails_on_invalid_namespace" }
-# Owed: TestNewDBFailsOnCorruptedInternalRecord, for its records of the split filters and of the notifications that a split child inherits, which come with the splits. test_new_db_fails_on_corrupted_internal_record checks the other records.
+TestNewDBFailsOnCorruptedInternalRecord = { ported = "oxia_dataserver::db::tests::test_new_db_fails_on_corrupted_internal_record" }
 TestDBProcessControlRequestRejectsUnknownType = { ported = "oxia_dataserver::db::tests::test_db_process_control_request_rejects_unknown_type" }
 TestDBProcessWriteFailsWhenDeleteRangeCallbackFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_delete_range_callback_fails" }
 TestDBProcessWriteLogsOperationsAtDebugLevel = { ported = "oxia_dataserver::db::tests::test_db_process_write_logs_operations_at_debug_level" }

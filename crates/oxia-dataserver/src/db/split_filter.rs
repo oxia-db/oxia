@@ -260,7 +260,7 @@ fn is_user_key_in_range(key: &[u8], entry: &StorageEntryView<'_>, hash_range: &H
     is_hash_in_range(xxh332(entry.partition_key.unwrap_or(key)), hash_range)
 }
 
-pub(super) fn is_hash_in_range(hash: u32, hash_range: &HashRange) -> bool {
+pub(crate) fn is_hash_in_range(hash: u32, hash_range: &HashRange) -> bool {
     hash >= hash_range.min && hash <= hash_range.max
 }
 
