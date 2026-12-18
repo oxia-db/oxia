@@ -73,3 +73,191 @@ fn test_write_error() {
             .starts_with("Error: ")
     );
 }
+
+/// The data server serves until SIGTERM, then closes and exits 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_server_stops_on_sigterm() {
+    let dir = TempDir::new("server-flags");
+    let [public, internal, metrics] = free_ports();
+    let wal = dir.path("wal");
+    let data = dir.path("db");
+    let server = RunningServer::start(&[
+        "server",
+        "-p",
+        &format!("127.0.0.1:{public}"),
+        "-i",
+        &format!("127.0.0.1:{internal}"),
+        "-m",
+        &format!("127.0.0.1:{metrics}"),
+        "--wal-dir",
+        &wal,
+        "--data-dir",
+        &data,
+        "--db-cache-size-mb",
+        "1",
+    ]);
+    server.wait_for("Started the data server");
+    std::net::TcpStream::connect(("127.0.0.1", public)).unwrap();
+    let logs = server.stop("TERM");
+    assert!(logs.contains("Shutting down the data server"), "{logs}");
+}
+
+/// The data server of --sconfig takes the changes of the file, and leaves
+/// out those that don't parse; SIGINT stops it too.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_server_with_sconfig() {
+    let dir = TempDir::new("server-sconfig");
+    let [public, internal, metrics] = free_ports();
+    let config = |level: &str| {
+        format!(
+            "server:\n  public:\n    bindAddress: \"127.0.0.1:{public}\"\n  internal:\n    \
+             bindAddress: \"127.0.0.1:{internal}\"\nstorage:\n  wal:\n    dir: \"{}\"\n  \
+             database:\n    dir: \"{}\"\n    readCacheSizeMB: 1\nobservability:\n  metric:\n    \
+             bindAddress: \"127.0.0.1:{metrics}\"\n  log:\n    level: \"{level}\"\n",
+            dir.path("wal"),
+            dir.path("db"),
+        )
+    };
+    let path = dir.path("dataserver.yaml");
+    std::fs::write(&path, config("info")).unwrap();
+    let server = RunningServer::start(&["server", "--sconfig", &path]);
+    server.wait_for("Started the data server");
+
+    std::fs::write(&path, "server: [").unwrap();
+    server.wait_for("parse updated configuration file failed");
+    std::fs::write(&path, config("debug")).unwrap();
+    server.wait_for("configuration file has changed.");
+    server.stop("INT");
+}
+
+/// The command fails, with its error, on a configuration that it can't read,
+/// parse or validate.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_server_returns_its_errors() {
+    let dir = TempDir::new("server-errors");
+    let invalid = dir.path("invalid.yaml");
+    std::fs::write(&invalid, "server:\n  public: [invalid yaml syntax\n").unwrap();
+    let same = dir.path("same");
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["--sconfig", &dir.path("missing.yaml")],
+            "No such file or directory",
+        ),
+        (&["--sconfig", &invalid], "yaml"),
+        (
+            &[
+                "--data-dir",
+                &same,
+                "--wal-dir",
+                &same,
+                "-p",
+                "127.0.0.1:0",
+                "-i",
+                "127.0.0.1:0",
+                "-m",
+                "127.0.0.1:0",
+            ],
+            "are the same directory",
+        ),
+    ];
+    for (args, expected) in cases {
+        let out = oxia_rs(&[&["server"][..], args].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("Error: ") && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+/// A process of `oxia-rs`, whose output is collected as it comes.
+#[cfg(target_os = "linux")]
+struct RunningServer {
+    child: std::process::Child,
+    output: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+#[cfg(target_os = "linux")]
+impl RunningServer {
+    fn start(args: &[&str]) -> RunningServer {
+        use std::io::Read;
+        use std::process::Stdio;
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = std::sync::Arc::<std::sync::Mutex<String>>::default();
+        let readers: [Box<dyn Read + Send>; 2] = [
+            Box::new(child.stdout.take().unwrap()),
+            Box::new(child.stderr.take().unwrap()),
+        ];
+        for mut reader in readers {
+            let output = std::sync::Arc::clone(&output);
+            std::thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(read @ 1..) = reader.read(&mut buffer) {
+                    let text = String::from_utf8_lossy(&buffer[..read]);
+                    output.lock().unwrap().push_str(&text);
+                }
+            });
+        }
+        RunningServer { child, output }
+    }
+
+    /// Waits for `text` in the output of the process.
+    fn wait_for(&self, text: &str) {
+        for _ in 0..600 {
+            if self.output.lock().unwrap().contains(text) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no {text:?} in {}", self.output.lock().unwrap());
+    }
+
+    /// Sends `signal` to the process, which must exit 0: its output.
+    fn stop(mut self, signal: &str) -> String {
+        let pid = self.child.id().to_string();
+        let killed = Command::new("kill").args(["-s", signal, &pid]).status();
+        assert!(killed.unwrap().success());
+        let status = self.child.wait().unwrap();
+        let output = self.output.lock().unwrap().clone();
+        assert!(status.success(), "{status}: {output}");
+        output
+    }
+}
+
+/// Ports that nothing listens on, for now.
+fn free_ports() -> [u16; 3] {
+    let listeners = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    listeners.map(|listener| listener.local_addr().unwrap().port())
+}
+
+/// A directory of the test's, removed after it.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let dir = std::env::temp_dir().join(format!("oxia-rs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

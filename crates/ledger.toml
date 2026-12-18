@@ -45,7 +45,11 @@ TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests:
 TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
 TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
 TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
-# Owed: TestExecReloadsChangedConfigFile, for the run of the command until its context is done, and its logs of the changes of the file, which come with a command that a test can stop. oxia_rs::server::tests::test_watch_config_publishes_the_changes_of_the_config_file checks that the options of the changed file are published, and not those of a file that fails to parse.
+TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
+TestExecReturnsConfigFileReadError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
+TestExecReturnsConfigFileParseError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
+TestExecReloadsChangedConfigFile = { ported = "oxia-cli tests/oxia_rs.rs::test_server_with_sconfig" }
+TestExecReturnsValidationError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 
 ["cmd/version"]
 TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }
