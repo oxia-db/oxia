@@ -71,9 +71,9 @@ What the Go server shares across shards, and what becomes of it:
 |---|---|
 | One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10). |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
-| One snapshot counter, for the names under `snapshots`. | One per shard: the path already has the shard's id. |
+| One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
 | One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
-| One meter provider, set when the process starts. | One per server, passed in (§6). |
+| One meter provider, set when the process starts. | The same: one for the process (§6). |
 
 ## 3. A shard on one core
 
@@ -298,8 +298,10 @@ bet on small shards.
   one. The conversion of a store to another key encoding renames its directories with
   `Fs::rename`, which renames a directory on disk and not on the simulated filesystem, so
   its tests run on disk; it empties the directories it removes, and takes an empty one for
-  a missing one. The installation of a snapshot and the cleanup of the snapshots wait for
-  them. Its `destroy` empties the directory of a store, which Go removes.
+  a missing one. The installation of a snapshot waits for them. The snapshots of a
+  previous run are removed with the standard library when the server starts, before its
+  cores open their stores, and the directory of a snapshot that is closed stays, empty,
+  until then. Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal
@@ -344,16 +346,16 @@ user of it (D3).
 - **The host talks through the handle.** It opens streams to shards through the
   router, with the frames the transport uses ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
-- **Several in one process.** Nothing is a process global: not the metrics, which take
-  a meter provider as roble's do; not the failpoints; not the log output, which goes to
-  whatever subscriber the host installed. Two servers in one process share nothing but
-  the allocator, and for now nanometer's registry: nanometer, which roble records its
-  metrics with, exports a metric through the first provider in the process that it was
-  created with, so the stores of a second server export their counters through the
-  first server's provider, and the histograms of both go out through any reader that
-  has nanometer's `Producer`. A registry per provider is nanometer's to add. The Go
-  tests that start three data servers in one process become Rust tests the same way,
-  and so does the simulation.
+- **Several in one process.** Nothing is a process global but the metrics: not the
+  failpoints; not the log output, which goes to whatever subscriber the host
+  installed. Two servers in one process share nothing but the allocator and the
+  metrics. nanometer, which Oxia and roble record their metrics with, keeps one
+  registry for the process, and exports a metric through the first provider in the
+  process that it was created with, so the metrics are the process's, as Go's global
+  meter provider has them: `oxia_common::metric` records them through one provider,
+  whose text format gives the series of every server together. A registry per
+  provider is nanometer's to add. The Go tests that start three data servers in one
+  process become Rust tests the same way, and so does the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

@@ -273,11 +273,12 @@ the latencies among them, through nanometer's `Producer`, which a reader of the
 OpenTelemetry SDK takes (§2): the tests give it to theirs, and the server will give it
 to its own. A store in another key encoding than the one asked for is converted as
 Go converts it, through the same directory names, which `Fs::rename` renames on disk:
-its tests run there. Left for later are Oxia's own metrics of a store, and the
-snapshots, which rename and remove directories, something roble's filesystem doesn't
-do. Once warm, a get and a
-scan's seeks and steps allocate nothing, whether the store records its metrics or not,
-but a get that reads past the internal keys on a snapshot. What roble allocates
+its tests run there. The snapshots are ported too: a store is checkpointed into one,
+whose files are read in chunks, and a leader's is installed in place of a store,
+through renames and syncs that the tests crash on the simulated disk
+([compatibility](4-compatibility.md) §2.3). Left for later are Oxia's own metrics of a
+store. Once warm, a get and a scan's seeks and steps allocate nothing, whether the
+store records its metrics or not, but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 
 **The bytes of a write: the same.** The `db` module applies the writes and the control
@@ -295,9 +296,11 @@ which the tracker of the notifications caches for the readers. What allocates is
 decoding of the views (above), and the reads of a batch, which return their values in
 buffers of their own. A pass of the trimmer of the notifications deletes the batches
 past their retention, in a batch of its own, outside the checksum, while it holds the
-database as a write does. One range deletion that Go writes, roble refuses
-([architecture](2-architecture.md) §5). Left for later are the proposals of the leader,
-the task that runs the passes of the trimmer, and the splits.
+database as a write does: a task of the database runs one every tenth of the retention,
+within 500 ms and 5 minutes, from its open to its close. One range deletion that Go
+writes, roble refuses ([architecture](2-architecture.md) §5). The proposals of the
+leader are ported too, and the filters of a split child's data and notifications. Left
+for later are the splits themselves.
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through
