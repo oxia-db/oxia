@@ -379,7 +379,7 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower_after_close" }
 TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
 TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_checkpoint_fails_when_closed" }
 TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_commit_offset_fails_when_closed" }

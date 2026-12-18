@@ -117,6 +117,20 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
 }
 
 #[test]
+fn test_shards_director_get_or_create_follower_after_close() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        Shard::close(Rc::clone(&sd)).await;
+
+        let err = sd
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+    });
+}
+
+#[test]
 fn test_shards_director_checkpoint_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);

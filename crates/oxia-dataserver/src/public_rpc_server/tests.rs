@@ -273,6 +273,11 @@ fn test_public_rpc_server_read() {
             .collect();
         assert_eq!(values, [vec![large], vec![b"v".to_vec()]]);
 
+        // No gets, no response
+        let (responses, status) = calls.call(&led, "Read", &PbReadRequest::default()).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert!(responses.is_empty());
+
         led.get_leader().unwrap().close().await.unwrap();
         let (_, status) = calls.call(&led, "Read", &request).await;
         assert_eq!(
