@@ -35,6 +35,7 @@ use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::db::{Checkpoint, kvstore};
@@ -52,6 +53,7 @@ pub struct ShardsDirector<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     wal_factory: wal::Factory<F>,
     rpc: Rc<R>,
+    assignments: Rc<ShardAssignmentsDispatcher>,
     /// The leaders of the core's shards, by shard, as Go's director's
     /// `leaders`: each shard's slot keeps its own entry.
     leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
@@ -60,18 +62,21 @@ pub struct ShardsDirector<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, on `runtime`, and whose leaders call their followers
-    /// through `rpc`.
+    /// through `rpc`. The public calls that reach a shard it doesn't lead get
+    /// the leader that the core's `assignments` name, as Go's `resolveLeader`.
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
         wal_factory: wal::Factory<F>,
         rpc: Rc<R>,
+        assignments: Rc<ShardAssignmentsDispatcher>,
     ) -> Rc<Self> {
         Rc::new(ShardsDirector {
             runtime,
             kv_factory,
             wal_factory,
             rpc,
+            assignments,
             leaders: RefCell::default(),
         })
     }
@@ -142,6 +147,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The runtime of the shard's core.
     pub fn runtime(&self) -> &Runtime {
         &self.director.runtime
+    }
+
+    /// The core's copy of the assignments.
+    pub fn assignments(&self) -> &ShardAssignmentsDispatcher {
+        &self.director.assignments
     }
 
     /// The leader of the shard, as Go's `GetLeader`.
@@ -499,4 +509,4 @@ impl From<DirectorError> for oxia_common::rpc::grpc::Status {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -151,16 +151,17 @@ fn test_shards_director_with_database_fails_when_closed() {
     });
 }
 
-type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
+pub(crate) type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
 
-struct Env {
-    kv: Rc<kvstore::Factory<SimFs>>,
-    shards: Rc<Shards<Sd>>,
+pub(crate) struct Env {
+    pub(crate) kv: Rc<kvstore::Factory<SimFs>>,
+    pub(crate) shards: Rc<Shards<Sd>>,
+    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl Env {
     /// The director of `shard`, which the core runs.
-    fn shard(&self, shard: i64) -> Rc<Sd> {
+    pub(crate) fn shard(&self, shard: i64) -> Rc<Sd> {
         self.shards.take(Update::Added {
             shard,
             core: CoreId(1),
@@ -169,7 +170,7 @@ impl Env {
     }
 }
 
-fn simulate(test: impl AsyncFnOnce(Env)) {
+pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
     let fs = SimFs::new();
@@ -190,11 +191,16 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             ..wal::FactoryOptions::default()
         },
     );
+    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(runtime, Rc::clone(&kv), wal, rpc);
+    let director = ShardsDirector::new(runtime, Rc::clone(&kv), wal, rpc, Rc::clone(&assignments));
     let (control, _inbox) = inbox();
     let shards = Shards::new(CoreId(1), control, move |shard, entry| {
         director.new_shard(shard, entry)
     });
-    simulation.block_on(test(Env { kv, shards }));
+    simulation.block_on(test(Env {
+        kv,
+        shards,
+        assignments,
+    }));
 }

@@ -22,6 +22,7 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, GetResponse, GetSequenceUpdatesRequestView,
@@ -37,8 +38,12 @@ use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::lead::session_manager::SessionError;
 use crate::controller::shards_director::ShardDirector;
 use crate::internal_rpc_server::{cancelled, decode_error, ok, request, respond};
+use crate::router::service::not_leader;
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
+
+#[cfg(test)]
+mod tests;
 
 const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
@@ -51,6 +56,9 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
     stream: ShardEnd,
 ) {
     let status = match director.get_leader() {
+        Err(ProtocolError::NodeIsNotLeader) => {
+            Err(not_leader(director.shard(), Some(director.assignments())))
+        }
         Err(error) => Err(Status::from(error)),
         Ok(leader) => match stream.head().method.name {
             "Write" => write(&leader, &stream).await,

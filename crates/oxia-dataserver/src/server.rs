@@ -106,9 +106,10 @@ impl Server {
         S: Shard,
         N: Fn(i64, Entry<S>) -> S + 'static,
     {
-        start_cores(options, move |runtime: &Runtime, _: &InstanceId| {
-            new_shards(runtime)
-        })
+        start_cores(
+            options,
+            move |runtime: &Runtime, _: &InstanceId, _: &Assignments| new_shards(runtime),
+        )
     }
 
     /// Starts a data server with `options`, as Go's `New`: each core runs the
@@ -128,7 +129,7 @@ impl Server {
         let cores = options.server.cores().get();
         start_cores(
             options,
-            move |runtime: &Runtime, instance_id: &InstanceId| {
+            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
                 let cache_size_mb =
                     usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
                 let kv_factory = kvstore::Factory::new(
@@ -162,8 +163,13 @@ impl Server {
                     replication_tls.clone(),
                     move || instance_id.get().cloned().unwrap_or_default(),
                 );
-                let director =
-                    ShardsDirector::new(runtime.clone(), Rc::new(kv_factory), wal_factory, rpc);
+                let director = ShardsDirector::new(
+                    runtime.clone(),
+                    Rc::new(kv_factory),
+                    wal_factory,
+                    rpc,
+                    Rc::clone(assignments),
+                );
                 if !checksum_interval.is_zero() {
                     let scheduler =
                         ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
@@ -251,16 +257,19 @@ pub enum ThreadError {
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
 /// What a core calls, on its thread, for what makes its shards.
-type Factory<S> = Box<dyn FnOnce(&Runtime, &InstanceId) -> NewShard<S> + Send>;
+type Factory<S> = Box<dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> NewShard<S> + Send>;
 
 /// The id of the instance that a core's server is bound to, once it is.
 type InstanceId = Rc<OnceCell<String>>;
+
+/// The core's copy of the assignments.
+type Assignments = Rc<ShardAssignmentsDispatcher>;
 
 /// Starts the server with `options`, as [`Server::start`], each core with what
 /// `new_shards` makes for it, from its runtime and its instance id.
 fn start_cores<S, N>(
     mut options: Options,
-    new_shards: impl Fn(&Runtime, &InstanceId) -> N + Clone + Send + 'static,
+    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> N + Clone + Send + 'static,
 ) -> Result<Server, StartError>
 where
     S: Shard,
@@ -271,9 +280,11 @@ where
     // The threads are then generic over the shard alone
     let factories = (0..options.server.cores().get()).map(|_| {
         let new_shards = new_shards.clone();
-        Box::new(move |runtime: &Runtime, instance_id: &InstanceId| {
-            Box::new(new_shards(runtime, instance_id)) as NewShard<S>
-        }) as Factory<S>
+        Box::new(
+            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
+                Box::new(new_shards(runtime, instance_id, assignments)) as NewShard<S>
+            },
+        ) as Factory<S>
     });
     start_threads(options, factories.collect())
 }
@@ -687,14 +698,15 @@ async fn run_core<S: Shard>(
 /// that the control thread sends, until it sends no more.
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     let instance_id = Rc::new(core.instance_id.map_or_else(OnceCell::new, OnceCell::from));
+    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let state = Rc::new(CoreState {
         shards: Shards::new(
             core.id,
             core.table,
-            (core.new_shards)(&runtime, &instance_id),
+            (core.new_shards)(&runtime, &instance_id, &assignments),
         ),
         streams: Streams::new(core.id, core.inboxes),
-        assignments: ShardAssignmentsDispatcher::new(),
+        assignments,
         instance_id,
     });
     // Go starts the internal server first

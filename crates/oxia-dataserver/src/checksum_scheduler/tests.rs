@@ -113,7 +113,7 @@ fn simulate(
         },
     );
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc);
+    let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc, Rc::default());
     let shards = Shards::new(CoreId(0), inbox().0, {
         let director = Rc::clone(&director);
         move |shard, entry| director.new_shard(shard, entry)

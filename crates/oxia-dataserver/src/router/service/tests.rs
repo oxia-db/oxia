@@ -769,7 +769,7 @@ impl Core {
         let state = Rc::new(CoreState {
             shards: Shards::new(core, control, new_shard),
             streams: Streams::new(core, inboxes),
-            assignments: ShardAssignmentsDispatcher::new(),
+            assignments: Rc::default(),
             instance_id: Rc::default(),
         });
         let task = serve_inbox(inbox, Rc::clone(&state));
@@ -804,7 +804,10 @@ impl Core {
         let state = CoreState {
             shards: Rc::clone(&self.state.shards),
             streams: Rc::clone(&self.state.streams),
-            assignments: ShardAssignmentsDispatcher::standalone(2, KeySortingType::UNKNOWN),
+            assignments: Rc::new(ShardAssignmentsDispatcher::standalone(
+                2,
+                KeySortingType::UNKNOWN,
+            )),
             instance_id: Rc::default(),
         };
         Rc::new(PublicRouter::new(Rc::new(state), false))
