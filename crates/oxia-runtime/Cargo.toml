@@ -27,9 +27,10 @@ compio = { workspace = true, features = ["time"] }
 thiserror.workspace = true
 
 [dev-dependencies]
-compio = { workspace = true, features = ["macros"] }
+compio = { workspace = true, features = ["macros", "net"] }
+libc.workspace = true
 oxia-alloc-counter.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["thread"] }
 
 [lints]
 workspace = true
