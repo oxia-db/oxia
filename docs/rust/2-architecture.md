@@ -295,9 +295,11 @@ bet on small shards.
 - Its write-stall metrics, which its own list of metrics still owes, now that the
   store's metrics are roble's ([compatibility](4-compatibility.md) §4).
 - The operations on directories that its filesystem doesn't have: renaming and removing
-  one. The conversion of a store to another key encoding, the restore of its backup, the
-  installation of a snapshot and the cleanup of the snapshots do them, and their tests
-  wait for them. Its `destroy` empties the directory of a store, which Go removes.
+  one. The conversion of a store to another key encoding renames its directories with
+  `Fs::rename`, which renames a directory on disk and not on the simulated filesystem, so
+  its tests run on disk; it empties the directories it removes, and takes an empty one for
+  a missing one. The installation of a snapshot and the cleanup of the snapshots wait for
+  them. Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal

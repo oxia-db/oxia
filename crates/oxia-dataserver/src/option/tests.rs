@@ -561,13 +561,13 @@ const CHILD: &str = "OXIA_TEST_CHILD";
 /// with `$PWD` set to `pwd`.
 fn child(name: &str, case: &str, cwd: &Path, pwd: &Path) -> Output {
     let (_, module) = module_path!().split_once("::").unwrap();
-    Command::new(env::current_exe().unwrap())
-        .args([format!("{module}::{name}").as_str(), "--exact"])
-        .env(CHILD, case)
-        .env("PWD", pwd)
-        .current_dir(cwd)
-        .output()
-        .unwrap()
+    crate::tests::output(
+        Command::new(env::current_exe().unwrap())
+            .args([format!("{module}::{name}").as_str(), "--exact"])
+            .env(CHILD, case)
+            .env("PWD", pwd)
+            .current_dir(cwd),
+    )
 }
 
 /// Checks that the process of a test ran it, and that it passed.

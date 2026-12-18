@@ -1381,22 +1381,6 @@ pub enum DbError {
         /// The name in the marker.
         name: String,
     },
-    /// The store has another key encoding than the one asked for. Go converts
-    /// it, which is not ported yet.
-    #[error(
-        "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
-        dir.display(),
-        found.name(),
-        wanted.name()
-    )]
-    OtherKeyEncoding {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// The encoding of the store.
-        found: Encoder,
-        /// The encoding asked for.
-        wanted: Encoder,
-    },
     /// The store has no marker of its key encoding: it is in the encoding
     /// before them, which roble can't read. A Go server of 0.15 or later
     /// converts it when it opens it (D20).
@@ -1409,20 +1393,15 @@ pub enum DbError {
         /// The directory of the store.
         dir: PathBuf,
     },
-    /// A conversion of the store by the Go server didn't finish: it left a
-    /// backup of the store's directory, which the Go server puts back, or
-    /// removes, when it opens the store again (`formats`).
-    #[error(
-        "the store in {} has a backup in {}, from a conversion of the Go server that didn't \
-         finish: open the shard with the Go server, which puts the backup back or removes it",
-        dir.display(),
-        backup.display()
-    )]
-    UnfinishedConversion {
+    /// The conversion of the store to another key encoding failed at `step`.
+    #[error("failed to convert the store in {}: {step}: {source}", dir.display())]
+    Conversion {
         /// The directory of the store.
         dir: PathBuf,
-        /// The directory of the backup.
-        backup: PathBuf,
+        /// The step of the conversion that failed, as Go names it.
+        step: &'static str,
+        /// Why.
+        source: roble::Error,
     },
     /// The store couldn't be opened.
     #[error("failed to open the store in {}: {source}", dir.display())]
