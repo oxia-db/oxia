@@ -15,7 +15,9 @@
 use std::path::Path;
 
 use http::HeaderMap;
-use oxia_proto::io::oxia::proto::v1::{GetRequest, GetRequestView, GetResponse, KeyComparisonType};
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, WriteRequest,
+};
 use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, NewTermOptions, NewTermRequest,
     SnapshotChunk, TruncateRequest,
@@ -28,7 +30,7 @@ use super::*;
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
 use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
-use crate::db::tests::{put, puts};
+use crate::db::tests::{delete_range, list, put, puts};
 use crate::db::{NoOpCallback, read_checkpoint};
 use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
@@ -1320,6 +1322,70 @@ fn test_follower_controller_state_applier_logs_at_debug_level() {
     });
     for message in ["Apply committed entries", "Reading entry"] {
         assert!(logs.iter().any(|line| line.contains(message)), "{logs:#?}");
+    }
+}
+
+#[test]
+fn test_follower_rejected_write() {
+    let sequential_put = |value: &str, deltas: &[u64]| {
+        let mut put = put("s", value);
+        put.partition_key = Some("s".into());
+        put.sequence_key_delta = deltas.to_vec();
+        put
+    };
+    for rejected in [
+        // Fewer deltas than the parts of the sequence
+        puts(vec![sequential_put("1", &[1])]),
+        // Without an end, the range reaches the notification records
+        WriteRequest {
+            delete_ranges: vec![delete_range("a", "")],
+            ..WriteRequest::default()
+        },
+    ] {
+        simulate(async |env| {
+            // The database keeps the key sorting it was created with
+            let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+            let fc = env.replicating_follower().await;
+            let stream = env.append_entries(&fc, 1);
+            let append = |offset, request, commit_offset| {
+                let mut entry = write_entry(offset, request);
+                entry.term = 1;
+                Append {
+                    term: 1,
+                    entry: entry.into(),
+                    commit_offset,
+                    ..Append::default()
+                }
+            };
+            let first = puts(vec![put("a", "a"), sequential_put("0", &[1, 1])]);
+            stream.add_request(append(0, first, INVALID_OFFSET)).await;
+            stream.add_request(append(1, rejected.clone(), 0)).await;
+            let last = puts(vec![put("b", "b")]);
+            stream.add_request(append(2, last, 2)).await;
+            for offset in 0..3 {
+                assert_eq!(stream.get_response().await, offset);
+            }
+            while fc.commit_offset() != 2 {
+                env.runtime.sleep(Duration::from_millis(10)).await;
+            }
+
+            let keys = list(&fc.db().unwrap(), &ListRequest::default()).await;
+            assert_eq!(
+                keys,
+                ["a", "b", "s-00000000000000000001-00000000000000000001"]
+            );
+
+            // The entry was applied: after a restart, the follower doesn't go
+            // through it again
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+            let fc = env.open().await;
+            assert_eq!(fc.commit_offset(), 2);
+            fc.close().await.unwrap();
+        });
     }
 }
 

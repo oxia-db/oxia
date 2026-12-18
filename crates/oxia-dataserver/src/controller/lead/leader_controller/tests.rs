@@ -14,8 +14,9 @@
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetResponse, GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch,
-    NotificationType, Status,
+    CreateSessionRequest, CreateSessionRequestView, GetRequest, GetResponse,
+    GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch, NotificationType,
+    ReadRequest, ReadRequestView, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
@@ -34,8 +35,8 @@ use crate::controller::lead::follower_cursor::tests::NoSnapshot;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, put, puts};
-use crate::db::{NoOpCallback, read_checkpoint};
+use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
+use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 
@@ -51,6 +52,8 @@ fn test_leader_controller_not_initialized() {
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         assert_eq!(err.to_string(), "oxia: node is not leader");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.sync().await.unwrap();
         lc.close().await.unwrap();
     });
@@ -89,6 +92,27 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(lc.term(), 1);
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 0);
+
+        let response = lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        let version = response.puts[0].version.as_option().unwrap();
+        assert_eq!(version.version_id, 0);
+        assert_ne!(version.created_timestamp, 0);
+        assert_eq!(version.created_timestamp, version.modified_timestamp);
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term(), 2);
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -302,11 +326,10 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(lc.applied_offset.get(), 3);
         assert_eq!(next_offset(&lc), 4);
         for key in ["key-0", "key-1", "key-2"] {
-            assert_eq!(
-                get(&lc.db().unwrap(), key).await.status,
-                Status::OK,
-                "{key}"
-            );
+            let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].status, Status::OK, "{key}");
+            assert_eq!(results[0].value.as_deref(), Some(&b"v"[..]));
         }
 
         let response = new_term(&lc, 3).await.unwrap();
@@ -378,6 +401,24 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 10);
+        // A session id is the offset of the entry that registers the session
+        let request = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: 5_000,
+            ..CreateSessionRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
+        assert_eq!(lc.create_session(&view).await.unwrap().session_id, 10);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 10));
+        assert_eq!(
+            response.commit_offset,
+            Some(10),
+            "the entry of the term it led"
+        );
         lc.close().await.unwrap();
     });
 }
@@ -420,9 +461,10 @@ fn test_leader_controller_write() {
             assert_eq!(version.created_timestamp, version.modified_timestamp);
         }
         for key in ["a", "b"] {
-            let found = get(&lc.db().unwrap(), key).await;
-            assert_eq!(found.status, Status::OK, "{key}");
-            assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
+            let found = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].status, Status::OK, "{key}");
+            assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
         }
         assert_eq!(lc.applied_offset.get(), 1);
 
@@ -459,11 +501,25 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(get(&lc.db().unwrap(), "b").await.status, Status::OK);
+        let higher = GetRequest {
+            key: "s-".into(),
+            comparison_type: KeyComparisonType::HIGHER.into(),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get_value("b"), higher]).await.unwrap();
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"b"[..]));
+        assert_eq!(
+            results[1].key.as_deref(),
+            Some(&b"s-00000000000000000001-00000000000000000001"[..])
+        );
 
         let err = lc.write(sequential_put(&[1])).await.unwrap_err();
         assert!(
-            matches!(err, LeaderError::Db(DbError::WriteRejected(_))),
+            matches!(
+                err,
+                LeaderError::Db(DbError::WriteRejected(Rejection::InvalidSequentialKey(_)))
+            ),
             "{err}"
         );
         // After the 3 entries, the entry of term 2, then the rejected write
@@ -495,10 +551,19 @@ fn test_leader_controller_write_larger_than_wal_segment() {
             );
             assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
         }
-        assert_eq!(
-            get(&lc.db().unwrap(), "large").await.status,
-            Status::KEY_NOT_FOUND
-        );
+        let gets = vec![
+            GetRequest {
+                key: "large".into(),
+                ..GetRequest::default()
+            },
+            get_value("a"),
+            get_value("b"),
+        ];
+        let results = read_all(&lc, gets).await.unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].status, Status::KEY_NOT_FOUND);
+        assert_eq!(results[1].value.as_deref(), Some(&b"a"[..]));
+        assert_eq!(results[2].value.as_deref(), Some(&b"b"[..]));
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
@@ -907,10 +972,10 @@ fn test_leader_controller_become_leader_rf2() {
         assert_eq!(response.puts[0].status, Status::OK);
         assert_eq!(response.puts[0].version.version_id, 0);
         assert_eq!(env.rpc.sent("f1"), vec![0]);
-        assert_eq!(
-            get(&lc.db().unwrap(), "a").await.value.as_deref(),
-            Some(&b"a"[..])
-        );
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"a"[..]));
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
@@ -918,6 +983,8 @@ fn test_leader_controller_become_leader_rf2() {
         assert_eq!(lc.status(), ServingStatus::FENCED);
         assert!(lc.state.borrow().followers.is_empty());
         let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.close().await.unwrap();
     });
@@ -1945,6 +2012,24 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 
 async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
+}
+
+/// The records that `gets` read through the leader, as Go's `readAll`.
+async fn read_all(lc: &Lc, gets: Vec<GetRequest>) -> Result<Vec<GetResponse>, LeaderError> {
+    let request = ReadRequest {
+        shard: Some(SHARD),
+        gets,
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut results = Vec::new();
+    lc.read(&view, async |response: &GetResponse| {
+        results.push(response.clone());
+        Ok(())
+    })
+    .await?;
+    Ok(results)
 }
 
 async fn entries(lc: &Lc) -> Vec<LogEntry> {
