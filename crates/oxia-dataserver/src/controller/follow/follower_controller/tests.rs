@@ -1898,14 +1898,16 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
 }
 
 /// A snapshot installed while the state applier reads the committed entries
-/// of the log, at each of its steps: the applier applies none of the entries
-/// it read before over the snapshot.
+/// of the log, at each of its steps, whether it ends after them or before:
+/// the applier applies none of the entries it read before over the snapshot,
+/// and reads none after it from the new log.
 #[test]
 fn test_follower_controller_install_snapshot_while_applying_committed_entries() {
     let mut logs = Vec::new();
-    let cases = [true, false]
-        .map(|restarted| (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, seed, n))));
-    for (restarted, seed, n) in cases.into_iter().flatten() {
+    let cases = [(true, 99), (false, 99), (true, 4), (false, 4)].map(|(restarted, last)| {
+        (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, last, seed, n)))
+    });
+    for (restarted, last, seed, n) in cases.into_iter().flatten() {
         logs.extend(capture_logs(|| {
             simulate_seed(seed, async |env| {
                 let mut fc = env.replicating_follower().await;
@@ -1915,7 +1917,7 @@ fn test_follower_controller_install_snapshot_while_applying_committed_entries() 
                     fc = env.open().await;
                     truncate(&fc, 1, 1, 19).await.unwrap();
                 }
-                let chunks = env.snapshot_chunks(1).await;
+                let chunks = env.snapshot_chunks_up_to(1, last).await;
                 let stream = env.append_entries(&fc, 1);
                 env.fs.pause_at(n);
                 stream
@@ -1928,9 +1930,11 @@ fn test_follower_controller_install_snapshot_while_applying_committed_entries() 
                 ));
                 env.install_snapshot(&fc, &chunks).await.unwrap();
                 env.runtime.sleep(Duration::from_secs(1)).await;
-                assert_eq!(fc.commit_offset(), 99);
+                assert_eq!(fc.commit_offset(), last);
                 assert_eq!(read_value(&fc, "a").await, None);
-                assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                let key = format!("key-{last}");
+                let value = format!("value-{last}");
+                assert_eq!(read_value(&fc, &key).await, Some(value));
                 fc.close().await.unwrap();
             });
         }));
@@ -2328,6 +2332,12 @@ impl<F: Fs + 'static> Env<F> {
     /// The chunks of a snapshot of a leader's database in `term`, with the
     /// entries up to offset 99, as Go's `snapshotChunks`.
     async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        self.snapshot_chunks_up_to(term, 99).await
+    }
+
+    /// The chunks of a snapshot of a leader's database in `term`, with the
+    /// entries up to offset `last`.
+    async fn snapshot_chunks_up_to(&self, term: i64, last: i64) -> Vec<SnapshotChunk> {
         let db = Db::open(
             &self.leader_kv,
             NAMESPACE,
@@ -2336,7 +2346,7 @@ impl<F: Fs + 'static> Env<F> {
         )
         .await
         .unwrap();
-        for i in 0..100 {
+        for i in 0..=last {
             let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
             apply(&db, &entry).await;
         }
