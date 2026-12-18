@@ -25,10 +25,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io;
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
-use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -45,10 +42,10 @@ use oxia_runtime::Runtime;
 use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::super::AuthError;
-use crate::rpc::tcp::{self, TcpIo, TlsIo};
+use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
 use crate::security::ClientTlsConfig;
 
 /// Go's `base64.RawURLEncoding`: the URL's alphabet, without padding, and
@@ -992,40 +989,4 @@ where
     let (parts, body) = response.into_parts();
     let body = body.collect().await.map_err(|error| error.to_string())?;
     Ok(http::Response::from_parts(parts, body.to_bytes()))
-}
-
-/// The IO of a connection, with hyper's traits.
-struct HyperIo<I>(I);
-
-impl<I: AsyncRead + Unpin> hyper::rt::Read for HyperIo<I> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        mut buf: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<io::Result<()>> {
-        let mut bytes = [0; 8192];
-        let len = bytes.len().min(buf.remaining());
-        let mut read = ReadBuf::new(&mut bytes[..len]);
-        ready!(Pin::new(&mut self.0).poll_read(cx, &mut read))?;
-        buf.put_slice(read.filled());
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl<I: AsyncWrite + Unpin> hyper::rt::Write for HyperIo<I> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
-    }
 }

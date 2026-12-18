@@ -346,16 +346,16 @@ user of it (D3).
 - **The host talks through the handle.** It opens streams to shards through the
   router, with the frames the transport uses ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
-- **Several in one process.** Nothing is a process global: not the metrics, which take
-  a meter provider as roble's do; not the failpoints; not the log output, which goes to
-  whatever subscriber the host installed. Two servers in one process share nothing but
-  the allocator, and for now nanometer's registry: nanometer, which roble records its
-  metrics with, exports a metric through the first provider in the process that it was
-  created with, so the stores of a second server export their counters through the
-  first server's provider, and the histograms of both go out through any reader that
-  has nanometer's `Producer`. A registry per provider is nanometer's to add. The Go
-  tests that start three data servers in one process become Rust tests the same way,
-  and so does the simulation.
+- **Several in one process.** Nothing is a process global but the metrics: not the
+  failpoints; not the log output, which goes to whatever subscriber the host
+  installed. Two servers in one process share nothing but the allocator and the
+  metrics. nanometer, which Oxia and roble record their metrics with, keeps one
+  registry for the process, and exports a metric through the first provider in the
+  process that it was created with, so the metrics are the process's, as Go's global
+  meter provider has them: `oxia_common::metric` records them through one provider,
+  which every server's `/metrics` serves, the series of both servers together. A
+  registry per provider is nanometer's to add. The Go tests that start three data
+  servers in one process become Rust tests the same way, and so does the simulation.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

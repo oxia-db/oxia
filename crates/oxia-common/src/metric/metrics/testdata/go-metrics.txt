@@ -1,0 +1,88 @@
+# HELP oxia_build_info The build of the running oxia binary
+# TYPE oxia_build_info gauge
+oxia_build_info{commit="unknown",go_version="go1.27.0",otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",version="1.2.3"} 1
+# HELP oxia_dataserver_db_checksum_count checksum
+# TYPE oxia_dataserver_db_checksum_count gauge
+oxia_dataserver_db_checksum_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 123
+# HELP oxia_server_db_puts_count_total puts
+# TYPE oxia_server_db_puts_count_total counter
+oxia_server_db_puts_count_total{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 1
+# HELP oxia_server_kv_batch_count count
+# TYPE oxia_server_kv_batch_count histogram
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1"} 0
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="5"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="10"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="20"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="50"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="100"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="200"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="500"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1000"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="10000"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="20000"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="50000"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="100000"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1e+06"} 1
+oxia_server_kv_batch_count_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="+Inf"} 1
+oxia_server_kv_batch_count_sum{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 3
+oxia_server_kv_batch_count_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 1
+# HELP oxia_server_kv_batch_size_bytes size
+# TYPE oxia_server_kv_batch_size_bytes histogram
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="16"} 0
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="32"} 0
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="64"} 0
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="128"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="256"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="512"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1024"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="2048"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="4096"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="8192"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="16384"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="32768"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="65536"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="131072"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="262144"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="524288"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1.048576e+06"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="2.097152e+06"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="4.194304e+06"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="8.388608e+06"} 1
+oxia_server_kv_batch_size_bytes_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="+Inf"} 1
+oxia_server_kv_batch_size_bytes_sum{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 100
+oxia_server_kv_batch_size_bytes_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 1
+# HELP oxia_server_leaders_count leaders
+# TYPE oxia_server_leaders_count gauge
+oxia_server_leaders_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version=""} 1
+# HELP oxia_server_wal_append_bytes_total bytes appended
+# TYPE oxia_server_wal_append_bytes_total counter
+oxia_server_wal_append_bytes_total{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 10
+# HELP oxia_server_wal_append_latency_milliseconds lat
+# TYPE oxia_server_wal_append_latency_milliseconds histogram
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="0.1"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="0.2"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="0.5"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="2"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="5"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="10"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="20"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="50"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="100"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="200"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="500"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="1000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="2000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="5000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="10000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="20000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="50000"} 1
+oxia_server_wal_append_latency_milliseconds_bucket{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3",le="+Inf"} 1
+oxia_server_wal_append_latency_milliseconds_sum{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 0
+oxia_server_wal_append_latency_milliseconds_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 1
+# HELP oxia_server_wal_entries_count entries
+# TYPE oxia_server_wal_entries_count gauge
+oxia_server_wal_entries_count{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 7
+# HELP oxia_server_wal_trim_count_total trims
+# TYPE oxia_server_wal_trim_count_total counter
+oxia_server_wal_trim_count_total{otel_scope_name="oxia",otel_scope_schema_url="",otel_scope_version="",oxia_namespace="default",shard="3"} 1

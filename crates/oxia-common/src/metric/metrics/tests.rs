@@ -1,0 +1,283 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use compio_tls::rustls::pki_types::ServerName;
+use compio_tls::rustls::{ClientConnection, StreamOwned};
+use oxia_runtime::Simulation;
+
+use super::*;
+use crate::metric::{
+    Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter, new_gauge,
+    new_latency_histogram, new_sync_gauge, new_up_down_counter,
+};
+use crate::security::TlsOptions;
+use crate::security::tests::{Authority, TempDir};
+
+/// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
+/// same metrics recorded the same way: testdata/go-metrics.txt.
+#[test]
+fn test_gather_matches_go() {
+    let shard = labels_for_shard("default", 3);
+    let sim = Simulation::new(1);
+    let runtime = sim.runtime();
+    new_counter(
+        "oxia_server_wal_append",
+        "bytes appended",
+        Unit::BYTES,
+        &shard,
+    )
+    .add(10);
+    new_counter("oxia_server_wal_trim", "trims", Unit("count"), &shard).inc();
+    new_counter("oxia_server_db_puts", "puts", Unit("count"), &shard).inc();
+    new_up_down_counter("oxia_server_leaders_count", "leaders", Unit("count"), &[]).inc();
+    let _entries = new_gauge(
+        "oxia_server_wal_entries",
+        "entries",
+        Unit("count"),
+        &shard,
+        || 7,
+    );
+    let checksum = new_sync_gauge(
+        "oxia_dataserver_db_checksum",
+        "checksum",
+        Unit("count"),
+        &shard,
+    );
+    checksum.record(123);
+    new_latency_histogram("oxia_server_wal_append_latency", "lat", &shard)
+        .timer(&runtime)
+        .done();
+    new_bytes_histogram("oxia_server_kv_batch_size", "size", &shard).record(100);
+    new_count_histogram("oxia_server_kv_batch_count", "count", &shard).record(3);
+    let build = [
+        KeyValue::new("commit", "unknown"),
+        KeyValue::new("go_version", "go1.27.0"),
+        KeyValue::new("version", "1.2.3"),
+    ];
+    let _build = new_gauge(
+        "oxia_build_info",
+        "The build of the running oxia binary",
+        Unit(""),
+        &build,
+        || 1,
+    );
+
+    let text = gather();
+
+    let expected = include_str!("testdata/go-metrics.txt");
+    let mut lines = expected.lines().peekable();
+    while let Some(line) = lines.next() {
+        let family: Vec<&str> = std::iter::once(line)
+            .chain(std::iter::from_fn(|| {
+                lines.next_if(|line| !line.starts_with("# HELP"))
+            }))
+            .collect();
+        let family = family.join("\n") + "\n";
+        assert!(text.contains(&family), "missing:\n{family}\nin:\n{text}");
+    }
+    let target = text
+        .lines()
+        .find(|line| line.starts_with("target_info{"))
+        .unwrap();
+    assert!(
+        target.contains("telemetry_sdk_language=\"rust\""),
+        "{target}"
+    );
+    assert!(
+        target.contains("service_name=\"unknown_service:"),
+        "{target}"
+    );
+    assert!(text.contains("# HELP target_info Target metadata\n# TYPE target_info gauge\n"));
+}
+
+#[test]
+fn test_name_of() {
+    let cases = [
+        (
+            "grpc_server_started_total",
+            "1",
+            "counter",
+            false,
+            "grpc_server_started_total",
+        ),
+        (
+            "oxia_server_db_puts",
+            "count",
+            "counter",
+            false,
+            "oxia_server_db_puts_count_total",
+        ),
+        (
+            "oxia_server_leaders_count",
+            "count",
+            "gauge",
+            false,
+            "oxia_server_leaders_count",
+        ),
+        (
+            "oxia_server_wal_append",
+            "By",
+            "counter",
+            false,
+            "oxia_server_wal_append_bytes_total",
+        ),
+        ("latency", "ms", "histogram", false, "latency_milliseconds"),
+        ("latency", "s", "histogram", false, "latency_seconds"),
+        ("gauge", "1", "gauge", true, "gauge_ratio"),
+        ("active", "1", "gauge", false, "active"),
+        ("entries", "{entry}", "counter", false, "entries_total"),
+        (
+            "rate",
+            "By/s",
+            "counter",
+            false,
+            "rate_bytes_per_second_total",
+        ),
+        ("build_info", "", "gauge", true, "build_info"),
+        ("dot.x", "", "counter", false, "dot_x_total"),
+        ("1st", "", "gauge", true, "_1st"),
+    ];
+    for (name, unit, kind, gauge, expected) in cases {
+        assert_eq!(
+            name_of(name, unit, kind, gauge),
+            expected,
+            "{name} {unit} {kind}"
+        );
+    }
+}
+
+#[test]
+fn test_format_float() {
+    let cases = [
+        (0.0, "0"),
+        (1.0, "1"),
+        (-3.0, "-3"),
+        (0.1, "0.1"),
+        (1.5, "1.5"),
+        (100_000.0, "100000"),
+        (1_000_000.0, "1e+06"),
+        (1_048_576.0, "1.048576e+06"),
+        (0.0001, "0.0001"),
+        (0.00001, "1e-05"),
+        (1e21, "1e+21"),
+        (f64::INFINITY, "+Inf"),
+        (f64::NEG_INFINITY, "-Inf"),
+        (f64::NAN, "NaN"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(format_float(value), expected, "{value}");
+    }
+}
+
+#[test]
+fn test_write_labels_escapes_values() {
+    let mut text = String::new();
+    let labels = [("a".to_owned(), "x\"y\\z\nw".to_owned())];
+
+    write_labels(&mut text, &labels, Some("+Inf"));
+
+    assert_eq!(text, "{a=\"x\\\"y\\\\z\\nw\",le=\"+Inf\"}");
+}
+
+#[test]
+fn test_prometheus_metrics() {
+    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
+    let port = metrics.port();
+
+    let response = get(port, "/metrics");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.contains("content-type: text/plain; version=0.0.4; charset=utf-8\r\n"));
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(&body[..7], "# HELP ");
+    let response = get(port, "/other");
+    assert!(
+        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("404 page not found\n"), "{response}");
+
+    metrics.close();
+
+    let refused = TcpStream::connect(("127.0.0.1", port)).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+}
+
+#[test]
+fn test_start_serves_metrics_over_tls() {
+    let dir = TempDir::new("metrics-tls");
+    let authority = Authority::new("ca");
+    let (cert, key) = authority.issue("localhost", &["localhost"]);
+    let options = TlsOptions {
+        cert_file: dir.write("cert.pem", &cert),
+        key_file: dir.write("key.pem", &key),
+        ..TlsOptions::default()
+    };
+    let tls = options.try_into_server_tls_conf().unwrap();
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let client = TlsOptions {
+        enabled: Some(true),
+        trusted_ca_file: dir.write("ca.pem", &authority.pem),
+        server_name: "localhost".to_owned(),
+        ..TlsOptions::default()
+    };
+    let client = client.try_into_client_tls_conf().unwrap().unwrap();
+    let mut config = (*client.config).clone();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+    let connection =
+        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    let mut stream = StreamOwned::new(connection, tcp);
+    let response = exchange(&mut stream, "/metrics");
+
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    metrics.close();
+}
+
+#[test]
+fn test_start_returns_listen_error() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+
+    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+
+    assert_eq!(error.bind_address, address);
+    assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
+    assert!(
+        error.to_string().starts_with(&format!(
+            "failed to start the metrics server on {address}: "
+        )),
+        "{error}"
+    );
+}
+
+/// The response of a GET of `path`, on a connection of its own.
+fn get(port: u16, path: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    exchange(&mut stream, path)
+}
+
+fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    // A TLS stream that the server closes without a close_notify ends with an
+    // error, after the response
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8(response).unwrap()
+}

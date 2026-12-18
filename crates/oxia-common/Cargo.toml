@@ -36,8 +36,11 @@ futures-io.workspace = true
 h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["server"] }
 libc.workspace = true
+nanometer.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
 pem.workspace = true
@@ -47,7 +50,7 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 socket2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 # The logger of the servers (D23)
 tracing-subscriber = { workspace = true, features = ["json"] }
