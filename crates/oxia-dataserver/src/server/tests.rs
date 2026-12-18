@@ -34,10 +34,13 @@ use compio_io::compat::AsyncStream;
 use futures_io::AsyncBufRead;
 use h2::RecvStream;
 use h2::client::{ResponseFuture, SendRequest};
+use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_common::rpc::auth::{AuthError, AuthOptions};
+use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
-use oxia_common::security::TlsOptions;
+use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetRequestView, GetResponse, WriteResponse};
@@ -321,13 +324,29 @@ fn test_server_start_releases_what_it_started_on_error() {
     server.close().unwrap();
 }
 
-/// The start fails with the address of the internal port, which another
-/// socket has, and releases what it started: a retry opens the same
-/// directory.
+/// The start fails with a TLS of the internal or the public port that can't be
+/// configured, or with the address of the internal port, which another socket
+/// has, and releases what it started: a retry opens the same directory.
 #[test]
 fn test_server_start_releases_what_it_started_on_startup_error() {
     let _ports = ports();
     let dir = DataDir::new("startup");
+    let invalid_tls = TlsOptions {
+        enabled: Some(true),
+        ..TlsOptions::default()
+    };
+    for (name, set) in [("internal", true), ("public", false)] {
+        let mut invalid = options(1, &dir);
+        match set {
+            true => invalid.server.internal.tls = invalid_tls.clone(),
+            false => invalid.server.public.tls = invalid_tls.clone(),
+        }
+        let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+        let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
+        assert!(invalid, "{name} tls: {error}");
+        let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+        server.close().unwrap();
+    }
     let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let internal_address = internal.local_addr().unwrap().to_string();
     let mut options = options(1, &dir);
@@ -518,49 +537,131 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
 
 /// The start refuses TLS and authentication, which the server doesn't
 /// support yet, rather than serve without them, before it writes anything.
+/// The ports serve TLS with the options of each, and the public one checks
+/// the token of each call, as Go's servers do: a client of TLS calls the
+/// health service of both, a call without a token is refused, and a client
+/// without TLS can't call.
 #[test]
-fn test_server_start_refuses_tls_and_authentication() {
-    fn tls() -> TlsOptions {
-        TlsOptions {
-            cert_file: "cert.pem".to_owned(),
+fn test_server_start_serves_tls_and_authentication() {
+    let _ports = ports();
+    let dir = DataDir::new("security");
+    let files = dir.0.join("security");
+    fs::create_dir_all(&files).unwrap();
+    let write = |name: &str, contents: String| {
+        let path = files.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let tls = TlsOptions {
+        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
+        key_file: write("key.pem", key.serialize_pem()),
+        ..TlsOptions::default()
+    };
+    let token_key = write(
+        "token-key.pem",
+        rcgen::KeyPair::generate().unwrap().public_key_pem(),
+    );
+    let params = serde_json::json!({
+        "issuers": {"https://issuer.example.com": {"allowedAudiences": "oxia", "staticKeyFile": token_key}},
+    });
+    let mut options = options(2, &dir);
+    options.server.public.tls = tls.clone();
+    options.server.public.auth = AuthOptions {
+        provider: "oidc".to_owned(),
+        provider_params: params.to_string(),
+        ..AuthOptions::default()
+    };
+    options.server.internal.tls = tls;
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    Runtime::block_on_compio(|runtime| async move {
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
             ..TlsOptions::default()
+        };
+        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
+        let plain = ClientPool::new(&runtime, None, None);
+        let check = |pool: &ClientPool, port: u16| {
+            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            async move {
+                let timeout = Some(Duration::from_secs(10));
+                let request = Bytes::new();
+                connection
+                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                    .await
+            }
+        };
+
+        let status = check(&pool, public_port).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+        assert_eq!(status.message(), "unauthenticated: empty token");
+
+        let response = check(&pool, internal_port).await.unwrap();
+        assert_eq!(response, health(ServingStatus::SERVING));
+
+        for port in [public_port, internal_port] {
+            let status = check(&plain, port).await.unwrap_err();
+            assert_eq!(status.code(), Code::Unavailable, "{status:?}");
         }
-    }
+        pool.close();
+        plain.close();
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// A provider of authentication that the server doesn't have fails the start,
+/// on either port, as Go's `StartGrpcServer` refuses it, and releases what it
+/// started.
+#[test]
+fn test_server_start_rejects_unsupported_auth_provider() {
+    let _ports = ports();
+    let dir = DataDir::new("auth-provider");
     /// What a case sets in the options.
     type Set = fn(&mut Options);
-    let dir = DataDir::new("unsupported");
-    let cases: [(Set, &str); 5] = [
-        (|o| o.server.public.tls = tls(), "TLS on the public port"),
-        (
-            |o| o.server.public.auth.provider = "oidc".to_owned(),
-            "authentication on the public port",
-        ),
-        (
-            |o| o.server.internal.tls = tls(),
-            "TLS on the internal port",
-        ),
-        (
-            |o| o.server.internal.auth.enabled = Some(true),
-            "authentication on the internal port",
-        ),
-        (|o| o.replication.tls = tls(), "TLS on the replication"),
+    let cases: [Set; 2] = [
+        |o| o.server.public.auth.provider = "ldap".to_owned(),
+        |o| o.server.internal.auth.enabled = Some(true),
     ];
-    for (set, expected) in cases {
+    for set in cases {
         let mut options = options(1, &dir);
         set(&mut options);
 
         let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
 
         assert!(
-            matches!(error, StartError::Unsupported(what) if what == expected),
+            matches!(error, StartError::Auth(AuthError::NotImplemented)),
             "{error}"
         );
-        assert_eq!(
-            error.to_string(),
-            format!("{expected} is not supported yet")
-        );
-        assert!(!dir.0.exists());
     }
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+}
+
+/// The TLS of the replication that can't be configured fails the start, as
+/// Go's `NewReplicationRpcProvider` does.
+#[test]
+fn test_server_new_rejects_invalid_replication_tls() {
+    let dir = DataDir::new("replication-tls");
+    let mut options = options(1, &dir);
+    options.replication.tls = TlsOptions {
+        enabled: Some(true),
+        min_version: 0x0301,
+        ..TlsOptions::default()
+    };
+
+    let error = Server::new(options).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            StartError::Tls(TlsError::MinVersionBelowTls12(0x0301))
+        ),
+        "{error}"
+    );
 }
 
 /// The start fails when a core panics as it starts, once the cores that
@@ -612,6 +713,7 @@ const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// The id of the instance that the tests bind the servers to, as a call of the
 /// cluster carries it.

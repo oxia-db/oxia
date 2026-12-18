@@ -49,6 +49,7 @@ nanometer.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-alloc-counter.workspace = true
 protox.workspace = true
+rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }
 rustix.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

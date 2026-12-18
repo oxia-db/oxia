@@ -38,12 +38,17 @@ use std::future::poll_fn;
 use std::net::TcpListener;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::{io, iter, mem};
 
+use oxia_common::rpc::auth::{
+    AuthError, AuthOptions, AuthenticationProvider, OidcProvider, new_authentication_provider,
+};
 use oxia_common::rpc::grpc_server::{self, GrpcServer};
+use oxia_common::security::TlsError;
+use oxia_common::security::rustls::ServerConfig;
 use oxia_runtime::{Runtime, panic_message};
 use roble::FileFs;
 use tokio::sync::oneshot;
@@ -88,9 +93,9 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// If the options are refused, or ask for TLS or for the authentication of
-    /// the calls, which aren't supported yet; if the `MANIFEST` can't be
-    /// opened, if a port can't be bound, or if a thread stops as it starts:
+    /// If the options are refused; if the `MANIFEST` can't be opened, if the
+    /// TLS or the authentication of a port can't be configured, if a port
+    /// can't be bound, or if a thread stops as it starts:
     /// compio can't start on it, or it panics. What the server started has
     /// then ended, and its ports are free.
     pub fn start<S, N>(
@@ -117,6 +122,7 @@ impl Server {
         options.fill_defaults();
         options.validate()?;
         kvstore::cleanup_snapshots(&options.storage.database.dir).map_err(StartError::Snapshots)?;
+        let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
         let cores = options.server.cores().get();
@@ -151,9 +157,11 @@ impl Server {
                     },
                 );
                 let instance_id = Rc::clone(instance_id);
-                let rpc = ReplicationRpcProvider::new(runtime.clone(), move || {
-                    instance_id.get().cloned().unwrap_or_default()
-                });
+                let rpc = ReplicationRpcProvider::new(
+                    runtime.clone(),
+                    replication_tls.clone(),
+                    move || instance_id.get().cloned().unwrap_or_default(),
+                );
                 let director =
                     ShardsDirector::new(runtime.clone(), Rc::new(kv_factory), wal_factory, rpc);
                 if !checksum_interval.is_zero() {
@@ -196,9 +204,12 @@ pub enum StartError {
     /// The options are refused.
     #[error(transparent)]
     Options(#[from] OptionsError),
-    /// The options ask for what the server doesn't support yet.
-    #[error("{0} is not supported yet")]
-    Unsupported(&'static str),
+    /// The TLS of a port, or of the replication, can't be configured.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    /// The authentication of a port can't be configured.
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     /// The `MANIFEST` couldn't be opened.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
@@ -236,35 +247,6 @@ pub enum ThreadError {
     },
 }
 
-/// Refuses the options that ask for what the server doesn't support yet,
-/// rather than serve without it: TLS, and the authentication of the calls.
-/// The metrics, which it doesn't serve yet, need neither.
-fn check_supported(options: &Options) -> Result<(), StartError> {
-    let ServerOptions {
-        public, internal, ..
-    } = &options.server;
-    let unsupported = [
-        (public.tls.is_enabled(), "TLS on the public port"),
-        (
-            public.auth.is_enabled(),
-            "authentication on the public port",
-        ),
-        (internal.tls.is_enabled(), "TLS on the internal port"),
-        (
-            internal.auth.is_enabled(),
-            "authentication on the internal port",
-        ),
-        (
-            options.replication.tls.is_enabled(),
-            "TLS on the replication",
-        ),
-    ];
-    match unsupported.into_iter().find(|(enabled, _)| *enabled) {
-        Some((_, what)) => Err(StartError::Unsupported(what)),
-        None => Ok(()),
-    }
-}
-
 /// What makes the shards of a core.
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
@@ -286,7 +268,6 @@ where
 {
     options.fill_defaults();
     options.validate()?;
-    check_supported(&options)?;
     // The threads are then generic over the shard alone
     let factories = (0..options.server.cores().get()).map(|_| {
         let new_shards = new_shards.clone();
@@ -306,7 +287,9 @@ fn start_threads<S: Shard>(
     let (report, reported) = mpsc::channel();
     let (close, closing) = oneshot::channel();
     let control = spawn("oxia-control".to_owned(), move || {
-        Runtime::block_on_compio(|_| run_control(options, factories, report, closing))
+        Runtime::block_on_compio(|runtime| {
+            run_control(runtime, options, factories, report, closing)
+        })
     });
     let Ok(started) = reported.recv() else {
         let stopped = join(control).expect_err("checked: the control thread reports its start");
@@ -392,12 +375,13 @@ fn join_all(
 /// of the control thread, the table of the shards and what the coordinator
 /// asks, until they all end.
 async fn run_control<S: Shard>(
+    runtime: Runtime,
     options: Options,
     factories: Vec<Factory<S>>,
     report: mpsc::Sender<Started>,
     closing: oneshot::Receiver<Infallible>,
 ) {
-    let (server, cores, services) = match Running::start(options, factories).await {
+    let (server, cores, services) = match Running::start(&runtime, options, factories).await {
         Ok(started) => started,
         Err(error) => {
             // `start_threads` waits for the report: it can't fail
@@ -451,21 +435,27 @@ struct CoreControl {
 }
 
 impl Running {
-    /// Opens the `MANIFEST`, binds the ports, and starts the threads of the
-    /// cores. With the services of the control thread, which end once no
-    /// core, and nothing of the control thread, can send them a letter.
+    /// Opens the `MANIFEST`, configures the TLS and the authentication of the
+    /// ports, binds them, and starts the threads of the cores. With the
+    /// services of the control thread, which end once no core, and nothing of
+    /// the control thread, can send them a letter.
     async fn start<S: Shard>(
+        runtime: &Runtime,
         options: Options,
         factories: Vec<Factory<S>>,
     ) -> Result<(Running, Cores, impl Future<Output = ()>), StartError> {
         let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
-        // Go binds the internal port first. A port that fails drops the
-        // sockets of the other, which frees it
+        // Go configures and binds the internal port first. A port that fails
+        // drops the sockets of the other, which frees it
         let ServerOptions {
             public, internal, ..
         } = &options.server;
         let count = options.server.cores();
+        let internal_tls = internal.tls.try_into_server_tls_conf()?;
+        let internal_auth = authentication_provider(runtime, &internal.auth).await?;
         let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
+        let public_tls = public.tls.try_into_server_tls_conf()?;
+        let public_auth = authentication_provider(runtime, &public.auth).await?;
         let public = grpc_server::bind("public", &public.bind_address, count).await?;
         let (public_port, internal_port) = (port(&public), port(&internal));
 
@@ -495,7 +485,11 @@ impl Running {
                 authority_validation: options.feature_flags.is_authority_validation_enabled(),
                 new_shards,
                 public,
+                public_tls: public_tls.clone(),
+                public_auth: public_auth.clone(),
                 internal,
+                internal_tls: internal_tls.clone(),
+                internal_auth: internal_auth.clone(),
                 steps: steps_inbox,
                 events: events_sender.clone(),
             };
@@ -638,7 +632,13 @@ struct Core<S> {
     authority_validation: bool,
     new_shards: Factory<S>,
     public: TcpListener,
+    public_tls: Option<Arc<ServerConfig>>,
+    /// The core's copy of the public port's provider.
+    public_auth: Option<OidcProvider>,
     internal: TcpListener,
+    internal_tls: Option<Arc<ServerConfig>>,
+    /// The core's copy of the internal port's provider.
+    internal_auth: Option<OidcProvider>,
     steps: Inbox<Step>,
     events: Sender<Event>,
 }
@@ -699,12 +699,26 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
     });
     // Go starts the internal server first
     let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));
-    let internal = GrpcServer::serve(&runtime, "internal", core.internal, internal, None, None);
+    let internal = GrpcServer::serve(
+        &runtime,
+        "internal",
+        core.internal,
+        internal,
+        core.internal_tls,
+        core.internal_auth.map(dyn_provider),
+    );
     let public = Rc::new(PublicRouter::new(
         Rc::clone(&state),
         core.authority_validation,
     ));
-    let public = GrpcServer::serve(&runtime, "public", core.public, public, None, None);
+    let public = GrpcServer::serve(
+        &runtime,
+        "public",
+        core.public,
+        public,
+        core.public_tls,
+        core.public_auth.map(dyn_provider),
+    );
     core.events.send(Event::Done);
     let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
     // Go closes the public server first
@@ -739,6 +753,28 @@ async fn take_steps<S: Shard>(
         }
         events.send(Event::Done);
     }
+}
+
+/// The provider of the authentication of `options`, if it's on, as Go's
+/// `StartGrpcServer` makes it.
+async fn authentication_provider(
+    runtime: &Runtime,
+    options: &AuthOptions,
+) -> Result<Option<OidcProvider>, AuthError> {
+    if !options.is_enabled() {
+        return Ok(None);
+    }
+    match new_authentication_provider(runtime, options).await {
+        Ok(provider) => Ok(Some(provider)),
+        Err(error) => {
+            tracing::error!(?options, %error, "Failed to init authentication provider");
+            Err(error)
+        }
+    }
+}
+
+fn dyn_provider(provider: OidcProvider) -> Rc<dyn AuthenticationProvider> {
+    Rc::new(provider)
 }
 
 /// Serves the table of the shards with the `questions` of the cores, whose

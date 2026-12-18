@@ -190,7 +190,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), String::new);
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
     let director = ShardsDirector::new(runtime, Rc::clone(&kv), wal, rpc);
     let (control, _inbox) = inbox();
     let shards = Shards::new(CoreId(1), control, move |shard, entry| {

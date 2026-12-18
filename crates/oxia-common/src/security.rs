@@ -41,12 +41,15 @@ use compio_tls::rustls::server::{
 };
 use compio_tls::rustls::sign::CertifiedKey;
 use compio_tls::rustls::{
-    self, ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme,
     SupportedCipherSuite, SupportedProtocolVersion,
 };
 use serde::Deserialize;
 
 use crate::codec::null_as_default;
+
+/// rustls, whose configurations the options make.
+pub use compio_tls::rustls;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -32,6 +32,7 @@ use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::connection::GenericClientStream;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::metadata::MetadataValueSupplier;
+use oxia_common::security::ClientTlsConfig;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
@@ -172,15 +173,20 @@ pub struct ReplicationRpcProvider {
 }
 
 impl ReplicationRpcProvider {
-    /// A provider whose calls run on `runtime`, each with the header
-    /// `instance-id` of `instance_id`, which it asks for each call, as Go's
-    /// `NewReplicationRpcProvider` asks the manifest. TLS isn't ported yet:
-    /// the server refuses to start with TLS on the replication.
-    pub fn new(runtime: Runtime, instance_id: impl Fn() -> String + 'static) -> Rc<Self> {
+    /// A provider whose calls run on `runtime`, over the TLS of `tls` if any,
+    /// each with the header `instance-id` of `instance_id`, which it asks for
+    /// each call, as Go's `NewReplicationRpcProvider` asks the manifest. The
+    /// server makes `tls` once, from the options of the replication, for all
+    /// its cores.
+    pub fn new(
+        runtime: Runtime,
+        tls: Option<ClientTlsConfig>,
+        instance_id: impl Fn() -> String + 'static,
+    ) -> Rc<Self> {
         let supplier: MetadataValueSupplier =
             Rc::new(move || HashMap::from([(METADATA_INSTANCE_ID.to_owned(), instance_id())]));
         Rc::new(ReplicationRpcProvider {
-            pool: ClientPool::new(&runtime, None, Some(supplier)),
+            pool: ClientPool::new(&runtime, tls, Some(supplier)),
         })
     }
 

@@ -81,6 +81,31 @@ does; any other error stops the server, which logs it. Where it differs:
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
 
+**TLS and authentication.** The public and internal ports, and the replication
+connections, take Go's options of TLS (`security.TLSOptions`): the key pair is read
+again at each handshake, a target `tls://host:port` is dialed with the certificates of
+the system, and HTTP/2 is negotiated with ALPN, as grpc-go does. A port with `auth`
+checks the bearer token of each call with the OIDC provider, before the call reaches its
+service, and fails it with `UNAUTHENTICATED` and Go's message. Where it differs, because
+of rustls and of a port of go-oidc and go-jose on ring:
+
+- The cipher suites are ring's: TLS 1.2's ECDHE with AES-GCM or ChaCha20-Poly1305, of
+  which `cipherSuites` keeps the ones it lists, and TLS 1.3's, which aren't
+  configurable, as in Go. Go's other TLS 1.2 suites don't exist, and there is no
+  post-quantum key exchange, which Go 1.24 offers.
+- Versions that hold neither TLS 1.2 nor 1.3, such as `minVersion: 0x0305`, fail the
+  start, where Go fails each handshake.
+- A server that requires the clients' certificates without `trustedCaFile` trusts the
+  system's authorities, as Go does, but fails to start when the system has none. A
+  client certificate that can't be read at a handshake is not sent, where Go fails the
+  handshake.
+- A token signed with ES512 (P-521) is refused, and an RSA key under 2048 bits verifies
+  nothing. The keys of the OIDC parameters match exactly, where Go's `encoding/json`
+  ignores their case. The discovery document and the keys of an issuer are fetched
+  over HTTP/1.1, without the proxy of the environment.
+- Each core verifies the tokens, caches them, and fetches the keys of an issuer on its
+  own, where Go shares one cache and one fetch in flight between its goroutines.
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:

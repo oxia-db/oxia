@@ -112,7 +112,7 @@ fn simulate(
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), String::new);
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
     let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc);
     let shards = Shards::new(CoreId(0), inbox().0, {
         let director = Rc::clone(&director);

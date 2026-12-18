@@ -179,7 +179,7 @@ TestGetAuthority = { ported = "oxia_common::rpc::authority::tests::test_get_auth
 TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_before_serve_starts" }
 TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_releases_port" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error" }
-# Owed: TestGrpcServerStartRejectsUnsupportedAuthProvider, for the check of the provider of authentication, which comes with authentication.
+TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::server::tests::test_server_start_rejects_unsupported_auth_provider" }
 TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
@@ -267,7 +267,7 @@ TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_dataserver::s
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
-# Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of TLS and of the metrics' port, which come with TLS and with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the case of the internal port.
+# Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of the metrics' port, which come with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the cases of the TLS of the ports, and of the internal port.
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }
@@ -844,7 +844,7 @@ TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option
 TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
-TestNewReplicationRpcProviderInvalidTLS = { not_applicable = "The Rust provider takes no TLS options: the server refuses to start with TLS on the replication, which oxia_dataserver::server::tests::test_server_start_refuses_tls_and_authentication checks." }
+TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_dataserver::server::tests::test_server_new_rejects_invalid_replication_tls" }
 TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
 TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
 TestReplicationRpcProviderTruncate = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_truncate" }
