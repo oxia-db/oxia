@@ -12,17 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The authentication of the calls, from `oxiad/common/rpc/auth`.
+//! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
+//! of a port, the interface of the providers that check a token, the cache
+//! of the tokens they verified, and the interceptor that checks the bearer
+//! token of each call.
 //!
-//! Not ported yet: the providers, and the interceptors that ask them, which
-//! come with the authentication.
+//! Not ported yet: the OIDC provider, and the construction of a provider from
+//! the options, which come with it.
 
+use std::future::Future;
+use std::pin::Pin;
+
+use oxia_runtime::Runtime;
 use serde::Deserialize;
 
 use crate::codec::null_as_default;
 
+mod interceptor;
 mod token_cache;
 
+pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 pub use token_cache::TokenCache;
 
 #[cfg(test)]
@@ -48,5 +57,31 @@ impl AuthOptions {
     /// provider, else as set, else off.
     pub fn is_enabled(&self) -> bool {
         !self.provider.is_empty() || self.enabled.unwrap_or(false)
+    }
+}
+
+/// The future of [`AuthenticationProvider::authenticate`].
+pub type Authenticated<'a> = Pin<Box<dyn Future<Output = Result<String, AuthError>> + 'a>>;
+
+/// What checks the token of a call, as Go's `AuthenticationProvider`.
+pub trait AuthenticationProvider {
+    /// The name of the user of `token`, once it's verified. It runs on the
+    /// core of `runtime`, whose clock it reads, and on which it fetches what
+    /// it needs.
+    fn authenticate<'a>(&'a self, runtime: &'a Runtime, token: &'a str) -> Authenticated<'a>;
+}
+
+/// Why a provider refused a token. The messages are Go's.
+#[derive(Debug, thiserror::Error)]
+pub enum AuthError {
+    /// The token is refused: Go's `ErrUnauthenticated`, with its message.
+    #[error("{0}")]
+    Unauthenticated(String),
+}
+
+impl AuthError {
+    /// Whether the error is Go's `ErrUnauthenticated`.
+    pub fn is_unauthenticated(&self) -> bool {
+        matches!(self, AuthError::Unauthenticated(_))
     }
 }
