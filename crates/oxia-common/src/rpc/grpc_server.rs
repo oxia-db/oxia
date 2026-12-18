@@ -38,7 +38,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
-use std::io::IoSlice;
 use std::mem;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
@@ -51,13 +50,14 @@ use h2::server::SendResponse;
 use h2::{Reason, RecvStream, SendStream};
 use http::header::{CONTENT_TYPE, HOST};
 use http::uri::PathAndQuery;
-use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, request};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, request};
 use oxia_runtime::{Instant, Runtime};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::grpc::{
-    Code, MessageDeframer, PREFIX_LEN, Status, encode_details, encode_message, message_prefix,
+    Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
+    encode_details, encode_message,
 };
 
 mod head;
@@ -66,10 +66,6 @@ mod listener;
 mod tests;
 
 pub use listener::{GrpcServer, StartError, bind};
-
-const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
-const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");
-const GRPC_STATUS_DETAILS_BIN: HeaderName = HeaderName::from_static("grpc-status-details-bin");
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -181,13 +177,8 @@ impl Responses<'_> {
     /// An error ends the call with its status at once, as in grpc-go: a
     /// message longer than [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
     pub async fn send(&mut self, message: Bytes) -> Result<(), Status> {
-        let prefix =
-            message_prefix(message.len()).map_err(|status| self.call.borrow_mut().fail(status))?;
-        let mut chunk = Some(Chunk {
-            prefix,
-            sent: 0,
-            message,
-        });
+        let chunk = Chunk::new(message).map_err(|status| self.call.borrow_mut().fail(status))?;
+        let mut chunk = Some(chunk);
         poll_fn(|cx| self.call.borrow_mut().poll_send(cx, &mut chunk)).await;
         Ok(())
     }
@@ -595,45 +586,6 @@ fn insert_status(headers: &mut HeaderMap, status: &Status) {
         let details = HeaderValue::from_maybe_shared(Bytes::from(details))
             .expect("checked: base64 is printable ASCII");
         headers.insert(GRPC_STATUS_DETAILS_BIN, details);
-    }
-}
-
-/// A message after its prefix, as one buffer for h2, which doesn't copy the
-/// message.
-#[derive(Debug)]
-struct Chunk {
-    prefix: [u8; PREFIX_LEN],
-    /// The bytes of the prefix that went out already.
-    sent: usize,
-    message: Bytes,
-}
-
-impl Buf for Chunk {
-    fn remaining(&self) -> usize {
-        PREFIX_LEN - self.sent + self.message.len()
-    }
-
-    fn chunk(&self) -> &[u8] {
-        if self.sent < PREFIX_LEN {
-            &self.prefix[self.sent..]
-        } else {
-            &self.message
-        }
-    }
-
-    fn advance(&mut self, cnt: usize) {
-        let in_prefix = cnt.min(PREFIX_LEN - self.sent);
-        self.sent += in_prefix;
-        self.message.advance(cnt - in_prefix);
-    }
-
-    fn chunks_vectored<'a>(&'a self, dst: &mut [IoSlice<'a>]) -> usize {
-        let parts = [&self.prefix[self.sent..], &self.message[..]];
-        let parts = parts.into_iter().filter(|part| !part.is_empty());
-        dst.iter_mut()
-            .zip(parts)
-            .map(|(slot, part)| *slot = IoSlice::new(part))
-            .count()
     }
 }
 
