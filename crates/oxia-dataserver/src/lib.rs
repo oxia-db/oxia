@@ -23,5 +23,6 @@ pub mod manifest;
 pub mod option;
 mod public_rpc_server;
 pub mod router;
+pub mod rpc;
 pub mod server;
 pub mod wal;
