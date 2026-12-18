@@ -28,10 +28,10 @@ use super::{Db, DbError, decode_entry, put_internal, put_number, read_number};
 pub const INVALID_TERM: i64 = -1;
 
 /// The key of the term, in ASCII.
-const TERM_KEY: &[u8] = b"__oxia/term";
+pub(super) const TERM_KEY: &[u8] = b"__oxia/term";
 
 /// The key of the options of the term, in JSON.
-const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+pub(super) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
 
 /// The options of a term, as Go's `TermOptions`, which the database keeps with
 /// the term.

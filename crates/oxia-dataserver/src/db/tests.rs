@@ -4148,7 +4148,7 @@ async fn flush_notification_batch(db: &Db<SimFs>) {
 }
 
 /// Whether the store holds `key`, as Go's `keyExists`.
-async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
+pub(crate) async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
     stored_value(db, key).await.is_some()
 }
 

@@ -21,10 +21,11 @@
 //! the databases that the Go database writes, and to the batches it commits.
 //!
 //! Not ported yet: the task that runs the trimmer of the notifications, the
-//! splits, with what the reads of a split child leave out, the checkpoints, the
-//! metrics, and the logs other than those of the operations that a write
-//! applies and of a reader of the notifications that waits. A store that a
-//! split left with a filter is refused.
+//! splits, but for the filter of the data that a split child takes from its
+//! parent (`split_filter`), with what the reads of a split child leave out, the
+//! checkpoints, the metrics, and the logs other than those of the operations
+//! that a write applies and of a reader of the notifications that waits. A
+//! store that a split left with a filter is refused.
 
 use std::cell::Cell;
 use std::fmt;
@@ -59,11 +60,13 @@ use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 pub mod kvstore;
 mod notifications;
 mod sequences;
+mod split_filter;
 pub mod split_notifications;
 mod term;
 
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
+pub use self::split_filter::{filter_db_for_split, filter_write_request_for_split};
 pub use self::term::{INVALID_TERM, TermOptions};
 
 /// The offset of no log entry: the commit offset of a database that applied
@@ -303,6 +306,12 @@ impl<F: Fs> Db<F> {
     /// The features that the shard enabled.
     pub fn features(&self) -> Features {
         self.features.get()
+    }
+
+    /// The store, for what needs it directly, such as
+    /// [`filter_db_for_split`], as Go's `RawKV`.
+    pub fn raw_kv(&self) -> &Kv<F> {
+        &self.kv
     }
 
     /// Enables `feature`, for the writes from now on, without recording it.
