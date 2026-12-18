@@ -45,6 +45,7 @@ oxia-proto.workspace = true
 oxia-runtime.workspace = true
 pem.workspace = true
 ring.workspace = true
+rustix = { workspace = true, features = ["param"] }
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -61,9 +62,5 @@ twox-hash.workspace = true
 oxia-alloc-counter.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix.workspace = true
-
 [lints]
 workspace = true

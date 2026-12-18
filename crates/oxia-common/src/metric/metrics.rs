@@ -373,7 +373,8 @@ struct Series {
 
 /// The text format of `metrics`, as Go's Prometheus exporter and promhttp
 /// give it: the names with their unit and `_total`, the labels of the scope,
-/// `target_info`, and the families and their series sorted.
+/// `target_info`, the metrics of the process as client_golang's process
+/// collector gives them, and the families and their series sorted.
 fn encode(metrics: &ResourceMetrics) -> String {
     let mut families = BTreeMap::<String, Family>::new();
     for scope in metrics.scope_metrics() {
@@ -407,6 +408,7 @@ fn encode(metrics: &ResourceMetrics) -> String {
             series: vec![target],
         },
     );
+    process::add_families(&mut families);
     let mut text = String::new();
     for (name, family) in &mut families {
         family
@@ -755,6 +757,8 @@ fn format_float(value: f64) -> String {
     }
     format!("{value}")
 }
+
+mod process;
 
 #[cfg(test)]
 mod tests;

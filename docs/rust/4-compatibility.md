@@ -468,8 +468,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
-  and `oxia_dataserver_`, and the gRPC counters. These change, with the first
-  release:
+  and `oxia_dataserver_`, and the gRPC counters. So do the nine `process_*` metrics
+  of client_golang's process collector, which `oxia-containers` reads, read from
+  `/proc` as Go reads them. These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
