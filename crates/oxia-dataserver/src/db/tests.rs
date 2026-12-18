@@ -41,6 +41,7 @@ use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
 use roble::{DefaultEnv, Options};
 
+use super::kvstore::tests::kv_metric;
 use super::kvstore::{FactoryOptions, StoreEnv};
 use super::notifications::notification_key;
 use super::sequences::waiters::tests::{receive_now, received, sequences};
@@ -679,6 +680,59 @@ fn test_db_simple() {
                 Status::KEY_NOT_FOUND
             ]
         );
+        db.close().await.unwrap();
+    });
+}
+
+/// The database records Go's metrics of its writes and its reads, and of the
+/// notifications read, under the labels of its shard.
+#[test]
+fn test_db_records_its_metrics() {
+    simulate(async |stores| {
+        let db = Db::open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        let request = WriteRequest {
+            puts: vec![put("a", "0"), put("b", "1")],
+            deletes: vec![delete("a")],
+            delete_ranges: vec![delete_range("x", "y")],
+            ..Default::default()
+        };
+        write(&db, &request, 0).await.unwrap();
+        get(&db, &get_value("b")).await.unwrap();
+        list(&db, &list_range("a", "z")).await;
+        range_scan(&db, &RangeScanRequest::default()).await;
+        db.get_sequence_updates(b"seq").await.unwrap();
+        let mut reader = db.notifications_reader(0);
+        let mut batches = NotificationBatches::default();
+        assert!(
+            db.read_next_notifications(&mut reader, &mut batches)
+                .await
+                .unwrap()
+        );
+
+        let value = |name| kv_metric(name, "db-metrics");
+        for (name, expected) in [
+            ("oxia_server_db_puts_count_total", 2.0),
+            ("oxia_server_db_deletes_count_total", 1.0),
+            ("oxia_server_db_delete_ranges_count_total", 1.0),
+            ("oxia_server_db_gets_count_total", 1.0),
+            ("oxia_server_db_lists_count_total", 1.0),
+            ("oxia_server_db_range_scans_count_total", 1.0),
+            ("oxia_server_db_get_sequence_updates_count_total", 1.0),
+            ("oxia_server_db_batch_write_latency_milliseconds_count", 1.0),
+            ("oxia_server_db_get_latency_milliseconds_count", 1.0),
+            ("oxia_server_db_list_latency_milliseconds_count", 2.0),
+            ("oxia_server_notifications_read_batches_count_total", 1.0),
+            (
+                "oxia_server_notifications_read_count_total",
+                batches.notifications() as f64,
+            ),
+        ] {
+            assert_eq!(value(name), Some(expected), "{name}");
+        }
+        let bytes = value("oxia_server_notifications_read_bytes_total").unwrap();
+        assert!(bytes > 0.0, "{bytes}");
         db.close().await.unwrap();
     });
 }

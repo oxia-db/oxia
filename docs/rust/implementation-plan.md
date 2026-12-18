@@ -273,7 +273,8 @@ the latencies among them, through nanometer's `Producer`, which a reader of the
 OpenTelemetry SDK takes (§2): the tests give it to theirs, and the server will give it
 to its own. A store in another key encoding than the one asked for is converted as
 Go converts it, through the same directory names, which `Fs::rename` renames on disk:
-its tests run there. Left for later are Oxia's own metrics of a store. Once warm, a get and a
+its tests run there. A store records Oxia's own metrics too, under Go's names, which
+the server serves with roble's on `/metrics`. Once warm, a get and a
 scan's seeks and steps allocate nothing, whether the store records its metrics or not,
 but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use nanometer::{HistogramDef, LocalHistogram};
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::error::OTelSdkError;
@@ -114,6 +116,15 @@ impl LatencyHistogram {
             start: runtime.now(),
         }
     }
+
+    /// Records `elapsed`, as a [`Timer`] that ran for it does: for an operation
+    /// whose end a timer can't borrow the histogram until, such as an iterator
+    /// that its caller drops.
+    #[inline]
+    pub fn record(&self, elapsed: Duration) {
+        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.0.record(micros);
+    }
 }
 
 /// A histogram of latencies named `name`, of the series of `labels`, as Go's
@@ -142,9 +153,7 @@ impl Timer<'_> {
     /// Records the time since the timer started, as Go's `Done`.
     #[inline]
     pub fn done(self) {
-        let elapsed = self.runtime.now() - self.start;
-        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
-        self.histogram.0.record(micros);
+        self.histogram.record(self.runtime.now() - self.start);
     }
 }
 

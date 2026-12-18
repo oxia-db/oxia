@@ -332,8 +332,9 @@ bet on small shards.
   where Go's does.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
-the directories, the statistics, the write-stall metrics and Oxia's own metrics of a
-store ([implementation plan](implementation-plan.md) §5).
+the directories, the statistics and the write-stall metrics
+([implementation plan](implementation-plan.md) §5). A store records Oxia's own metrics
+too, `oxia_server_kv_*`, but for those named after Pebble.
 
 ## 6. Embedding
 

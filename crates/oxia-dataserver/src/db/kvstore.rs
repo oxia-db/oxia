@@ -51,6 +51,10 @@ use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
+use oxia_common::metric::{
+    Counter, Histogram, LatencyHistogram, Unit, labels_for_shard, new_bytes_histogram,
+    new_count_histogram, new_counter, new_latency_histogram,
+};
 use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use oxia_runtime::Runtime;
 use roble::{
@@ -278,6 +282,7 @@ impl<F: Fs> Factory<F> {
                 KeyValue::new("shard", shard),
             ]);
         }
+        let labels = labels_for_shard(namespace, shard);
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv {
                 db,
@@ -292,6 +297,63 @@ impl<F: Fs> Factory<F> {
                 generations: Rc::clone(&self.generations),
                 generation_key: generation_key(namespace, shard),
                 dir,
+                runtime: self.env.runtime.clone(),
+                batch_commit_latency: new_latency_histogram(
+                    "oxia_server_kv_batch_commit_latency",
+                    "The latency for committing a batch into the database",
+                    &labels,
+                ),
+                read_latency: new_latency_histogram(
+                    "oxia_server_kv_read_latency",
+                    "The latency for reading a value from the database",
+                    &labels,
+                ),
+                write_bytes: new_counter(
+                    "oxia_server_kv_write",
+                    "The amount of bytes written into the database",
+                    Unit::BYTES,
+                    &labels,
+                ),
+                write_count: new_counter(
+                    "oxia_server_kv_write_ops",
+                    "The amount of write operations",
+                    Unit("count"),
+                    &labels,
+                ),
+                read_bytes: new_counter(
+                    "oxia_server_kv_read",
+                    "The amount of bytes read from the database",
+                    Unit::BYTES,
+                    &labels,
+                ),
+                read_count: new_counter(
+                    "oxia_server_kv_read_ops",
+                    "The amount of read operations",
+                    Unit("count"),
+                    &labels,
+                ),
+                write_errors: new_counter(
+                    "oxia_server_kv_write_errors",
+                    "The count of write operations errors",
+                    Unit("count"),
+                    &labels,
+                ),
+                read_errors: new_counter(
+                    "oxia_server_kv_read_errors",
+                    "The count of read operations errors",
+                    Unit("count"),
+                    &labels,
+                ),
+                batch_size_histo: new_bytes_histogram(
+                    "oxia_server_kv_batch_size",
+                    "The size in bytes for a given batch",
+                    &labels,
+                ),
+                batch_count_histo: new_count_histogram(
+                    "oxia_server_kv_batch_count",
+                    "The number of operations in a given batch",
+                    &labels,
+                ),
             }),
             Err(source) => Err(DbError::Open { dir, source }),
         }
@@ -363,6 +425,17 @@ pub struct Kv<F: Fs = FileFs> {
     snapshot_counter: Rc<Cell<i64>>,
     generations: Rc<RefCell<HashMap<String, u64>>>,
     generation_key: String,
+    runtime: Runtime,
+    batch_commit_latency: LatencyHistogram,
+    read_latency: LatencyHistogram,
+    write_bytes: Counter,
+    write_count: Counter,
+    read_bytes: Counter,
+    read_count: Counter,
+    write_errors: Counter,
+    read_errors: Counter,
+    batch_size_histo: Histogram,
+    batch_count_histo: Histogram,
 }
 
 impl<F: Fs> Kv<F> {
@@ -371,9 +444,15 @@ impl<F: Fs> Kv<F> {
         self.encoder
     }
 
+    /// The runtime of the store's core, whose clock times its operations.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     /// A batch of writes to the store.
     pub fn write_batch(&self) -> WriteBatch<'_, F> {
         WriteBatch {
+            kv: self,
             batch: self.db.indexed_batch(),
             encoder: self.encoder,
             key: Vec::new(),
@@ -395,6 +474,25 @@ impl<F: Fs> Kv<F> {
     /// too: it reads into `buf` as well, and allocates only to make the
     /// snapshot.
     pub async fn get(
+        &self,
+        key: &[u8],
+        comparison: Comparison,
+        opts: IteratorOpts,
+        buf: &mut GetBuf,
+    ) -> Result<bool, DbError> {
+        let timer = self.read_latency.timer(&self.runtime);
+        self.read_count.inc();
+        let found = self.get_into(key, comparison, opts, buf).await;
+        match &found {
+            Ok(true) => self.read_bytes.add(buf.value().len() as u64),
+            Ok(false) => {}
+            Err(_) => self.read_errors.inc(),
+        }
+        timer.done();
+        found
+    }
+
+    async fn get_into(
         &self,
         key: &[u8],
         comparison: Comparison,
@@ -576,6 +674,7 @@ impl<F: Fs> Kv<F> {
     /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
     /// `Lower`.
     pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, DbError> {
+        self.read_count.inc();
         let mut buf = Vec::new();
         let k = self.encoder.encode(key, &mut buf);
         let successor;
@@ -1007,6 +1106,8 @@ impl<F: Fs> PrefixIter<F> {
 /// applies them all at once when it commits. Dropping it discards it.
 #[derive(Debug)]
 pub struct WriteBatch<'a, F: Fs = FileFs> {
+    /// The store, whose metrics it records.
+    kv: &'a Kv<F>,
     batch: IndexedBatch<'a, F>,
     encoder: Encoder,
     /// The key of a write or of a read, or the lower bound of a range, encoded.
@@ -1021,7 +1122,8 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Puts `value` in `key`.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.put(key, value)?)
+        let put = self.batch.put(key, value);
+        self.written(put)
     }
 
     /// Puts in `key` a value of `len` bytes, which `fill` writes into the
@@ -1034,13 +1136,15 @@ impl<F: Fs> WriteBatch<'_, F> {
         fill: impl FnOnce(&mut [u8]),
     ) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.put_with(key, len, fill)?)
+        let put = self.batch.put_with(key, len, fill);
+        self.written(put)
     }
 
     /// Deletes `key`.
     pub fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.delete(key)?)
+        let deleted = self.batch.delete(key);
+        self.written(deleted)
     }
 
     /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
@@ -1049,15 +1153,21 @@ impl<F: Fs> WriteBatch<'_, F> {
     pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);
-        Ok(self.batch.delete_range(lower, upper)?)
+        let deleted = self.batch.delete_range(lower, upper);
+        self.written(deleted)
     }
 
     /// The value of `key`, with the writes of the batch applied, or `None` if
     /// it has none.
     pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        let found = self.batch.get(key, Comparison::Equal).await?;
-        Ok(found.map(|found| found.value))
+        match self.batch.get(key, Comparison::Equal).await {
+            Ok(found) => Ok(found.map(|found| found.value)),
+            Err(error) => {
+                self.kv.read_errors.inc();
+                Err(error.into())
+            }
+        }
     }
 
     /// The greatest key below `key`, internal keys included, with the writes
@@ -1124,7 +1234,26 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// Applies the writes to the store.
     pub async fn commit(self) -> Result<(), DbError> {
-        Ok(self.batch.commit().await?)
+        let kv = self.kv;
+        let (count, size) = (u64::from(self.count()), self.size() as u64);
+        kv.write_count.add(count);
+        kv.write_bytes.add(size);
+        kv.batch_count_histo.record(count);
+        kv.batch_size_histo.record(size);
+        let timer = kv.batch_commit_latency.timer(&kv.runtime);
+        let committed = self.batch.commit().await;
+        if committed.is_err() {
+            kv.write_errors.inc();
+        }
+        timer.done();
+        Ok(committed?)
+    }
+
+    fn written(&self, written: roble::Result<()>) -> Result<(), DbError> {
+        if written.is_err() {
+            self.kv.write_errors.inc();
+        }
+        Ok(written?)
     }
 }
 

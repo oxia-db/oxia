@@ -421,6 +421,48 @@ fn test_kv_simple() {
     });
 }
 
+/// The store records Go's metrics of its reads and its writes, under the
+/// labels of its shard.
+#[test]
+fn test_kv_read_write_ops_metrics() {
+    simulate(async |factory, _| {
+        let kv = factory
+            .new_kv("kv-metrics", 1, Some(Encoder::Hierarchical))
+            .await
+            .unwrap();
+        let mut batch = kv.write_batch();
+        batch.put(b"a", b"0").unwrap();
+        batch.put(b"b", b"1").unwrap();
+        batch.put(b"c", b"2").unwrap();
+        batch.commit().await.unwrap();
+
+        for key in [b"a", b"b", b"c", b"a"] {
+            assert!(get(&kv, key, Equal).await.is_some());
+        }
+        assert_eq!(get(&kv, b"non-existing", Equal).await, None);
+
+        let value = |name| kv_metric(name, "kv-metrics");
+        assert_eq!(value("oxia_server_kv_write_ops_count_total"), Some(3.0));
+        assert_eq!(value("oxia_server_kv_read_ops_count_total"), Some(5.0));
+        assert_eq!(value("oxia_server_kv_read_bytes_total"), Some(4.0));
+        assert_eq!(
+            value("oxia_server_kv_read_latency_milliseconds_count"),
+            Some(5.0)
+        );
+        assert_eq!(
+            value("oxia_server_kv_batch_commit_latency_milliseconds_count"),
+            Some(1.0)
+        );
+        assert_eq!(value("oxia_server_kv_batch_count_count"), Some(1.0));
+        assert_eq!(value("oxia_server_kv_batch_count_sum"), Some(3.0));
+        assert_eq!(value("oxia_server_kv_batch_size_bytes_count"), Some(1.0));
+        assert!(value("oxia_server_kv_write_bytes_total").unwrap() > 0.0);
+        assert_eq!(value("oxia_server_kv_write_errors_count_total"), Some(0.0));
+        assert_eq!(value("oxia_server_kv_read_errors_count_total"), Some(0.0));
+        kv.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_kv_floor_ceiling() {
     simulate(async |factory, _| {
@@ -3211,4 +3253,15 @@ impl Disk for FaultDisk {
     async fn close(self) -> roble::Result<()> {
         self.disk.close().await
     }
+}
+
+/// The value of the metric `name` of the shard 1 of `namespace`, as the
+/// endpoint of the metrics gives it.
+pub(crate) fn kv_metric(name: &str, namespace: &str) -> Option<f64> {
+    let namespace = format!("oxia_namespace=\"{namespace}\"");
+    oxia_common::metric::gather().lines().find_map(|line| {
+        let (series, value) = line.rsplit_once(' ')?;
+        let labels = series.strip_prefix(name)?.strip_prefix('{')?;
+        labels.contains(&namespace).then(|| value.parse().unwrap())
+    })
 }

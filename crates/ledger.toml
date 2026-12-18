@@ -995,6 +995,8 @@ TestPebbleSnapshotLoader_RejectsPathTraversal = { ported = "oxia_dataserver::db:
 TestPebbleFactoryNewSnapshotLoaderRejectsEmptyNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_snapshot_loader_rejects_empty_namespace" }
 TestPebbleSnapshotLoaderAddChunkRejectsUnfinishedFile = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_add_chunk_rejects_unfinished_file" }
 TestPebbleSnapshotLoaderFailsOnFilesystemErrors = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_fails_on_filesystem_errors" }
+TestPebbleReadWriteOpsMetrics = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_read_write_ops_metrics" }
+TestPebbleWriteStallMetrics = { not_applicable = "Pebble's write stalls, its stall time and its L0 sublevels, oxia_server_kv_pebble_*, which the Rust store doesn't export: its metrics are roble's own (D21), whose write stalls roble's list of metrics still owes (docs/rust/2-architecture.md §5)." }
 
 ["oxiad/dataserver/manifest"]
 TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }
