@@ -16,6 +16,7 @@ use buffa::{Message, MessageView};
 use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_common::hash::xxh332;
+use oxia_common::metric::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
     DeleteRequest, PutRequest, WriteRequest,
@@ -36,6 +37,7 @@ use crate::controller::lead::tests::{
 };
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
+use crate::db::kvstore::tests::kv_metric;
 use crate::db::tests::{
     Logs, NAMESPACE, get, get_value, index, notification_batch, notification_keys, put, put_raw,
     put_statuses, puts, simulate, stored_value, text, write_with,
@@ -116,7 +118,7 @@ fn test_validate_session_timeout() {
 /// The keep-alive and the close of a session that isn't live fail.
 #[test]
 fn test_session_manager_close_session() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     manager.start_session(1, 10_000, b"client", at(0));
     manager.start_session(2, 10_000, b"client", at(0));
 
@@ -137,7 +139,7 @@ fn test_session_manager_close_session() {
 /// The keep-alive of a session allocates nothing.
 #[test]
 fn test_session_manager_keep_alive_allocations() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     manager.start_session(1, 10_000, b"client", at(0));
     let (n, result) = allocations(|| manager.keep_alive(1, at(1)));
     assert_eq!(result, Ok(()));
@@ -149,7 +151,7 @@ fn test_session_manager_keep_alive_allocations() {
 /// shard: it restores the sessions from the database.
 #[test]
 fn test_session_manager_stop() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     manager.start_session(1, 10_000, b"client", at(0));
     manager.stop();
     assert!(manager.sessions.is_empty());
@@ -220,7 +222,7 @@ fn test_read_sessions_follows_key_sorting() {
             assert_eq!(put_statuses(&response), [Status::OK; 4]);
 
             let stored = read_sessions(&db).await.unwrap();
-            let mut manager = SessionManager::new();
+            let mut manager = SessionManager::new(&[]);
             assert!(manager.initialize(stored, at(1)).is_empty());
             for id in ids {
                 let session = &manager.sessions[&id];
@@ -283,7 +285,7 @@ fn test_read_sessions_skips_malformed_sessions() {
             }
 
             let stored = read_sessions(&db).await.unwrap();
-            let mut manager = SessionManager::new();
+            let mut manager = SessionManager::new(&[]);
             assert!(manager.initialize(stored, at(0)).is_empty());
             assert_eq!(manager.keep_alive(SESSION_ID, at(0)), Ok(()));
             assert_eq!(manager.sessions.len(), 1);
@@ -376,7 +378,7 @@ fn test_read_sessions_orphaned_records() {
         }
 
         let stored = read_sessions(&db).await.unwrap();
-        let mut manager = SessionManager::new();
+        let mut manager = SessionManager::new(&[]);
         let mut orphaned = manager.initialize(stored, at(0));
         orphaned.sort();
         let mut expected: Vec<Vec<u8>> = EPHEMERAL_KEYS_ABOVE_SLASH
@@ -492,7 +494,7 @@ fn test_read_sessions_fails_when_reads_fail() {
 #[test]
 fn test_session_manager_logs() {
     let logs = capture_logs(|| {
-        let mut manager = SessionManager::new();
+        let mut manager = SessionManager::new(&[]);
         manager.start_session(1, 10_000, b"client", at(0));
         manager.close_session(1).unwrap();
         manager.keep_alive(1, at(1)).unwrap_err();
@@ -921,6 +923,26 @@ fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
     }
 }
 
+#[test]
+fn test_session_manager_active_sessions_metric() {
+    let namespace = "active-sessions-metric";
+    let active = || kv_metric("oxia_server_session_active_count", namespace);
+    let mut manager = SessionManager::new(&labels_for_shard(namespace, 1));
+    manager.start_session(1, 600_000, b"client", at(0));
+    manager.start_session(2, 600_000, b"client", at(0));
+    assert_eq!(active(), Some(2.0));
+
+    manager.remove_session(1);
+    assert_eq!(active(), Some(1.0));
+
+    // Second remove of the same id: the no-op loser of a close/expiry race
+    manager.remove_session(1);
+    assert_eq!(active(), Some(1.0));
+
+    manager.stop();
+    assert_eq!(active(), Some(0.0));
+}
+
 /// The checksums of the writes are those that Go records, but for the
 /// ephemeral put over the record of its own session with
 /// FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION, which writes a batch of its own.
@@ -1243,6 +1265,32 @@ fn test_multiple_sessions_expiry() {
         env.runtime.sleep(Duration::from_secs(2)).await;
         assert_eq!(session_metadata(&lc, first).await, None);
         assert_eq!(lc.value_of(b"/ephemeral-1").await, None);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The manager counts the sessions created, closed and expired, and those
+/// live, which the end of the term drops. Not in the Go tests.
+#[test]
+fn test_session_manager_records_the_sessions() {
+    leader_simulate(async |env| {
+        let namespace = "session-metrics";
+        let lc = env.open_in(namespace).await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let value = |name| kv_metric(name, namespace);
+        let closed = create_session(&lc, 2000).await.unwrap();
+        create_session(&lc, 2000).await.unwrap();
+        create_session(&lc, 60_000).await.unwrap();
+        close_session(&lc, closed).await.unwrap();
+        env.runtime.sleep(Duration::from_secs(3)).await;
+
+        assert_eq!(value("oxia_server_sessions_created_count_total"), Some(3.0));
+        assert_eq!(value("oxia_server_sessions_closed_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_sessions_expired_count_total"), Some(1.0));
+        assert_eq!(value("oxia_server_session_active_count"), Some(1.0));
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(value("oxia_server_session_active_count"), Some(0.0));
         lc.close().await.unwrap();
     });
 }

@@ -568,7 +568,7 @@ TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver
 # Owed: TestSessionManagerInitializeFailsWhenReadsFail, for the election that fails, which needs the failpoints of the database in the leader's tests. test_read_sessions_fails_when_reads_fail checks that the read of the sessions fails when the list of their keys or the read of an orphaned record fails.
 TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_is_session_key" }
-# Owed: TestSessionManager_ActiveSessionsMetric, for the metric of the live sessions, which comes with Oxia's metrics. test_session_keep_alive_after_remove checks that a second removal of a session is a no-op.
+TestSessionManager_ActiveSessionsMetric = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_active_sessions_metric" }
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_shadow_skip_same_session_checksum" }
 TestSession_HeartbeatExtendsDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_heartbeat_extends_deadline" }
 TestSession_KeepAliveAfterRemove = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_keep_alive_after_remove" }

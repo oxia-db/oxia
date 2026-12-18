@@ -102,8 +102,9 @@ impl SessionManager {
             deadline: Cell::new(deadline),
             queued_at: Cell::new(Some(deadline)),
         });
-        if let Some(replaced) = self.sessions.insert(id, session) {
-            self.unqueue(&replaced);
+        match self.sessions.insert(id, session) {
+            Some(replaced) => self.unqueue(&replaced),
+            None => self.metrics.active.inc(),
         }
         // An equal deadline doesn't wake the task, as in Go, where it doesn't
         // move the new session to the top of the heap
@@ -243,6 +244,7 @@ impl Sessions {
             let mut manager = self.manager.borrow_mut();
             for id in ids {
                 manager.remove_session(id);
+                manager.metrics.expired.inc();
             }
         }
     }

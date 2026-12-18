@@ -2123,7 +2123,7 @@ impl Env {
 
     /// A leader of the shard of `namespace`, whose metrics no other test's
     /// share.
-    async fn open_in(&self, namespace: &str) -> Rc<Lc> {
+    pub(crate) async fn open_in(&self, namespace: &str) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
             &self.wal,

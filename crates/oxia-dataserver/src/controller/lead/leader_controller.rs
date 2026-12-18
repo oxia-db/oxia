@@ -532,7 +532,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             applied_offset: Rc::clone(&self.applied_offset),
             metrics: Rc::clone(&self.metrics),
         }));
-        let sessions = Rc::new(Sessions::new(self.runtime.clone()));
+        let labels = labels_for_shard(&self.namespace, self.shard);
+        let sessions = Rc::new(Sessions::new(self.runtime.clone(), &labels));
         let orphaned_ephemerals = sessions.initialize(stored_sessions);
         let expiry = self
             .runtime

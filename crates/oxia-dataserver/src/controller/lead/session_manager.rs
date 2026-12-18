@@ -23,7 +23,8 @@
 //! leader: the put of the key of a new session, whose id is the offset of its
 //! entry, and the deletion of the key of a session that ends.
 //!
-//! Not ported yet: its metrics.
+//! The manager records Go's metrics of the sessions: those created, closed
+//! and expired, and those live.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -33,6 +34,9 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT, ProtocolError};
 use oxia_common::feature::Features;
+use oxia_common::metric::{
+    Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter,
+};
 use oxia_common::rpc::grpc;
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::{
@@ -167,7 +171,7 @@ pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), SessionError> {
 /// for the task that expires them. The leader owns it, on the core of the
 /// shard, and stops it when the term ends. It reads no clock: the times are
 /// those that the caller passes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionManager {
     /// The live sessions, by id.
     pub(super) sessions: HashMap<i64, Rc<Session>>,
@@ -177,12 +181,60 @@ pub struct SessionManager {
     pub(super) queue: BTreeSet<(Instant, i64)>,
     /// Whether the term ended, or the shard closed.
     pub(super) stopped: bool,
+    pub(super) metrics: SessionMetrics,
+}
+
+/// What the manager records of the sessions, as Go's `sessionManager`.
+#[derive(Debug)]
+pub(super) struct SessionMetrics {
+    pub(super) created: Counter,
+    pub(super) closed: Counter,
+    pub(super) expired: Counter,
+    pub(super) active: UpDownCounter,
+}
+
+impl SessionMetrics {
+    fn new(labels: &[KeyValue]) -> Self {
+        let count = Unit("count");
+        SessionMetrics {
+            created: new_counter(
+                "oxia_server_sessions_created",
+                "The total number of sessions created",
+                count,
+                labels,
+            ),
+            closed: new_counter(
+                "oxia_server_sessions_closed",
+                "The total number of sessions closed",
+                count,
+                labels,
+            ),
+            expired: new_counter(
+                "oxia_server_sessions_expired",
+                "The total number of sessions expired",
+                count,
+                labels,
+            ),
+            active: new_up_down_counter(
+                "oxia_server_session_active",
+                "The number of sessions currently active",
+                count,
+                labels,
+            ),
+        }
+    }
 }
 
 impl SessionManager {
-    /// A manager without sessions.
-    pub fn new() -> Self {
-        Self::default()
+    /// A manager without sessions, whose metrics have `labels`: those of
+    /// its shard.
+    pub fn new(labels: &[KeyValue]) -> Self {
+        SessionManager {
+            sessions: HashMap::new(),
+            queue: BTreeSet::new(),
+            stopped: false,
+            metrics: SessionMetrics::new(labels),
+        }
     }
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
@@ -211,6 +263,7 @@ impl SessionManager {
     pub fn remove_session(&mut self, id: i64) {
         if let Some(session) = self.sessions.remove(&id) {
             self.unqueue(&session);
+            self.metrics.active.dec();
         }
     }
 
@@ -220,6 +273,7 @@ impl SessionManager {
     /// [`SessionError::NodeIsNotLeader`].
     pub fn stop(&mut self) {
         self.stopped = true;
+        self.metrics.active.sub(self.sessions.len() as i64);
         self.sessions.clear();
         self.queue.clear();
     }
@@ -261,9 +315,9 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub(super) fn new(runtime: Runtime) -> Self {
+    pub(super) fn new(runtime: Runtime, labels: &[KeyValue]) -> Self {
         Self {
-            manager: RefCell::new(SessionManager::new()),
+            manager: RefCell::new(SessionManager::new(labels)),
             wake: Notify::new(),
             runtime,
         }
@@ -322,13 +376,11 @@ impl Sessions {
         }
         let identity: &[u8] = request.client_identity;
         let now = self.runtime.now();
-        if self
-            .manager
-            .borrow_mut()
-            .start_session(session_id, timeout_ms, identity, now)
-        {
+        let mut manager = self.manager.borrow_mut();
+        if manager.start_session(session_id, timeout_ms, identity, now) {
             self.wake.notify_one();
         }
+        manager.metrics.created.inc();
         Ok(CreateSessionResponse {
             session_id,
             ..CreateSessionResponse::default()
@@ -350,6 +402,7 @@ impl Sessions {
             .borrow_mut()
             .close_session(request.session_id)?;
         self.delete_sessions(leader, &[request.session_id]).await?;
+        self.manager.borrow().metrics.closed.inc();
         Ok(CloseSessionResponse::default())
     }
 

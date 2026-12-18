@@ -19,7 +19,7 @@ use crate::controller::lead::session_manager::SessionError;
 /// timeout of the session, and leaves the session where it is queued.
 #[test]
 fn test_session_heartbeat_extends_deadline() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     let timeout = Duration::from_secs(10);
     start(&mut manager, 1, timeout, at(0));
 
@@ -34,7 +34,7 @@ fn test_session_heartbeat_extends_deadline() {
 /// races with the removal, on the record of the session, is harmless.
 #[test]
 fn test_session_keep_alive_after_remove() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     start(&mut manager, 1, Duration::from_secs(10), at(0));
     let session = Rc::clone(&manager.sessions[&1]);
 
@@ -58,7 +58,7 @@ fn test_session_keep_alive_after_remove() {
 /// heap.
 #[test]
 fn test_session_start_nudges_scheduler_on_earlier_deadline() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     let minutes = |n: u64| Duration::from_secs(n * 60);
     assert!(start(&mut manager, 1, minutes(10), at(0)), "first session");
     assert!(
@@ -78,7 +78,7 @@ fn test_session_start_nudges_scheduler_on_earlier_deadline() {
 /// entries that create the sessions, which don't repeat.
 #[test]
 fn test_session_start_replaces_live_session() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     start(&mut manager, 1, Duration::from_secs(10), at(0));
     start(&mut manager, 1, Duration::from_secs(20), at(0));
     assert_eq!(manager.sessions[&1].timeout, Duration::from_secs(20));
@@ -89,7 +89,7 @@ fn test_session_start_replaces_live_session() {
 /// it from the database.
 #[test]
 fn test_session_start_after_stop() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     manager.stop();
     assert!(!start(&mut manager, 1, Duration::from_secs(10), at(0)));
     assert!(manager.sessions.is_empty());
@@ -102,7 +102,7 @@ fn test_session_start_after_stop() {
 /// earliest deadline still queued, or until a session starts if none is.
 #[test]
 fn test_session_manager_collect_due_sessions() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     let timeout = Duration::from_secs(10);
     start(&mut manager, 1, timeout, at(0));
     start(&mut manager, 2, timeout, at(0));
@@ -133,7 +133,7 @@ fn test_session_manager_collect_due_sessions() {
 /// key is deleted again.
 #[test]
 fn test_session_manager_requeue_refreshed() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     for id in 1..=4 {
         start(&mut manager, id, Duration::from_secs(10), at(0));
     }
@@ -158,7 +158,7 @@ fn test_session_manager_requeue_refreshed() {
 /// after a keep-alive: the new session is queued on its own.
 #[test]
 fn test_session_manager_requeue_refreshed_skips_replaced_session() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     start(&mut manager, 1, Duration::from_secs(10), at(0));
     let (due, _) = manager.collect_due_sessions(at(10));
     manager.keep_alive(1, at(10)).unwrap();
@@ -172,7 +172,7 @@ fn test_session_manager_requeue_refreshed_skips_replaced_session() {
 /// the expiry task takes them out in that order.
 #[test]
 fn test_session_queue_ordering() {
-    let mut manager = SessionManager::new();
+    let mut manager = SessionManager::new(&[]);
     start(&mut manager, 1, Duration::from_secs(30), at(0));
     start(&mut manager, 2, Duration::from_secs(10), at(0));
     start(&mut manager, 3, Duration::from_secs(20), at(0));
