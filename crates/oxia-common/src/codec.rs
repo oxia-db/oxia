@@ -65,10 +65,13 @@ pub enum CodecError {
 /// - it takes a null as no value, with [`null_as_default`] on the fields
 ///   that aren't an `Option`.
 ///
-/// Unlike yaml.v3, it refuses a float where an integer goes, which yaml.v3
-/// truncates, and it skips a null document that another one follows, where
-/// yaml.v3 reads the null one as no value. It also takes a few values that
-/// yaml.v3 refuses, such as a quoted number where a number goes.
+/// Unlike yaml.v3:
+/// - it refuses a float where an integer goes, which yaml.v3 truncates;
+/// - it refuses YAML 1.1's booleans in quotes, such as `"yes"`, which yaml.v3
+///   reads as booleans. A value in quotes is a string, which a boolean or a
+///   number refuses, as yaml.v3 refuses `"true"` and `"6648"`;
+/// - it skips a null document that another one follows, where yaml.v3 reads
+///   the null one as no value.
 ///
 /// # Errors
 ///

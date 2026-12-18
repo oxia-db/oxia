@@ -95,9 +95,8 @@ serde_json = "1"
 # The configuration files of the servers, which the Go servers read with
 # yaml.v3. Like it, it takes YAML 1.1's booleans (`yes`, `off`), merge keys and
 # `1_000`, and refuses a key given twice. serde_yaml's forks refuse the
-# booleans and `1_000`, and ignore merge keys. Not 3: it refuses a quoted
-# boolean, such as `"yes"`, which yaml.v3 takes.
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+# booleans and `1_000`, and ignore merge keys.
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider. From 0.3.3, for the data
 # syncs of the log, and the reads of its files into a reused buffer.

@@ -430,12 +430,13 @@ What the ported tests define (D5). The parts that no file or message shows:
 - **Configuration.** The same YAML keys and the same flags, with the same defaults
   (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
   server accepts is one the Rust server accepts, but for a float where an integer goes,
-  such as `readCacheSizeMB: 1.5`, which Go truncates. As Go's yaml.v3 does, the Rust
-  server ignores the keys it doesn't know, refuses a key given twice, reads the first
-  document only, a null as the default, YAML 1.1's booleans (`yes`, `off`) and merge
-  keys. Unlike Go, which reads a null first document as no options, it skips the null
-  documents before the first one with options. It also takes a few values that Go
-  refuses, such as a quoted number for a number.
+  such as `readCacheSizeMB: 1.5`, which Go truncates, and for YAML 1.1's booleans in
+  quotes, such as `sync: "yes"`, which Go reads as booleans: a value in quotes is a
+  string, which a boolean or a number refuses, as Go refuses `sync: "true"`. As Go's
+  yaml.v3 does, the Rust server ignores the keys it doesn't know, refuses a key given
+  twice, reads the first document only, a null as the default, YAML 1.1's booleans
+  (`yes`, `off`) and merge keys. Unlike Go, which reads a null first document as no
+  options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. Three things change, with the first

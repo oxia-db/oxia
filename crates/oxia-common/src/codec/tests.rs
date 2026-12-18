@@ -129,7 +129,6 @@ fn test_read_yaml_reads_as_yaml_v3() {
         ("enabled: n\n", enabled(false)),
         ("enabled: On\n", enabled(true)),
         ("enabled: TRUE\n", enabled(true)),
-        ("enabled: \"yes\"\n", enabled(true)),
         // The integers
         ("port: 0x100\n", port(256)),
         ("port: 1_000\n", port(1000)),
@@ -159,7 +158,8 @@ fn test_read_yaml_reads_as_yaml_v3() {
 }
 
 /// What yaml.v3 refuses too, but a float where an integer goes, which
-/// yaml.v3 truncates.
+/// yaml.v3 truncates, and YAML 1.1's booleans in quotes, which yaml.v3 reads
+/// as booleans.
 #[test]
 fn test_read_yaml_refuses_as_yaml_v3() {
     let dir = TempDir::new("refuses");
@@ -170,9 +170,14 @@ fn test_read_yaml_refuses_as_yaml_v3() {
         "section: []\n",
         "section:\n\taddress: a\n",
         "enabled: 1\n",
+        "enabled: \"true\"\n",
         "port: \"\"\n",
+        "port: \"6648\"\n",
         "port: 9223372036854775808\n",
+        // Not refused by yaml.v3
         "port: 1.5\n",
+        "enabled: \"yes\"\n",
+        "enabled: 'off'\n",
     ] {
         let error = read_yaml::<Config>(&dir.write(yaml)).unwrap_err();
         assert!(
