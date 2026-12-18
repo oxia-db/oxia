@@ -228,6 +228,13 @@ TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
 # Owed: TestShardsDirectorCheckpointFailsWhenClosed, TestShardsDirectorCommitOffsetFailsWhenClosed, TestShardsDirectorWithDatabaseFailsWhenClosed, for the director's lookups of the backup, which come with it.
 
+["oxiad/dataserver/controller/follow"]
+TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }
+TestAppendedEntries_ConsecutiveOnly = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_consecutive_only" }
+TestAppendedEntries_MaxEntries = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_max_entries" }
+TestAppendedEntries_MaxBytes = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_max_bytes" }
+TestAppendedEntries_Clear = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_clear" }
+
 ["oxiad/dataserver/controller/lead"]
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
