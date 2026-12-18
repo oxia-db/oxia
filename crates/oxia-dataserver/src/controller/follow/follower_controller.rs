@@ -26,6 +26,9 @@ use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::crc::Checksum;
 use oxia_common::feature;
+use oxia_common::metric::{
+    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
+};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::{
@@ -68,8 +71,6 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// Its gate, as Go's lock, is the read-write lock that the changes of term,
 /// of log and of database close, and the task that applies the entries passes,
 /// one entry at a time.
-///
-/// Not ported yet: the metrics.
 pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
@@ -103,6 +104,7 @@ pub struct FollowerController<F: Fs> {
     /// The range of the parent, set with the other when the coordinator sent
     /// it.
     split_parent_hash_range: RefCell<Option<HashRange>>,
+    metrics: Metrics,
 }
 
 impl<F: Fs> fmt::Debug for FollowerController<F> {
@@ -115,6 +117,39 @@ impl<F: Fs> fmt::Debug for FollowerController<F> {
             .field("commit_offset", &self.commit_offset.get())
             .field("closed", &self.closed.get())
             .finish()
+    }
+}
+
+/// What a follower records of its appends and of its checksums, as Go's
+/// `followerController`: a replica that diverges shows in the checksums.
+struct Metrics {
+    write_latency: Rc<LatencyHistogram>,
+    checksum: SyncGauge,
+    wal_checksum: SyncGauge,
+}
+
+impl Metrics {
+    fn new(namespace: &str, shard: i64) -> Self {
+        let labels = labels_for_shard(namespace, shard);
+        Metrics {
+            write_latency: Rc::new(new_latency_histogram(
+                "oxia_server_follower_write_latency",
+                "Latency for write operations in the follower",
+                &labels,
+            )),
+            checksum: new_sync_gauge(
+                "oxia_dataserver_db_checksum",
+                "The current DB checksum value",
+                Unit("count"),
+                &labels,
+            ),
+            wal_checksum: new_sync_gauge(
+                "oxia_dataserver_wal_checksum",
+                "The current WAL checksum value",
+                Unit("count"),
+                &labels,
+            ),
+        }
     }
 }
 
@@ -186,6 +221,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             state_applier: RefCell::new(None),
             split_hash_range: RefCell::new(None),
             split_parent_hash_range: RefCell::new(None),
+            metrics: Metrics::new(namespace, shard),
         });
         let _ = controller.set(Rc::downgrade(&fc));
         let applier = runtime.spawn(state_applier(Rc::downgrade(&fc)));
@@ -420,6 +456,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             state_applier_cond: Rc::clone(&self.state_applier_cond),
             stream,
             on_append: Box::new(move || status.set(ServingStatus::FOLLOWER)),
+            write_latency: Rc::clone(&self.metrics.write_latency),
         });
         *self.log_synchronizer.borrow_mut() = Some(Rc::clone(&synchronizer));
         Ok(synchronizer)
@@ -1088,7 +1125,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             let Some(next) = next else {
                 return Ok(first_offset);
             };
-            self.apply_entry(&next.entry, callback).await?;
+            self.apply_entry(&next.entry, next.entry_crc, callback)
+                .await?;
         }
     }
 
@@ -1148,7 +1186,8 @@ impl<F: Fs + 'static> FollowerController<F> {
                 );
                 return Ok(());
             }
-            self.apply_entry_view(&entry, callback).await?;
+            self.apply_entry_view(&entry, record.payload_crc, callback)
+                .await?;
             if entry.offset == max_inclusive {
                 return Ok(());
             }
@@ -1159,6 +1198,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     async fn apply_entry(
         &self,
         entry: &LogEntry,
+        entry_crc: u32,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<(), FollowerError> {
         let view = LogEntryView {
@@ -1168,15 +1208,17 @@ impl<F: Fs + 'static> FollowerController<F> {
             timestamp: entry.timestamp,
             ..LogEntryView::default()
         };
-        self.apply_entry_view(&view, callback).await
+        self.apply_entry_view(&view, entry_crc, callback).await
     }
 
-    /// Applies the committed entry that follows the commit offset. The caller
-    /// holds the read lock: a snapshot installed after it sets its own commit
-    /// offset, which must not be moved back.
+    /// Applies the committed entry that follows the commit offset, whose
+    /// record in the log has the CRC `entry_crc`. The caller holds the read
+    /// lock: a snapshot installed after it sets its own commit offset, which
+    /// must not be moved back.
     async fn apply_entry_view(
         &self,
         entry: &LogEntryView<'_>,
+        entry_crc: u32,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<(), FollowerError> {
         let db = self.db()?;
@@ -1188,7 +1230,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             .borrow()
             .clone()
             .filter(|_| db.deferred_split_filter().is_none());
-        match split_hash_range {
+        let checksum = match split_hash_range {
             Some(hash_range) => {
                 apply_log_entry_with_split_filter(&db, entry, callback, &hash_range, response)
                     .await?
@@ -1196,6 +1238,10 @@ impl<F: Fs + 'static> FollowerController<F> {
             None => apply_log_entry(&db, entry, callback, response).await?,
         };
         self.commit_offset.set(entry.offset);
+        if let Some(checksum) = checksum {
+            self.metrics.checksum.record(i64::from(checksum.0));
+            self.metrics.wal_checksum.record(i64::from(entry_crc));
+        }
         Ok(())
     }
 

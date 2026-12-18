@@ -22,13 +22,6 @@ pub(super) const MAX_APPENDED_ENTRIES_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Debug)]
 pub(super) struct AppendedEntry {
     pub(super) entry: LogEntry,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Go records it in the WAL checksum gauge, not ported yet"
-        )
-    )]
     pub(super) entry_crc: u32,
 }
 

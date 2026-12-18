@@ -284,6 +284,11 @@ impl Env {
             state_applier_cond: Rc::clone(&self.state_applier_cond),
             stream: self.end.borrow_mut().take().unwrap(),
             on_append: Box::new(|| {}),
+            write_latency: Rc::new(oxia_common::metric::new_latency_histogram(
+                "oxia_test_log_synchronizer",
+                "test",
+                &[],
+            )),
         })
     }
 

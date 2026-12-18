@@ -21,6 +21,7 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use oxia_common::metric::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
@@ -47,6 +48,7 @@ pub(super) struct LogSynchronizerParams<F: Fs> {
     pub(super) state_applier_cond: Rc<Notify>,
     pub(super) stream: ShardEnd,
     pub(super) on_append: Box<dyn Fn()>,
+    pub(super) write_latency: Rc<LatencyHistogram>,
 }
 
 pub(super) struct LogSynchronizer<F: Fs> {
@@ -58,6 +60,8 @@ pub(super) struct LogSynchronizer<F: Fs> {
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
     on_append: Box<dyn Fn()>,
+    runtime: Runtime,
+    write_latency: Rc<LatencyHistogram>,
     stream: RefCell<Option<Rc<ShardEnd>>>,
     sync_cond: Notify,
     cancel: watch::Sender<bool>,
@@ -84,6 +88,8 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             last_appended_offset: params.last_appended_offset,
             state_applier_cond: params.state_applier_cond,
             on_append: params.on_append,
+            runtime: params.runtime.clone(),
+            write_latency: params.write_latency,
             stream: RefCell::new(Some(Rc::clone(&stream))),
             sync_cond: Notify::new(),
             cancel: watch::Sender::new(false),
@@ -183,6 +189,13 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
     }
 
     async fn append0(&self, req: &AppendView<'_>) -> Result<(), FollowerError> {
+        let timer = self.write_latency.timer(&self.runtime);
+        let appended = self.append(req).await;
+        timer.done();
+        appended
+    }
+
+    async fn append(&self, req: &AppendView<'_>) -> Result<(), FollowerError> {
         if req.term != INVALID_TERM && req.term != self.term {
             return Err(FollowerError::InvalidTerm {
                 term: req.term,

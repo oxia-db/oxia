@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, PutRequest,
     WriteRequest,
 };
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, NewTermOptions, NewTermRequest,
     SnapshotChunk, TruncateRequest,
@@ -32,8 +33,8 @@ use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::lead::leader_controller::tests::{
     FakeRpc, become_leader, new_term as leader_new_term,
 };
-use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
+use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::db::kvstore::tests::{FaultFs, Op, TempDir, kv_metric};
 use crate::db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use crate::db::tests::{delete_range, list, put, puts};
 use crate::db::{NoOpCallback, read_checkpoint};
@@ -106,6 +107,57 @@ fn test_follower() {
 
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
+    });
+}
+
+/// The follower reports the checksum of its database once it applies a
+/// `RecordChecksumRequest`, and the CRC of the request's record in its log,
+/// and the latency of the appends of its stream. Not in the Go tests.
+#[test]
+fn test_follower_reports_its_checksums() {
+    simulate(async |env| {
+        let namespace = "follower-checksums";
+        let fc = env.open_in(namespace).await;
+        new_term(&fc, 1).await.unwrap();
+        truncate(&fc, 1, 1, INVALID_OFFSET).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        let request = ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..ControlRequest::default()
+        };
+        let append = Append {
+            term: 1,
+            entry: control_entry(1, request).into(),
+            commit_offset: 0,
+            ..Append::default()
+        };
+        stream.add_request(append).await;
+        assert_eq!(stream.get_response().await, 1);
+        stream.add_request(advertisement(1)).await;
+        env.eventually(|| fc.commit_offset() == 1).await;
+
+        let mut reader = fc.wal.reader(0).unwrap();
+        let mut buf = Vec::new();
+        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
+        assert_eq!(
+            kv_metric("oxia_dataserver_db_checksum_count", namespace),
+            Some(f64::from(fc.checksum().0))
+        );
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        let appends = kv_metric(
+            "oxia_server_follower_write_latency_milliseconds_count",
+            namespace,
+        );
+        assert_eq!(appends, Some(3.0));
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
     });
 }
 
@@ -1942,6 +1994,21 @@ impl<F: Fs + 'static> Env<F> {
             &self.wal,
             self.runtime.clone(),
             NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A follower of the shard of `namespace`, whose metrics no other test's
+    /// share.
+    async fn open_in(&self, namespace: &str) -> Rc<FollowerController<F>> {
+        FollowerController::new(
+            Rc::clone(&self.kv),
+            &self.wal,
+            self.runtime.clone(),
+            namespace,
             SHARD,
             None,
         )
