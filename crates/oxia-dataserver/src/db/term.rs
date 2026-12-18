@@ -123,13 +123,14 @@ impl<F: Fs> Db<F> {
     /// database opens again: a store whose MANIFEST failed refuses the next
     /// commits, where Go panics.
     pub async fn update_term(
-        &mut self,
+        &self,
         term: i64,
         options: &TermOptions,
         timestamp: u64,
     ) -> Result<(), DbError> {
+        let mut scratch = self.scratch.lock().await;
+        let sizes = &mut scratch.sizes;
         let mut batch = self.kv.write_batch();
-        let sizes = &mut self.scratch.sizes;
         put_number(&mut batch, sizes, TERM_KEY, term, timestamp)?;
         let json = options.to_json();
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;

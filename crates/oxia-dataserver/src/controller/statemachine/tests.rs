@@ -35,9 +35,9 @@ use crate::db::{INVALID_OFFSET, NoOpCallback, Rejection};
 #[test]
 fn test_apply_log_entry_write_request() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
-        let checksum = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        let checksum = apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert_eq!(checksum, None);
 
         let response = get(&db, &get_value("follower-key")).await.unwrap();
@@ -51,12 +51,12 @@ fn test_apply_log_entry_write_request() {
 #[test]
 fn test_apply_log_entry_control_request() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         assert!(!db.features().contains(feature));
 
         let entry = control_entry(0, feature_enable(&[feature]));
-        let checksum = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        let checksum = apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert_eq!(checksum, Some(db.checksum()));
         assert!(db.features().contains(feature));
         db.close().await.unwrap();
@@ -67,13 +67,13 @@ fn test_apply_log_entry_control_request() {
 #[test]
 fn test_apply_log_entry_invalid_bytes() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
             value: b"invalid-protobuf-bytes".to_vec(),
             ..Default::default()
         };
-        let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
+        let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
         assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
         assert!(std::error::Error::source(&err).is_some());
@@ -94,10 +94,10 @@ fn test_apply_log_entry_rejected_write() {
         }])
     };
     simulate(async |stores| {
-        let mut leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
+        let leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
             .await
             .unwrap();
-        let mut follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
+        let follower = Db::open(&stores.factory, "follower", 1, Some(Encoder::Natural))
             .await
             .unwrap();
         let mut response = WriteResponse::default();
@@ -107,7 +107,7 @@ fn test_apply_log_entry_rejected_write() {
             .enumerate()
         {
             let offset = offset as i64;
-            let applied = write_with(&mut leader, &request, offset, 0, &mut NoOpCallback).await;
+            let applied = write_with(&leader, &request, offset, 0, &mut NoOpCallback).await;
             match offset {
                 1 => assert!(matches!(
                     applied,
@@ -120,7 +120,7 @@ fn test_apply_log_entry_rejected_write() {
             let entry = write_entry(offset, request).encode_to_vec();
             let entry = LogEntryView::decode_view(&entry).unwrap();
             let checksum =
-                apply_log_entry(&mut follower, &entry, &mut NoOpCallback, &mut response).await;
+                apply_log_entry(&follower, &entry, &mut NoOpCallback, &mut response).await;
             assert_eq!(checksum.unwrap(), None, "{offset}");
             // The rejected write says nothing, rather than what the write
             // before it said. Not in the Go test
@@ -138,14 +138,14 @@ fn test_apply_log_entry_rejected_write() {
 #[test]
 fn test_apply_log_entry_multiple_entries() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable(&[feature]));
-        apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert!(db.features().contains(feature));
         for (offset, (key, value)) in [("x", "1"), ("y", "2")].into_iter().enumerate() {
             let entry = write_entry(offset as i64 + 1, puts(vec![put(key, value)]));
-            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+            apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         }
 
         for (key, value) in [("x", "1"), ("y", "2")] {
@@ -163,7 +163,7 @@ fn test_apply_log_entry_multiple_entries() {
 #[test]
 fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let record_checksum = ControlRequest {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
@@ -173,7 +173,7 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
             control_entry(1, record_checksum),
         ];
         for entry in &entries {
-            apply(&mut db, entry, &mut NoOpCallback).await.unwrap();
+            apply(&db, entry, &mut NoOpCallback).await.unwrap();
         }
         db.close().await.unwrap();
 
@@ -188,7 +188,7 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
 #[test]
 fn test_apply_log_entry_control_request_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let unsupported = EnumValue::from(i32::MAX);
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -198,7 +198,7 @@ fn test_apply_log_entry_control_request_error() {
             .into(),
             ..Default::default()
         };
-        let err = apply(&mut db, &control_entry(0, request), &mut NoOpCallback)
+        let err = apply(&db, &control_entry(0, request), &mut NoOpCallback)
             .await
             .unwrap_err();
         assert!(
@@ -215,9 +215,9 @@ fn test_apply_log_entry_control_request_error() {
 #[test]
 fn test_apply_log_entry_write_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put(FAILURE_KEY, "")]));
-        let err = apply(&mut db, &entry, &mut FakeCallback::failure())
+        let err = apply(&db, &entry, &mut FakeCallback::failure())
             .await
             .unwrap_err();
         assert!(
@@ -237,12 +237,12 @@ fn test_apply_log_entry_write_error() {
 #[test]
 fn test_apply_log_entry_unknown_type() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
             ..Default::default()
         };
-        let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
+        let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, StateMachineError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
@@ -263,7 +263,7 @@ fn test_apply_log_entry_allocations() {
                 .unwrap();
             dbs.push(db);
         }
-        let [mut db, mut raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         let mut response = WriteResponse::default();
         let entries: Vec<_> = (0..2)
             .map(|offset| write_entry(offset, puts(vec![put("a", "v"), put("b", "v")])))
@@ -274,7 +274,7 @@ fn test_apply_log_entry_allocations() {
             .map(|entry| LogEntryView::decode_view(entry).unwrap())
             .collect();
         // Once, to grow the buffers
-        for db in [&mut db, &mut raw] {
+        for db in [&db, &raw] {
             let applied = poll_now(apply_log_entry(
                 db,
                 &entries[0],
@@ -287,7 +287,7 @@ fn test_apply_log_entry_allocations() {
         let entry = &entries[1];
         let (n, poll) = allocations(|| {
             poll_now(apply_log_entry(
-                &mut db,
+                &db,
                 entry,
                 &mut NoOpCallback,
                 &mut response,
@@ -316,7 +316,7 @@ fn test_apply_log_entry_allocations() {
 
 /// Applies `entry` to `db` with `callback`, as the follower receives it.
 async fn apply(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
 ) -> Result<Option<Checksum>, StateMachineError> {

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::fs;
+use std::future::poll_fn;
 use std::io;
 use std::path::Path;
 use std::pin::pin;
@@ -204,12 +205,10 @@ fn test_db_golden() {
                     let offset = offset as i64;
                     match entry {
                         GoldenEntry::Control(request) => {
-                            control_at(&mut db, &request, offset, timestamp)
-                                .await
-                                .unwrap();
+                            control_at(&db, &request, offset, timestamp).await.unwrap();
                         }
                         GoldenEntry::Write(request) => {
-                            write_with(&mut db, &request, offset, timestamp, &mut NoOpCallback)
+                            write_with(&db, &request, offset, timestamp, &mut NoOpCallback)
                                 .await
                                 .unwrap();
                         }
@@ -361,11 +360,11 @@ fn test_db_open_refuses_split_child() {
 #[test]
 fn test_new_db_fails_when_read_fails() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let db = stores.open(Encoder::Natural).await;
+        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
+        write(&db, &puts(vec![put("a", "a")]), 1).await.unwrap();
         db.kv.flush().await.unwrap();
         put_raw(&db, &batch_key(2), b"").await;
         db.close().await.unwrap();
@@ -413,8 +412,8 @@ fn test_new_db_fails_when_read_fails() {
 #[test]
 fn test_db_feature_flags_read_failure() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let db = stores.open(Encoder::Natural).await;
+        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
         db.kv.flush().await.unwrap();
@@ -492,10 +491,10 @@ fn test_db_recover_feature_flags_rejects_unsupported_feature() {
 fn test_db_enabled_feature_persistence() {
     for feature in feature::SUPPORTED {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             assert!(!db.features().contains(feature), "{feature:?}");
 
-            enable_features(&mut db, &[feature], 7).await.unwrap();
+            enable_features(&db, &[feature], 7).await.unwrap();
             assert!(db.features().contains(feature), "{feature:?}");
             db.close().await.unwrap();
 
@@ -510,11 +509,11 @@ fn test_db_enabled_feature_persistence() {
 #[test]
 fn test_db_checksum_persistence() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         assert_eq!(db.checksum(), Checksum(0));
 
-        write(&mut db, &puts(vec![put("a", "value-a")]), 0)
+        write(&db, &puts(vec![put("a", "value-a")]), 0)
             .await
             .unwrap();
         let checksum = db.checksum();
@@ -530,12 +529,12 @@ fn test_db_checksum_persistence() {
 #[test]
 fn test_db_checksum_updates_on_write() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut checksums = vec![db.checksum()];
         for i in 0..5 {
             let request = puts(vec![put(format!("key-{i}"), format!("value-{i}"))]);
-            write(&mut db, &request, i).await.unwrap();
+            write(&db, &request, i).await.unwrap();
             checksums.push(db.checksum());
         }
 
@@ -554,9 +553,9 @@ fn test_db_checksum_deterministic() {
     let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
     let checksums = [(); 2].map(|()| {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-            write(&mut db, &request, 0).await.unwrap();
+            write(&db, &request, 0).await.unwrap();
             let checksum = db.checksum();
             db.close().await.unwrap();
             checksum
@@ -570,7 +569,7 @@ fn test_db_checksum_deterministic() {
 #[test]
 fn test_db_simple() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![
                 // Succeeds: no version check
@@ -616,7 +615,7 @@ fn test_db_simple() {
             ],
             ..Default::default()
         };
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         let unexpected = Status::UNEXPECTED_VERSION_ID;
         assert_eq!(
             put_results(&response),
@@ -644,10 +643,10 @@ fn test_db_simple() {
 #[test]
 fn test_db_same_key_mutations() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let (t0, t1) = (1000, 2000);
         let request = puts(vec![put("k1", "v0")]);
-        let response = write_with(&mut db, &request, 0, t0, &mut NoOpCallback)
+        let response = write_with(&db, &request, 0, t0, &mut NoOpCallback)
             .await
             .unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
@@ -678,7 +677,7 @@ fn test_db_same_key_mutations() {
             }],
             ..Default::default()
         };
-        let response = write_with(&mut db, &request, 1, t1, &mut NoOpCallback)
+        let response = write_with(&db, &request, 1, t1, &mut NoOpCallback)
             .await
             .unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
@@ -724,9 +723,9 @@ fn test_db_same_key_mutations() {
 #[test]
 fn test_db_version_id() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("a", "1"), put("a", "2")]);
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [
@@ -739,24 +738,91 @@ fn test_db_version_id() {
     });
 }
 
+/// Two writes that start together apply one after the other, in the order
+/// they started: the second waits while the first's commit waits on the disk,
+/// and takes the version id after its own.
+#[test]
+fn test_db_concurrent_writes() {
+    simulate_with_wal(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        stores.fs.pause_at(1);
+        let (first, second) = (puts(vec![put("a", "0")]), puts(vec![put("a", "1")]));
+        let results = {
+            let mut first = pin!(write(&db, &first, 0));
+            let mut second = pin!(write(&db, &second, 1));
+            let (mut first_done, mut second_done) = (None, None);
+            let mut second_waits = 0;
+            poll_fn(|cx| {
+                if first_done.is_none()
+                    && let Poll::Ready(result) = first.as_mut().poll(cx)
+                {
+                    first_done = Some(result);
+                }
+                if second_done.is_none() {
+                    match second.as_mut().poll(cx) {
+                        Poll::Ready(result) => second_done = Some(result),
+                        Poll::Pending => second_waits += 1,
+                    }
+                }
+                if first_done.is_some() && second_done.is_some() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            assert!(second_waits > 0, "the second write never waited");
+            [first_done.unwrap().unwrap(), second_done.unwrap().unwrap()]
+        };
+        assert_eq!(put_results(&results[0]), [(Status::OK, Some((0, 0)))]);
+        assert_eq!(put_results(&results[1]), [(Status::OK, Some((1, 1)))]);
+        assert_eq!(db.read_commit_offset().await.unwrap(), 1);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_get_while_write_waits() {
+    simulate_with_wal(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let checksum = db.checksum();
+        stores.fs.pause_at(1);
+        let request = puts(vec![put("a", "1")]);
+        let response = {
+            let mut waiting = pin!(write(&db, &request, 1));
+            assert!(poll_now(waiting.as_mut()).is_pending());
+
+            assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "0");
+            assert_eq!(db.read_commit_offset().await.unwrap(), 0);
+            assert_eq!(db.checksum(), checksum);
+
+            waiting.await.unwrap()
+        };
+        assert_eq!(put_results(&response), [(Status::OK, Some((1, 1)))]);
+        assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "1");
+        db.close().await.unwrap();
+    });
+}
+
 /// A write that fails takes no version id: the next one takes them from where
 /// the last write committed left them.
 #[test]
 fn test_db_version_id_with_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback::failure();
         let request = puts(vec![
             put("/version-id/success", "3"),
             put(FAILURE_KEY, "0"),
             put(FAILURE_KEY, "2"),
         ]);
-        write_with(&mut db, &request, 0, 0, &mut callback)
+        write_with(&db, &request, 0, 0, &mut callback)
             .await
             .unwrap_err();
 
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
-        let response = write_with(&mut db, &request, 0, 0, &mut callback)
+        let response = write_with(&db, &request, 0, 0, &mut callback)
             .await
             .unwrap();
         assert_eq!(
@@ -776,13 +842,13 @@ fn test_db_version_id_with_error() {
 #[test]
 fn test_db_override_version_id() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             override_version_id: Some(100),
             override_modifications_count: Some(5),
             ..put("a", "v0")
         }]);
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((100, 5)))]);
         let found = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(status(found.status), Status::OK);
@@ -791,9 +857,7 @@ fn test_db_override_version_id() {
         assert_eq!(found.value.as_deref(), Some(&b"v0"[..]));
 
         // The next version id is the first
-        let response = write(&mut db, &puts(vec![put("b", "v1")]), 1)
-            .await
-            .unwrap();
+        let response = write(&db, &puts(vec![put("b", "v1")]), 1).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))]);
 
         // A put can expect the version id that was set, and counts one more
@@ -802,7 +866,7 @@ fn test_db_override_version_id() {
             expected_version_id: Some(100),
             ..put("a", "v2")
         }]);
-        let response = write(&mut db, &request, 2).await.unwrap();
+        let response = write(&db, &request, 2).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((1, 6)))]);
 
         // The version id alone: a new key, with no modification
@@ -810,7 +874,7 @@ fn test_db_override_version_id() {
             override_version_id: Some(200),
             ..put("c", "v3")
         }]);
-        let response = write(&mut db, &request, 3).await.unwrap();
+        let response = write(&db, &request, 3).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((200, 0)))]);
         db.close().await.unwrap();
     });
@@ -872,11 +936,11 @@ fn test_db_ordered_writes() {
     ];
     for (name, enabled, with_op_index, expected_statuses, values) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             if enabled {
                 db.enable_feature(Feature::FEATURE_ORDERED_WRITES);
             }
-            let response = write(&mut db, &request(with_op_index), 0).await.unwrap();
+            let response = write(&db, &request(with_op_index), 0).await.unwrap();
             assert_eq!(put_statuses(&response), expected_statuses, "{name}");
             assert_eq!(delete_statuses(&response), [ok], "{name}");
             assert_eq!(delete_range_statuses(&response), [ok], "{name}");
@@ -906,19 +970,19 @@ fn test_db_ordered_writes() {
 #[test]
 fn test_db_secondary_index_name_validation() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback::failure();
         let legacy = PutRequest {
             secondary_indexes: vec![index("tenant/users", "email")],
             ..put("legacy", "legacy")
         };
-        let response = write_with(&mut db, &puts(vec![legacy]), 0, 0, &mut callback)
+        let response = write_with(&db, &puts(vec![legacy]), 0, 0, &mut callback)
             .await
             .unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
 
         let validation = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
-        enable_features(&mut db, &[validation], 1).await.unwrap();
+        enable_features(&db, &[validation], 1).await.unwrap();
 
         let callback_put = PutRequest {
             secondary_indexes: vec![index("tenant/users", "email")],
@@ -935,7 +999,7 @@ fn test_db_secondary_index_name_validation() {
             ..put("valid", "valid")
         };
         let request = puts(vec![callback_put, sequence_put, valid_put]);
-        let response = write_with(&mut db, &request, 2, 0, &mut callback)
+        let response = write_with(&db, &request, 2, 0, &mut callback)
             .await
             .unwrap();
         let invalid = Status::INVALID_ARGUMENT;
@@ -1013,7 +1077,7 @@ fn test_db_rejected_write() {
     for (name, rejected, cause, message) in cases {
         simulate(async |stores| {
             let open = async |namespace| {
-                let mut db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
+                let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
                     .await
                     .unwrap();
                 db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -1028,7 +1092,7 @@ fn test_db_rejected_write() {
             }
             let checksum = rejecting.checksum();
 
-            let err = write_with(&mut rejecting, &rejected, 1, 101, &mut NoOpCallback)
+            let err = write_with(&rejecting, &rejected, 1, 101, &mut NoOpCallback)
                 .await
                 .unwrap_err();
             assert!(
@@ -1093,13 +1157,13 @@ fn test_db_failed_write_is_not_rejected() {
     ];
     for (name, request, mut callback, failed_key) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            write(&mut db, &puts(vec![put("a", "a")]), 0).await.unwrap();
+            let db = stores.open(Encoder::Natural).await;
+            write(&db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             // A value that is not a storage entry, at a regular key, which Go
             // writes too
             put_raw(&db, b"x", &[0x08, 0x01]).await;
 
-            let err = write_with(&mut db, &request, 1, 0, &mut callback)
+            let err = write_with(&db, &request, 1, 0, &mut callback)
                 .await
                 .unwrap_err();
             assert!(
@@ -1122,22 +1186,22 @@ fn test_db_failed_write_is_not_rejected() {
 #[test]
 fn test_db_sequential_keys() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let invalid = |reason| Err(Rejection::InvalidSequentialKey(reason));
         let no_partition = PutRequest {
             partition_key: None,
             ..sequential("a", &[3])
         };
-        let key = sequential_key(&mut db, no_partition, 0).await;
+        let key = sequential_key(&db, no_partition, 0).await;
         assert_eq!(key, invalid("missing partition key"));
-        let key = sequential_key(&mut db, sequential("a", &[0]), 0).await;
+        let key = sequential_key(&db, sequential("a", &[0]), 0).await;
         assert_eq!(key, invalid("the first delta must be above zero"));
 
         let request = puts(vec![PutRequest {
             expected_version_id: Some(1),
             ..sequential("a", &[5])
         }]);
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [(Status::UNEXPECTED_VERSION_ID, None)]
@@ -1145,10 +1209,10 @@ fn test_db_sequential_keys() {
 
         let cases: [(&[u64], &[u64]); 3] = [(&[5], &[5]), (&[3], &[8]), (&[6, 9], &[14, 9])];
         for (deltas, values) in cases {
-            let key = sequential_key(&mut db, sequential("a", deltas), 0).await;
+            let key = sequential_key(&db, sequential("a", deltas), 0).await;
             assert_eq!(key, Ok(seq_key("a", values)), "{deltas:?}");
         }
-        let key = sequential_key(&mut db, sequential("a", &[2]), 0).await;
+        let key = sequential_key(&db, sequential("a", &[2]), 0).await;
         assert_eq!(key, invalid("missing sequence deltas"));
 
         for (prefix, plain) in [("b", "b+xxxx"), ("c", "c+.....")] {
@@ -1156,12 +1220,12 @@ fn test_db_sequential_keys() {
                 partition_key: Some(b"x".to_vec()),
                 ..put(plain, "0")
             };
-            write(&mut db, &puts(vec![plain]), 0).await.unwrap();
-            let key = sequential_key(&mut db, sequential(prefix, &[2]), 0).await;
+            write(&db, &puts(vec![plain]), 0).await.unwrap();
+            let key = sequential_key(&db, sequential(prefix, &[2]), 0).await;
             assert_eq!(key, Ok(seq_key(prefix, &[2])));
         }
 
-        let key = sequential_key(&mut db, sequential("a", &[6, 9, 15]), 0).await;
+        let key = sequential_key(&db, sequential("a", &[6, 9, 15]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[20, 18, 15])));
         db.close().await.unwrap();
     });
@@ -1175,24 +1239,24 @@ fn test_db_sequential_keys() {
 #[test]
 fn test_db_sequential_keys_read_failure() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
         db.kv.flush().await.unwrap();
-        flush_notification_batch(&mut db).await;
+        flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
         let request = puts(vec![sequential("a", &[1])]);
         let (mut next, mut failures) = (3, 0);
         for n in 1.. {
-            let mut db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
                 .await
                 .unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
+            let written = write(&db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {
@@ -1223,11 +1287,11 @@ fn test_db_sequential_keys_read_failure() {
 #[test]
 fn test_db_sequential_keys_overflow() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let overflows = Err(Rejection::InvalidSequentialKey("the sequence overflows"));
         let max = u64::MAX;
-        let mut key = async |prefix: &str, deltas: &[u64]| {
-            sequential_key(&mut db, sequential(prefix, deltas), 0).await
+        let key = async |prefix: &str, deltas: &[u64]| {
+            sequential_key(&db, sequential(prefix, deltas), 0).await
         };
         assert_eq!(key("a", &[max]).await, overflows);
 
@@ -1273,7 +1337,7 @@ fn test_db_sequence_tail_shared_prefix() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         for (enabled, expected) in cases {
             simulate(async |stores| {
-                let mut db = stores.open(encoder).await;
+                let db = stores.open(encoder).await;
                 if enabled {
                     db.enable_feature(Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR);
                 }
@@ -1281,10 +1345,10 @@ fn test_db_sequence_tail_shared_prefix() {
                     put("orders+archive-2025", ""),
                     put("users+eu-west", ""),
                 ]);
-                write(&mut db, &plain, 0).await.unwrap();
+                write(&db, &plain, 0).await.unwrap();
                 let mut keys = Vec::new();
                 for prefix in ["orders", "orders", "users"] {
-                    let key = sequential_key(&mut db, sequential(prefix, &[1]), 0).await;
+                    let key = sequential_key(&db, sequential(prefix, &[1]), 0).await;
                     keys.push(key_or_empty(key));
                 }
                 assert_eq!(keys, expected, "{encoder:?}, enabled: {enabled}");
@@ -1305,16 +1369,14 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         for (enabled, expected) in cases {
             simulate(async |stores| {
-                let mut db = stores.open(encoder).await;
+                let db = stores.open(encoder).await;
                 if enabled {
                     db.enable_feature(Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR);
                 }
-                write(&mut db, &puts(vec![put("seq-05", "")]), 0)
-                    .await
-                    .unwrap();
+                write(&db, &puts(vec![put("seq-05", "")]), 0).await.unwrap();
                 let mut keys = Vec::new();
                 for offset in 1..=2 {
-                    let key = sequential_key(&mut db, sequential("seq", &[1]), offset).await;
+                    let key = sequential_key(&db, sequential("seq", &[1]), offset).await;
                     keys.push(key_or_empty(key));
                 }
                 assert_eq!(keys, expected, "{encoder:?}, enabled: {enabled}");
@@ -1358,18 +1420,18 @@ fn test_db_sequence_key_validation() {
     ];
     for (name, sequential_put, reason) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             // A sequence close to the max, and a key with the prefix of a
             // sequence that is not part of it
             let setup = puts(vec![sequential("max", &[u64::MAX - 1]), put("plain-", "")]);
-            write(&mut db, &setup, 0).await.unwrap();
+            write(&db, &setup, 0).await.unwrap();
             let mut keys = list_all(&db).await;
             let mut waiter = db.get_sequence_updates(&sequential_put.key).await.unwrap();
             // Drop the last key of the sequence
             let _ = receive_now(&mut waiter);
 
             let request = puts(vec![sequential_put, put("valid", "0")]);
-            let err = write(&mut db, &request, 1).await.unwrap_err();
+            let err = write(&db, &request, 1).await.unwrap_err();
             let rejection = Rejection::InvalidSequentialKey(reason);
             assert!(
                 matches!(&err, DbError::WriteRejected(found) if *found == rejection),
@@ -1378,7 +1440,7 @@ fn test_db_sequence_key_validation() {
             assert_eq!(list_all(&db).await, keys, "{name}");
 
             db.enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
-            let response = write(&mut db, &request, 2).await.unwrap();
+            let response = write(&db, &request, 2).await.unwrap();
             let statuses = put_statuses(&response);
             assert_eq!(statuses, [Status::INVALID_ARGUMENT, Status::OK], "{name}");
             assert_eq!(response.puts[0].key, None, "{name}");
@@ -1396,19 +1458,19 @@ fn test_db_sequence_key_validation() {
 #[test]
 fn test_db_sequence_key_missing_deltas() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        let key = sequential_key(&mut db, sequential("a", &[1, 2, 3]), 0).await;
+        let db = stores.open(Encoder::Natural).await;
+        let key = sequential_key(&db, sequential("a", &[1, 2, 3]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[1, 2, 3])));
-        let key = sequential_key(&mut db, sequential("a", &[1]), 1).await;
+        let key = sequential_key(&db, sequential("a", &[1]), 1).await;
         assert_eq!(
             key,
             Err(Rejection::InvalidSequentialKey("missing sequence deltas"))
         );
 
         db.enable_feature(Feature::FEATURE_SEQUENCE_KEY_VALIDATION);
-        let key = sequential_key(&mut db, sequential("a", &[1]), 2).await;
+        let key = sequential_key(&db, sequential("a", &[1]), 2).await;
         assert_eq!(key, Ok(seq_key("a", &[2, 2, 3])));
-        let key = sequential_key(&mut db, sequential("a", &[5, 1]), 3).await;
+        let key = sequential_key(&db, sequential("a", &[5, 1]), 3).await;
         assert_eq!(key, Ok(seq_key("a", &[7, 3, 3])));
         db.close().await.unwrap();
     });
@@ -1421,16 +1483,16 @@ fn test_db_sequence_key_missing_deltas() {
 #[test]
 fn test_db_sequential_keys_notification() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
         assert_eq!(receive_now(&mut waiter), Poll::Pending);
 
-        let key = sequential_key(&mut db, sequential("a", &[3]), 0).await;
+        let key = sequential_key(&db, sequential("a", &[3]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[3])));
         assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[3])));
 
         let request = puts(vec![sequential("a", &[5]), sequential("a", &[10])]);
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         let keys: Vec<_> = response
             .puts
             .iter()
@@ -1456,9 +1518,9 @@ fn test_db_sequential_keys_notification() {
 #[test]
 fn test_db_sequential_keys_notification_rejected_write() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
-        let key = sequential_key(&mut db, sequential("a", &[1, 1]), 0).await;
+        let key = sequential_key(&db, sequential("a", &[1, 1]), 0).await;
         assert_eq!(key, Ok(seq_key("a", &[1, 1])));
         assert_eq!(receive_now(&mut waiter), received(seq_key("a", &[1, 1])));
 
@@ -1472,12 +1534,12 @@ fn test_db_sequential_keys_notification_rejected_write() {
             puts(vec![sequential("a", &[1, 1]), no_partition]),
         ];
         for (offset, request) in (1..).zip(&requests) {
-            let err = write(&mut db, request, offset).await.unwrap_err();
+            let err = write(&db, request, offset).await.unwrap_err();
             assert!(matches!(err, DbError::WriteRejected(_)), "{offset}: {err}");
             assert_eq!(list_all(&db).await, [seq_key("a", &[1, 1])], "{offset}");
             assert_eq!(receive_now(&mut waiter), Poll::Pending, "{offset}");
         }
-        write(&mut db, &puts(vec![put("a", "")]), 3).await.unwrap();
+        write(&db, &puts(vec![put("a", "")]), 3).await.unwrap();
         assert_eq!(receive_now(&mut waiter), Poll::Pending);
         db.close().await.unwrap();
     });
@@ -1492,11 +1554,11 @@ fn test_db_sequential_keys_notification_failed_write() {
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let mut waiter = db.get_sequence_updates(b"a").await.unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
+            let written = write(&db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = written.is_err();
@@ -1527,9 +1589,9 @@ fn test_db_sequential_keys_notification_failed_write() {
 fn test_db_get_sequence_updates_above_max_int64() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             for delta in [5, 1 << 63] {
-                write(&mut db, &puts(vec![sequential("a", &[delta])]), 0)
+                write(&db, &puts(vec![sequential("a", &[delta])]), 0)
                     .await
                     .unwrap();
             }
@@ -1548,13 +1610,13 @@ fn test_db_get_sequence_updates_above_max_int64() {
 #[test]
 fn test_db_get_sequence_updates_read_failure() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // The keys of the sequence, in a table of their own
         for value in [1, 2] {
             put_raw(&db, seq_key("a", &[value]).as_bytes(), &entry_of("x")).await;
         }
         db.kv.flush().await.unwrap();
-        flush_notification_batch(&mut db).await;
+        flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
         let mut failures = 0;
@@ -1592,15 +1654,15 @@ fn test_db_get_sequence_updates_read_failure() {
 #[test]
 fn test_db_delete_range() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        write(&db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = WriteRequest {
             delete_ranges: vec![delete_range("b", "c"), delete_range("b", "e")],
             ..Default::default()
         };
-        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(delete_range_statuses(&response), [Status::OK; 2]);
         assert_eq!(list(&db, &list_range("a", "z")).await, ["a", "e"]);
         db.close().await.unwrap();
@@ -1613,8 +1675,8 @@ fn test_db_delete_range() {
 #[test]
 fn test_db_delete_range_error_closes_iterator() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
             .await
             .unwrap();
         db.kv.flush().await.unwrap();
@@ -1625,7 +1687,7 @@ fn test_db_delete_range_error_closes_iterator() {
             delete_ranges: vec![delete_range("a", "")],
             ..Default::default()
         };
-        let err = write(&mut db, &request, 1).await.unwrap_err();
+        let err = write(&db, &request, 1).await.unwrap_err();
         let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
         assert!(
             matches!(&err, DbError::WriteRejected(found) if *found == rejection),
@@ -1646,15 +1708,15 @@ fn test_db_delete_range_inverted_range() {
     ];
     for (name, encoder, start, end) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             let request = puts(vec![put("a", ""), put("b", ""), put("c", "")]);
-            write(&mut db, &request, 0).await.unwrap();
+            write(&db, &request, 0).await.unwrap();
 
             let request = WriteRequest {
                 delete_ranges: vec![delete_range(start, end)],
                 ..Default::default()
             };
-            let response = write(&mut db, &request, 1).await.unwrap();
+            let response = write(&db, &request, 1).await.unwrap();
             assert_eq!(delete_range_statuses(&response), [Status::OK], "{name}");
             assert_eq!(list_all(&db).await, ["a", "b", "c"], "{name}");
             db.close().await.unwrap();
@@ -1667,8 +1729,8 @@ fn test_db_delete_range_inverted_range() {
 #[test]
 fn test_db_process_write_fails_when_delete_range_callback_fails() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put(FAILURE_KEY, "v")]), 0)
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put(FAILURE_KEY, "v")]), 0)
             .await
             .unwrap();
 
@@ -1676,7 +1738,7 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
             delete_ranges: vec![delete_range("a", "z")],
             ..Default::default()
         };
-        let err = write_with(&mut db, &request, 1, 0, &mut FakeCallback::failure())
+        let err = write_with(&db, &request, 1, 0, &mut FakeCallback::failure())
             .await
             .unwrap_err();
         let failed =
@@ -1693,7 +1755,7 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
 #[test]
 fn test_db_process_write_put_fails_with_callback_status() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback {
             on_put: |key| match key {
                 b"a" => Ok(Status::SESSION_DOES_NOT_EXIST),
@@ -1702,7 +1764,7 @@ fn test_db_process_write_put_fails_with_callback_status() {
             ..Default::default()
         };
         let request = puts(vec![put("a", "0"), put("b", "1")]);
-        let response = write_with(&mut db, &request, 0, 0, &mut callback)
+        let response = write_with(&db, &request, 0, 0, &mut callback)
             .await
             .unwrap();
         assert_eq!(
@@ -1731,7 +1793,7 @@ fn test_db_delete_range_without_end() {
             for enabled in [false, true] {
                 simulate(async |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
-                    let mut db = stores.open(encoder).await;
+                    let db = stores.open(encoder).await;
                     let options = TermOptions {
                         notifications_enabled: true,
                         ..TermOptions::default()
@@ -1747,13 +1809,13 @@ fn test_db_delete_range_without_end() {
                     keys.extend((0..count).map(|i| format!("b{i:04}")));
                     keys.push("c/d".into());
                     let request = puts(keys.iter().map(|key| put(key, "v")).collect());
-                    write(&mut db, &request, 0).await.unwrap();
+                    write(&db, &request, 0).await.unwrap();
 
                     let request = WriteRequest {
                         delete_ranges: vec![delete_range("b", "")],
                         ..Default::default()
                     };
-                    let written = write(&mut db, &request, 1).await;
+                    let written = write(&db, &request, 1).await;
                     match (enabled, encoder) {
                         (false, Encoder::Natural) => {
                             let err = written.unwrap_err();
@@ -1798,16 +1860,16 @@ fn test_db_delete_range_without_end() {
 #[test]
 fn test_db_delete_range_without_end_past_threshold() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_notifications(false);
         let keys = (0..=DELETE_RANGE_THRESHOLD).map(|i| put(format!("b{i:04}"), "v"));
-        write(&mut db, &puts(keys.collect()), 0).await.unwrap();
+        write(&db, &puts(keys.collect()), 0).await.unwrap();
 
         let request = WriteRequest {
             delete_ranges: vec![delete_range("b", "")],
             ..Default::default()
         };
-        let err = write(&mut db, &request, 1).await.unwrap_err();
+        let err = write(&db, &request, 1).await.unwrap_err();
         let refused =
             matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");
@@ -1823,7 +1885,7 @@ fn test_db_delete_range_without_end_past_threshold() {
 #[test]
 fn test_db_notifications() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let created = NotificationType::KEY_CREATED;
         let modified = NotificationType::KEY_MODIFIED;
         let version =
@@ -1835,25 +1897,19 @@ fn test_db_notifications() {
         };
 
         let t0 = 1000;
-        write_with(
-            &mut db,
-            &puts(vec![put("a", "0")]),
-            0,
-            t0,
-            &mut NoOpCallback,
-        )
-        .await
-        .unwrap();
+        write_with(&db, &puts(vec![put("a", "0")]), 0, t0, &mut NoOpCallback)
+            .await
+            .unwrap();
         let expected = [(1, 0, t0, vec![("a".into(), created, Some(0), None)])];
         assert_eq!(summaries(&db, 0).await, expected);
 
         let (t1, t2) = (1001, 1002);
         let request = puts(vec![put("a", "1")]);
-        let w1 = write_with(&mut db, &request, 1, t1, &mut NoOpCallback)
+        let w1 = write_with(&db, &request, 1, t1, &mut NoOpCallback)
             .await
             .unwrap();
         let request = puts(vec![put("b", "0")]);
-        let w2 = write_with(&mut db, &request, 2, t2, &mut NoOpCallback)
+        let w2 = write_with(&db, &request, 2, t2, &mut NoOpCallback)
             .await
             .unwrap();
         let expected = [
@@ -1874,7 +1930,7 @@ fn test_db_notifications() {
             deletes: vec![delete("a")],
             ..Default::default()
         };
-        let w3 = write_with(&mut db, &request, 3, t3, &mut NoOpCallback)
+        let w3 = write_with(&db, &request, 3, t3, &mut NoOpCallback)
             .await
             .unwrap();
         let notifications = vec![
@@ -1887,7 +1943,7 @@ fn test_db_notifications() {
         // The puts of a key in a write notify it once
         let t4 = 1004;
         let request = puts(vec![put("x1", "0"), put("x1", "1")]);
-        let w4 = write_with(&mut db, &request, 4, t4, &mut NoOpCallback)
+        let w4 = write_with(&db, &request, 4, t4, &mut NoOpCallback)
             .await
             .unwrap();
         let expected = [(
@@ -1906,9 +1962,9 @@ fn test_db_notifications() {
 #[test]
 fn test_db_notifications_disabled() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_notifications(false);
-        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         assert!(notification_batch(&db, 0).await.is_none());
         let mut reader = db.notifications_reader(0);
         let err = read_notifications(&db, &mut reader).await.unwrap_err();
@@ -1923,14 +1979,14 @@ fn test_db_notifications_disabled() {
 #[test]
 fn test_db_notifications_cancel_wait() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut reader = db.notifications_reader(5);
         assert!(poll_now(reader.wait()).is_pending());
         assert!(poll_now(reader.wait()).is_pending());
 
         for offset in 1..=5 {
-            write_notification(&mut db, offset).await;
+            write_notification(&db, offset).await;
         }
         let batches = read_notifications(&db, &mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![5]));
@@ -1944,8 +2000,8 @@ fn test_db_notifications_cancel_wait() {
 #[test]
 fn test_db_notifications_commit_before_waiter_parks() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut reader = db.notifications_reader(1);
         let wakes = Arc::new(WakeCounter::default());
         let waker = Waker::from(Arc::clone(&wakes));
@@ -1953,7 +2009,7 @@ fn test_db_notifications_commit_before_waiter_parks() {
         {
             let mut wait = pin!(reader.wait());
             assert!(wait.as_mut().poll(&mut cx).is_pending());
-            write(&mut db, &puts(vec![put("b", "0")]), 1).await.unwrap();
+            write(&db, &puts(vec![put("b", "0")]), 1).await.unwrap();
             assert_eq!(wakes.count(), 1);
             assert!(matches!(wait.poll(&mut cx), Poll::Ready(Ok(()))));
         }
@@ -1969,8 +2025,8 @@ fn test_db_notifications_commit_before_waiter_parks() {
 #[test]
 fn test_db_notifications_close_before_waiter_parks() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut waiting = db.notifications_reader(1);
         let mut committed = db.notifications_reader(0);
         let wakes = Arc::new(WakeCounter::default());
@@ -2005,17 +2061,17 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
     let feature_enable = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
     for request in [record_checksum, feature_enable] {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
-            control_at(&mut db, &request, 1, 0).await.unwrap();
+            let db = stores.open(Encoder::Natural).await;
+            write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+            control_at(&db, &request, 1, 0).await.unwrap();
             db.close().await.unwrap();
 
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let mut reader = db.notifications_reader(1);
             let read = read_notifications(&db, &mut reader).await.unwrap();
             assert!(read.is_none(), "{request:?}");
 
-            write(&mut db, &puts(vec![put("b", "1")]), 2).await.unwrap();
+            write(&db, &puts(vec![put("b", "1")]), 2).await.unwrap();
             let batches = read_notifications(&db, &mut reader).await.unwrap();
             assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
             db.close().await.unwrap();
@@ -2028,11 +2084,11 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
 #[test]
 fn test_db_notifications_read_batch_limit() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let limit = notifications::MAX_READ_BATCHES as i64;
         let total = limit + 50;
         for offset in 0..total {
-            write(&mut db, &puts(vec![put("a", "v")]), offset)
+            write(&db, &puts(vec![put("a", "v")]), offset)
                 .await
                 .unwrap();
         }
@@ -2054,7 +2110,7 @@ fn test_db_notifications_read_batch_limit() {
 #[test]
 fn test_db_notifications_wait_when_nothing_retained() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // No batch was ever written. i64::MIN is where the leader reads from
         // for a start offset, exclusive, of i64::MAX
         for start in [-5, i64::MIN] {
@@ -2063,8 +2119,8 @@ fn test_db_notifications_wait_when_nothing_retained() {
             assert!(read.is_none(), "{start}");
         }
 
-        write_notification(&mut db, 0).await;
-        write_notification(&mut db, 1).await;
+        write_notification(&db, 0).await;
+        write_notification(&db, 1).await;
         // A negative start offset reads from the first batch retained
         let mut reader = db.notifications_reader(-5);
         let batches = read_notifications(&db, &mut reader).await.unwrap();
@@ -2092,7 +2148,7 @@ fn test_db_notifications_wait_when_nothing_retained() {
                 .unwrap()
                 .is_none()
         );
-        write_notification(&mut db, 2).await;
+        write_notification(&db, 2).await;
         let batches = read_notifications(&db, &mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
         db.close().await.unwrap();
@@ -2104,9 +2160,9 @@ fn test_db_notifications_wait_when_nothing_retained() {
 #[test]
 fn test_db_notifications_delete_range() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
-        write_with(&mut db, &request, 0, 1000, &mut NoOpCallback)
+        write_with(&db, &request, 0, 1000, &mut NoOpCallback)
             .await
             .unwrap();
 
@@ -2115,7 +2171,7 @@ fn test_db_notifications_delete_range() {
             delete_ranges: vec![delete_range("a", "c")],
             ..Default::default()
         };
-        write_with(&mut db, &request, 1, t1, &mut NoOpCallback)
+        write_with(&db, &request, 1, t1, &mut NoOpCallback)
             .await
             .unwrap();
         let mut reader = db.notifications_reader(1);
@@ -2145,13 +2201,13 @@ fn test_db_delete_range_notification_records() {
         for enabled in [false, true] {
             simulate(async |stores| {
                 let name = format!("{encoder:?}, enabled: {enabled}");
-                let mut db = stores.open(encoder).await;
+                let db = stores.open(encoder).await;
                 if enabled {
                     db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 }
                 let keys = ["k0", "k1", "k2"];
                 for (offset, key) in (0..).zip(keys) {
-                    write(&mut db, &puts(vec![put(key, "v")]), offset)
+                    write(&db, &puts(vec![put(key, "v")]), offset)
                         .await
                         .unwrap();
                 }
@@ -2160,7 +2216,7 @@ fn test_db_delete_range_notification_records() {
                     delete_ranges: vec![delete_range("__oxia/notifications/", end)],
                     ..Default::default()
                 };
-                let written = write(&mut db, &request, 3).await;
+                let written = write(&db, &request, 3).await;
                 if enabled {
                     let statuses = delete_range_statuses(&written.unwrap());
                     assert_eq!(statuses, [Status::OK], "{name}");
@@ -2197,7 +2253,7 @@ fn test_db_delete_range_notification_records_checksum() {
         simulate(async |stores| {
             let mut replicas = Vec::new();
             for namespace in ["replica-0", "replica-1"] {
-                let mut db = Db::open(&stores.factory, namespace, 1, Some(encoder))
+                let db = Db::open(&stores.factory, namespace, 1, Some(encoder))
                     .await
                     .unwrap();
                 db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
@@ -2255,9 +2311,9 @@ fn test_db_delete_range_notification_records_checksum() {
 fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async |stores| {
-            let mut db = stores.open(encoder).await;
+            let db = stores.open(encoder).await;
             db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
-            write(&mut db, &puts(vec![put("a", "v"), put("b", "v")]), 0)
+            write(&db, &puts(vec![put("a", "v"), put("b", "v")]), 0)
                 .await
                 .unwrap();
 
@@ -2266,7 +2322,7 @@ fn test_db_delete_range_regular_and_internal_keys() {
                 delete_ranges: vec![delete_range("a", "__oxia/zzz")],
                 ..Default::default()
             };
-            let response = write_with(&mut db, &request, 1, 0, &mut callback)
+            let response = write_with(&db, &request, 1, 0, &mut callback)
                 .await
                 .unwrap();
             let statuses = delete_range_statuses(&response);
@@ -2318,12 +2374,12 @@ fn test_db_notifications_internal_keys() {
         for enabled in [false, true] {
             simulate(async |stores| {
                 let name = format!("{encoder:?}, enabled: {enabled}");
-                let mut db = stores.open(encoder).await;
+                let db = stores.open(encoder).await;
                 if enabled {
                     db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 }
                 for (offset, (request, kind)) in (0..).zip(&requests) {
-                    write(&mut db, request, offset).await.unwrap();
+                    write(&db, request, offset).await.unwrap();
                     let batch = notification_batch(&db, offset).await.unwrap();
                     assert_eq!(notification_keys(&batch), ["a"], "{name}: {offset}");
                     let notification = find_notification(&batch, "a").unwrap();
@@ -2397,13 +2453,13 @@ fn test_db_notifications_delete_range_internal_keys() {
             for trimmed in [false, true] {
                 simulate(async |stores| {
                     let name = format!("{name}, enabled: {enabled}, trimmed: {trimmed}");
-                    let mut db = stores.open(encoder).await;
+                    let db = stores.open(encoder).await;
                     if enabled {
                         db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
                     // "b/c" is on the second level of the hierarchical encoding
                     let request = puts(vec![put("a", "v"), put("b/c", "v")]);
-                    write(&mut db, &request, 0).await.unwrap();
+                    write(&db, &request, 0).await.unwrap();
                     if trimmed {
                         // As the trimmer of the replica does, outside of the log
                         let mut batch = db.kv.write_batch();
@@ -2417,7 +2473,7 @@ fn test_db_notifications_delete_range_internal_keys() {
                         delete_ranges: vec![delete_range("a", end)],
                         ..Default::default()
                     };
-                    let written = write(&mut db, &request, 1).await;
+                    let written = write(&db, &request, 1).await;
                     let batch = notification_batch(&db, 1).await;
                     if enabled && mixed {
                         let statuses = delete_range_statuses(&written.unwrap());
@@ -2461,9 +2517,9 @@ fn test_db_process_write_fails_when_write_fails() {
     let checksum = Feature::FEATURE_DB_CHECKSUM;
     // The checksum once the write is applied, with nothing failing
     let applied = simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        enable_features(&mut db, &[checksum], 0).await.unwrap();
-        write(&mut db, &request, 1).await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        enable_features(&db, &[checksum], 0).await.unwrap();
+        write(&db, &request, 1).await.unwrap();
         let applied = db.checksum();
         db.close().await.unwrap();
         applied
@@ -2472,12 +2528,12 @@ fn test_db_process_write_fails_when_write_fails() {
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            enable_features(&mut db, &[checksum], 0).await.unwrap();
+            let db = stores.open(Encoder::Natural).await;
+            enable_features(&db, &[checksum], 0).await.unwrap();
             let before = db.checksum();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 1).await;
+            let written = write(&db, &request, 1).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = written.is_err();
@@ -2486,7 +2542,7 @@ fn test_db_process_write_fails_when_write_fails() {
                 assert_eq!(db.checksum(), before, "{n}");
                 assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
                 assert!(!key_exists(&db, b"a").await, "{n}");
-                let response = write(&mut db, &request, 1).await.unwrap();
+                let response = write(&db, &request, 1).await.unwrap();
                 assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))], "{n}");
             }
             assert_eq!(db.checksum(), applied, "{n}");
@@ -2519,10 +2575,10 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
+            let written = write(&db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let err = written.unwrap_err();
@@ -2534,7 +2590,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
                     INVALID_OFFSET,
                     "{n}"
                 );
-                let err = write(&mut db, &request, 0).await.unwrap_err();
+                let err = write(&db, &request, 0).await.unwrap_err();
                 assert!(matches!(err, DbError::WriteRejected(_)), "{n}: {err}");
             }
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
@@ -2557,12 +2613,12 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
 #[test]
 fn test_db_process_write_delete_range_fails_when_storage_fails() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
         }
         db.kv.flush().await.unwrap();
-        flush_notification_batch(&mut db).await;
+        flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
         let request = WriteRequest {
@@ -2571,12 +2627,12 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
         };
         let mut failures = 0;
         for n in 1.. {
-            let mut db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
                 .await
                 .unwrap();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&mut db, &request, 0).await;
+            let written = write(&db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {
@@ -2607,16 +2663,14 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
 #[test]
 fn test_db_put_keeps_unknown_fields() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // Field 99, a varint
         let unknown = [0x98, 0x06, 0x01];
         let mut entry = entry_of("v0");
         entry.extend_from_slice(&unknown);
         put_raw(&db, b"a", &entry).await;
 
-        write(&mut db, &puts(vec![put("a", "v1")]), 0)
-            .await
-            .unwrap();
+        write(&db, &puts(vec![put("a", "v1")]), 0).await.unwrap();
         let stored = stored_value(&db, b"a").await.unwrap();
         assert!(stored.ends_with(&unknown), "{}", stored.escape_ascii());
         assert_eq!(
@@ -2663,10 +2717,10 @@ fn test_db_process_write_reuses_response() {
                 .await
                 .unwrap()
         };
-        let (mut fresh, mut reused) = (open("fresh").await, open("reused").await);
+        let (fresh, reused) = (open("fresh").await, open("reused").await);
         let mut response = WriteResponse::default();
         for (offset, request) in (0..).zip(&requests) {
-            let expected = write(&mut fresh, request, offset).await.unwrap();
+            let expected = write(&fresh, request, offset).await.unwrap();
             let bytes = request.encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
             reused
@@ -2706,7 +2760,7 @@ fn test_db_process_write_failure_clears_response() {
     ];
     for (name, request, commit_offset) in cases {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"x", &[0x08, 0x01]).await;
             let mut response = WriteResponse::default();
             for (offset, request) in [(0, &earlier), (1, &request)] {
@@ -2752,13 +2806,13 @@ fn test_db_process_write_allocations() {
         let mut response = WriteResponse::default();
         let mut dbs = Vec::new();
         for namespace in ["db", "raw"] {
-            let mut db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
+            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
-            enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+            enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
                 .await
                 .unwrap();
-            write(&mut db, &setup, 1).await.unwrap();
+            write(&db, &setup, 1).await.unwrap();
             let bytes = request(1).encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
             db.process_write(view, 2, 0, &mut NoOpCallback, &mut response)
@@ -2766,7 +2820,7 @@ fn test_db_process_write_allocations() {
                 .unwrap();
             dbs.push(db);
         }
-        let [mut db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         // A waiter of the sequence, which holds its last key, in a buffer that
         // the write reuses
         let mut waiter = db.get_sequence_updates(b"s").await.unwrap();
@@ -2864,8 +2918,8 @@ fn test_db_process_write_logs_operations_at_debug_level() {
     };
     tracing::subscriber::with_default(subscriber, || {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            write(&mut db, &request, 0).await.unwrap();
+            let db = stores.open(Encoder::Natural).await;
+            write(&db, &request, 0).await.unwrap();
             db.close().await.unwrap();
         });
     });
@@ -2900,10 +2954,10 @@ fn test_db_process_control_request_fails_when_write_fails() {
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate_with_wal(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let enabled = enable_features(&mut db, &[checksum], 0).await;
+            let enabled = enable_features(&db, &[checksum], 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = enabled.is_err();
@@ -2915,7 +2969,7 @@ fn test_db_process_control_request_fails_when_write_fails() {
                     INVALID_OFFSET,
                     "{n}"
                 );
-                enable_features(&mut db, &[checksum], 0).await.unwrap();
+                enable_features(&db, &[checksum], 0).await.unwrap();
             }
             assert!(db.features().contains(checksum), "{n}");
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
@@ -2935,7 +2989,7 @@ fn test_db_process_control_request_fails_when_write_fails() {
 #[test]
 fn test_db_process_control_request_rejects_unsupported_feature() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let unknown = EnumValue::from(999);
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -2945,7 +2999,7 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
             .into(),
             ..Default::default()
         };
-        let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
+        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
         let rejected =
             matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unknown]);
         assert!(rejected, "{err}");
@@ -2971,8 +3025,8 @@ fn test_db_process_control_request_rejects_unknown_type() {
     };
     for request in [ControlRequest::default(), split_filter] {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
-            let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
+            let db = stores.open(Encoder::Natural).await;
+            let err = control_at(&db, &request, 0, 0).await.unwrap_err();
             assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
             assert_eq!(err.to_string(), "unsupported control request");
             assert!(std::error::Error::source(&err).is_none());
@@ -2988,11 +3042,11 @@ fn test_db_process_control_request_rejects_unknown_type() {
 #[test]
 fn test_db_process_control_request_records_checksum() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let db = stores.open(Encoder::Natural).await;
+        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        write(&mut db, &puts(vec![put("a", "v")]), 1).await.unwrap();
+        write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         let checksum = db.checksum();
         assert!(!checksum.is_zero());
 
@@ -3000,7 +3054,7 @@ fn test_db_process_control_request_records_checksum() {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
         };
-        assert_eq!(control_at(&mut db, &request, 2, 0).await.unwrap(), checksum);
+        assert_eq!(control_at(&db, &request, 2, 0).await.unwrap(), checksum);
         assert_eq!(db.checksum(), checksum);
         assert_eq!(db.read_commit_offset().await.unwrap(), 2);
         db.close().await.unwrap();
@@ -3011,14 +3065,14 @@ fn test_db_process_control_request_records_checksum() {
 #[test]
 fn test_db_get_client_identity() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             partition_key: Some(b"pk".to_vec()),
             client_identity: Some(b"client-1".to_vec()),
             secondary_indexes: vec![index("idx", "s")],
             ..put("k", "v")
         }]);
-        let response = write(&mut db, &request, 0).await.unwrap();
+        let response = write(&db, &request, 0).await.unwrap();
         assert_eq!(put_statuses(&response), [Status::OK]);
 
         for request in [get_value("k"), get_by("k", KeyComparisonType::EQUAL)] {
@@ -3049,9 +3103,9 @@ fn test_db_floor_ceiling() {
         ("e", [Some("e"), Some("e"), Some("e"), Some("d"), None]),
     ];
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
+        let db = stores.open(Encoder::Hierarchical).await;
         let request = puts(records.map(|(key, value)| put(key, value)).to_vec());
-        write(&mut db, &request, 0).await.unwrap();
+        write(&db, &request, 0).await.unwrap();
 
         for (key, found) in cases {
             for (comparison, found) in [EQUAL, FLOOR, CEILING, LOWER, HIGHER]
@@ -3087,8 +3141,8 @@ fn test_db_floor_ceiling() {
 #[test]
 fn test_db_get_unsupported_comparison_type() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Hierarchical).await;
-        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let db = stores.open(Encoder::Hierarchical).await;
+        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
 
         let request = GetRequest {
             comparison_type: EnumValue::from(99),
@@ -3123,13 +3177,13 @@ fn test_db_get_fails_on_corrupted_record() {
 #[test]
 fn test_db_get_reuses_response() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let identity = PutRequest {
             client_identity: Some(b"client".to_vec()),
             session_id: Some(5),
             ..put("a", "v")
         };
-        write(&mut db, &puts(vec![identity, put("c", "w")]), 0)
+        write(&db, &puts(vec![identity, put("c", "w")]), 0)
             .await
             .unwrap();
 
@@ -3159,9 +3213,9 @@ fn test_db_get_reuses_response() {
 #[test]
 fn test_db_list() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(response.puts.len(), 5);
 
         let cases: [(&str, &str, &[&str]); 3] = [
@@ -3185,14 +3239,14 @@ fn test_db_list() {
 #[test]
 fn test_db_show_internal_keys() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "a"),
             put("b", "b"),
             put("c", "c"),
             put("__oxia/a-test", "x"),
         ]);
-        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        write(&db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = list_range("a", "");
         assert_eq!(list(&db, &request).await, ["a", "b", "c"]);
@@ -3236,9 +3290,9 @@ fn test_db_show_internal_keys() {
 #[test]
 fn test_db_range_scan() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(response.puts.len(), 5);
 
         let cases: [(&str, &str, &[&str]); 3] = [
@@ -3259,9 +3313,9 @@ fn test_db_range_scan() {
 #[test]
 fn test_db_range_scan_without_values() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1")]);
-        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        write(&db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = RangeScanRequest {
             include_values: Some(false),
@@ -3283,9 +3337,9 @@ fn test_db_range_scan_without_values() {
 #[test]
 fn test_db_list_and_range_scan_end_inclusive() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d"].map(|key| put(key, key)).to_vec());
-        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
+        write(&db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = ListRequest {
             end_inclusive: true,
@@ -3307,9 +3361,9 @@ fn test_db_list_and_range_scan_end_inclusive() {
 #[test]
 fn test_db_range_scan_reads_one_point_in_time() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c"].map(|key| put(key, key)).to_vec());
-        write(&mut db, &request, 0).await.unwrap();
+        write(&db, &request, 0).await.unwrap();
 
         let bytes = scan_range("a", "z").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
@@ -3319,7 +3373,7 @@ fn test_db_range_scan_reads_one_point_in_time() {
             deletes: vec![delete("c")],
             ..Default::default()
         };
-        write(&mut db, &request, 1).await.unwrap();
+        write(&db, &request, 1).await.unwrap();
 
         let mut records = Vec::new();
         let mut record = GetResponse::default();
@@ -3345,12 +3399,12 @@ fn test_db_range_scan_reads_one_point_in_time() {
 #[test]
 fn test_db_range_scan_fails_when_read_fails() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         for key in ["a", "b", "c"] {
             put_raw(&db, key.as_bytes(), &entry_of(key)).await;
         }
         db.kv.flush().await.unwrap();
-        flush_notification_batch(&mut db).await;
+        flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
         let bytes = scan_range("a", "z").encode_to_vec();
@@ -3386,8 +3440,8 @@ fn test_db_range_scan_fails_when_read_fails() {
 #[test]
 fn test_db_range_scan_returns_notifications_as_stored() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_internal_keys: true,
@@ -3408,9 +3462,9 @@ fn test_db_range_scan_returns_notifications_as_stored() {
 #[test]
 fn test_db_range_scan_matches_notifications_without_slash() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let key = "__oxia/notificationsx";
-        write(&mut db, &puts(vec![put(key, "v")]), 0).await.unwrap();
+        write(&db, &puts(vec![put(key, "v")]), 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_internal_keys: true,
@@ -3456,7 +3510,7 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 #[test]
 fn test_db_range_scan_allocations() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "0"),
             PutRequest {
@@ -3469,7 +3523,7 @@ fn test_db_range_scan_allocations() {
             },
             put("d", "3"),
         ]);
-        write(&mut db, &request, 0).await.unwrap();
+        write(&db, &request, 0).await.unwrap();
 
         let records = range_scan(&db, &scan_range("a", "e")).await;
         let bytes = scan_range("a", "e").encode_to_vec();
@@ -3517,14 +3571,14 @@ fn test_db_range_scan_allocations() {
 #[test]
 fn test_db_key_prefix_iterator() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "0"),
             put("p/1", "1"),
             put("p/2", "2"),
             put("q", "3"),
         ]);
-        write(&mut db, &request, 0).await.unwrap();
+        write(&db, &request, 0).await.unwrap();
 
         let mut it = db.key_prefix_iterator(b"p/", b"").unwrap();
         assert!(!it.is_valid());
@@ -3554,7 +3608,7 @@ fn test_db_key_prefix_iterator() {
             deletes: vec![delete("q")],
             ..Default::default()
         };
-        write(&mut db, &request, 1).await.unwrap();
+        write(&db, &request, 1).await.unwrap();
 
         let mut response = GetResponse::default();
         for (request, mut expected) in requests.iter().zip(expected) {
@@ -3579,10 +3633,10 @@ fn test_db_key_prefix_iterator() {
 #[test]
 fn test_prefix_iterator_record_fails_on_read_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &entry_of("v")).await;
         db.kv.flush().await.unwrap();
-        flush_notification_batch(&mut db).await;
+        flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
         let mut failures = 0;
@@ -3619,11 +3673,9 @@ fn test_prefix_iterator_record_fails_on_read_error() {
 #[test]
 fn test_db_read_commit_offset() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
-        write(&mut db, &puts(vec![put("a", "a")]), 13)
-            .await
-            .unwrap();
+        write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();
         assert_eq!(db.read_commit_offset().await.unwrap(), 13);
         db.close().await.unwrap();
     });
@@ -3766,7 +3818,7 @@ pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,
 /// and returns its response.
 pub(crate) async fn write_with(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     request: &WriteRequest,
     offset: i64,
     timestamp: u64,
@@ -3782,7 +3834,7 @@ pub(crate) async fn write_with(
 
 /// Applies `request` at `offset`, at the time 0, with the no-op callback.
 pub(crate) async fn write(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     request: &WriteRequest,
     offset: i64,
 ) -> Result<WriteResponse, DbError> {
@@ -3791,7 +3843,7 @@ pub(crate) async fn write(
 
 /// Applies the control request `request` at `offset`, at the time `timestamp`.
 async fn control_at(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     request: &ControlRequest,
     offset: i64,
     timestamp: u64,
@@ -3803,7 +3855,7 @@ async fn control_at(
 
 /// Enables `features` with a control request at `offset`.
 async fn enable_features(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     features: &[Feature],
     offset: i64,
 ) -> Result<Checksum, DbError> {
@@ -4004,11 +4056,7 @@ fn sequential(key: &str, deltas: &[u64]) -> PutRequest {
 
 /// Applies the write of the sequential put `put` at `offset`, and returns the
 /// key that the put generated, or why the write was rejected.
-async fn sequential_key(
-    db: &mut Db<SimFs>,
-    put: PutRequest,
-    offset: i64,
-) -> Result<String, Rejection> {
+async fn sequential_key(db: &Db<SimFs>, put: PutRequest, offset: i64) -> Result<String, Rejection> {
     match write(db, &puts(vec![put]), offset).await {
         Ok(response) => {
             assert_eq!(status(response.puts[0].status), Status::OK);
@@ -4094,7 +4142,7 @@ pub(crate) async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// Records a notification batch in a table of its own, after the tables of
 /// the records that a test reads: opening the database reads the last batch,
 /// rather than a block of those records, which stay out of its cache.
-async fn flush_notification_batch(db: &mut Db<SimFs>) {
+async fn flush_notification_batch(db: &Db<SimFs>) {
     write(db, &WriteRequest::default(), 0).await.unwrap();
     db.kv.flush().await.unwrap();
 }
@@ -4206,7 +4254,7 @@ pub(crate) fn offsets(batches: &[NotificationBatch]) -> Vec<i64> {
 
 /// Applies at `offset` a put of the key `k<offset>`, as Go's
 /// `writeNotification`.
-pub(crate) async fn write_notification(db: &mut Db<SimFs>, offset: i64) {
+pub(crate) async fn write_notification(db: &Db<SimFs>, offset: i64) {
     let request = puts(vec![put(format!("k{offset}"), "v")]);
     write(db, &request, offset).await.unwrap();
 }
