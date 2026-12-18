@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 
 use super::*;
 
@@ -612,11 +612,41 @@ fn ca_params(cn: &str) -> CertificateParams {
     params
 }
 
+/// An authority that issues the certificates of servers and clients.
+pub(crate) struct Authority {
+    issuer: Issuer<'static, KeyPair>,
+    /// The authority's certificate, in PEM.
+    pub(crate) pem: String,
+}
+
+impl Authority {
+    pub(crate) fn new(cn: &str) -> Authority {
+        let key = KeyPair::generate().unwrap();
+        let params = ca_params(cn);
+        let pem = params.self_signed(&key).unwrap().pem();
+        Authority {
+            issuer: Issuer::new(params, key),
+            pem,
+        }
+    }
+
+    /// The certificate and the private key of `cn`, for the names `sans`, in
+    /// PEM.
+    pub(crate) fn issue(&self, cn: &str, sans: &[&str]) -> (String, String) {
+        let key = KeyPair::generate().unwrap();
+        let sans: Vec<String> = sans.iter().map(|&san| san.to_owned()).collect();
+        let mut params = CertificateParams::new(sans).unwrap();
+        params.distinguished_name.push(DnType::CommonName, cn);
+        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        (certificate.pem(), key.serialize_pem())
+    }
+}
+
 /// A directory of its own, removed once dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(name: &str) -> TempDir {
+    pub(crate) fn new(name: &str) -> TempDir {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -627,12 +657,12 @@ impl TempDir {
     }
 
     /// The path of the file `name` in the directory.
-    fn path(&self, name: &str) -> String {
+    pub(crate) fn path(&self, name: &str) -> String {
         self.0.join(name).to_str().unwrap().to_owned()
     }
 
     /// Writes `contents` to the file `name`, and returns its path.
-    fn write(&self, name: &str, contents: &str) -> String {
+    pub(crate) fn write(&self, name: &str, contents: &str) -> String {
         let path = self.path(name);
         std::fs::write(&path, contents).unwrap();
         path
@@ -640,7 +670,7 @@ impl TempDir {
 
     /// The options of a self-signed certificate of `cn`, and its key, in the
     /// directory.
-    fn key_pair(&self, cn: &str) -> TlsOptions {
+    pub(crate) fn key_pair(&self, cn: &str) -> TlsOptions {
         let (cert, key) = self_signed(cn);
         TlsOptions {
             cert_file: self.write(&format!("{cn}-cert.pem"), &cert),

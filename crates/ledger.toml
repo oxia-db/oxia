@@ -134,6 +134,12 @@ TestSyncGaugeRecord = { ported = "oxia_common::metric::gauge::tests::test_sync_g
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
 
+["common/rpc"]
+# Owed: TestConnectionReconnectsToNewAddressOfRestartedServer, for a name whose address changes, which comes with the network seam that a test resolves names through. test_connection_reconnects_to_restarted_server checks the reconnect to a server restarted on its address.
+TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::test_connection_dials_name_of_tls_target" }
+# Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of.
+# Owed: TestConnectionCloseStopsHealthPingInFlight, for the checks of the server's health, which come with the pool of the connections.
+
 ["common/security"]
 TestTrustedCertPool_MultipleCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_multiple_certs" }
 TestTrustedCertPool_SingleCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_single_cert" }
