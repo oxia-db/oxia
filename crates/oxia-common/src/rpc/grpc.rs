@@ -27,6 +27,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::IoSlice;
 use std::time::Duration;
 
 use base64::Engine;
@@ -34,6 +35,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use bytes::{Buf, Bytes, BytesMut};
+use http::HeaderName;
 
 #[cfg(test)]
 mod tests;
@@ -286,6 +288,65 @@ pub fn message_prefix(len: usize) -> Result<[u8; PREFIX_LEN], Status> {
     let len = u32::try_from(len).expect("checked: at most MAX_SEND_MESSAGE_LEN");
     let [a, b, c, d] = len.to_be_bytes();
     Ok([0, a, b, c, d])
+}
+
+/// The header of the code of a call's status.
+pub(crate) const GRPC_STATUS: HeaderName = HeaderName::from_static("grpc-status");
+/// The header of the message of a call's status.
+pub(crate) const GRPC_MESSAGE: HeaderName = HeaderName::from_static("grpc-message");
+/// The header of the details of a call's status.
+pub(crate) const GRPC_STATUS_DETAILS_BIN: HeaderName =
+    HeaderName::from_static("grpc-status-details-bin");
+
+/// A message after its prefix, as one buffer for h2, which doesn't copy the
+/// message.
+#[derive(Debug)]
+pub(crate) struct Chunk {
+    prefix: [u8; PREFIX_LEN],
+    /// The bytes of the prefix that went out already.
+    sent: usize,
+    message: Bytes,
+}
+
+impl Chunk {
+    /// `message` after its prefix, or the status of [`message_prefix`] for a
+    /// message longer than [`MAX_SEND_MESSAGE_LEN`].
+    pub(crate) fn new(message: Bytes) -> Result<Self, Status> {
+        Ok(Chunk {
+            prefix: message_prefix(message.len())?,
+            sent: 0,
+            message,
+        })
+    }
+}
+
+impl Buf for Chunk {
+    fn remaining(&self) -> usize {
+        PREFIX_LEN - self.sent + self.message.len()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        if self.sent < PREFIX_LEN {
+            &self.prefix[self.sent..]
+        } else {
+            &self.message
+        }
+    }
+
+    fn advance(&mut self, cnt: usize) {
+        let in_prefix = cnt.min(PREFIX_LEN - self.sent);
+        self.sent += in_prefix;
+        self.message.advance(cnt - in_prefix);
+    }
+
+    fn chunks_vectored<'a>(&'a self, dst: &mut [IoSlice<'a>]) -> usize {
+        let parts = [&self.prefix[self.sent..], &self.message[..]];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        dst.iter_mut()
+            .zip(parts)
+            .map(|(slot, part)| *slot = IoSlice::new(part))
+            .count()
+    }
 }
 
 /// Takes the messages of a stream out of the bytes that arrive for it, as

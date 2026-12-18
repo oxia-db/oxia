@@ -32,19 +32,17 @@ use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker, ready};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use compio::net::{TcpListener, TcpStream, ToSocketAddrsAsync};
-use compio_io::compat::AsyncStream;
-use futures_io::AsyncBufRead;
 use oxia_runtime::{JoinHandle, Runtime};
-use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use socket2::{Domain, Protocol, Socket, Type};
 
 use super::{Service, serve_connection};
+use crate::rpc::tcp::{self, TcpIo};
 
 #[cfg(test)]
 mod tests;
@@ -54,13 +52,6 @@ const FIRST_DELAY: Duration = Duration::from_millis(5);
 
 /// The longest delay after an accept that failed: grpc-go's.
 const MAX_DELAY: Duration = Duration::from_secs(1);
-
-/// TCP keep-alive as Go's sockets have it: a probe after 15 s without traffic,
-/// then every 15 s, until 9 go unanswered and the connection fails.
-const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
-    .with_time(Duration::from_secs(15))
-    .with_interval(Duration::from_secs(15))
-    .with_retries(9);
 
 /// A server of gRPC on a TCP address, as Go's `defaultGrpcServer`.
 ///
@@ -259,7 +250,7 @@ async fn serve_tcp<S: Service>(
     service: Rc<S>,
     waiter: Waiter,
 ) {
-    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    let io = TcpIo::new(stream);
     if let Err(error) = serve_connection(runtime, io, service, waiter.closed()).await {
         // grpc-go logs these at its level of information, which it doesn't
         // print unless asked to
@@ -268,14 +259,10 @@ async fn serve_tcp<S: Service>(
 }
 
 /// Accepts a connection of `listener`, with the options that Go sets on the
-/// connections it accepts: `TCP_NODELAY`, without which a small answer waits
-/// for the client's delayed acknowledgement, and TCP keep-alive. As Go does,
-/// it ignores their failure: the connection works without them.
+/// connections it accepts.
 async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
     let (stream, peer) = listener.accept().await?;
-    let socket = SockRef::from(&stream);
-    let _ = socket.set_tcp_nodelay(true);
-    let _ = socket.set_tcp_keepalive(&KEEPALIVE);
+    tcp::set_options(&stream);
     Ok((stream, peer))
 }
 
@@ -470,46 +457,6 @@ fn maps_ipv4() -> bool {
         socket.bind(&SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), 0).into())
     };
     probe().is_ok()
-}
-
-/// A TCP connection with tokio's traits of IO, which h2 takes: compio's
-/// buffered stream, as the spike of the transport measured it (D44), behind
-/// a shim. It reads out of the stream's buffer, so that h2's buffer needs no
-/// zeroing.
-#[derive(Debug)]
-struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
-
-impl AsyncRead for TcpIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let stream = &mut self.0;
-        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
-        let len = available.len().min(buf.remaining());
-        buf.put_slice(&available[..len]);
-        stream.as_mut().consume(len);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for TcpIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
-    }
 }
 
 /// The close of a server, which its accept loop and its connections wait for.

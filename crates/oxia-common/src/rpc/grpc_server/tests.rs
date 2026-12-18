@@ -578,47 +578,6 @@ fn test_serve_connection_ends_the_calls_when_the_client_goes_away() {
     });
 }
 
-/// A message after its prefix, in a buffer that writes both, vectored or not.
-#[test]
-fn test_chunk() {
-    let mut chunk = Chunk {
-        prefix: [0, 0, 0, 0, 3],
-        sent: 0,
-        message: Bytes::from_static(b"abc"),
-    };
-    assert_eq!(chunk.remaining(), 8);
-    assert_eq!(chunk.chunk(), [0, 0, 0, 0, 3]);
-    assert_eq!(vectored(&chunk, 3), [&[0, 0, 0, 0, 3][..], b"abc"]);
-    chunk.advance(3);
-    assert_eq!(chunk.chunk(), [0, 3]);
-    assert_eq!(vectored(&chunk, 1), [[0, 3]]);
-    chunk.advance(3);
-    assert_eq!(chunk.remaining(), 2);
-    assert_eq!(chunk.chunk(), b"bc");
-    assert_eq!(vectored(&chunk, 3), [b"bc"]);
-    chunk.advance(2);
-    assert_eq!(chunk.remaining(), 0);
-    assert_eq!(chunk.chunk(), b"");
-    assert!(vectored(&chunk, 3).is_empty());
-
-    let empty = Chunk {
-        prefix: [0; PREFIX_LEN],
-        sent: 0,
-        message: Bytes::new(),
-    };
-    assert_eq!(vectored(&empty, 3), [[0; PREFIX_LEN]]);
-}
-
-/// The slices that `chunk` fills of `n` slices.
-fn vectored(chunk: &Chunk, n: usize) -> Vec<Vec<u8>> {
-    let mut slices = vec![IoSlice::new(&[]); n];
-    let filled = chunk.chunks_vectored(&mut slices);
-    slices[..filled]
-        .iter()
-        .map(|slice| slice.to_vec())
-        .collect()
-}
-
 /// The oracle's service, test.Echo, on raw messages, with methods of its own
 /// for the tests that the oracle didn't script.
 pub(super) struct Echo {

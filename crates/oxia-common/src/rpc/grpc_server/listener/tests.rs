@@ -22,9 +22,11 @@ use bytes::Bytes;
 use compio::io::AsyncWriteExt;
 use h2::client::SendRequest;
 use http::Request;
+use socket2::SockRef;
 
 use super::*;
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
+use crate::rpc::tcp::TcpIo;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
 /// h2's windows, both ways.
@@ -790,7 +792,7 @@ async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
 
 /// A client of h2's on `stream`.
 async fn handshake(runtime: &Runtime, stream: TcpStream) -> SendRequest<Bytes> {
-    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    let io = TcpIo::new(stream);
     let (requests, connection) = h2::client::handshake(io).await.unwrap();
     runtime
         .spawn(async move {
