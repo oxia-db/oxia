@@ -15,14 +15,17 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use buffa::MessageView;
+use buffa::{Message, MessageView};
+use oxia_common::time::backoff::BackOff;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntry;
+use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -31,6 +34,7 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError};
+use crate::wal::{Wal, WalError};
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 
@@ -68,6 +72,17 @@ impl Proposals {
         }
     }
 
+    async fn closed(&self) {
+        poll_fn(|cx| {
+            if self.closed.get() {
+                return Poll::Ready(());
+            }
+            *self.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+
     async fn next(&self) -> Option<Proposal> {
         poll_fn(|cx| {
             if let Some(proposal) = self.queue.borrow_mut().pop_front() {
@@ -83,50 +98,129 @@ impl Proposals {
     }
 }
 
-pub(super) async fn apply_committed<F: Fs>(
-    namespace: String,
-    shard: i64,
-    db: Rc<Db<F>>,
-    proposals: Rc<Proposals>,
-    mut waiter: ProgressWaiter,
-    applied_offset: Rc<Cell<i64>>,
-) {
+pub(super) struct Applying<F: Fs> {
+    pub(super) namespace: String,
+    pub(super) shard: i64,
+    pub(super) term: i64,
+    pub(super) runtime: Runtime,
+    pub(super) wal: Rc<Wal<F>>,
+    pub(super) db: Rc<Db<F>>,
+    pub(super) proposals: Rc<Proposals>,
+    pub(super) waiter: ProgressWaiter,
+    pub(super) applied_offset: Rc<Cell<i64>>,
+}
+
+/// Applies the committed entries of the term, one at a time and in the order
+/// of their offsets, as Go's `applyCommitted`. A failure that doesn't reject
+/// the request, like a storage error, is retried until the entry is applied:
+/// moving on would apply the next entries without it. Once the term ends, the
+/// entries left fail, and the next leader applies them from the log.
+pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
     let mut callback = WrapperUpdateCallback::default();
     let mut ended = false;
-    while let Some(proposal) = proposals.next().await {
+    while let Some(proposal) = applying.proposals.next().await {
         let offset = proposal.entry.offset;
-        let result = if ended || waiter.wait_for_commit_offset(offset).await.is_err() {
+        let result = if ended
+            || applying
+                .waiter
+                .wait_for_commit_offset(offset)
+                .await
+                .is_err()
+        {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
-            match apply(&db, &proposal.entry, &mut callback).await {
-                Ok(response) => {
-                    applied_offset.set(offset);
-                    Ok(response)
-                }
-                Err(LeaderError::Db(DbError::WriteRejected(rejection))) => {
-                    applied_offset.set(offset);
-                    Err(DbError::WriteRejected(rejection).into())
-                }
-                Err(error) => {
-                    tracing::error!(
-                        namespace,
-                        shard,
-                        offset,
-                        %error,
-                        "Failed to apply a committed entry: the term applies no other entry"
-                    );
-                    ended = true;
-                    Err(error)
-                }
+            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
+            if !is_applied(&result) {
+                result = applying.retry_apply(offset, result, &mut callback).await;
             }
+            if is_applied(&result) {
+                applying.applied_offset.set(offset);
+            } else {
+                ended = true;
+            }
+            result
         };
         if ended {
-            proposals.close();
+            applying.proposals.close();
         }
         if let Some(answer) = proposal.answer {
             let _ = answer.send(result);
         }
+    }
+}
+
+/// Whether the apply of an entry that returned `result` is complete, as Go's
+/// `isApplied`: a rejected request has no effect, but its entry is applied.
+fn is_applied(result: &Result<WriteResponse, LeaderError>) -> bool {
+    matches!(
+        result,
+        Ok(_) | Err(LeaderError::Db(DbError::WriteRejected(_)))
+    )
+}
+
+impl<F: Fs> Applying<F> {
+    /// Applies again the entry at `offset`, which failed to apply with
+    /// `result`, until it's applied or rejected, or the term ends, as Go's
+    /// `retryApply`.
+    async fn retry_apply(
+        &self,
+        offset: i64,
+        mut result: Result<WriteResponse, LeaderError>,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<WriteResponse, LeaderError> {
+        let mut backoff = BackOff::new(self.runtime.clone());
+        while let Err(error) = &result
+            && !is_applied(&result)
+        {
+            if self.proposals.closed.get() {
+                return Err(LeaderError::NotApplied { offset });
+            }
+            let retry_after = backoff.next_back_off();
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term = self.term,
+                offset,
+                %error,
+                ?retry_after,
+                "Failed to apply a committed entry, retrying"
+            );
+            let mut sleep = pin!(self.runtime.sleep(retry_after));
+            let mut closed = pin!(self.proposals.closed());
+            let slept = poll_fn(|cx| {
+                if sleep.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(true);
+                }
+                closed.as_mut().poll(cx).map(|()| false)
+            })
+            .await;
+            if slept {
+                // The failed apply can have modified the request, like the key
+                // of a sequential put: apply the entry as it was appended to
+                // the log
+                result = self.apply_from_wal(offset, callback).await;
+            }
+        }
+        result
+    }
+
+    /// Applies the entry at `offset`, as the log has it, as Go's
+    /// `applyFromWal`.
+    async fn apply_from_wal(
+        &self,
+        offset: i64,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<WriteResponse, LeaderError> {
+        let mut reader = self.wal.reader(offset - 1)?;
+        if !reader.has_next() {
+            return Err(WalError::SegmentNotFound { offset }.into());
+        }
+        let mut buf = Vec::new();
+        let record = reader.read_next(&mut buf).await?;
+        let entry =
+            LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
+        apply(&self.db, &entry, callback).await
     }
 }
 

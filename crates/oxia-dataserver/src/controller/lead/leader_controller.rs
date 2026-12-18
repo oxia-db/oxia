@@ -66,7 +66,7 @@ use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
 mod applier;
 
-use self::applier::{Answer, Proposal, Proposals, apply_committed};
+use self::applier::{Answer, Applying, Proposal, Proposals, apply_committed};
 
 /// The value of a log entry with no operation: a write request without any,
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
@@ -91,9 +91,11 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// entries, in their order, with no other proposal in between. The writer then
 /// syncs the log, and waits for its entry to be applied.
 ///
-/// Not ported yet: the observers, the retries of an entry that fails to apply,
-/// the freeze and the splits, the status and the deletion of
-/// the shard, the statistics of its status, and the metrics.
+/// An entry that fails to apply, as the store fails, is applied again from the
+/// log until it is, or the term ends: the next entries wait for it.
+///
+/// Not ported yet: the observers, the freeze and the splits, the status and the
+/// deletion of the shard, the statistics of its status, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -437,14 +439,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
 
         let proposals = Rc::new(Proposals::default());
-        let applier = self.runtime.spawn(apply_committed(
-            self.namespace.clone(),
-            self.shard,
-            self.db()?,
-            Rc::clone(&proposals),
-            tracker.waiter(),
-            Rc::clone(&self.applied_offset),
-        ));
+        let applier = self.runtime.spawn(apply_committed(Applying {
+            namespace: self.namespace.clone(),
+            shard: self.shard,
+            term,
+            runtime: self.runtime.clone(),
+            wal: Rc::clone(&self.wal),
+            db: self.db()?,
+            proposals: Rc::clone(&proposals),
+            waiter: tracker.waiter(),
+            applied_offset: Rc::clone(&self.applied_offset),
+        }));
         let sessions = Rc::new(Sessions::new(self.runtime.clone()));
         let orphaned_ephemerals = sessions.initialize(stored_sessions);
         let expiry = self
@@ -551,9 +556,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   the log.
     /// - [`LeaderError::Db`] with [`DbError::WriteRejected`]: the write was
     ///   rejected, and applied with no effect.
-    /// - [`LeaderError::NotApplied`]: the term ended, or an entry before it
-    ///   failed to apply, before it was applied: the next leader applies it.
-    /// - Those of the log, and of the database.
+    /// - [`LeaderError::NotApplied`]: the term ended before it was applied,
+    ///   as it or an entry before it kept failing to apply: the next leader
+    ///   applies it.
+    /// - Those of the log.
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
         self.propose_write(request).await?.await
     }

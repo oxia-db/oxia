@@ -581,8 +581,9 @@ fn test_leader_controller_concurrent_write() {
     });
 }
 
-/// An entry that fails to apply fails, and the term applies no entry after it:
-/// the next leader applies them, from the log.
+/// A committed entry that keeps failing to apply holds back the next ones until
+/// the end of the term, when they fail: the next leader applies them, from the
+/// log. Closing the leader stops the retries too.
 #[test]
 fn test_leader_controller_failed_apply_until_new_term() {
     for value in [
@@ -601,8 +602,8 @@ fn test_leader_controller_failed_apply_until_new_term() {
             let lc = env.open().await;
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
-            let (failed, failure) = oneshot::channel();
-            let (next, next_failure) = oneshot::channel();
+            let (failed, mut failure) = oneshot::channel();
+            let (next, mut next_failure) = oneshot::channel();
             lc.propose(|_| value.clone(), Some(failed)).await.unwrap();
             let request = LogEntryValue {
                 value: WriteRequests {
@@ -617,9 +618,15 @@ fn test_leader_controller_failed_apply_until_new_term() {
                 .unwrap();
             lc.sync().await.unwrap();
 
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            assert!(failure.try_recv().is_err());
+            assert!(next_failure.try_recv().is_err());
+            assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
+
+            new_term(&lc, 2).await.unwrap();
             let err = failure.await.unwrap().unwrap_err();
             assert!(
-                matches!(err, LeaderError::Db(_) | LeaderError::Apply(_)),
+                matches!(err, LeaderError::NotApplied { offset: 0 }),
                 "{err}"
             );
             let err = next_failure.await.unwrap().unwrap_err();
@@ -631,15 +638,25 @@ fn test_leader_controller_failed_apply_until_new_term() {
                 err.to_string(),
                 "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
             );
-            let err = write(&lc, "b").await.unwrap_err();
-            assert!(
-                matches!(err, LeaderError::NotApplied { offset: 2 }),
-                "{err}"
-            );
             assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
-            lc.close().await.unwrap();
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
         });
     }
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let (failed, failure) = oneshot::channel();
+        lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
+        lc.sync().await.unwrap();
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        Rc::into_inner(lc).unwrap().close().await.unwrap();
+        let err = failure.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, LeaderError::NotApplied { offset: 0 }),
+            "{err}"
+        );
+    });
 }
 
 #[test]
@@ -654,17 +671,75 @@ fn test_leader_controller_logs_a_failed_apply() {
                 .await
                 .unwrap();
             lc.sync().await.unwrap();
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
             failure.await.unwrap().unwrap_err();
-            lc.close().await.unwrap();
         });
     });
-    assert!(
-        logs.iter().any(|line| line
-            == "ERROR oxia_dataserver::controller::lead::leader_controller::applier: Failed to \
-                apply a committed entry: the term applies no other entry namespace=\"default\" \
-                shard=1 offset=0 error=unknown proposal type"),
-        "{logs:#?}"
-    );
+    let retries = logs
+        .iter()
+        .filter(|line| {
+            line.starts_with(
+                "ERROR oxia_dataserver::controller::lead::leader_controller::applier: Failed to \
+                 apply a committed entry, retrying namespace=\"default\" shard=1 term=1 offset=0 \
+                 error=unknown proposal type retry_after=",
+            )
+        })
+        .count();
+    assert!(retries > 1, "{logs:#?}");
+}
+
+/// A committed entry that fails to apply, here as the read of its key fails
+/// once, is applied again from the log: the write succeeds, as Go's
+/// `TestLeaderController_RetriesFailedApply` and
+/// `TestLeaderController_RetriesFailedApplyFromWal`.
+#[test]
+fn test_leader_controller_retries_failed_apply() {
+    let value = "v".repeat(1024);
+    let mut retried = 0;
+    for n in 1.. {
+        let (mut failed, mut written) = (false, false);
+        let logs = capture_logs(|| {
+            (failed, written) = simulate(async |env| {
+                let lc = env.open().await;
+                new_term(&lc, 1).await.unwrap();
+                become_leader(&lc, 1, 1, &[]).await.unwrap();
+                for i in 0..200 {
+                    let request = puts(vec![put(format!("k{i:03}"), &value)]);
+                    lc.write(request).await.unwrap();
+                }
+                Rc::into_inner(lc).unwrap().close().await.unwrap();
+
+                let lc = env.open_cold().await;
+                new_term(&lc, 2).await.unwrap();
+                become_leader(&lc, 2, 1, &[]).await.unwrap();
+                let ops = env.fs.ops();
+                env.fs.fail_at(n);
+                let written = write(&lc, "k100").await;
+                env.fs.stop_failing();
+                let failed = env.fs.ops() - ops >= n;
+                if written.is_ok() {
+                    assert_eq!(
+                        get(&lc.db().unwrap(), "k100").await.value,
+                        Some(b"k100".to_vec())
+                    );
+                }
+                let _ = Rc::into_inner(lc).unwrap().close().await;
+                (failed, written.is_ok())
+            })
+        });
+        if logs
+            .iter()
+            .any(|line| line.contains("Failed to apply a committed entry, retrying"))
+        {
+            assert!(written, "{n}: the write of a retried entry failed");
+            retried += 1;
+        }
+        if !failed {
+            break;
+        }
+    }
+    assert!(retried > 0);
 }
 
 /// Not in the Go tests.
@@ -1637,6 +1712,7 @@ fn test_leader_controller_checkpoint_returns_snapshot_error() {
 
 pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
+    fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
     rpc: Rc<FakeRpc>,
@@ -1645,6 +1721,30 @@ pub(crate) struct Env {
 impl Env {
     pub(crate) async fn open(&self) -> Rc<Lc> {
         self.open_with(Encoder::Hierarchical).await
+    }
+
+    /// A leader whose database has empty caches: its reads are of the files.
+    async fn open_cold(&self) -> Rc<Lc> {
+        let kv = Factory::new(
+            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        LeaderController::open(
+            &Rc::new(kv),
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap()
     }
 
     pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
@@ -1729,7 +1829,7 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
         },
     );
     let wal = wal::Factory::new(
-        fs,
+        fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: "wal".into(),
@@ -1742,6 +1842,7 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     );
     simulation.block_on(test(Env {
         kv: Rc::new(kv),
+        fs,
         wal,
         runtime,
         rpc: Rc::default(),
