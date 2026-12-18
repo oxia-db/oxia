@@ -64,7 +64,8 @@ fn test_reconfigure_logger_no_change_returns_false() {
 #[test]
 fn test_configure_logger_without_json_applies_level() {
     if let Some(stdout) = run_alone("test_configure_logger_without_json_applies_level") {
-        assert!(!logged(&stdout, "a warning").starts_with('{'), "{stdout}");
+        assert!(stdout.contains("a warning"), "{stdout}");
+        assert!(!stdout.contains(JSON_WARNING), "{stdout}");
         return;
     }
     configure_logger(Level::WARN, false);
@@ -78,7 +79,7 @@ fn test_configure_logger_without_json_applies_level() {
 #[test]
 fn test_configure_logger_again_sets_only_the_level() {
     if let Some(stdout) = run_alone("test_configure_logger_again_sets_only_the_level") {
-        assert!(logged(&stdout, "a warning").starts_with('{'), "{stdout}");
+        assert!(stdout.contains(JSON_WARNING), "{stdout}");
         return;
     }
     configure_logger(Level::INFO, true);
@@ -126,10 +127,7 @@ fn run_alone(test: &str) -> Option<String> {
     Some(stdout)
 }
 
-/// The line of `stdout` that holds `message`.
-fn logged<'a>(stdout: &'a str, message: &str) -> &'a str {
-    stdout
-        .lines()
-        .find(|line| line.contains(message))
-        .unwrap_or_else(|| panic!("no line holds {message:?}: {stdout}"))
-}
+/// The message of `tracing::warn!("a warning")` as the JSON logger writes it,
+/// wherever its line starts: libtest writes the name of a test before it runs
+/// when it runs one test at a time.
+const JSON_WARNING: &str = r#""message":"a warning""#;
