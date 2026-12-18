@@ -57,13 +57,9 @@ pub(super) struct Proposals {
 }
 
 impl Proposals {
-    pub(super) fn push(&self, proposal: Proposal) -> Result<(), Proposal> {
-        if self.closed.get() {
-            return Err(proposal);
-        }
+    pub(super) fn push(&self, proposal: Proposal) {
         self.queue.borrow_mut().push_back(proposal);
         self.wake();
-        Ok(())
     }
 
     pub(super) fn close(&self) {

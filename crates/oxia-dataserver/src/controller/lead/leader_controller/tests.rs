@@ -808,6 +808,59 @@ fn test_leader_controller_retries_failed_apply() {
     assert!(retried > 0);
 }
 
+/// A write that fails at each operation of the log, as it rolls its segment
+/// over, fails. Not in the Go tests.
+#[test]
+fn test_leader_controller_write_fails_when_the_log_fails() {
+    let value = "v".repeat(1024);
+    let mut failed = 0;
+    for n in 1..=10 {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            let request = |i: usize| puts(vec![put(format!("k{i:03}"), &value)]);
+            for i in 0..120 {
+                lc.write(request(i)).await.unwrap();
+            }
+            env.fs.fail_at(n);
+            for i in 120..140 {
+                if lc.write(request(i)).await.is_err() {
+                    failed += 1;
+                    break;
+                }
+            }
+            env.fs.stop_failing();
+            let _ = lc.close().await;
+        });
+    }
+    assert!(failed > 0);
+}
+
+/// A new leader applies the entries that its log holds after the commit
+/// offset of its database, and records the checksums of its control
+/// requests. Not in the Go tests.
+#[test]
+fn test_leader_controller_become_leader_records_the_checksums_of_the_entries_it_applies() {
+    simulate(async |env| {
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        let lc = env.open().await;
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        let next = entries(&lc).await.last().unwrap().offset + 1;
+        Rc::into_inner(lc).unwrap().close().await.unwrap();
+        let feature = EnumValue::from(Feature::FEATURE_DB_CHECKSUM);
+        env.append(&control_entry(next, feature_enable_values(&[feature])))
+            .await;
+
+        let lc = env.open().await;
+        new_term_with_features(&lc, 2, &checksum).await;
+        become_leader(&lc, 2, 1, &checksum).await.unwrap();
+        assert!(lc.commit_offset() > next);
+        assert!(!lc.db().unwrap().checksum().is_zero());
+        lc.close().await.unwrap();
+    });
+}
+
 /// Not in the Go tests.
 #[test]
 fn test_leader_controller_propose_record_checksum() {
@@ -1213,6 +1266,26 @@ fn test_leader_controller_get_status() {
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.write_ops_total, 2);
         lc.close().await.unwrap();
+    });
+}
+
+/// A closed shard reports its status without the statistics of a database,
+/// and refuses its deletion. Not in the Go tests.
+#[test]
+fn test_leader_controller_get_status_and_delete_shard_once_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let status = lc.get_status().await.unwrap();
+        assert!(status.shard_stats.as_option().is_none());
+        let request = DeleteShardRequestView {
+            namespace: NAMESPACE.as_bytes(),
+            shard: SHARD,
+            term: 1,
+            ..DeleteShardRequestView::default()
+        };
+        let err = lc.delete_shard(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
     });
 }
 
@@ -1746,6 +1819,29 @@ fn test_leader_controller_notifications() {
 
         env.runtime.sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A read ends while a subscription goes on, which the next write notifies.
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+
+        let get = GetRequest {
+            key: "a".into(),
+            ..GetRequest::default()
+        };
+        assert_eq!(read_all(&lc, vec![get]).await.unwrap().len(), 1);
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(batches.borrow()[1].offset, 0);
+
         drop(subscription);
         lc.close().await.unwrap();
     });

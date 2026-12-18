@@ -808,10 +808,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             proposed_at,
             answer,
         };
-        proposals.push(proposal).map_err(|_| {
-            record_latency();
-            LeaderError::NotApplied { offset }
-        })?;
+        proposals.push(proposal);
         Ok(offset)
     }
 
@@ -1649,14 +1646,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 struct Reads {
     count: Cell<usize>,
     idle: Notify,
-    /// Whether the shard is closing, which ends the streams of the reads.
-    closing: Cell<bool>,
     closed: Notify,
 }
 
 impl Reads {
     fn close(&self) {
-        self.closing.set(true);
         self.closed.notify_waiters();
     }
 
@@ -1668,9 +1662,6 @@ impl Reads {
     ) -> Result<T, LeaderError> {
         let mut closed = pin!(self.closed.notified());
         closed.as_mut().enable();
-        if self.closing.get() {
-            return Err(LeaderError::Closed);
-        }
         let mut read = pin!(read);
         poll_fn(|cx| match read.as_mut().poll(cx) {
             Poll::Ready(result) => Poll::Ready(result),
