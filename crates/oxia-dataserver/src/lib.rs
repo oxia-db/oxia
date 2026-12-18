@@ -19,6 +19,7 @@ pub mod assignment;
 pub mod controller;
 pub mod db;
 pub mod manifest;
+pub mod option;
 pub mod router;
 pub mod server;
 pub mod wal;

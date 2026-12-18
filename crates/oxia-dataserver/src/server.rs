@@ -36,8 +36,6 @@ use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::net::TcpListener;
-use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -52,6 +50,7 @@ use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::manifest::{Manifest, ManifestError};
+use crate::option::{Options, OptionsError, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
 use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
@@ -61,24 +60,6 @@ use crate::router::table::{ShardTable, ToControl};
 
 #[cfg(test)]
 mod tests;
-
-/// What a server starts with: those of Go's options that it has so far.
-#[derive(Debug, Clone)]
-pub struct ServerOptions {
-    /// How many cores serve the calls, each on a thread of its own.
-    pub cores: NonZeroUsize,
-    /// The address of the public port, as Go's `server.public.bindAddress`.
-    pub public_bind_address: String,
-    /// The address of the internal port, as Go's
-    /// `server.internal.bindAddress`.
-    pub internal_bind_address: String,
-    /// The directory of the database, which has the `MANIFEST`, as Go's
-    /// `storage.database.dir`.
-    pub data_dir: PathBuf,
-    /// Whether the public port checks the authority of its calls, as Go's
-    /// `featureFlags.authorityValidation`.
-    pub authority_validation: bool,
-}
 
 /// A data server, which serves until it is closed.
 ///
@@ -95,25 +76,31 @@ pub struct Server {
 
 impl Server {
     /// Starts a server with `options`, as Go's `New`, and returns once every
-    /// core serves. Each core calls `new_shards` once, on its thread, for what
-    /// makes the shards that the table places on it, each with the entry that
-    /// it leaves by.
+    /// core serves. As Go, it fills the defaults of the options, and checks
+    /// them before it writes anything. Each core calls `new_shards` once, on
+    /// its thread, for what makes the shards that the table places on it, each
+    /// with the entry that it leaves by.
     ///
     /// # Errors
     ///
-    /// If the `MANIFEST` can't be opened, if a port can't be bound, or if a
-    /// thread stops as it starts: compio can't start on it, or it panics. What
-    /// the server started has then ended, and its ports are free.
+    /// If the options are refused, or ask for TLS or for the authentication of
+    /// the calls, which aren't supported yet; if the `MANIFEST` can't be
+    /// opened, if a port can't be bound, or if a thread stops as it starts:
+    /// compio can't start on it, or it panics. What the server started has
+    /// then ended, and its ports are free.
     pub fn start<S, N>(
-        options: ServerOptions,
+        mut options: Options,
         new_shards: impl Fn() -> N + Clone + Send + 'static,
     ) -> Result<Server, StartError>
     where
         S: Shard,
         N: Fn(i64, Entry<S>) -> S + 'static,
     {
+        options.fill_defaults();
+        options.validate()?;
+        check_supported(&options)?;
         // The threads are then generic over the shard alone
-        let factories = (0..options.cores.get()).map(|_| {
+        let factories = (0..options.server.cores().get()).map(|_| {
             let new_shards = new_shards.clone();
             Box::new(move || Box::new(new_shards()) as NewShard<S>) as Factory<S>
         });
@@ -147,6 +134,12 @@ impl Server {
 /// Why a server couldn't start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    /// The options are refused.
+    #[error(transparent)]
+    Options(#[from] OptionsError),
+    /// The options ask for what the server doesn't support yet.
+    #[error("{0} is not supported yet")]
+    Unsupported(&'static str),
     /// The `MANIFEST` couldn't be opened.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
@@ -180,6 +173,35 @@ pub enum ThreadError {
     },
 }
 
+/// Refuses the options that ask for what the server doesn't support yet,
+/// rather than serve without it: TLS, and the authentication of the calls.
+/// The metrics, which it doesn't serve yet, need neither.
+fn check_supported(options: &Options) -> Result<(), StartError> {
+    let ServerOptions {
+        public, internal, ..
+    } = &options.server;
+    let unsupported = [
+        (public.tls.is_enabled(), "TLS on the public port"),
+        (
+            public.auth.is_enabled(),
+            "authentication on the public port",
+        ),
+        (internal.tls.is_enabled(), "TLS on the internal port"),
+        (
+            internal.auth.is_enabled(),
+            "authentication on the internal port",
+        ),
+        (
+            options.replication.tls.is_enabled(),
+            "TLS on the replication",
+        ),
+    ];
+    match unsupported.into_iter().find(|(enabled, _)| *enabled) {
+        Some((_, what)) => Err(StartError::Unsupported(what)),
+        None => Ok(()),
+    }
+}
+
 /// What makes the shards of a core.
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
@@ -189,7 +211,7 @@ type Factory<S> = Box<dyn FnOnce() -> NewShard<S> + Send>;
 /// Starts the server with `options`, each core with its factory of
 /// `factories`, as [`Server::start`].
 fn start_threads<S: Shard>(
-    options: ServerOptions,
+    options: Options,
     factories: Vec<Factory<S>>,
 ) -> Result<Server, StartError> {
     let (report, reported) = mpsc::channel();
@@ -281,7 +303,7 @@ fn join_all(
 /// of the control thread, the table of the shards and what the coordinator
 /// asks, until they all end.
 async fn run_control<S: Shard>(
-    options: ServerOptions,
+    options: Options,
     factories: Vec<Factory<S>>,
     report: mpsc::Sender<Started>,
     closing: oneshot::Receiver<Infallible>,
@@ -344,15 +366,18 @@ impl Running {
     /// cores. With the services of the control thread, which end once no
     /// core, and nothing of the control thread, can send them a letter.
     async fn start<S: Shard>(
-        options: ServerOptions,
+        options: Options,
         factories: Vec<Factory<S>>,
     ) -> Result<(Running, Cores, impl Future<Output = ()>), StartError> {
-        let manifest = Manifest::open(FileFs, &options.data_dir).await?;
+        let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
         // Go binds the internal port first. A port that fails drops the
         // sockets of the other, which frees it
-        let count = options.cores;
-        let internal = grpc_server::bind("internal", &options.internal_bind_address, count).await?;
-        let public = grpc_server::bind("public", &options.public_bind_address, count).await?;
+        let ServerOptions {
+            public, internal, ..
+        } = &options.server;
+        let count = options.server.cores();
+        let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
+        let public = grpc_server::bind("public", &public.bind_address, count).await?;
         let (public_port, internal_port) = (port(&public), port(&internal));
 
         let (senders, inboxes): (Vec<_>, Vec<_>) =
@@ -378,7 +403,7 @@ impl Running {
                 table: table.clone(),
                 coordinator: coordinator.clone(),
                 instance_id: instance_id.clone(),
-                authority_validation: options.authority_validation,
+                authority_validation: options.feature_flags.is_authority_validation_enabled(),
                 new_shards,
                 public,
                 internal,

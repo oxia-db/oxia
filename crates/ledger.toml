@@ -38,6 +38,14 @@ TestNewInfoWithoutBuildInfo = { not_applicable = "Go has no build information in
 TestInfoString = { ported = "oxia_rs::common::version::tests::test_info_string" }
 # Owed: TestRegisterMetricExportsBuildInfo, for the oxia_build_info gauge, which comes with the metrics.
 
+["cmd/server"]
+TestServer_ConfigurationLoading = { ported = "oxia_dataserver::option::tests::test_options_read" }
+TestServer_ConfigurationWithDefaults = { ported = "oxia_dataserver::option::tests::test_options_read_fills_defaults" }
+TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests::test_options_validate" }
+TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
+TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
+TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+
 ["cmd/version"]
 TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }
 TestCmdPrintsJSON = { ported = "oxia_rs::version::tests::test_cmd_prints_json" }
@@ -47,6 +55,15 @@ TestCmdRejectsUnknownOutput = { ported = "oxia_rs::version::tests::test_cmd_reje
 TestOverrideChannel = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_the_last_key" }
 TestOverrideChannelReceiveContextCanceled = { not_applicable = "Go's Receive waits until a value comes or its context is canceled. The receive of a SequenceWaiter, which keeps the last key in place of Go's OverrideChannel, has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_sequences_wait_tracker drops each receive that waits, and the next one gets the key." }
 TestOverrideChannelClose = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_its_key_once_ended" }
+
+["common/codec"]
+TestReadConf_Success = { ported = "oxia_common::codec::tests::test_read_yaml" }
+TestReadConf_WithDefaults = { ported = "oxia_dataserver::option::tests::test_options_read_fills_defaults" }
+TestReadConf_FileNotFound = { ported = "oxia_common::codec::tests::test_read_yaml_file_not_found" }
+TestReadConf_InvalidYAML = { ported = "oxia_common::codec::tests::test_read_yaml_invalid_yaml" }
+TestReadConf_ValidationError = { ported = "oxia_dataserver::option::tests::test_options_read_rejects_invalid_options" }
+TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of every server through one interface, ConfigurableOptions, which fills their defaults and checks them. Rust has no such trait: the options of a server read their own file, as Options::read of the data server does, which test_options_read_fills_defaults and test_options_read_rejects_invalid_options check." }
+TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a pointer to the options, which can be nil, and refuses one that is. read_yaml returns the options: there are none that can be missing." }
 
 ["common/commonio"]
 TestReadJSONFromFile = { ported = "oxia_dataserver::manifest::tests::test_read_json_from_file" }
@@ -107,6 +124,11 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
 
+["oxiad/common/option"]
+TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
+TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_non_scalar" }
+TestDurationUnmarshalYAMLRejectsInvalidDuration = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_invalid_duration" }
+
 ["oxiad/common/quorum"]
 TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_common::quorum::tests::test_majority_overlaps_any_other_majority" }
 
@@ -120,6 +142,9 @@ TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::list
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
+
+["oxiad/common/rpc/auth"]
+TestOptionsIsEnabled = { ported = "oxia_common::rpc::auth::tests::test_auth_options_is_enabled" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
@@ -159,7 +184,10 @@ TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataser
 TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dataserver::router::tests::test_validate_authority_rejects_missing_authority" }
 TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_public_rpc_server_write_stream_invalid_metadata" }
 TestNewServerClosableWithHealthWatch = { ported = "oxia_dataserver::server::tests::test_server_close_closes_in_go_order" }
-# Owed: TestNewServerAuthorityValidationFeatureFlag, for the default of the flag, which comes with the options of the server. test_server_start_checks_the_authority_as_its_options_say checks the rest: the public port checks the authority, or not, as the flag says.
+TestNewServerAuthorityValidationFeatureFlag = { ported = "oxia_dataserver::server::tests::test_server_start_checks_the_authority_as_its_options_say" }
+TestNewServerRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::test_server_start_rejects_same_wal_and_data_dir" }
+TestNewWithOptionsWatchRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::test_server_start_rejects_same_wal_and_data_dir" }
+TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::test_server_start_rejects_same_wal_and_data_dir" }
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
@@ -517,6 +545,12 @@ TestReadInstanceID = { ported = "oxia_dataserver::manifest::tests::test_read_ins
 TestReadInstanceIDMissingManifest = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_missing_manifest" }
 TestReadInstanceIDCorruptedFile = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_corrupted_file" }
 TestManifestGolden = { ported = "oxia_dataserver::manifest::tests::test_manifest_golden" }
+
+["oxiad/dataserver/option"]
+TestWALOptionsIsSyncEnabled = { ported = "oxia_dataserver::option::tests::test_wal_options_is_sync_enabled" }
+TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_dataserver::option::tests::test_feature_flags_options_is_authority_validation_enabled" }
+TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option::tests::test_options_validate_rejects_same_wal_and_data_dir" }
+TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The time a segment was opened, which the Go group reads off the segment to close it after five minutes. The Rust group keeps that time itself, from the runtime's clock: oxia_dataserver::wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments covers it." }

@@ -35,6 +35,7 @@ use h2::RecvStream;
 use h2::client::{ResponseFuture, SendRequest};
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
+use oxia_common::security::TlsOptions;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use rustix::io::Errno;
@@ -227,23 +228,23 @@ fn test_server_close_reports_the_panic_of_a_core() {
     assert_eq!(stopped.to_string(), "oxia-core-0 panicked: the shard 1");
 }
 
-/// The public port checks the authority of a call as the options say: before
-/// any assignments, the check refuses every call.
+/// The public port checks the authority of a call as the options say, and by
+/// default: before any assignments, the check refuses every call.
 #[test]
 fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
     let dir = DataDir::new("authority");
     let not_initialized = Status::from(ProtocolError::NotInitialized);
     let not_leader = Status::from(ProtocolError::NodeIsNotLeader);
-    for (validation, status) in [(true, not_initialized), (false, not_leader)] {
+    for (validation, status) in [(None, not_initialized), (Some(false), not_leader)] {
         let mut options = options(1, &dir);
-        options.authority_validation = validation;
+        options.feature_flags.authority_validation = validation;
         let server = Server::start(options, || serving(drop_call)).unwrap();
         let public_port = server.public_port();
         Runtime::block_on_compio(|runtime| async move {
             let client = connect(&runtime, public_port).await;
             let (call, _send) = start(&client, READ, &[], &[b"\x08\x05"]).await;
-            assert_eq!(answer(call).await, expected(&[], &status), "{validation}");
+            assert_eq!(answer(call).await, expected(&[], &status), "{validation:?}");
         })
         .unwrap();
         server.close().unwrap();
@@ -290,14 +291,18 @@ fn test_server_start_releases_what_it_started_on_error() {
     let internal_address = internal.local_addr().unwrap();
     drop(internal);
     let mut options = options(2, &dir);
-    options.public_bind_address.clone_from(&public_address);
-    options.internal_bind_address = internal_address.to_string();
+    options
+        .server
+        .public
+        .bind_address
+        .clone_from(&public_address);
+    options.server.internal.bind_address = internal_address.to_string();
     let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the public gRPC server on {public_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     drop(StdListener::bind(internal_address).unwrap());
     // A retry binds the same internal address and opens the same directory
-    options.public_bind_address = "127.0.0.1:0".to_owned();
+    options.server.public.bind_address = "127.0.0.1:0".to_owned();
     let server = Server::start(options, || serving(drop_call)).unwrap();
     assert_eq!(server.internal_port(), internal_address.port());
     server.close().unwrap();
@@ -313,11 +318,15 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
     let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let internal_address = internal.local_addr().unwrap().to_string();
     let mut options = options(1, &dir);
-    options.internal_bind_address.clone_from(&internal_address);
+    options
+        .server
+        .internal
+        .bind_address
+        .clone_from(&internal_address);
     let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
-    options.internal_bind_address = "127.0.0.1:0".to_owned();
+    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
     let server = Server::start(options, || serving(drop_call)).unwrap();
     server.close().unwrap();
 }
@@ -331,9 +340,106 @@ fn test_server_start_fails_without_its_manifest() {
     let file = dir.0.join("file");
     fs::write(&file, b"").unwrap();
     let mut options = options(1, &dir);
-    options.data_dir = file.join("db");
+    options.storage.database.dir = file.join("db");
     let error = Server::start(options, || serving(drop_call)).unwrap_err();
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
+}
+
+/// The start fills the defaults, as Go's `New`: the database goes in
+/// `./data/db`. It runs in a process of its own, as it changes the current
+/// directory.
+#[test]
+fn test_server_start_fills_the_defaults() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut options = Options::default();
+        options.server.cores = 1;
+        options.server.public.bind_address = "127.0.0.1:0".to_owned();
+        options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+        let server = Server::start(options, || serving(drop_call)).unwrap();
+        server.close().unwrap();
+        assert!(Path::new("data/db/MANIFEST").exists());
+        return;
+    }
+    let dir = DataDir::new("defaults");
+    fs::create_dir(&dir.0).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_server_start_fills_the_defaults");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+/// The start refuses a WAL in the directory of the database, before it
+/// writes anything, the `MANIFEST` included.
+#[test]
+fn test_server_start_rejects_same_wal_and_data_dir() {
+    let dir = DataDir::new("same-dir");
+    let mut options = options(1, &dir);
+    options.storage.wal.dir.clone_from(&dir.0);
+
+    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+
+    assert!(matches!(error, StartError::Options(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("are the same directory"),
+        "{error}"
+    );
+    assert!(!dir.0.exists());
+}
+
+/// The start refuses TLS and authentication, which the server doesn't
+/// support yet, rather than serve without them, before it writes anything.
+#[test]
+fn test_server_start_refuses_tls_and_authentication() {
+    fn tls() -> TlsOptions {
+        TlsOptions {
+            cert_file: "cert.pem".to_owned(),
+            ..TlsOptions::default()
+        }
+    }
+    /// What a case sets in the options.
+    type Set = fn(&mut Options);
+    let dir = DataDir::new("unsupported");
+    let cases: [(Set, &str); 5] = [
+        (|o| o.server.public.tls = tls(), "TLS on the public port"),
+        (
+            |o| o.server.public.auth.provider = "oidc".to_owned(),
+            "authentication on the public port",
+        ),
+        (
+            |o| o.server.internal.tls = tls(),
+            "TLS on the internal port",
+        ),
+        (
+            |o| o.server.internal.auth.enabled = Some(true),
+            "authentication on the internal port",
+        ),
+        (|o| o.replication.tls = tls(), "TLS on the replication"),
+    ];
+    for (set, expected) in cases {
+        let mut options = options(1, &dir);
+        set(&mut options);
+
+        let error = Server::start(options, || serving(drop_call)).unwrap_err();
+
+        assert!(
+            matches!(error, StartError::Unsupported(what) if what == expected),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{expected} is not supported yet")
+        );
+        assert!(!dir.0.exists());
+    }
 }
 
 /// The start fails when a core panics as it starts, once the cores that
@@ -389,15 +495,15 @@ const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
 
 /// The options of a server of `cores` on ports that the system picks, with its
-/// data in `dir`.
-fn options(cores: usize, dir: &DataDir) -> ServerOptions {
-    ServerOptions {
-        cores: NonZeroUsize::new(cores).unwrap(),
-        public_bind_address: "127.0.0.1:0".to_owned(),
-        internal_bind_address: "127.0.0.1:0".to_owned(),
-        data_dir: dir.0.clone(),
-        authority_validation: true,
-    }
+/// database in `dir`, and its WAL in a directory of it.
+fn options(cores: usize, dir: &DataDir) -> Options {
+    let mut options = Options::default();
+    options.server.cores = cores;
+    options.server.public.bind_address = "127.0.0.1:0".to_owned();
+    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    options.storage.database.dir.clone_from(&dir.0);
+    options.storage.wal.dir = dir.0.join("wal");
+    options
 }
 
 /// What makes shards that hold each call that they get, and tell `held` of
