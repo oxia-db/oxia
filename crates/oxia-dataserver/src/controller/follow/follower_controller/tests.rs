@@ -1375,26 +1375,31 @@ fn test_follower_controller_error_statuses() {
 
 #[test]
 fn test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting() {
-    simulate(async |env| {
-        let options = NewTermOptions {
-            key_sorting: KeySortingType::NATURAL.into(),
-            ..NewTermOptions::default()
-        };
-        let bytes = options.encode_to_vec();
-        let view = NewTermOptionsView::decode_view(&bytes).unwrap();
-        let fc = FollowerController::new(
-            Rc::clone(&env.kv),
-            &env.wal,
-            env.runtime.clone(),
-            NAMESPACE,
-            SHARD,
-            Some(&view),
-        )
-        .await
-        .unwrap();
-        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
-        fc.close().await.unwrap();
-    });
+    for (key_sorting, encoder) in [
+        (KeySortingType::NATURAL, Encoder::Natural),
+        (KeySortingType::HIERARCHICAL, Encoder::Hierarchical),
+    ] {
+        simulate(async |env| {
+            let options = NewTermOptions {
+                key_sorting: key_sorting.into(),
+                ..NewTermOptions::default()
+            };
+            let bytes = options.encode_to_vec();
+            let view = NewTermOptionsView::decode_view(&bytes).unwrap();
+            let fc = FollowerController::new(
+                Rc::clone(&env.kv),
+                &env.wal,
+                env.runtime.clone(),
+                NAMESPACE,
+                SHARD,
+                Some(&view),
+            )
+            .await
+            .unwrap();
+            assert_eq!(fc.db().unwrap().encoder(), encoder);
+            fc.close().await.unwrap();
+        });
+    }
 }
 
 #[test]
@@ -1492,21 +1497,28 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
 }
 
 /// The conversion fails, and so does the open of the database as it was: the
-/// follower is left without a database, which its close leaves out.
+/// follower is left without a database, which its close and its delete leave
+/// out.
 #[test]
 fn test_follower_controller_new_term_fails_to_recover_database() {
-    on_disk("follower-no-recovery", async |env| {
-        let fc = env.open().await;
+    for delete_shard in [false, true] {
+        on_disk("follower-no-recovery", async |env| {
+            let fc = env.open().await;
 
-        env.fs.fail_when(|op, _| op == Op::Lock);
-        let err = new_term_with(&fc, &natural_term(1)).await.unwrap_err();
-        assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
-        assert!(err.to_string().contains("injected (Lock)"), "{err}");
-        assert!(fc.db.borrow().is_none());
+            env.fs.fail_when(|op, _| op == Op::Lock);
+            let err = new_term_with(&fc, &natural_term(1)).await.unwrap_err();
+            assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+            assert!(err.to_string().contains("injected (Lock)"), "{err}");
+            assert!(fc.db.borrow().is_none());
 
-        env.fs.heal();
-        fc.close().await.unwrap();
-    });
+            env.fs.heal();
+            if delete_shard {
+                delete(&fc, 1).await.unwrap();
+            } else {
+                fc.close().await.unwrap();
+            }
+        });
+    }
 }
 
 /// A conversion that stopped with the database moved to its backup is undone
@@ -1646,34 +1658,41 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
 
 /// A database or log that fails while the follower opens closes what it
 /// opened, so that it opens again, as Go's
-/// `TestFollower_ClosesDatabaseOnWalFailure`.
+/// `TestFollower_ClosesDatabaseOnWalFailure`, and with records, whose term
+/// and commit offset the follower reads from the files of the database.
 #[test]
 fn test_follower_closes_database_on_wal_failure() {
-    for n in 1..=30 {
-        simulate(async |env| {
-            env.open().await.close().await.unwrap();
-            env.fs.fail_at(n);
-            let opened = FollowerController::new(
-                Rc::clone(&env.kv),
-                &env.wal,
-                env.runtime.clone(),
-                NAMESPACE,
-                SHARD,
-                None,
-            )
-            .await;
-            env.fs.stop_failing();
-            match opened {
-                Ok(fc) => {
-                    fc.close().await.unwrap();
-                    true
-                }
-                Err(_) => {
+    for with_records in [false, true] {
+        for n in 1..=60 {
+            simulate(async |env| {
+                if with_records {
+                    env.follower_with_records().await.close().await.unwrap();
+                } else {
                     env.open().await.close().await.unwrap();
-                    false
                 }
-            }
-        });
+                env.fs.fail_at(n);
+                let opened = FollowerController::new(
+                    Rc::clone(&env.kv),
+                    &env.wal,
+                    env.runtime.clone(),
+                    NAMESPACE,
+                    SHARD,
+                    None,
+                )
+                .await;
+                env.fs.stop_failing();
+                match opened {
+                    Ok(fc) => {
+                        fc.close().await.unwrap();
+                        true
+                    }
+                    Err(_) => {
+                        env.open().await.close().await.unwrap();
+                        false
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -1683,11 +1702,19 @@ fn test_follower_closes_database_on_wal_failure() {
 #[test]
 fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
     let mut contexts = Vec::new();
-    for n in 1..=40 {
+    let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
+    for (reopened, n) in cases.into_iter().flatten() {
         let failed = simulate(async |env| {
-            let fc = env.replicating_follower().await;
-            let entry = write_entry(0, puts(vec![put("a", "0")]));
-            fc.wal.append_async(&entry, None).await.unwrap();
+            let fc = if reopened {
+                // The head entry and the commit offset are read from the files
+                env.follower_with_records().await.close().await.unwrap();
+                env.open().await
+            } else {
+                let fc = env.replicating_follower().await;
+                let entry = write_entry(0, puts(vec![put("a", "0")]));
+                fc.wal.append_async(&entry, None).await.unwrap();
+                fc
+            };
             env.fs.fail_at(n);
             let result = new_term(&fc, 2).await;
             env.fs.stop_failing();
@@ -1706,6 +1733,10 @@ fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() 
     );
     assert!(
         contexts.iter().any(|c| c == "wal sync failed"),
+        "{contexts:?}"
+    );
+    assert!(
+        contexts.iter().any(|c| c == "get head entry failed"),
         "{contexts:?}"
     );
 }
@@ -1784,34 +1815,44 @@ fn test_follower_controller_truncate_fails_when_wal_truncate_fails() {
 
 /// A snapshot whose install fails at any step leaves the follower with a
 /// database, and the leader's next attempt installs it, as Go's
-/// `TestFollowerControllerInstallSnapshotRecoversFromFailures`.
+/// `TestFollowerControllerInstallSnapshotRecoversFromFailures`, and over
+/// records applied, which the close of the database flushes.
 #[test]
 fn test_follower_controller_install_snapshot_recovers_from_failures() {
     let mut contexts = Vec::new();
-    for n in 1.. {
-        let failed = simulate(async |env| {
-            let fc = env.open().await;
-            new_term(&fc, 1).await.unwrap();
-            let chunks = env.snapshot_chunks(1).await;
-            env.fs.fail_at(n);
-            let result = env.install_snapshot(&fc, &chunks).await;
-            env.fs.stop_failing();
-            if result.is_err() {
-                env.install_snapshot(&fc, &chunks).await.unwrap();
-                assert_eq!(fc.status(), ServingStatus::FOLLOWER);
-                assert_eq!(fc.commit_offset(), 99);
-                assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+    for with_records in [false, true] {
+        for n in 1.. {
+            let failed = simulate(async |env| {
+                let fc = if with_records {
+                    env.follower_with_records().await
+                } else {
+                    let fc = env.open().await;
+                    new_term(&fc, 1).await.unwrap();
+                    fc
+                };
+                let chunks = env.snapshot_chunks(1).await;
+                env.fs.fail_at(n);
+                let result = env.install_snapshot(&fc, &chunks).await;
+                env.fs.stop_failing();
+                if result.is_err() {
+                    env.install_snapshot(&fc, &chunks).await.unwrap();
+                    assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+                    assert_eq!(fc.commit_offset(), 99);
+                    assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                    assert_eq!(read_value(&fc, "a").await, None);
+                }
+                fc.close().await.unwrap();
+                result.err()
+            });
+            match failed {
+                Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
+                Some(err) => panic!("{n}: {err}"),
+                None => break,
             }
-            fc.close().await.unwrap();
-            result.err()
-        });
-        match failed {
-            Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
-            Some(err) => panic!("{n}: {err}"),
-            None => break,
         }
     }
     for context in [
+        "failed to close Database",
         "failed to clear WAL",
         "failed to create snapshot loader",
         "failed to add snapshot chunk",
@@ -1823,6 +1864,79 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
             "{context}: {contexts:?}"
         );
     }
+}
+
+/// A snapshot installed while the state applier reads the committed entries
+/// of the log, at each of its steps: the applier applies none of the entries
+/// it read before over the snapshot.
+#[test]
+fn test_follower_controller_install_snapshot_while_applying_committed_entries() {
+    let mut logs = Vec::new();
+    for (seed, n) in (0..16).flat_map(|seed| [5, 10, 15].map(|n| (seed, n))) {
+        logs.extend(capture_logs(|| {
+            simulate_seed(seed, async |env| {
+                let fc = env.replicating_follower().await;
+                env.append_uncommitted_entries(&fc, 20).await;
+                fc.close().await.unwrap();
+                // Read back from the files of the log, once opened again
+                let fc = env.open().await;
+                truncate(&fc, 1, 1, 19).await.unwrap();
+                let chunks = env.snapshot_chunks(1).await;
+                let stream = env.append_entries(&fc, 1);
+                env.fs.pause_at(n);
+                stream
+                    .add_request(add_request(1, 20, &[("b", "20")], 19))
+                    .await;
+                assert_eq!(stream.get_response().await, 20);
+                assert!(matches!(
+                    stream.cancel().await,
+                    Err(FollowerError::Canceled)
+                ));
+                env.install_snapshot(&fc, &chunks).await.unwrap();
+                env.runtime.sleep(Duration::from_secs(1)).await;
+                assert_eq!(fc.commit_offset(), 99);
+                assert_eq!(read_value(&fc, "a").await, None);
+                assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                fc.close().await.unwrap();
+            });
+        }));
+    }
+    let discarded = "Discarded the committed entries read before the snapshot install";
+    assert!(logs.iter().any(|line| line.contains(discarded)));
+}
+
+/// The log fails to read a committed entry that the state applier reads back
+/// from its files: the applier retries, and applies them all.
+#[test]
+fn test_follower_controller_state_applier_retries_when_the_log_fails_to_read() {
+    let mut logs = Vec::new();
+    for n in 1..=10 {
+        logs.extend(capture_logs(|| {
+            simulate(async |env| {
+                let fc = env.replicating_follower().await;
+                env.append_uncommitted_entries(&fc, 5).await;
+                fc.close().await.unwrap();
+                let fc = env.open().await;
+                truncate(&fc, 1, 1, 4).await.unwrap();
+                let stream = env.append_entries(&fc, 1);
+                env.fs.fail_at(n);
+                stream.add_request(advertisement(4)).await;
+                env.eventually(|| fc.commit_offset() == 4).await;
+                env.fs.stop_failing();
+                assert_eq!(read_value(&fc, "a").await.as_deref(), Some("4"));
+                assert!(matches!(
+                    stream.cancel().await,
+                    Err(FollowerError::Canceled)
+                ));
+                fc.close().await.unwrap();
+            });
+        }));
+    }
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Error reading committed entry")),
+        "{logs:#?}"
+    );
 }
 
 /// A split child that fails to filter the snapshot of its parent fails the
@@ -2527,7 +2641,12 @@ impl ReplicateStream {
 }
 
 fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    let simulation = Simulation::new(1);
+    simulate_seed(1, test)
+}
+
+/// As [`simulate`], with the tasks polled in the order of `seed`.
+fn simulate_seed<T>(seed: u64, test: impl AsyncFnOnce(Env) -> T) -> T {
+    let simulation = Simulation::new(seed);
     let env = Env::new(SimFs::new(), simulation.runtime(), Path::new(""));
     crate::tests::logged(|| simulation.block_on(test(env)))
 }
@@ -2537,10 +2656,12 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
 /// which the simulated filesystem doesn't.
 fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
     let dir = TempDir::new(name);
-    Runtime::block_on_compio(async |runtime| {
-        test(Env::new(FaultFs::default(), runtime, &dir.0)).await
+    crate::tests::logged(|| {
+        Runtime::block_on_compio(async |runtime| {
+            test(Env::new(FaultFs::default(), runtime, &dir.0)).await
+        })
+        .unwrap()
     })
-    .unwrap()
 }
 
 impl<F: Fs + 'static> Env<F> {

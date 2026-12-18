@@ -17,6 +17,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -95,7 +96,8 @@ pub struct FollowerController<F: Fs> {
     /// state applier discards the entries it read before.
     snapshot_generation: Cell<u64>,
     state_applier_cond: Rc<Notify>,
-    state_applier: RefCell<Option<JoinHandle<()>>>,
+    /// Awaited once, by the shut down.
+    state_applier: RefCell<JoinHandle<()>>,
     /// The hash range of the split child that the follower is a member of,
     /// while it observes the parent: it filters the parent's snapshot, and the
     /// parent's entries as it applies them. Set by the streams of the parent,
@@ -175,7 +177,6 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<Rc<Self>, FollowerError> {
         let (raw_term, raw_commit_offset, db) =
             init_database(&kv_factory, namespace, shard, new_term_options).await?;
-        let db = Rc::new(db);
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
         let controller = Rc::new(OnceCell::new());
         let provider = DbProvider {
@@ -185,9 +186,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         let wal = match wal_factory.new_wal(namespace, shard, provider).await {
             Ok(wal) => wal,
             Err(err) => {
-                if let Some(db) = Rc::into_inner(db) {
-                    let _ = db.close().await;
-                }
+                let _ = db.close().await;
                 return Err(err.into());
             }
         };
@@ -200,7 +199,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         } else {
             ServingStatus::NOT_MEMBER
         };
-        let fc = Rc::new(FollowerController {
+        let fc = Rc::new_cyclic(|fc| FollowerController {
             namespace: namespace.to_owned(),
             shard,
             runtime: runtime.clone(),
@@ -214,18 +213,16 @@ impl<F: Fs + 'static> FollowerController<F> {
             advertised_commit_offset: Rc::new(Cell::new(raw_commit_offset)),
             last_appended_offset: Rc::new(Cell::new(last_appended_offset)),
             wal,
-            db: RefCell::new(Some(db)),
+            db: RefCell::new(Some(Rc::new(db))),
             log_synchronizer: RefCell::new(None),
             snapshot_generation: Cell::new(0),
             state_applier_cond: Rc::new(Notify::new()),
-            state_applier: RefCell::new(None),
+            state_applier: RefCell::new(runtime.spawn(state_applier(Weak::clone(fc)))),
             split_hash_range: RefCell::new(None),
             split_parent_hash_range: RefCell::new(None),
             metrics: Metrics::new(namespace, shard),
         });
         let _ = controller.set(Rc::downgrade(&fc));
-        let applier = runtime.spawn(state_applier(Rc::downgrade(&fc)));
-        *fc.state_applier.borrow_mut() = Some(applier);
         tracing::info!(
             namespace,
             shard,
@@ -274,30 +271,22 @@ impl<F: Fs + 'static> FollowerController<F> {
 
     async fn shut_down(&self, delete: bool) -> Result<(), FollowerError> {
         self.cancel.send_replace(true);
-        let applier = self.state_applier.borrow_mut().take();
-        if let Some(applier) = applier {
-            applier.await;
-        }
+        std::future::poll_fn(|cx| Pin::new(&mut *self.state_applier.borrow_mut()).poll(cx)).await;
         let _lock = self.rw_mutex.write().await;
         let synchronizer = self.log_synchronizer.borrow_mut().take();
         if let Some(synchronizer) = synchronizer {
             synchronizer.close().await;
         }
-        let db = self.db.borrow_mut().take().and_then(Rc::into_inner);
+        let db = self.db.borrow_mut().take();
         let (wal, db) = if delete {
             let wal = self.wal.delete().await;
-            let db = match db {
+            let db = match db.and_then(Rc::into_inner) {
                 Some(db) => db.delete().await,
                 None => Ok(()),
             };
             (wal, db)
         } else {
-            let wal = self.wal.close().await;
-            let db = match db {
-                Some(db) => db.close().await,
-                None => Ok(()),
-            };
-            (wal, db)
+            (self.wal.close().await, close_db(db).await)
         };
         wal?;
         db?;
@@ -612,22 +601,20 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.db()?.flush().await?;
         // The store is closed even when its close reports an error, so a
         // failed close is recovered by opening it again as well
-        let old_db = self.db.borrow_mut().take().and_then(Rc::into_inner);
-        let closed = match old_db {
-            Some(old_db) => old_db.close().await.map_err(FollowerError::from),
-            None => Ok(()),
-        };
-        let converted = match closed {
-            Ok(()) => init_database(
+        let old_db = self.db.borrow_mut().take();
+        let converted = async {
+            close_db(old_db).await?;
+            let (_, _, db) = init_database(
                 &self.kv_factory,
                 &self.namespace,
                 self.shard,
                 new_term_options,
             )
-            .await
-            .map(|(_, _, db)| *self.db.borrow_mut() = Some(Rc::new(db))),
-            Err(error) => Err(error),
-        };
+            .await?;
+            *self.db.borrow_mut() = Some(Rc::new(db));
+            Ok::<_, FollowerError>(())
+        }
+        .await;
         let Err(error) = converted else {
             return Ok(());
         };
@@ -833,13 +820,10 @@ impl<F: Fs + 'static> FollowerController<F> {
         stream: &ShardEnd,
         first: &SnapshotChunkView<'_>,
     ) -> Result<(), FollowerError> {
-        let old_db = self.db.borrow_mut().take().and_then(Rc::into_inner);
-        if let Some(old_db) = old_db {
-            old_db
-                .close()
-                .await
-                .map_err(|e| unavailable("failed to close Database", e))?;
-        }
+        let old_db = self.db.borrow_mut().take();
+        close_db(old_db)
+            .await
+            .map_err(|e| unavailable("failed to close Database", e))?;
         let mut loader = self
             .kv_factory
             .new_snapshot_loader(&self.namespace, self.shard)
@@ -1252,21 +1236,12 @@ impl<F: Fs + 'static> FollowerController<F> {
 }
 
 async fn state_applier<F: Fs + 'static>(fc: Weak<FollowerController<F>>) {
-    let Some((cancel, cond, runtime)) = fc.upgrade().map(|fc| {
-        (
-            fc.cancel.clone(),
-            Rc::clone(&fc.state_applier_cond),
-            fc.runtime.clone(),
-        )
-    }) else {
-        return;
-    };
     let mut callback = WrapperUpdateCallback::default();
     let mut interval = INITIAL_RETRY_INTERVAL;
-    loop {
-        let Some(controller) = fc.upgrade() else {
-            return;
-        };
+    while let Some(controller) = fc.upgrade() {
+        let cancel = controller.cancel.clone();
+        let cond = Rc::clone(&controller.state_applier_cond);
+        let runtime = controller.runtime.clone();
         let max_inclusive = controller.advertised_commit_offset.get();
         let applied = controller
             .apply_committed_entries(max_inclusive, &mut callback)
@@ -1373,6 +1348,14 @@ async fn init_database<F: Fs>(
             let _ = db.close().await;
             Err(error.into())
         }
+    }
+}
+
+/// Closes the database of the follower, if it has one that nothing else holds.
+async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError> {
+    match db.and_then(Rc::into_inner) {
+        Some(db) => db.close().await,
+        None => Ok(()),
     }
 }
 
