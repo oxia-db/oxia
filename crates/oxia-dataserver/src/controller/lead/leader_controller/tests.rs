@@ -1916,6 +1916,27 @@ fn test_leader_controller_notifications_resume_echoes_requested_offset() {
 }
 
 #[test]
+fn test_leader_controller_notifications_resume_before_the_first_batch() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(-5));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        assert_eq!(batches.borrow()[0].offset, -5);
+        assert!(batches.borrow()[0].notifications.is_empty());
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(batches.borrow().len(), 1);
+
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[1].offset, 0);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_notifications_resume_after_trimmed() {
     simulate(async |env| {
         let kv = Factory::new(
