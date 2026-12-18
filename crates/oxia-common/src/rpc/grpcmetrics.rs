@@ -1,0 +1,232 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The metrics of the gRPC calls, as Go's `common/rpc/grpcmetrics`, under the
+//! names of go-grpc-prometheus: what the server and the client count of each
+//! method, by its type, service and method, and how its calls end, by code.
+//!
+//! The counters of a method are those of the thread that makes or serves its
+//! calls: each core has its own, which add up to the series of the method.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::metric::{self, Counter, KeyValue, Unit};
+use crate::rpc::grpc::{Code, code_of};
+
+/// How the messages of a method stream, as Go's `rpcType`, the `grpc_type`
+/// label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RpcType {
+    /// A request message, and a response message.
+    Unary,
+    /// A stream of request messages, and a response message.
+    ClientStream,
+    /// A request message, and a stream of response messages.
+    ServerStream,
+    /// A stream of request messages, and one of response messages.
+    BidiStream,
+}
+
+impl RpcType {
+    /// The type of a method whose requests and responses stream as said, as
+    /// Go's `streamType`.
+    pub fn of(client_streaming: bool, server_streaming: bool) -> Self {
+        match (client_streaming, server_streaming) {
+            (false, false) => RpcType::Unary,
+            (true, false) => RpcType::ClientStream,
+            (false, true) => RpcType::ServerStream,
+            (true, true) => RpcType::BidiStream,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RpcType::Unary => "unary",
+            RpcType::ClientStream => "client_stream",
+            RpcType::ServerStream => "server_stream",
+            RpcType::BidiStream => "bidi_stream",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The codes that a call ends with, from `OK` to `Unauthenticated`.
+const NUM_CODES: usize = Code::Unauthenticated as usize + 1;
+
+struct SideNames {
+    started: &'static str,
+    handled: &'static str,
+    msg_received: &'static str,
+    msg_sent: &'static str,
+    started_help: &'static str,
+    handled_help: &'static str,
+    received_help: &'static str,
+    sent_help: &'static str,
+}
+
+static SERVER_NAMES: SideNames = SideNames {
+    started: "grpc_server_started_total",
+    started_help: "Total number of RPCs started on the server.",
+    handled: "grpc_server_handled_total",
+    handled_help: "Total number of RPCs completed on the server, regardless of success or failure.",
+    msg_received: "grpc_server_msg_received_total",
+    received_help: "Total number of RPC stream messages received on the server.",
+    msg_sent: "grpc_server_msg_sent_total",
+    sent_help: "Total number of gRPC stream messages sent by the server.",
+};
+
+static CLIENT_NAMES: SideNames = SideNames {
+    started: "grpc_client_started_total",
+    started_help: "Total number of RPCs started on the client.",
+    handled: "grpc_client_handled_total",
+    handled_help: "Total number of RPCs completed by the client, regardless of success or failure.",
+    msg_received: "grpc_client_msg_received_total",
+    received_help: "Total number of RPC stream messages received by the client.",
+    msg_sent: "grpc_client_msg_sent_total",
+    sent_help: "Total number of gRPC stream messages sent by the client.",
+};
+
+/// The counters of a method, on one side, of the thread that made them, as
+/// Go's `methodMetrics`.
+pub struct MethodMetrics {
+    labels: [KeyValue; 3],
+    names: &'static SideNames,
+    started: Counter,
+    received: Counter,
+    sent: Counter,
+    /// The counter of each code, made when a call first ends with it, as Go
+    /// exports a code once it is counted.
+    handled: [OnceCell<Counter>; NUM_CODES],
+}
+
+impl std::fmt::Debug for MethodMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MethodMetrics")
+            .field("labels", &self.labels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MethodMetrics {
+    fn new(client: bool, rpc_type: RpcType, full_method: &str) -> Self {
+        let names = if client { &CLIENT_NAMES } else { &SERVER_NAMES };
+        let (service, method) = split_method_name(full_method);
+        let labels = [
+            KeyValue::new("grpc_type", rpc_type.as_str()),
+            KeyValue::new("grpc_service", service.to_owned()),
+            KeyValue::new("grpc_method", method.to_owned()),
+        ];
+        let counter = |name, help| metric::new_counter(name, help, Unit::DIMENSIONLESS, &labels);
+        MethodMetrics {
+            started: counter(names.started, names.started_help),
+            received: counter(names.msg_received, names.received_help),
+            sent: counter(names.msg_sent, names.sent_help),
+            handled: Default::default(),
+            labels,
+            names,
+        }
+    }
+
+    /// Counts a call that starts.
+    #[inline]
+    pub fn started(&self) {
+        self.started.inc();
+    }
+
+    /// Counts a message that the call received.
+    #[inline]
+    pub fn received(&self) {
+        self.received.inc();
+    }
+
+    /// Counts a message that the call sent.
+    #[inline]
+    pub fn sent(&self) {
+        self.sent.inc();
+    }
+
+    /// Counts a call that ended with `code`, as Go's `handledWith`.
+    #[inline]
+    pub fn handled_with(&self, code: Code) {
+        self.handled(code).inc();
+    }
+
+    fn handled(&self, code: Code) -> &Counter {
+        self.handled[code as usize].get_or_init(|| {
+            let mut labels = self.labels.to_vec();
+            labels.push(KeyValue::new("grpc_code", code.to_string()));
+            let names = self.names;
+            metric::new_counter(
+                names.handled,
+                names.handled_help,
+                Unit::DIMENSIONLESS,
+                &labels,
+            )
+        })
+    }
+}
+
+/// The methods of a thread, on each side, by their full name, and each with
+/// its counters by type: the type is the method's, but for a call that names
+/// it wrongly.
+type Methods = HashMap<String, [Option<Rc<MethodMetrics>>; 4]>;
+
+thread_local! {
+    static METHODS: RefCell<[Methods; 2]> = RefCell::default();
+}
+
+/// The counters of `full_method` of the thread, on the client's side or the
+/// server's, as Go's `getMethodMetrics`. It allocates only the first time the
+/// thread sees the method.
+pub fn method_metrics(client: bool, rpc_type: RpcType, full_method: &str) -> Rc<MethodMetrics> {
+    METHODS.with_borrow_mut(|methods| {
+        let methods = &mut methods[usize::from(client)];
+        let by_type = match methods.get_mut(full_method) {
+            Some(by_type) => by_type,
+            None => methods.entry(full_method.to_owned()).or_default(),
+        };
+        Rc::clone(
+            by_type[rpc_type.index()]
+                .get_or_insert_with(|| Rc::new(MethodMetrics::new(client, rpc_type, full_method))),
+        )
+    })
+}
+
+/// Makes the series of the server's `methods`, each with its full name, as
+/// Go's `Register`: they are exported at zero before any call, with each code.
+pub fn register<'a>(methods: impl IntoIterator<Item = (RpcType, &'a str)>) {
+    for (rpc_type, full_method) in methods {
+        let metrics = method_metrics(false, rpc_type, full_method);
+        for code in 0..NUM_CODES {
+            metrics.handled(code_of(code as u32));
+        }
+    }
+}
+
+/// The service and the method of `/<service>/<method>`, as Go's
+/// `splitMethodName`: `unknown` for both without a slash between them.
+fn split_method_name(full_method: &str) -> (&str, &str) {
+    let full_method = full_method.strip_prefix('/').unwrap_or(full_method);
+    full_method
+        .split_once('/')
+        .unwrap_or(("unknown", "unknown"))
+}
+
+#[cfg(test)]
+mod tests;
