@@ -140,6 +140,14 @@ TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::t
 # Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of.
 # Owed: TestConnectionCloseStopsHealthPingInFlight, for the checks of the server's health, which come with the pool of the connections.
 
+["common/rpc/grpcmetrics"]
+# Owed: TestUnary, for the counts of unary calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
+# Owed: TestServerStream, for the counts of server-streaming calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
+# Owed: TestBidiStream, for the counts of bidi-streaming calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
+TestRegisterPreInitializesSeries = { ported = "oxia_common::rpc::grpcmetrics::tests::test_register_pre_initializes_series" }
+TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and code_of reads an unknown number as Unknown." }
+TestSplitMethodNameWithoutService = { ported = "oxia_common::rpc::grpcmetrics::tests::test_split_method_name_without_service" }
+
 ["common/security"]
 TestTrustedCertPool_MultipleCerts = { ported = "oxia_common::security::tests::test_trusted_cert_pool_multiple_certs" }
 TestTrustedCertPool_SingleCert = { ported = "oxia_common::security::tests::test_trusted_cert_pool_single_cert" }
