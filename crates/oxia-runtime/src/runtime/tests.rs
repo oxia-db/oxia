@@ -17,7 +17,6 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::future::{self, Future, poll_fn};
 use std::hint::black_box;
-use std::net::{TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::process::Command;
@@ -176,6 +175,8 @@ fn test_runtime_block_on_compio_returns_the_error_of_compio() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
+    use std::net::{TcpListener, TcpStream};
+
     if !in_child_process("test_runtime_block_on_compio_probes_io_uring_as_it_starts") {
         return;
     }
