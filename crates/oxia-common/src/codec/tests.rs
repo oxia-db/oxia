@@ -119,6 +119,10 @@ fn test_read_yaml_reads_as_yaml_v3() {
         ("name: 1.5\n", name("1.5")),
         ("name: true\n", name("true")),
         ("name: !!str 123\n", name("123")),
+        // Neither a variable nor an include
+        ("name: ${HOME}/x\n", name("${HOME}/x")),
+        ("name: $HOME\n", name("$HOME")),
+        ("name: !include other.yaml\n", name("other.yaml")),
         // YAML 1.1's booleans
         ("enabled: no\n", enabled(false)),
         ("enabled: off\n", enabled(false)),

@@ -593,9 +593,9 @@ fn storage(wal_dir: &Path, data_dir: &Path) -> Options {
     options
 }
 
-/// `path`, relative to the current directory.
+/// `path`, relative to the current directory, as the options resolve it.
 fn relative(path: &Path) -> PathBuf {
-    let cwd = env::current_dir().unwrap();
+    let cwd = current_dir().unwrap();
     // Up to the root, then down to the path
     let mut relative: PathBuf = iter::repeat_n("..", cwd.components().count() - 1).collect();
     relative.push(path.strip_prefix("/").unwrap());
