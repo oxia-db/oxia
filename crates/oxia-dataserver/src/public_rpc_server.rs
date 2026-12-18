@@ -33,8 +33,9 @@ use tokio::sync::mpsc;
 
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::shards_director::ShardDirector;
-use crate::internal_rpc_server::{decode_error, ok, request, respond};
+use crate::internal_rpc_server::{cancelled, decode_error, ok, request, respond};
 use crate::router::stream::{ShardEnd, ToShard};
+use crate::rpc::rpc_provider::ReplicationRpc;
 
 const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
@@ -42,7 +43,10 @@ const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// Serves `stream`, a call of the public port to the shard of `director`.
-pub(crate) async fn serve<F: Fs + 'static>(director: &ShardDirector<F>, stream: ShardEnd) {
+pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: ShardEnd,
+) {
     let status = match director.get_leader() {
         Err(error) => Err(Status::from(error)),
         Ok(leader) => match stream.head().method.name {
@@ -60,8 +64,8 @@ pub(crate) async fn serve<F: Fs + 'static>(director: &ShardDirector<F>, stream: 
     stream.close(status.err().unwrap_or_else(ok));
 }
 
-async fn write<F: Fs + 'static>(
-    leader: &LeaderController<F>,
+async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -73,8 +77,8 @@ async fn write<F: Fs + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-async fn write_stream<F: Fs + 'static>(
-    leader: &LeaderController<F>,
+async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let (pending, mut responses) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
@@ -116,8 +120,8 @@ async fn write_stream<F: Fs + 'static>(
     .await
 }
 
-async fn read<F: Fs + 'static>(
-    leader: &LeaderController<F>,
+async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -143,8 +147,8 @@ async fn read<F: Fs + 'static>(
     Ok(())
 }
 
-async fn list<F: Fs + 'static>(
-    leader: &LeaderController<F>,
+async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -182,8 +186,8 @@ async fn list<F: Fs + 'static>(
     Ok(())
 }
 
-async fn range_scan<F: Fs + 'static>(
-    leader: &LeaderController<F>,
+async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -223,7 +227,10 @@ async fn range_scan<F: Fs + 'static>(
     Ok(())
 }
 
-fn includes_range_end<F: Fs + 'static>(leader: &LeaderController<F>, end_inclusive: bool) -> bool {
+fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    end_inclusive: bool,
+) -> bool {
     end_inclusive && leader.is_feature_enabled(Feature::FEATURE_RANGE_END_INCLUSIVE)
 }
 
@@ -281,8 +288,4 @@ async fn send(stream: &ShardEnd, message: Vec<u8>) -> Result<(), LeaderError> {
         .send(Bytes::from(message))
         .await
         .map_err(|_| LeaderError::Cancelled)
-}
-
-fn cancelled() -> Status {
-    Status::new(Code::Canceled, "context canceled")
 }

@@ -59,6 +59,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::{ShardTable, ToControl};
+use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::wal::{self, TrimmerOptions};
 
 #[cfg(test)]
@@ -92,23 +93,16 @@ impl Server {
     /// compio can't start on it, or it panics. What the server started has
     /// then ended, and its ports are free.
     pub fn start<S, N>(
-        mut options: Options,
+        options: Options,
         new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
     ) -> Result<Server, StartError>
     where
         S: Shard,
         N: Fn(i64, Entry<S>) -> S + 'static,
     {
-        options.fill_defaults();
-        options.validate()?;
-        check_supported(&options)?;
-        // The threads are then generic over the shard alone
-        let factories = (0..options.server.cores().get()).map(|_| {
-            let new_shards = new_shards.clone();
-            Box::new(move |runtime: &Runtime| Box::new(new_shards(runtime)) as NewShard<S>)
-                as Factory<S>
-        });
-        start_threads(options, factories.collect())
+        start_cores(options, move |runtime: &Runtime, _: &InstanceId| {
+            new_shards(runtime)
+        })
     }
 
     /// Starts a data server with `options`, as Go's `New`: each core runs the
@@ -122,36 +116,44 @@ impl Server {
         options.fill_defaults();
         let storage = options.storage.clone();
         let cores = options.server.cores().get();
-        Server::start(options, move |runtime: &Runtime| {
-            let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
-            let kv_factory = kvstore::Factory::new(
-                StoreEnv::new(FileFs, runtime.clone()),
-                kvstore::FactoryOptions {
-                    data_dir: storage.database.dir.clone(),
-                    cache_size_mb: (cache_size_mb / cores).max(1),
-                    // The log of the shard holds the writes
-                    use_wal: false,
-                    sync_data: false,
-                },
-            );
-            let wal_factory = wal::Factory::new(
-                FileFs,
-                runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: storage.wal.dir.clone(),
-                    log: wal::Options {
-                        sync_data: storage.wal.is_sync_enabled(),
-                        ..wal::Options::default()
+        start_cores(
+            options,
+            move |runtime: &Runtime, instance_id: &InstanceId| {
+                let cache_size_mb =
+                    usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+                let kv_factory = kvstore::Factory::new(
+                    StoreEnv::new(FileFs, runtime.clone()),
+                    kvstore::FactoryOptions {
+                        data_dir: storage.database.dir.clone(),
+                        cache_size_mb: (cache_size_mb / cores).max(1),
+                        // The log of the shard holds the writes
+                        use_wal: false,
+                        sync_data: false,
                     },
-                    trimmer: TrimmerOptions {
-                        retention: storage.wal.retention.to_duration(),
-                        ..TrimmerOptions::default()
+                );
+                let wal_factory = wal::Factory::new(
+                    FileFs,
+                    runtime.clone(),
+                    wal::FactoryOptions {
+                        base_dir: storage.wal.dir.clone(),
+                        log: wal::Options {
+                            sync_data: storage.wal.is_sync_enabled(),
+                            ..wal::Options::default()
+                        },
+                        trimmer: TrimmerOptions {
+                            retention: storage.wal.retention.to_duration(),
+                            ..TrimmerOptions::default()
+                        },
                     },
-                },
-            );
-            let director = ShardsDirector::new(runtime.clone(), kv_factory, wal_factory);
-            move |shard, entry| director.new_shard(shard, entry)
-        })
+                );
+                let instance_id = Rc::clone(instance_id);
+                let rpc = ReplicationRpcProvider::new(runtime.clone(), move || {
+                    instance_id.get().cloned().unwrap_or_default()
+                });
+                let director = ShardsDirector::new(runtime.clone(), kv_factory, wal_factory, rpc);
+                move |shard, entry| director.new_shard(shard, entry)
+            },
+        )
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -253,7 +255,33 @@ fn check_supported(options: &Options) -> Result<(), StartError> {
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
 /// What a core calls, on its thread, for what makes its shards.
-type Factory<S> = Box<dyn FnOnce(&Runtime) -> NewShard<S> + Send>;
+type Factory<S> = Box<dyn FnOnce(&Runtime, &InstanceId) -> NewShard<S> + Send>;
+
+/// The id of the instance that a core's server is bound to, once it is.
+type InstanceId = Rc<OnceCell<String>>;
+
+/// Starts the server with `options`, as [`Server::start`], each core with what
+/// `new_shards` makes for it, from its runtime and its instance id.
+fn start_cores<S, N>(
+    mut options: Options,
+    new_shards: impl Fn(&Runtime, &InstanceId) -> N + Clone + Send + 'static,
+) -> Result<Server, StartError>
+where
+    S: Shard,
+    N: Fn(i64, Entry<S>) -> S + 'static,
+{
+    options.fill_defaults();
+    options.validate()?;
+    check_supported(&options)?;
+    // The threads are then generic over the shard alone
+    let factories = (0..options.server.cores().get()).map(|_| {
+        let new_shards = new_shards.clone();
+        Box::new(move |runtime: &Runtime, instance_id: &InstanceId| {
+            Box::new(new_shards(runtime, instance_id)) as NewShard<S>
+        }) as Factory<S>
+    });
+    start_threads(options, factories.collect())
+}
 
 /// Starts the server with `options`, each core with its factory of
 /// `factories`, as [`Server::start`].
@@ -644,11 +672,16 @@ async fn run_core<S: Shard>(
 /// Serves the ports and the inbox of `core`, and takes each step of the close
 /// that the control thread sends, until it sends no more.
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
+    let instance_id = Rc::new(core.instance_id.map_or_else(OnceCell::new, OnceCell::from));
     let state = Rc::new(CoreState {
-        shards: Shards::new(core.id, core.table, (core.new_shards)(&runtime)),
+        shards: Shards::new(
+            core.id,
+            core.table,
+            (core.new_shards)(&runtime, &instance_id),
+        ),
         streams: Streams::new(core.id, core.inboxes),
         assignments: ShardAssignmentsDispatcher::new(),
-        instance_id: core.instance_id.map_or_else(OnceCell::new, OnceCell::from),
+        instance_id,
     });
     // Go starts the internal server first
     let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));

@@ -90,6 +90,22 @@ pub trait ReplicateStreamProvider {
     ) -> impl Future<Output = Result<Self::Snapshot, Status>>;
 }
 
+/// The calls of a leader to its followers, as Go's `ReplicationRpcProvider`
+/// interface, which [`ReplicationRpcProvider`] implements: the leader is generic
+/// over it.
+pub trait ReplicationRpc: ReplicateStreamProvider {
+    /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    fn truncate(
+        &self,
+        follower: &str,
+        request: &TruncateRequest,
+    ) -> impl Future<Output = Result<TruncateResponse, Status>>;
+}
+
 /// The stream of `Replicate`, as Go's `OxiaLogReplication_ReplicateClient`.
 /// One task may send while another receives. Dropped, it cancels the call.
 pub trait ReplicateClient {
@@ -223,6 +239,16 @@ fn shard_headers(namespace: &str, shard: i64, term: i64) -> [(&'static str, Stri
         (METADATA_SHARD_ID, shard.to_string()),
         (METADATA_TERM, term.to_string()),
     ]
+}
+
+impl ReplicationRpc for ReplicationRpcProvider {
+    async fn truncate(
+        &self,
+        follower: &str,
+        request: &TruncateRequest,
+    ) -> Result<TruncateResponse, Status> {
+        ReplicationRpcProvider::truncate(self, follower, request).await
+    }
 }
 
 impl ReplicateStreamProvider for ReplicationRpcProvider {

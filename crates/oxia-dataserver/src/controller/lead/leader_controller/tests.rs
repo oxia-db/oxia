@@ -15,18 +15,25 @@
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
+use std::time::Duration;
+
 use oxia_proto::replication::{
-    BecomeLeaderRequest, NewTermOptions, NewTermRequest, NewTermRequestView,
+    Ack, AddFollowerRequest, Append, BecomeLeaderRequest, FollowerFeatures, NewTermOptions,
+    NewTermRequest, NewTermRequestView, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use tokio::sync::mpsc;
 
 use super::*;
+use crate::controller::lead::follower_cursor::tests::NoSnapshot;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::NoOpCallback;
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, put, puts};
+use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
+use oxia_common::rpc::grpc::Status as GrpcStatus;
 
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 1;
@@ -271,7 +278,7 @@ fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
 /// committed by an entry of the new term, then applied, before the leader
 /// serves.
 #[test]
-fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term() {
+fn test_leader_controller_become_leader_commits_earlier_terms_without_followers() {
     simulate(async |env| {
         env.append_writes(0..3).await;
         let lc = env.open().await;
@@ -367,42 +374,6 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 10);
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_become_leader_rejects_replication() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        let err = become_leader(&lc, 1, 3, &[]).await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                LeaderError::Replication {
-                    replication_factor: 3
-                }
-            ),
-            "{err}"
-        );
-        assert_eq!(
-            err.to_string(),
-            "the replication to followers is not supported yet: replication factor 3"
-        );
-
-        let request = BecomeLeaderRequest {
-            shard: SHARD,
-            term: 1,
-            replication_factor: 1,
-            follower_maps: [("follower".to_owned(), EntryId::default())]
-                .into_iter()
-                .collect(),
-            ..BecomeLeaderRequest::default()
-        };
-        let err = become_leader_with(&lc, &request).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Replication { .. }), "{err}");
-        assert_eq!(lc.status(), ServingStatus::FENCED);
         lc.close().await.unwrap();
     });
 }
@@ -788,18 +759,581 @@ fn test_db_provider() {
     });
 }
 
+#[test]
+fn test_leader_controller_become_leader_rf2() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(1, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lc.term(), 1);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+
+        let response = write(&lc, "a").await.unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(response.puts[0].version.version_id, 0);
+        assert_eq!(env.rpc.sent("f1"), vec![0]);
+        assert_eq!(
+            get(&lc.db().unwrap(), "a").await.value.as_deref(),
+            Some(&b"a"[..])
+        );
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term(), 2);
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        let err = add_follower(&lc, 5, "f3", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+        assert_eq!(err.to_string(), "all followers are already attached");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_repeated() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        assert_eq!(lc.state.borrow().followers.len(), 1);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_truncate() {
+    simulate(async |env| {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = 5;
+            env.append(&entry).await;
+        }
+        env.update_term(5).await;
+        let lc = env.open().await;
+        new_term(&lc, 6).await.unwrap();
+        become_leader_with(&lc, &become_leader_request(6, 3, &[("f1", 5, 9)]))
+            .await
+            .unwrap();
+        for _ in 10..20 {
+            let response = write(&lc, "my-key").await.unwrap();
+            assert_eq!(response.puts[0].status, Status::OK);
+        }
+
+        env.rpc.truncated_head.replace(Some((5, 9)));
+        add_follower(&lc, 6, "f2", (5, 12), None).await.unwrap();
+        let truncates = env.rpc.truncates.borrow().clone();
+        assert_eq!(truncates.len(), 1);
+        let (follower, request) = &truncates[0];
+        assert_eq!(follower, "f2");
+        assert_eq!(request.namespace, NAMESPACE.as_bytes());
+        assert_eq!(request.term, 6);
+        assert_eq!(request.shard, SHARD);
+        assert_eq!(
+            (request.head_entry_id.term, request.head_entry_id.offset),
+            (5, 9)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_check_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        for term in [4, 6] {
+            let err = add_follower(&lc, term, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_status() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let status = lc.get_status().await;
+        assert_eq!(
+            (status.head_offset, status.commit_offset),
+            (INVALID_OFFSET, INVALID_OFFSET)
+        );
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(status.status, ServingStatus::LEADER);
+        assert_eq!(status.head_offset, 1);
+        assert_eq!(status.commit_offset, 1);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_status_reports_term_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let status = lc.get_status().await;
+        assert!(status.term_features.as_option().is_some());
+        assert!(status.term_features.features.is_empty());
+
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 2, &checksum).await;
+        become_leader(&lc, 2, 1, &checksum).await.unwrap();
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(
+            status.term_features.features,
+            vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_unsupported_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 5, &checksum).await;
+        let mut request = become_leader_request(5, 4, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        request.features_supported = vec![Feature::FEATURE_DB_CHECKSUM.into()];
+        become_leader_with(&lc, &request).await.unwrap();
+
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let err = add_follower_with_features(&lc, "f2", invalid, Some(&[]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LeaderError::FollowerMissingFeatures { .. }),
+            "{err}"
+        );
+        assert_eq!(
+            ProtocolError::from_status(&GrpcStatus::from(err)),
+            Some(ProtocolError::UnsupportedFeatures)
+        );
+        add_follower_with_features(&lc, "f2", invalid, None)
+            .await
+            .unwrap();
+        add_follower_with_features(&lc, "f3", invalid, Some(&checksum))
+            .await
+            .unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
+    // The first entry of the leader's log, or -1 for none, the follower's
+    // offset, and the first entry it gets, or -1 for a snapshot
+    for (wal_first_offset, follower_offset, first_append) in [
+        (0, 5, 6),
+        (6, 5, 6),
+        (8, 5, INVALID_OFFSET),
+        (INVALID_OFFSET, 9, 10),
+        (INVALID_OFFSET, 5, INVALID_OFFSET),
+    ] {
+        simulate(async |env| {
+            env.seed(wal_first_offset, 10, 1).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader_with(
+                &lc,
+                &become_leader_request(2, 3, &[("f1", INVALID_TERM, follower_offset)]),
+            )
+            .await
+            .unwrap();
+            let written = lc
+                .propose_write(puts(vec![put("other-key", "")]))
+                .await
+                .unwrap();
+            let _ = env
+                .runtime
+                .timeout(Duration::from_millis(100), written)
+                .await;
+
+            assert!(
+                env.rpc.truncates.borrow().is_empty(),
+                "the empty wal of the follower got truncated"
+            );
+            env.check_first_append("f1", first_append).await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries() {
+    for follower_offset in [9, 5, 12] {
+        simulate(async |env| {
+            env.seed(INVALID_OFFSET, 0, 0).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            let result = become_leader_with(
+                &lc,
+                &become_leader_request(2, 3, &[("f1", 0, follower_offset)]),
+            )
+            .await;
+            if follower_offset == 12 {
+                let err = result.unwrap_err();
+                assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+            } else {
+                result.unwrap();
+                assert!(
+                    env.rpc.truncates.borrow().is_empty(),
+                    "the follower got truncated"
+                );
+                env.check_first_append("f1", INVALID_OFFSET).await;
+            }
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader() {
+    struct Case {
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+        follower_offset: i64,
+        follower_commit_offset: Option<i64>,
+        late: bool,
+        truncate_offset: Option<i64>,
+        first_append: i64,
+    }
+    let case = |wal_first_offset,
+                follower_offset,
+                follower_commit_offset,
+                late,
+                truncate_offset,
+                first_append| Case {
+        wal_first_offset,
+        wal_term_two_offset: 0,
+        follower_offset,
+        follower_commit_offset,
+        late,
+        truncate_offset,
+        first_append,
+    };
+    let cases = [
+        case(6, 5, Some(5), false, None, 6),
+        case(6, 5, Some(5), true, None, 6),
+        case(6, 5, Some(7), false, None, 6),
+        case(6, 7, Some(5), false, Some(5), 6),
+        case(6, 7, Some(5), true, Some(5), 6),
+        Case {
+            wal_term_two_offset: 6,
+            ..case(0, 7, Some(3), false, Some(5), 6)
+        },
+        case(8, 5, Some(5), false, None, INVALID_OFFSET),
+        case(0, 5, None, false, Some(INVALID_OFFSET), 0),
+        case(6, 5, None, false, None, INVALID_OFFSET),
+    ];
+    for test in cases {
+        simulate(async |env| {
+            let lc = env
+                .leader_with_wal_after(test.wal_first_offset, test.wal_term_two_offset)
+                .await;
+            env.rpc
+                .truncated_head
+                .replace(Some((3, test.truncate_offset.unwrap_or(INVALID_OFFSET))));
+            let mut request = become_leader_request(3, 3, &[]);
+            if !test.late {
+                request = become_leader_request(3, 3, &[("f1", 1, test.follower_offset)]);
+                if let Some(commit_offset) = test.follower_commit_offset {
+                    request
+                        .follower_commit_offsets
+                        .insert("f1".to_owned(), commit_offset);
+                }
+            }
+            become_leader_with(&lc, &request).await.unwrap();
+            if test.late {
+                add_follower(
+                    &lc,
+                    3,
+                    "f1",
+                    (1, test.follower_offset),
+                    test.follower_commit_offset,
+                )
+                .await
+                .unwrap();
+            }
+
+            let truncates = env.rpc.truncates.borrow().clone();
+            match test.truncate_offset {
+                Some(offset) => {
+                    assert_eq!(truncates.len(), 1);
+                    assert_eq!(truncates[0].1.head_entry_id.offset, offset);
+                }
+                None => assert!(truncates.is_empty(), "the follower got truncated"),
+            }
+            env.check_first_append("f1", test.first_append).await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have() {
+    for late in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_wal_after(0, 0).await;
+            let err = if late {
+                become_leader_with(&lc, &become_leader_request(3, 3, &[]))
+                    .await
+                    .unwrap();
+                add_follower(&lc, 3, "f1", (2, 12), Some(12))
+                    .await
+                    .unwrap_err()
+            } else {
+                let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
+                request.follower_commit_offsets.insert("f1".to_owned(), 12);
+                let err = become_leader_with(&lc, &request).await.unwrap_err();
+                assert_eq!(lc.status(), ServingStatus::FENCED);
+                err
+            };
+            assert!(matches!(err, LeaderError::FollowerAhead { .. }), "{err}");
+            assert_eq!(
+                err.to_string(),
+                "the follower has committed entries the leader doesn't have. follower-commit-offset: 12 - \
+                 leader-head-offset: 9: oxia: resource conflict"
+            );
+            assert_eq!(
+                ProtocolError::from_status(&GrpcStatus::from(err)),
+                Some(ProtocolError::ResourceConflict)
+            );
+            assert!(
+                env.rpc.truncates.borrow().is_empty(),
+                "the follower got truncated"
+            );
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = become_leader_with(&lc, &become_leader_request(1, 2, &[("f1", 0, 0)]))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers()
+ {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = Rc::new(env.open().await);
+        new_term(&lc, 2).await.unwrap();
+
+        let mut leading = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move {
+                become_leader_with(
+                    &lc,
+                    &become_leader_request(2, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+                )
+                .await
+            }
+        });
+        env.eventually(|| !env.rpc.entries("f1").is_empty()).await;
+        assert_eq!(env.rpc.entries("f1")[0].term, 1);
+        env.rpc.ack("f1", 0);
+
+        env.eventually(|| env.rpc.entries("f1").len() == 2).await;
+        let entry = env.rpc.entries("f1")[1].clone();
+        assert_eq!((entry.term, entry.offset), (2, 1));
+        assert_eq!(entry.value, NO_OP_VALUE);
+        assert!(
+            env.runtime
+                .timeout(Duration::from_millis(100), &mut leading)
+                .await
+                .is_err(),
+            "BecomeLeader returned before the entry of its term is committed"
+        );
+
+        env.rpc.ack("f1", 1);
+        leading.await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(get(&lc.db().unwrap(), "key-0").await.status, Status::OK);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let request = become_leader_request(
+            1,
+            2,
+            &[("f1", invalid.0, invalid.1), ("f2", invalid.0, invalid.1)],
+        );
+        let err = become_leader_with(&lc, &request).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LeaderError::Tracker(QuorumAckError::TooManyCursors { .. })
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_when_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
+        env.check_first_append("f1", 2).await;
+        assert!(env.rpc.truncates.borrow().is_empty());
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        env.rpc
+            .truncate_error
+            .replace(Some(GrpcStatus::new(Code::Unknown, "injected")));
+        let err = add_follower(&lc, 3, "f1", (0, 0), None).await.unwrap_err();
+        assert!(
+            matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
+            "{err}"
+        );
+        assert_eq!(GrpcStatus::from(err).message(), "injected");
+        let truncates = env.rpc.truncates.borrow().clone();
+        assert_eq!(
+            (
+                truncates[0].1.head_entry_id.term,
+                truncates[0].1.head_entry_id.offset
+            ),
+            (INVALID_TERM, INVALID_OFFSET)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_observers() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        let request = AddFollowerRequest {
+            shard: SHARD,
+            term: 3,
+            follower_name: b"f1".to_vec(),
+            observer: true,
+            ..AddFollowerRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let err = lc
+            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::ObserversNotSupported), "{err}");
+        assert_eq!(GrpcStatus::from(err).code(), Code::Unknown);
+        lc.close().await.unwrap();
+    });
+}
+
 struct Env {
     kv: Factory<SimFs>,
     wal: wal::Factory<SimFs>,
     runtime: Runtime,
+    rpc: Rc<FakeRpc>,
 }
 
 impl Env {
-    async fn open(&self) -> LeaderController<SimFs> {
+    async fn open(&self) -> Lc {
         LeaderController::open(
             &self.kv,
             &self.wal,
             self.runtime.clone(),
+            Rc::clone(&self.rpc),
             NAMESPACE,
             SHARD,
             Some(Encoder::Hierarchical),
@@ -887,10 +1421,15 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
             ..wal::FactoryOptions::default()
         },
     );
-    simulation.block_on(test(Env { kv, wal, runtime }))
+    simulation.block_on(test(Env {
+        kv,
+        wal,
+        runtime,
+        rpc: Rc::default(),
+    }))
 }
 
-async fn new_term(lc: &LeaderController<SimFs>, term: i64) -> Result<NewTermResponse, LeaderError> {
+async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
     let request = NewTermRequest {
         shard: SHARD,
         term,
@@ -899,17 +1438,14 @@ async fn new_term(lc: &LeaderController<SimFs>, term: i64) -> Result<NewTermResp
     new_term_with(lc, &request).await
 }
 
-async fn new_term_with(
-    lc: &LeaderController<SimFs>,
-    request: &NewTermRequest,
-) -> Result<NewTermResponse, LeaderError> {
+async fn new_term_with(lc: &Lc, request: &NewTermRequest) -> Result<NewTermResponse, LeaderError> {
     let bytes = request.encode_to_vec();
     lc.new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
         .await
 }
 
 async fn become_leader(
-    lc: &LeaderController<SimFs>,
+    lc: &Lc,
     term: i64,
     replication_factor: u32,
     features: &[Feature],
@@ -924,10 +1460,7 @@ async fn become_leader(
     become_leader_with(lc, &request).await
 }
 
-async fn become_leader_with(
-    lc: &LeaderController<SimFs>,
-    request: &BecomeLeaderRequest,
-) -> Result<(), LeaderError> {
+async fn become_leader_with(lc: &Lc, request: &BecomeLeaderRequest) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
     lc.become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
         .await
@@ -937,7 +1470,7 @@ fn head(response: &NewTermResponse) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
-fn next_offset(lc: &LeaderController<SimFs>) -> i64 {
+fn next_offset(lc: &Lc) -> i64 {
     lc.state
         .borrow()
         .leading
@@ -981,11 +1514,11 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-async fn write(lc: &LeaderController<SimFs>, key: &str) -> Result<WriteResponse, LeaderError> {
+async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
 }
 
-async fn entries(lc: &LeaderController<SimFs>) -> Vec<LogEntry> {
+async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
     let mut buf = Vec::new();
     let mut entries = Vec::new();
@@ -1005,4 +1538,297 @@ fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
         .into(),
         ..ControlRequest::default()
     }
+}
+
+impl Env {
+    async fn eventually(&self, condition: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            self.runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
+    }
+
+    /// Seeds the shard with the writes 0 to 9 in its database, of term
+    /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
+    /// before `wal_term_two_offset` of term 1, the others of term 2.
+    async fn seed(&self, wal_first_offset: i64, wal_term_two_offset: i64, db_term: i64) {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = if offset < wal_term_two_offset { 1 } else { 2 };
+            if wal_first_offset != INVALID_OFFSET && offset >= wal_first_offset {
+                self.append(&entry).await;
+            }
+            self.apply(&entry).await;
+        }
+        self.update_term(db_term).await;
+    }
+
+    async fn leader_with_wal_after(&self, wal_first_offset: i64, wal_term_two_offset: i64) -> Lc {
+        self.seed(wal_first_offset, wal_term_two_offset, 2).await;
+        let lc = self.open().await;
+        new_term(&lc, 3).await.unwrap();
+        lc
+    }
+
+    /// The leader of term 3, of replication factor 2 and without followers,
+    /// whose log holds the entries 0 and 1 of term 1 and the entry 2 of term
+    /// 2, all committed.
+    async fn leader_with_term_history(&self) -> Lc {
+        let lc = self.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "c").await.unwrap();
+        new_term(&lc, 3).await.unwrap();
+        become_leader(&lc, 3, 2, &[]).await.unwrap();
+        lc
+    }
+
+    /// Checks the first entry that `follower` gets, or that it gets none for
+    /// -1, as it needs a snapshot.
+    async fn check_first_append(&self, follower: &str, first_append: i64) {
+        if first_append == INVALID_OFFSET {
+            self.runtime.sleep(Duration::from_secs(1)).await;
+            assert!(
+                self.rpc.entries(follower).is_empty(),
+                "the follower got entries"
+            );
+            return;
+        }
+        self.eventually(|| !self.rpc.entries(follower).is_empty())
+            .await;
+        assert_eq!(self.rpc.entries(follower)[0].offset, first_append);
+    }
+}
+
+type Lc = LeaderController<SimFs, FakeRpc>;
+
+/// The followers of the leader: each acknowledges every entry it gets, unless
+/// the acknowledgments are manual.
+#[derive(Default)]
+struct FakeRpc {
+    manual_acks: Cell<bool>,
+    appends: Rc<RefCell<Vec<(String, Append)>>>,
+    acks: RefCell<HashMap<String, mpsc::UnboundedSender<Ack>>>,
+    truncates: RefCell<Vec<(String, TruncateRequest)>>,
+    truncate_error: RefCell<Option<GrpcStatus>>,
+    /// The head of a truncated follower, or the one of the request if none.
+    truncated_head: RefCell<Option<(i64, i64)>>,
+}
+
+impl FakeRpc {
+    fn entries(&self, follower: &str) -> Vec<LogEntry> {
+        self.appends
+            .borrow()
+            .iter()
+            .filter(|(name, _)| name == follower)
+            .filter_map(|(_, append)| append.entry.as_option().cloned())
+            .collect()
+    }
+
+    fn sent(&self, follower: &str) -> Vec<i64> {
+        self.entries(follower)
+            .iter()
+            .map(|entry| entry.offset)
+            .collect()
+    }
+
+    fn ack(&self, follower: &str, offset: i64) {
+        let ack = Ack {
+            offset,
+            ..Ack::default()
+        };
+        self.acks.borrow()[follower].send(ack).unwrap();
+    }
+}
+
+impl ReplicateStreamProvider for FakeRpc {
+    type Replicate = FakeStream;
+    type Snapshot = NoSnapshot;
+
+    async fn get_replicate_stream(
+        &self,
+        follower: &str,
+        _: &str,
+        _: i64,
+        _: i64,
+        _: &[(&'static str, String)],
+    ) -> Result<FakeStream, GrpcStatus> {
+        let (acks, received) = mpsc::unbounded_channel();
+        self.acks
+            .borrow_mut()
+            .insert(follower.to_owned(), acks.clone());
+        Ok(FakeStream {
+            follower: follower.to_owned(),
+            appends: Rc::clone(&self.appends),
+            acks: (!self.manual_acks.get()).then_some(acks),
+            received: tokio::sync::Mutex::new(received),
+        })
+    }
+
+    async fn send_snapshot(
+        &self,
+        _: &str,
+        _: &str,
+        _: i64,
+        _: i64,
+        _: &[(&'static str, String)],
+    ) -> Result<NoSnapshot, GrpcStatus> {
+        Err(GrpcStatus::new(Code::Unimplemented, "no snapshot"))
+    }
+}
+
+impl ReplicationRpc for FakeRpc {
+    async fn truncate(
+        &self,
+        follower: &str,
+        request: &TruncateRequest,
+    ) -> Result<TruncateResponse, GrpcStatus> {
+        self.truncates
+            .borrow_mut()
+            .push((follower.to_owned(), request.clone()));
+        if let Some(error) = self.truncate_error.borrow_mut().take() {
+            return Err(error);
+        }
+        let head = match *self.truncated_head.borrow() {
+            Some((term, offset)) => EntryId {
+                term,
+                offset,
+                ..EntryId::default()
+            },
+            None => (*request.head_entry_id).clone(),
+        };
+        Ok(TruncateResponse {
+            head_entry_id: head.into(),
+            ..TruncateResponse::default()
+        })
+    }
+}
+
+struct FakeStream {
+    follower: String,
+    appends: Rc<RefCell<Vec<(String, Append)>>>,
+    acks: Option<mpsc::UnboundedSender<Ack>>,
+    received: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ack>>,
+}
+
+impl ReplicateClient for FakeStream {
+    async fn send(&self, append: &Append) -> Result<(), GrpcStatus> {
+        self.appends
+            .borrow_mut()
+            .push((self.follower.clone(), append.clone()));
+        if let (Some(acks), Some(entry)) = (&self.acks, append.entry.as_option()) {
+            let _ = acks.send(Ack {
+                offset: entry.offset,
+                ..Ack::default()
+            });
+        }
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Option<Ack>, GrpcStatus> {
+        match self.received.lock().await.recv().await {
+            Some(ack) => Ok(Some(ack)),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+fn become_leader_request(
+    term: i64,
+    replication_factor: u32,
+    followers: &[(&str, i64, i64)],
+) -> BecomeLeaderRequest {
+    BecomeLeaderRequest {
+        shard: SHARD,
+        term,
+        replication_factor,
+        follower_maps: followers
+            .iter()
+            .map(|(name, term, offset)| {
+                let head = EntryId {
+                    term: *term,
+                    offset: *offset,
+                    ..EntryId::default()
+                };
+                ((*name).to_owned(), head)
+            })
+            .collect(),
+        ..BecomeLeaderRequest::default()
+    }
+}
+
+async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
+    let request = NewTermRequest {
+        shard: SHARD,
+        term,
+        options: NewTermOptions {
+            enable_notifications: true,
+            features: features.iter().map(|f| (*f).into()).collect(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..NewTermRequest::default()
+    };
+    new_term_with(lc, &request).await.unwrap();
+}
+
+async fn add_follower(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        follower_commit_offset: commit_offset,
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn add_follower_with_features(
+    lc: &Lc,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    features: Option<&[Feature]>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term: lc.term(),
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        follower_features: features
+            .map(|features| FollowerFeatures {
+                supported: features.iter().map(|f| (*f).into()).collect(),
+                ..FollowerFeatures::default()
+            })
+            .into(),
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
 }

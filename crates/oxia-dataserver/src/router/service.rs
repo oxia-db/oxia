@@ -59,7 +59,7 @@ pub struct CoreState<S> {
     /// The id of the instance that the server is bound to, once it is: the
     /// one in the `MANIFEST` when the core started, or that of the handshake
     /// that bound it since.
-    pub instance_id: OnceCell<String>,
+    pub instance_id: Rc<OnceCell<String>>,
 }
 
 /// The router of the public port, as Go's `publicRpcServer`.

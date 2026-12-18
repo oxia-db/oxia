@@ -36,29 +36,35 @@ use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::db::kvstore;
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
+use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::{internal_rpc_server, public_rpc_server, wal};
 
 /// What the shards of a core share: the factories of their databases and of
-/// their logs, on the core's runtime.
+/// their logs, on the core's runtime, and the calls of their leaders to their
+/// followers.
 #[derive(Debug)]
-pub struct ShardsDirector<F: Fs> {
+pub struct ShardsDirector<F: Fs, R> {
     runtime: Runtime,
     kv_factory: kvstore::Factory<F>,
     wal_factory: wal::Factory<F>,
+    rpc: Rc<R>,
 }
 
-impl<F: Fs + 'static> ShardsDirector<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
-    /// factories open, on `runtime`.
+    /// factories open, on `runtime`, and whose leaders call their followers
+    /// through `rpc`.
     pub fn new(
         runtime: Runtime,
         kv_factory: kvstore::Factory<F>,
         wal_factory: wal::Factory<F>,
+        rpc: Rc<R>,
     ) -> Rc<Self> {
         Rc::new(ShardsDirector {
             runtime,
             kv_factory,
             wal_factory,
+            rpc,
         })
     }
 
@@ -67,8 +73,8 @@ impl<F: Fs + 'static> ShardsDirector<F> {
     pub fn new_shard(
         self: &Rc<Self>,
         shard: i64,
-        entry: Entry<ShardDirector<F>>,
-    ) -> ShardDirector<F> {
+        entry: Entry<ShardDirector<F, R>>,
+    ) -> ShardDirector<F, R> {
         ShardDirector {
             director: Rc::clone(self),
             shard,
@@ -81,19 +87,19 @@ impl<F: Fs + 'static> ShardsDirector<F> {
 }
 
 /// A shard of the server, and the controller that serves it.
-pub struct ShardDirector<F: Fs + 'static> {
-    director: Rc<ShardsDirector<F>>,
+pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    director: Rc<ShardsDirector<F, R>>,
     shard: i64,
     /// What the shard leaves the table by, once it is deleted.
-    entry: Cell<Option<Entry<ShardDirector<F>>>>,
-    controller: RefCell<Controller<F>>,
+    entry: Cell<Option<Entry<ShardDirector<F, R>>>>,
+    controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
     lock: Mutex<()>,
     /// Whether the server shut down: the shard refuses every call.
     closed: Cell<bool>,
 }
 
-impl<F: Fs + 'static> std::fmt::Debug for ShardDirector<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDirector<F, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShardDirector")
             .field("shard", &self.shard)
@@ -103,12 +109,12 @@ impl<F: Fs + 'static> std::fmt::Debug for ShardDirector<F> {
 }
 
 #[derive(Debug)]
-enum Controller<F: Fs + 'static> {
+enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
     None,
-    Leader(Rc<LeaderController<F>>),
+    Leader(Rc<LeaderController<F, R>>),
 }
 
-impl<F: Fs + 'static> ShardDirector<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The id of the shard.
     pub fn shard(&self) -> i64 {
         self.shard
@@ -125,7 +131,7 @@ impl<F: Fs + 'static> ShardDirector<F> {
     ///
     /// [`ProtocolError::ResourceUnavailable`] once the server shut down, and
     /// [`ProtocolError::NodeIsNotLeader`] if the shard has no leader.
-    pub fn get_leader(&self) -> Result<Rc<LeaderController<F>>, ProtocolError> {
+    pub fn get_leader(&self) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
         if self.closed.get() {
             return Err(ProtocolError::ResourceUnavailable);
         }
@@ -146,7 +152,7 @@ impl<F: Fs + 'static> ShardDirector<F> {
         &self,
         namespace: &str,
         options: Option<&NewTermOptionsView<'_>>,
-    ) -> Result<Rc<LeaderController<F>>, DirectorError> {
+    ) -> Result<Rc<LeaderController<F, R>>, DirectorError> {
         let _lock = self.lock.lock().await;
         if self.closed.get() {
             return Err(DirectorError::Closed);
@@ -159,6 +165,7 @@ impl<F: Fs + 'static> ShardDirector<F> {
             &self.director.kv_factory,
             &self.director.wal_factory,
             self.director.runtime.clone(),
+            Rc::clone(&self.director.rpc),
             namespace,
             self.shard,
             key_sorting,
@@ -192,7 +199,7 @@ fn key_sorting(options: &NewTermOptionsView<'_>) -> Option<Encoder> {
     }
 }
 
-impl<F: Fs + 'static> Shard for ShardDirector<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R> {
     fn open(self: Rc<Self>, stream: ShardEnd) {
         let runtime = self.director.runtime.clone();
         runtime

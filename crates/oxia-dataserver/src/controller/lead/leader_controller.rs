@@ -13,10 +13,11 @@
 // limitations under the License.
 
 //! The leader of a shard, as `leader_controller.go` is in Go: here its life,
-//! from opening the shard to leading it with no followers, and closing it, and
-//! its writes.
+//! from opening the shard to leading it, with its followers, and closing it,
+//! and its writes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
@@ -31,15 +32,18 @@ use oxia_proto::io::oxia::proto::v1::{
     WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
+use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
-    BecomeLeaderRequestView, EntryId, Feature, LogEntry, LogEntryView, NewTermRequestView,
-    NewTermResponse, ServingStatus,
+    AddFollowerRequestView, BecomeLeaderRequestView, EntryId, Feature, GetStatusResponse, LogEntry,
+    LogEntryView, NewTermRequestView, NewTermResponse, ServingStatus, TermFeatures,
+    TruncateRequest,
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, Notify, RwLock, oneshot};
 
 use super::WrapperUpdateCallback;
+use super::follower_cursor::FollowerCursor;
 use super::quorum_ack_tracker::{QuorumAckError, QuorumAckTracker};
 use super::secondary_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
@@ -47,6 +51,7 @@ use super::secondary_indexes::{
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
 mod applier;
@@ -72,15 +77,16 @@ const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 /// entries, in their order, with no other proposal in between. The writer then
 /// syncs the log, and waits for its entry to be applied.
 ///
-/// Not ported yet: the followers and the observers, the reads, the sessions,
-/// the retries of an entry that fails to apply, the notifications,
+/// Not ported yet: the observers, the sessions, the retries of an entry that fails to apply, the notifications,
 /// the freeze and the splits, the checkpoints, the status and the deletion of
-/// the shard, and the metrics.
+/// the shard, the statistics of its status, and the metrics.
 #[derive(Debug)]
-pub struct LeaderController<F: Fs> {
+pub struct LeaderController<F: Fs, R> {
     namespace: String,
     shard: i64,
     runtime: Runtime,
+    /// The calls to the followers.
+    rpc: Rc<R>,
     /// The database, until the shard closes.
     db: RefCell<Option<Rc<Db<F>>>>,
     wal: Rc<Wal<F>>,
@@ -105,6 +111,11 @@ struct State {
     term: i64,
     term_options: TermOptions,
     replication_factor: u32,
+    /// The head of the log when the shard started to lead the term, which the
+    /// truncation of the followers compares theirs with.
+    leader_election_head_entry_id: EntryId,
+    /// The cursors of the followers of the term, by name.
+    followers: HashMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     leading: Option<Leading>,
 }
@@ -117,12 +128,13 @@ struct Leading {
     applier: JoinHandle<()>,
 }
 
-impl<F: Fs + 'static> LeaderController<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Opens the leader of `shard` of `namespace`, as Go's
     /// `NewLeaderController`: its database, with the key sorting
     /// `key_sorting`, or its own when that is `None`, then its log, whose
     /// recovery discards only the entries past the commit offset of the
-    /// database. It serves no term until it is given one.
+    /// database. It serves no term until it is given one, and calls its
+    /// followers through `rpc`.
     ///
     /// # Errors
     ///
@@ -133,6 +145,7 @@ impl<F: Fs + 'static> LeaderController<F> {
         kv_factory: &kvstore::Factory<F>,
         wal_factory: &wal::Factory<F>,
         runtime: Runtime,
+        rpc: Rc<R>,
         namespace: &str,
         shard: i64,
         key_sorting: Option<Encoder>,
@@ -163,6 +176,7 @@ impl<F: Fs + 'static> LeaderController<F> {
             namespace: namespace.to_owned(),
             shard,
             runtime,
+            rpc,
             db: RefCell::new(Some(db)),
             wal,
             applied_offset,
@@ -174,6 +188,8 @@ impl<F: Fs + 'static> LeaderController<F> {
                 term,
                 term_options,
                 replication_factor: 0,
+                leader_election_head_entry_id: invalid_entry_id(),
+                followers: HashMap::new(),
                 leading: None,
             }),
         })
@@ -279,17 +295,22 @@ impl<F: Fs + 'static> LeaderController<F> {
         })
     }
 
-    /// Leads the shard in its term, as Go's `BecomeLeader`: it commits the
-    /// entries of its log, with an entry of its term if some aren't yet,
-    /// applies to the database the ones it doesn't hold, and serves the shard
-    /// from then on.
+    /// Leads the shard in its term, as Go's `BecomeLeader`: it attaches a
+    /// cursor to each follower of the request, after it truncates the
+    /// follower's log where it diverges from its own, commits the entries of
+    /// its log, with an entry of its term if some aren't yet, applies to the
+    /// database the ones it doesn't hold, and serves the shard from then on.
     ///
     /// # Errors
     ///
     /// - [`LeaderError::InvalidStatus`]: the shard isn't fenced.
-    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
-    /// - [`LeaderError::Replication`]: the request has followers, or a
-    ///   replication factor above one.
+    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's, or a
+    ///   follower's head entry has a later term than the leader's.
+    /// - [`LeaderError::FollowerAhead`]: a follower committed entries that the
+    ///   leader doesn't have.
+    /// - [`LeaderError::Rpc`]: the truncation of a follower failed.
+    /// - [`LeaderError::Tracker`]: the request has more followers than its
+    ///   replication factor has room for.
     /// - [`LeaderError::MissingFeatures`]: the database enabled features that
     ///   the ensemble doesn't support.
     /// - Those of the database and of the log, and of the entries that don't
@@ -332,13 +353,9 @@ impl<F: Fs + 'static> LeaderController<F> {
     }
 
     async fn lead(&self, request: &BecomeLeaderRequestView<'_>) -> Result<(), LeaderError> {
-        if request.replication_factor > 1 || !request.follower_maps.is_empty() {
-            return Err(LeaderError::Replication {
-                replication_factor: request.replication_factor,
-            });
-        }
         let term = request.term;
         let head = self.last_entry_id().await?;
+        self.state.borrow_mut().leader_election_head_entry_id = head.clone();
         let db_commit_offset = self.db()?.read_commit_offset().await?;
         // A leader seeded from a snapshot has an empty log while its database
         // holds the entries up to the snapshot: its entries continue after them
@@ -349,6 +366,11 @@ impl<F: Fs + 'static> LeaderController<F> {
             db_commit_offset,
         ));
         let mut waiter = tracker.waiter();
+        for (follower, head_entry_id) in request.follower_maps.iter_unique() {
+            let commit_offset = request.follower_commit_offsets.get(follower).copied();
+            self.add_follower_cursor(&tracker, follower, entry_id(head_entry_id), commit_offset)
+                .await?;
+        }
         let mut commit_offset = head.offset;
         if head_offset > db_commit_offset {
             commit_offset = tracker.next_offset();
@@ -528,13 +550,341 @@ impl<F: Fs + 'static> LeaderController<F> {
     }
 
     /// Stops leading the term: the entries not applied yet fail, and are left
-    /// to the next leader.
+    /// to the next leader, and the cursors of the followers close.
     async fn stop_leading(&self) {
         let leading = self.state.borrow_mut().leading.take();
         if let Some(leading) = leading {
             leading.proposals.close();
             leading.tracker.close();
             leading.applier.await;
+        }
+        let followers = std::mem::take(&mut self.state.borrow_mut().followers);
+        for (_, cursor) in followers {
+            cursor.close().await;
+        }
+    }
+
+    /// Attaches a follower to the shard that leads its term, as Go's
+    /// `AddFollower`: once it truncates the follower's log where it diverges
+    /// from its own, a cursor sends the follower the entries it misses. A
+    /// follower already attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's, or the
+    ///   follower's head entry has a later term than the leader's.
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::FollowerMissingFeatures`]: the follower doesn't
+    ///   support the features that the shard requires.
+    /// - [`LeaderError::ObserversNotSupported`]: the follower is an observer.
+    /// - [`LeaderError::AllFollowersAttached`]: the replication factor has no
+    ///   room for another follower.
+    /// - [`LeaderError::FollowerAhead`]: the follower committed entries that
+    ///   the leader doesn't have.
+    /// - [`LeaderError::Rpc`]: the truncation of the follower failed.
+    /// - Those of the log.
+    pub async fn add_follower(
+        &self,
+        request: &AddFollowerRequestView<'_>,
+    ) -> Result<(), LeaderError> {
+        let _role = self.role.write().await;
+        let follower = String::from_utf8_lossy(request.follower_name);
+        let tracker = {
+            let state = self.state.borrow();
+            if request.term != state.term {
+                return Err(LeaderError::InvalidTerm {
+                    term: request.term,
+                    current: state.term,
+                });
+            }
+            let Some(leading) = state
+                .leading
+                .as_ref()
+                .filter(|_| state.status == ServingStatus::LEADER)
+            else {
+                return Err(LeaderError::NotLeader);
+            };
+            if let Some(features) = request.follower_features.as_option() {
+                let mut required: Vec<_> = state.term_options.features.clone();
+                required.extend(self.db()?.features().iter().map(EnumValue::from));
+                required.sort_by_key(EnumValue::to_i32);
+                required.dedup();
+                let supported: Vec<_> = features.supported.iter().copied().collect();
+                let missing: Vec<_> = required
+                    .into_iter()
+                    .filter(|f| !supported.contains(f))
+                    .collect();
+                if !missing.is_empty() {
+                    tracing::warn!(
+                        namespace = self.namespace,
+                        shard = self.shard,
+                        %follower,
+                        term = request.term,
+                        ?missing,
+                        "Rejecting follower: it does not support features required by the shard"
+                    );
+                    return Err(LeaderError::FollowerMissingFeatures {
+                        follower: follower.into_owned(),
+                        features: missing,
+                    });
+                }
+            }
+            if request.observer {
+                return Err(LeaderError::ObserversNotSupported);
+            }
+            if state.followers.contains_key(&*follower) {
+                return Ok(());
+            }
+            if state.followers.len() == state.replication_factor as usize - 1 {
+                return Err(LeaderError::AllFollowersAttached);
+            }
+            Rc::clone(&leading.tracker)
+        };
+        let head = entry_id_of(request.follower_head_entry_id.as_option());
+        self.add_follower_cursor(&tracker, &follower, head, request.follower_commit_offset)
+            .await
+    }
+
+    /// Attaches the cursor of `follower`, whose log ends at `head`, once it
+    /// is truncated where it diverges from the leader's, as Go's
+    /// `addFollower`.
+    async fn add_follower_cursor(
+        &self,
+        tracker: &Rc<QuorumAckTracker>,
+        follower: &str,
+        head: EntryId,
+        commit_offset: Option<i64>,
+    ) -> Result<(), LeaderError> {
+        let (term, advertise_commit) = {
+            let state = self.state.borrow();
+            let advertise = state
+                .term_options
+                .features
+                .iter()
+                .any(|f| f.as_known() == Some(Feature::FEATURE_COMMIT_ADVERTISEMENT));
+            (state.term, advertise)
+        };
+        let head = self
+            .truncate_follower_if_needed(tracker, follower, self.shard, &head, commit_offset)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    follower,
+                    follower_head_term = head.term,
+                    follower_head_offset = head.offset,
+                    term,
+                    %error,
+                    "Failed to truncate follower"
+                );
+            })?;
+        let cursor = FollowerCursor::new(
+            &self.runtime,
+            follower,
+            term,
+            &self.namespace,
+            self.shard,
+            Rc::clone(&self.rpc),
+            tracker,
+            Rc::clone(&self.wal),
+            head.offset,
+            advertise_commit,
+        )
+        .inspect_err(|error| {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                follower,
+                term,
+                %error,
+                "Failed to create follower cursor"
+            );
+        })?;
+        let mut state = self.state.borrow_mut();
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            leader_election_head_term = state.leader_election_head_entry_id.term,
+            leader_election_head_offset = state.leader_election_head_entry_id.offset,
+            follower,
+            follower_head_term = head.term,
+            follower_head_offset = head.offset,
+            head_offset = self.wal.last_offset(),
+            "Added follower"
+        );
+        state.followers.insert(follower.to_owned(), cursor);
+        Ok(())
+    }
+
+    /// The head of `follower`'s log once it is truncated where it diverges
+    /// from the leader's, as Go's `truncateFollowerIfNeeded`: the invalid
+    /// entry id when the follower can only get a snapshot.
+    async fn truncate_follower_if_needed(
+        &self,
+        tracker: &QuorumAckTracker,
+        follower: &str,
+        shard: i64,
+        head: &EntryId,
+        commit_offset: Option<i64>,
+    ) -> Result<EntryId, LeaderError> {
+        let (term, leader_head) = {
+            let state = self.state.borrow();
+            (state.term, state.leader_election_head_entry_id.clone())
+        };
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            follower,
+            leader_head_term = leader_head.term,
+            leader_head_offset = leader_head.offset,
+            follower_head_term = head.term,
+            follower_head_offset = head.offset,
+            follower_commit_offset = ?commit_offset,
+            "Needs truncation?"
+        );
+        if let Some(commit_offset) = commit_offset
+            && commit_offset > tracker.head_offset()
+        {
+            return Err(LeaderError::FollowerAhead {
+                follower_commit_offset: commit_offset,
+                leader_head_offset: tracker.head_offset(),
+            });
+        }
+        if head.term == INVALID_TERM {
+            if self.can_stream_after(tracker, head.offset) {
+                return Ok(head.clone());
+            }
+            return Ok(invalid_entry_id());
+        }
+        if leader_head.term == INVALID_TERM && head.offset <= tracker.commit_offset() {
+            return Ok(invalid_entry_id());
+        }
+        if head.term == leader_head.term && head.offset <= leader_head.offset {
+            return Ok(head.clone());
+        }
+        if head.term > leader_head.term {
+            return Err(LeaderError::InvalidTerm {
+                term: head.term,
+                current: leader_head.term,
+            });
+        }
+        let mut last_entry_in_follower_term =
+            get_highest_entry_of_term(&self.wal, head.term).await?;
+        if head.term == last_entry_in_follower_term.term
+            && head.offset <= last_entry_in_follower_term.offset
+        {
+            tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                follower,
+                "No need to truncate follower"
+            );
+            return Ok(head.clone());
+        }
+        if let Some(commit_offset) = commit_offset {
+            let follower_committed_offset = commit_offset.min(head.offset);
+            if follower_committed_offset > last_entry_in_follower_term.offset {
+                let wal_first_offset = self.wal.first_offset();
+                if follower_committed_offset + 1 < wal_first_offset {
+                    tracing::info!(
+                        namespace = self.namespace,
+                        shard = self.shard,
+                        term,
+                        follower,
+                        commit_offset,
+                        wal_first_offset,
+                        "Follower is behind the wal of the leader, sending a snapshot"
+                    );
+                    return Ok(invalid_entry_id());
+                }
+                if head.offset == follower_committed_offset {
+                    return Ok(head.clone());
+                }
+                last_entry_in_follower_term = EntryId {
+                    term: INVALID_TERM,
+                    offset: follower_committed_offset,
+                    ..EntryId::default()
+                };
+            }
+        } else if last_entry_in_follower_term.offset == INVALID_OFFSET
+            && self.wal.first_offset() != 0
+            && tracker.commit_offset() != INVALID_OFFSET
+        {
+            tracing::info!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                follower,
+                wal_first_offset = self.wal.first_offset(),
+                "Follower is behind the wal of the leader, sending a snapshot"
+            );
+            return Ok(invalid_entry_id());
+        }
+        let request = TruncateRequest {
+            namespace: self.namespace.as_bytes().to_vec(),
+            shard,
+            term,
+            head_entry_id: last_entry_in_follower_term.into(),
+            ..TruncateRequest::default()
+        };
+        let response = self.rpc.truncate(follower, &request).await?;
+        let head = (*response.head_entry_id).clone();
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            follower,
+            follower_head_term = head.term,
+            follower_head_offset = head.offset,
+            "Truncated follower"
+        );
+        Ok(head)
+    }
+
+    /// Whether the leader can bring up to date, with the entries of its log,
+    /// a follower whose database holds the committed entries up to `offset`,
+    /// and that has no other entry, as Go's `canStreamAfter`.
+    fn can_stream_after(&self, tracker: &QuorumAckTracker, offset: i64) -> bool {
+        let commit_offset = tracker.commit_offset();
+        if offset == INVALID_OFFSET || offset > commit_offset {
+            return false;
+        }
+        let wal_first_offset = self.wal.first_offset();
+        if wal_first_offset == INVALID_OFFSET {
+            return offset == commit_offset;
+        }
+        offset + 1 >= wal_first_offset
+    }
+
+    /// The status of the shard, as Go's `GetStatus`.
+    pub async fn get_status(&self) -> GetStatusResponse {
+        let _role = self.role.read().await;
+        let state = self.state.borrow();
+        let (head_offset, commit_offset) =
+            state
+                .leading
+                .as_ref()
+                .map_or((INVALID_OFFSET, INVALID_OFFSET), |leading| {
+                    (
+                        leading.tracker.head_offset(),
+                        leading.tracker.commit_offset(),
+                    )
+                });
+        GetStatusResponse {
+            term: state.term,
+            status: state.status.into(),
+            head_offset,
+            commit_offset,
+            term_features: TermFeatures {
+                features: state.term_options.features.clone(),
+                ..TermFeatures::default()
+            }
+            .into(),
+            ..GetStatusResponse::default()
         }
     }
 
@@ -636,7 +986,7 @@ impl Drop for ReadGuard<'_> {
     }
 }
 
-impl<F: Fs + 'static> LeaderController<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     fn start_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
         if self.state.borrow().status != ServingStatus::LEADER {
             return Err(LeaderError::NotLeader);
@@ -791,6 +1141,47 @@ where
     Ok((head, commit_offset))
 }
 
+/// The id of the last entry of `wal` of `term` or an earlier one, or the
+/// invalid one if it has none, as Go's `getHighestEntryOfTerm`.
+async fn get_highest_entry_of_term<F: Fs>(wal: &Wal<F>, term: i64) -> Result<EntryId, LeaderError> {
+    let mut reader = wal.reverse_reader();
+    let mut buf = Vec::new();
+    while reader.has_next() {
+        let record = reader.read_next(&mut buf).await?;
+        let entry =
+            LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
+        if entry.term <= term {
+            return Ok(EntryId {
+                term: entry.term,
+                offset: entry.offset,
+                ..EntryId::default()
+            });
+        }
+    }
+    Ok(invalid_entry_id())
+}
+
+/// The id of no entry, as Go's `InvalidEntryId`.
+fn invalid_entry_id() -> EntryId {
+    EntryId {
+        term: INVALID_TERM,
+        offset: INVALID_OFFSET,
+        ..EntryId::default()
+    }
+}
+
+fn entry_id(view: &EntryIdView<'_>) -> EntryId {
+    EntryId {
+        term: view.term,
+        offset: view.offset,
+        ..EntryId::default()
+    }
+}
+
+fn entry_id_of(view: Option<&EntryIdView<'_>>) -> EntryId {
+    view.map(entry_id).unwrap_or_default()
+}
+
 /// What the log asks of its shard: the offset of the last entry applied to
 /// the database, which its recovery and its trimming keep the entries after,
 /// and the flush of the database, before the trimming removes them.
@@ -881,14 +1272,40 @@ pub enum LeaderError {
         /// The offset of the entry.
         offset: i64,
     },
-    /// A term with followers, which are not ported yet.
+    /// A follower committed entries that the leader doesn't have, as Go's
+    /// wrapped `ErrResourceConflict`: it must not lead, or they'd get lost.
     #[error(
-        "the replication to followers is not supported yet: replication factor {replication_factor}"
+        "the follower has committed entries the leader doesn't have. follower-commit-offset: \
+         {follower_commit_offset} - leader-head-offset: {leader_head_offset}: {}",
+        ProtocolError::ResourceConflict
     )]
-    Replication {
-        /// The replication factor of the term.
-        replication_factor: u32,
+    FollowerAhead {
+        /// The commit offset of the follower.
+        follower_commit_offset: i64,
+        /// The head offset of the leader.
+        leader_head_offset: i64,
     },
+    /// A follower doesn't support the features that the shard requires, as
+    /// Go's wrapped `ErrUnsupportedFeatures`.
+    #[error(
+        "follower {follower} does not support features {features:?} required by the shard: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    FollowerMissingFeatures {
+        /// The follower.
+        follower: String,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// The replication factor has no room for another follower.
+    #[error("all followers are already attached")]
+    AllFollowersAttached,
+    /// An observer, such as a split child, which is not ported yet.
+    #[error("the observers are not supported yet")]
+    ObserversNotSupported,
+    /// A call to a follower failed.
+    #[error("{0}")]
+    Rpc(#[from] Status),
     /// The log failed.
     #[error("{0}")]
     Wal(#[from] WalError),
@@ -914,14 +1331,17 @@ impl From<LeaderError> for Status {
         let protocol = match error {
             LeaderError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             LeaderError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
-            LeaderError::UnsupportedFeatures { .. } | LeaderError::MissingFeatures { .. } => {
-                ProtocolError::UnsupportedFeatures
-            }
+            LeaderError::UnsupportedFeatures { .. }
+            | LeaderError::MissingFeatures { .. }
+            | LeaderError::FollowerMissingFeatures { .. } => ProtocolError::UnsupportedFeatures,
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
             LeaderError::NotApplied { .. } => ProtocolError::ResourceUnavailable,
+            LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
+            LeaderError::Rpc(status) => return status,
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
             LeaderError::EntryTooLarge { .. }
-            | LeaderError::Replication { .. }
+            | LeaderError::AllFollowersAttached
+            | LeaderError::ObserversNotSupported
             | LeaderError::Wal(_)
             | LeaderError::Db(_)
             | LeaderError::Apply(_)

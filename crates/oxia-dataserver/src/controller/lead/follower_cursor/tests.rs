@@ -488,7 +488,7 @@ impl Drop for FakeStream {
     }
 }
 
-enum NoSnapshot {}
+pub(crate) enum NoSnapshot {}
 
 impl SendSnapshotClient for NoSnapshot {
     async fn send(&self, _: &SnapshotChunk) -> Result<(), Status> {
