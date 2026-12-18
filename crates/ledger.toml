@@ -208,6 +208,7 @@ TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "
 
 ["oxiad/common/rpc/auth"]
 TestOptionsIsEnabled = { ported = "oxia_common::rpc::auth::tests::test_auth_options_is_enabled" }
+TestTokenCache = { ported = "oxia_common::rpc::auth::token_cache::tests::test_token_cache" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
