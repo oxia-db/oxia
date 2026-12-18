@@ -24,9 +24,10 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
-    CloseSessionRequestView, CreateSessionRequestView, GetResponse, KeepAliveResponse,
-    ListRequestView, ListResponse, NotificationsRequestView, RangeScanRequestView,
-    RangeScanResponse, ReadRequestView, ReadResponse, SessionHeartbeatView, WriteRequest,
+    CloseSessionRequestView, CreateSessionRequestView, GetResponse, GetSequenceUpdatesRequestView,
+    GetSequenceUpdatesResponse, KeepAliveResponse, ListRequestView, ListResponse,
+    NotificationsRequestView, RangeScanRequestView, RangeScanResponse, ReadRequestView,
+    ReadResponse, SessionHeartbeatView, WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -58,6 +59,7 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
             "List" => list(&leader, &stream).await,
             "RangeScan" => range_scan(&leader, &stream).await,
             "GetNotifications" => get_notifications(&leader, &stream).await,
+            "GetSequenceUpdates" => get_sequence_updates(&leader, &stream).await,
             "CreateSession" => create_session(&leader, &stream).await,
             "KeepAlive" => keep_alive(&leader, &stream).await,
             "CloseSession" => close_session(&leader, &stream).await,
@@ -249,6 +251,30 @@ async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
     until_cancelled(stream, notifications)
         .await?
         .map_err(|error| complain("Failed to handle notifications request", error))
+}
+
+async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    leader: &LeaderController<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = GetSequenceUpdatesRequestView::decode_view(&message).map_err(decode_error)?;
+    tracing::debug!(shard = request.shard, "Get sequence update request");
+    let mut waiter = leader.get_sequence_updates(&request).await?;
+    let updates = async {
+        let mut key = Vec::new();
+        while waiter.receive(&mut key).await {
+            let response = GetSequenceUpdatesResponse {
+                highest_sequence_key: key.clone(),
+                ..GetSequenceUpdatesResponse::default()
+            };
+            respond(stream, response.encode_to_vec()).await?;
+        }
+        Ok(())
+    };
+    until_cancelled(stream, updates).await?
 }
 
 async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(

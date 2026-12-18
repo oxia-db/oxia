@@ -31,8 +31,8 @@ use oxia_common::feature;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
-    DeleteRequest, GetResponse, ListRequestView, NotificationBatch, NotificationsRequestView,
-    RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
+    DeleteRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView, NotificationBatch,
+    NotificationsRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
@@ -56,7 +56,9 @@ use super::secondary_indexes::{
 use super::session_manager::{SessionError, Sessions, read_sessions};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
-use crate::db::{Db, DbError, INVALID_TERM, NotificationBatches, TermOptions, kvstore};
+use crate::db::{
+    Db, DbError, INVALID_TERM, NotificationBatches, SequenceWaiter, TermOptions, kvstore,
+};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -1413,6 +1415,40 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
         };
         self.reads.until_closed(dispatch).await
+    }
+
+    /// A waiter of the last key of the sequence of `request`, as Go's
+    /// `GetSequenceUpdates`: it gets the last key that the database holds, if
+    /// any, then the key of every write that commits one, until the shard
+    /// closes.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the read of the last key.
+    pub async fn get_sequence_updates(
+        &self,
+        request: &GetSequenceUpdatesRequestView<'_>,
+    ) -> Result<SequenceWaiter, LeaderError> {
+        let _role = self.role.read().await;
+        let term = {
+            let state = self.state.borrow();
+            if state.status != ServingStatus::LEADER {
+                return Err(LeaderError::NotLeader);
+            }
+            state.term
+        };
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            key = %request.key.escape_ascii(),
+            "Received get sequence updates request"
+        );
+        Ok(self
+            .db()?
+            .get_sequence_updates(request.key.as_ref())
+            .await?)
     }
 
     /// Lists the keys of `request`, in their order, as Go's `List`: each goes

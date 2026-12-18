@@ -14,7 +14,8 @@
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetResponse, KeyComparisonType, NotificationBatch, NotificationType, Status,
+    GetRequest, GetResponse, GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch,
+    NotificationType, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
@@ -1530,6 +1531,49 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
     });
 }
 
+#[test]
+fn test_leader_controller_get_sequence_updates() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(puts(vec![sequential(1), sequential(2), sequential(3)]))
+            .await
+            .unwrap();
+
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let mut waiter = lc.get_sequence_updates(&request).await.unwrap();
+        let mut key = Vec::new();
+        assert!(waiter.receive(&mut key).await);
+        assert_eq!(key, format!("a-{:020}", 6).into_bytes());
+
+        lc.write(puts(vec![sequential(5)])).await.unwrap();
+        assert!(waiter.receive(&mut key).await);
+        assert_eq!(key, format!("a-{:020}", 11).into_bytes());
+
+        lc.close().await.unwrap();
+        assert!(!waiter.receive(&mut key).await);
+    });
+}
+
+#[test]
+fn test_leader_controller_get_sequence_updates_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let err = lc.get_sequence_updates(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
     kv: Factory<SimFs>,
     wal: wal::Factory<SimFs>,
@@ -2137,5 +2181,15 @@ impl Env {
             }
         });
         (Subscription { _task: task, ended }, batches)
+    }
+}
+
+/// A put of the value 0 whose key the sequence of "a" generates, with the
+/// delta `delta`, and the partition key "x".
+fn sequential(delta: u64) -> oxia_proto::io::oxia::proto::v1::PutRequest {
+    oxia_proto::io::oxia::proto::v1::PutRequest {
+        sequence_key_delta: vec![delta],
+        partition_key: Some("x".into()),
+        ..put("a", [0])
     }
 }
