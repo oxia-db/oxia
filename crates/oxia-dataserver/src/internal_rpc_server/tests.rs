@@ -25,14 +25,15 @@ use oxia_common::constant::{
 };
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, EntryId, FreezeShardRequest,
-    FreezeShardResponse, GetStatusRequest, NewTermRequest, RemoveObserverRequest, TruncateRequest,
-    TruncateResponse,
+    FreezeShardResponse, GetStatusRequest, LogEntry, NewTermRequest, RemoveObserverRequest,
+    TruncateRequest, TruncateResponse,
 };
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::assignment::ShardAssignmentsDispatcher;
+use crate::controller::lead::leader_controller::tests::NoProvider;
 use crate::controller::shards_director::ShardsDirector;
 use crate::db::kvstore::{self, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, poll_now};
@@ -42,6 +43,7 @@ use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::wal;
 
 const NAMESPACE: &str = "default";
@@ -287,6 +289,74 @@ fn test_internal_new_term_get_or_create_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
+    });
+}
+
+/// A coordinator that cancels BecomeLeader while the leader waits for its
+/// followers to commit the entries of its log ends the call, as Go's leader
+/// waits with the context of the call.
+#[test]
+fn test_internal_become_leader_cancelled_while_the_followers_commit() {
+    let rpc = |_| {
+        let rpc = FakeReplicationRpc::default();
+        rpc.manual_acks.set(true);
+        Rc::new(rpc)
+    };
+    simulate_with(rpc, async |env| {
+        let wal = wal::Factory::new(
+            env.fs.clone(),
+            env.runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                ..wal::FactoryOptions::default()
+            },
+        );
+        let log = wal.new_wal(NAMESPACE, 1, NoProvider).await.unwrap();
+        let entry = LogEntry {
+            term: 1,
+            offset: 0,
+            ..LogEntry::default()
+        };
+        log.append(&entry).await.unwrap();
+        log.close().await.unwrap();
+        let director = env.shard(1);
+        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let request = BecomeLeaderRequest {
+            replication_factor: 2,
+            follower_maps: [("f1".to_owned(), EntryId::default())]
+                .into_iter()
+                .collect(),
+            ..become_leader(1, 2)
+        };
+        let head = Open {
+            method: find(Port::Internal, BECOME_LEADER).unwrap(),
+            shard: 1,
+            term: None,
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        let request = Bytes::from(request.encode_to_vec());
+        let (caller, end) = env.streams.open_here(head, Some(request));
+        let served = env.runtime.spawn({
+            let director = Rc::clone(&director);
+            async move { serve(&director, end).await }
+        });
+        let mut served = served;
+        let waited = env
+            .runtime
+            .timeout(Duration::from_secs(1), &mut served)
+            .await;
+        assert!(waited.is_err());
+
+        drop(caller);
+        served.await;
+
+        assert_eq!(
+            director.get_leader().unwrap().status(),
+            oxia_proto::replication::ServingStatus::FENCED
+        );
+        director.get_leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -749,19 +819,19 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 /// The headers of a stream, besides the namespace.
 type Headers = &'static [(&'static str, &'static str)];
 
-type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
+type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;
 
-struct Env {
+struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     runtime: Runtime,
     fs: SimFs,
-    shards: Rc<Shards<Sd>>,
+    shards: Rc<Shards<Sd<R>>>,
     streams: Rc<Streams>,
     _inbox: Inbox<ToCore>,
 }
 
-impl Env {
+impl<R: ReplicationRpc + 'static> Env<R> {
     /// The director of `shard`, which the core runs.
-    fn shard(&self, shard: i64) -> Rc<Sd> {
+    fn shard(&self, shard: i64) -> Rc<Sd<R>> {
         self.shards.take(Update::Added {
             shard,
             core: CoreId(0),
@@ -770,7 +840,7 @@ impl Env {
     }
 
     /// The director of `shard`, whose leader leads `term` alone.
-    async fn leader(&self, shard: i64, term: i64) -> Rc<Sd> {
+    async fn leader(&self, shard: i64, term: i64) -> Rc<Sd<R>> {
         let director = self.shard(shard);
         let leader = director
             .get_or_create_leader(NAMESPACE, None)
@@ -804,7 +874,7 @@ impl Env {
     /// default namespace, with `headers` too.
     fn open(
         &self,
-        director: &Rc<Sd>,
+        director: &Rc<Sd<R>>,
         path: &str,
         headers: &[(&'static str, &str)],
     ) -> (CallerEnd, ShardEnd) {
@@ -827,7 +897,7 @@ impl Env {
     /// status it ends with.
     async fn stream(
         &self,
-        director: &Rc<Sd>,
+        director: &Rc<Sd<R>>,
         path: &str,
         headers: &[(&'static str, &str)],
     ) -> (Option<Bytes>, Status) {
@@ -851,7 +921,7 @@ impl Env {
     /// and while the follower opens its files.
     async fn call_while_becoming_a_follower(
         &self,
-        director: &Rc<Sd>,
+        director: &Rc<Sd<R>>,
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
@@ -888,7 +958,7 @@ impl Env {
     /// if any, and the status it ends with.
     async fn call(
         &self,
-        director: &Rc<Sd>,
+        director: &Rc<Sd<R>>,
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
@@ -919,6 +989,17 @@ impl Env {
 }
 
 fn simulate(test: impl AsyncFnOnce(Env)) {
+    simulate_with(
+        |runtime| ReplicationRpcProvider::new(runtime, None, String::new),
+        test,
+    );
+}
+
+/// Runs `test` on the shards of a core whose followers `rpc` reaches.
+fn simulate_with<R: ReplicationRpc + 'static>(
+    rpc: impl FnOnce(Runtime) -> Rc<R>,
+    test: impl AsyncFnOnce(Env<R>),
+) {
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
     let fs = SimFs::new();
@@ -939,7 +1020,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = rpc(runtime.clone());
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
     let (control, _control_inbox) = inbox();
