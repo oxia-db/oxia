@@ -663,6 +663,56 @@ fn test_leader_controller_logs_a_failed_apply() {
     );
 }
 
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_propose_record_checksum() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        let db = lc.db().unwrap();
+        let before = db.checksum();
+        assert!(!before.is_zero());
+
+        lc.propose_record_checksum().await;
+        let entries = entries(&lc).await;
+        let last = entries.last().unwrap();
+        let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
+        let Some(log_entry_value::Value::ControlRequest(request)) = value.value else {
+            panic!("{value:?}");
+        };
+        assert!(matches!(
+            request.value,
+            Some(control_request::Value::RecordChecksum(_))
+        ));
+        assert_eq!(db.read_commit_offset().await.unwrap(), last.offset);
+        assert_eq!(db.checksum(), before);
+        drop(db);
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_propose_record_checksum_logs_a_failure() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            lc.propose_record_checksum().await;
+            lc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(|line| line
+            == "WARN oxia_dataserver::controller::lead::leader_controller: Failed to record \
+                checksum namespace=\"default\" shard=1 term=1 error=oxia: node is not leader"),
+        "{logs:#?}"
+    );
+}
+
 /// A database that another holder keeps is left open by the close, for its
 /// holder to close.
 #[test]

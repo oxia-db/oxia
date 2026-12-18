@@ -23,7 +23,8 @@
 //! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::collections::BTreeMap;
+use std::rc::{Rc, Weak};
 
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
@@ -50,6 +51,9 @@ pub struct ShardsDirector<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     wal_factory: wal::Factory<F>,
     rpc: Rc<R>,
+    /// The leaders of the core's shards, by shard, as Go's director's
+    /// `leaders`: each shard's slot keeps its own entry.
+    leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
@@ -67,7 +71,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             kv_factory,
             wal_factory,
             rpc,
+            leaders: RefCell::default(),
         })
+    }
+
+    /// The leaders of the core's shards, in the order of the shards, as Go's
+    /// `GetAllLeaders`.
+    pub fn get_all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
+        self.leaders
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     /// The shard `shard`, which the router places on the core, and which
@@ -186,7 +201,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         };
         if let Some(follower) = follower {
             follower.close().await?;
-            *self.controller.borrow_mut() = Controller::None;
+            self.set_controller(Controller::None);
         }
         let key_sorting = options.and_then(|options| key_sorting(options));
         let leader = LeaderController::open(
@@ -200,7 +215,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         )
         .await?;
         let leader = Rc::new(leader);
-        *self.controller.borrow_mut() = Controller::Leader(Rc::clone(&leader));
+        self.set_controller(Controller::Leader(Rc::clone(&leader)));
         Ok(leader)
     }
 
@@ -238,10 +253,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
                 });
             }
             leader.close().await?;
-            *self.controller.borrow_mut() = Controller::None;
+            self.set_controller(Controller::None);
         }
         let follower = self.new_follower(namespace, options).await?;
-        *self.controller.borrow_mut() = Controller::Follower(Rc::clone(&follower));
+        self.set_controller(Controller::Follower(Rc::clone(&follower)));
         Ok(follower)
     }
 
@@ -258,7 +273,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         request: &DeleteShardRequestView<'_>,
     ) -> Result<DeleteShardResponse, DirectorError> {
         let _lock = self.lock.lock().await;
-        let controller = std::mem::replace(&mut *self.controller.borrow_mut(), Controller::None);
+        let controller = self.set_controller(Controller::None);
         let deleted = match &controller {
             Controller::Leader(leader) => leader
                 .delete_shard(request)
@@ -281,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         };
         if let Err(error) = deleted {
             if !matches!(controller, Controller::None) {
-                *self.controller.borrow_mut() = controller;
+                self.set_controller(controller);
             }
             return Err(error);
         }
@@ -290,6 +305,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             entry.leave();
         }
         Ok(DeleteShardResponse::default())
+    }
+
+    fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
+        let mut leaders = self.director.leaders.borrow_mut();
+        match &controller {
+            Controller::Leader(leader) => {
+                leaders.insert(self.shard, Rc::downgrade(leader));
+            }
+            Controller::None | Controller::Follower(_) => {
+                leaders.remove(&self.shard);
+            }
+        }
+        self.controller.replace(controller)
     }
 
     async fn new_follower(
@@ -312,7 +340,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     async fn close_controller(&self) {
         let _lock = self.lock.lock().await;
         self.closed.set(true);
-        let controller = std::mem::replace(&mut *self.controller.borrow_mut(), Controller::None);
+        let controller = self.set_controller(Controller::None);
         match controller {
             Controller::Leader(leader) => {
                 if let Err(error) = leader.close().await {

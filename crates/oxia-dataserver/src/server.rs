@@ -49,6 +49,7 @@ use roble::FileFs;
 use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;
+use crate::checksum_scheduler::ChecksumScheduler;
 use crate::controller::shards_director::ShardsDirector;
 use crate::db::kvstore::{self, StoreEnv};
 use crate::manifest::{Manifest, ManifestError};
@@ -115,6 +116,7 @@ impl Server {
     pub fn new(mut options: Options) -> Result<Server, StartError> {
         options.fill_defaults();
         let storage = options.storage.clone();
+        let checksum_interval = options.scheduler.checksum.interval.to_duration();
         let cores = options.server.cores().get();
         start_cores(
             options,
@@ -152,6 +154,11 @@ impl Server {
                 });
                 let director =
                     ShardsDirector::new(runtime.clone(), Rc::new(kv_factory), wal_factory, rpc);
+                if !checksum_interval.is_zero() {
+                    let scheduler =
+                        ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
+                    runtime.spawn(scheduler.run()).detach();
+                }
                 move |shard, entry| director.new_shard(shard, entry)
             },
         )
