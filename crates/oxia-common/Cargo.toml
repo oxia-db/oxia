@@ -35,6 +35,7 @@ crc-fast.workspace = true
 futures-io.workspace = true
 h2.workspace = true
 http.workspace = true
+jsonwebtoken.workspace = true
 libc.workspace = true
 nanometer.workspace = true
 opentelemetry.workspace = true
@@ -45,6 +46,7 @@ pem.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
+serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -56,6 +58,7 @@ twox-hash.workspace = true
 [dev-dependencies]
 oxia-alloc-counter.workspace = true
 rcgen.workspace = true
+ring.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
