@@ -12,56 +12,47 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Mutex;
+use std::process::Command;
+use std::thread;
 
 use super::*;
 
-/// The tests change the logger of the process: one at a time.
-static TURN: Mutex<()> = Mutex::new(());
-
 #[test]
 fn test_reconfigure_logger_dynamic_level_change() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    if run_alone("test_reconfigure_logger_dynamic_level_change").is_some() {
+        return;
+    }
     configure_logger(Level::INFO, true);
-    assert!(!tracing::enabled!(Level::DEBUG));
+    // One callsite, asked before and after the change, as Go's test asks the
+    // logger that it derived before the change
+    assert!(!debug_enabled());
     assert!(tracing::enabled!(Level::INFO));
 
     let changed = reconfigure_logger(&LogOptions {
         level: "debug".to_owned(),
     });
     assert!(changed);
-    assert!(tracing::enabled!(Level::DEBUG));
-    configure_logger(Level::INFO, true);
+    assert!(debug_enabled());
+    assert!(thread::spawn(debug_enabled).join().unwrap());
 }
 
-/// A logger that isn't configured doesn't change: in a process of its own,
-/// where no test configured it.
+/// A logger that isn't configured doesn't change. Not in the Go tests.
 #[test]
 fn test_reconfigure_logger_without_a_logger_returns_false() {
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let changed = reconfigure_logger(&LogOptions {
-            level: "debug".to_owned(),
-        });
-        assert!(!changed);
+    if run_alone("test_reconfigure_logger_without_a_logger_returns_false").is_some() {
         return;
     }
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::test_reconfigure_logger_without_a_logger_returns_false");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    let changed = reconfigure_logger(&LogOptions {
+        level: "debug".to_owned(),
+    });
+    assert!(!changed);
 }
 
 #[test]
 fn test_reconfigure_logger_no_change_returns_false() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    if run_alone("test_reconfigure_logger_no_change_returns_false").is_some() {
+        return;
+    }
     configure_logger(Level::INFO, true);
 
     let changed = reconfigure_logger(&LogOptions {
@@ -72,11 +63,29 @@ fn test_reconfigure_logger_no_change_returns_false() {
 
 #[test]
 fn test_configure_logger_without_json_applies_level() {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(stdout) = run_alone("test_configure_logger_without_json_applies_level") {
+        assert!(!logged(&stdout, "a warning").starts_with('{'), "{stdout}");
+        return;
+    }
     configure_logger(Level::WARN, false);
     assert!(!tracing::enabled!(Level::INFO));
     assert!(tracing::enabled!(Level::WARN));
+    tracing::warn!("a warning");
+}
+
+/// A logger configured again keeps its format, and takes the new level. Not in
+/// the Go tests, where each call makes a new logger.
+#[test]
+fn test_configure_logger_again_sets_only_the_level() {
+    if let Some(stdout) = run_alone("test_configure_logger_again_sets_only_the_level") {
+        assert!(logged(&stdout, "a warning").starts_with('{'), "{stdout}");
+        return;
+    }
     configure_logger(Level::INFO, true);
+    configure_logger(Level::WARN, false);
+    assert!(!tracing::enabled!(Level::INFO));
+    assert!(tracing::enabled!(Level::WARN));
+    tracing::warn!("a warning");
 }
 
 /// Not in the Go tests.
@@ -87,4 +96,40 @@ fn test_parse_log_level() {
     assert_eq!(parse_log_level("WARN"), Some(Level::WARN));
     assert_eq!(parse_log_level("error"), Some(Level::ERROR));
     assert_eq!(parse_log_level("verbose"), None);
+}
+
+/// Whether the logger takes the logs at debug, asked from this one callsite.
+fn debug_enabled() -> bool {
+    tracing::enabled!(Level::DEBUG)
+}
+
+/// Runs the test `test` alone, in a process of its own, and returns what it
+/// wrote there once it passed: the logger is the process's, and the other
+/// tests of this binary would write to it. In that process, where the test
+/// runs, `None`.
+fn run_alone(test: &str) -> Option<String> {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return None;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    Some(stdout)
+}
+
+/// The line of `stdout` that holds `message`.
+fn logged<'a>(stdout: &'a str, message: &str) -> &'a str {
+    stdout
+        .lines()
+        .find(|line| line.contains(message))
+        .unwrap_or_else(|| panic!("no line holds {message:?}: {stdout}"))
 }

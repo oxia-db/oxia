@@ -176,7 +176,7 @@ TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
 TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
 TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
 TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
-# Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
+TestConfigureLoggerWritesDurationsWithTheirUnit = { not_applicable = "zerolog's setting of the format of the durations. tracing has no type for a duration, which a log records with its Debug format, as 2.414989107s, and the lines aren't kept word for word (D23)." }
 
 ["oxiad/common/metric"]
 TestMustNewMeterProviderPanicsOnRegisterFailure = { not_applicable = "Go registers its exporter in the registry of client_golang, which may refuse it. The Rust exporter collects through a reader of its own, with no registry." }
