@@ -18,36 +18,39 @@
 //!
 //! A connection dials its target when a call first needs it, over TCP or TLS, and
 //! again when the call after its HTTP/2 connection broke needs it, as
-//! grpc-go's `ClientConn` does.
+//! grpc-go's `ClientConn` does. It pings the server as grpc-go's keep-alive,
+//! with Oxia's settings.
 //!
 //! A call fails with grpc-go's codes, at the points where grpc-go fails it: a
 //! connection that can't be dialed or that breaks fails its calls with
 //! `Unavailable`, a deadline that passes with `DeadlineExceeded`, and a
 //! response that isn't gRPC's with the code of its HTTP status (D46).
 //!
-//! Only the unary calls are ported yet: not the streaming calls, grpc-go's
-//! keep-alive pings, the checks of the server's health, the authentication of
+//! Not ported yet: the checks of the server's health, the authentication of
 //! the calls, nor their metrics.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::poll_fn;
+use std::io;
+use std::marker::PhantomData;
 use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
 use std::str;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
+use buffa::Message;
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_tls::TlsConnector;
 use h2::client::{ResponseFuture, SendRequest};
-use h2::{Reason, RecvStream, SendStream};
+use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
 use http::header::{CONTENT_TYPE, TE, USER_AGENT};
 use http::uri::Authority;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use oxia_runtime::{Instant, JoinHandle, Runtime};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::grpc::{
@@ -62,6 +65,14 @@ mod tests;
 
 /// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
 pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
+
+/// How long the connection waits without reading anything before it pings
+/// the server: Go's `defaultGrpcClientKeepAliveTime`.
+const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME: Duration = Duration::from_secs(10);
+
+/// How long the connection waits for anything to read after a ping, before
+/// it fails: Go's `defaultGrpcClientKeepAliveTimeout`.
+const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The longest that a dial takes before it fails: grpc-go's
 /// `minConnectTimeout`.
@@ -155,15 +166,8 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// The status that the call ends with: the server's, or that of a
-    /// failure, as grpc-go gives it. `Canceled` once the connection is
-    /// closed, `Unavailable` when the server can't be dialed or the
-    /// connection breaks, `DeadlineExceeded` when the timeout passes first,
-    /// `ResourceExhausted` for a request over
-    /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN), and
-    /// `Internal` for a method or metadata that can't go in the headers of
-    /// HTTP/2, a response that ends in the middle of a message or without
-    /// trailers, or one with no message or more than one.
+    /// The status that the call ends with, as [`ClientStream`] describes, and
+    /// `Internal` when the server answers with no message or more than one.
     pub async fn invoke(
         self: &Rc<Self>,
         method: &str,
@@ -171,13 +175,24 @@ impl Connection {
         metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Bytes, Status> {
-        let stream = self.open(method, metadata, timeout).await?;
+        let stream = self.new_stream(method, metadata, timeout).await?;
         stream.send_msg(request).await?;
         stream.close_send();
         stream.recv_single().await
     }
 
-    async fn open(
+    /// Opens a stream of `method`, `/<service>/<method>`, as grpc-go's
+    /// `NewStream`: once the headers of its request go out, it returns. The
+    /// call carries `metadata`, and fails with `DeadlineExceeded` if it hasn't
+    /// completed within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// `Canceled` once the connection is closed, `Unavailable` when the
+    /// server can't be dialed, `DeadlineExceeded` when the timeout passes
+    /// first, and `Internal` for a method or metadata that can't go in the
+    /// headers of HTTP/2.
+    pub async fn new_stream(
         self: &Rc<Self>,
         method: &str,
         metadata: HeaderMap,
@@ -358,11 +373,23 @@ async fn handshake<I>(runtime: &Runtime, io: I) -> Result<Http2, Status>
 where
     I: AsyncRead + AsyncWrite + Unpin + 'static,
 {
+    let last_read = Rc::new(Cell::new(runtime.now()));
+    let io = ClientIo {
+        io,
+        runtime: runtime.clone(),
+        last_read: Rc::clone(&last_read),
+    };
     let handshaken = h2::client::Builder::new().handshake::<_, Chunk>(io).await;
     let (send_request, connection) =
         handshaken.map_err(|error| dial_error(&format!("http2 handshake: {error}")))?;
     let ended = Rc::new(Cell::new(false));
-    let driver = runtime.spawn(drive(connection, Ended(Rc::clone(&ended))));
+    let driven = drive(
+        runtime.clone(),
+        connection,
+        last_read,
+        Ended(Rc::clone(&ended)),
+    );
+    let driver = runtime.spawn(driven);
     Ok(Http2 {
         send_request,
         ended,
@@ -442,13 +469,103 @@ impl Drop for Ended {
     }
 }
 
-/// Drives the HTTP/2 `connection` until it ends.
-async fn drive<I>(connection: h2::client::Connection<I, Chunk>, _ended: Ended)
-where
+/// Drives the HTTP/2 `connection` until it ends, or its keep-alive fails.
+async fn drive<I>(
+    runtime: Runtime,
+    mut connection: h2::client::Connection<ClientIo<I>, Chunk>,
+    last_read: Rc<Cell<Instant>>,
+    _ended: Ended,
+) where
     I: AsyncRead + AsyncWrite + Unpin,
 {
-    if let Err(error) = connection.await {
+    let mut ping_pong = connection.ping_pong().expect("taken once");
+    let mut keepalive = pin!(keepalive(&runtime, &mut ping_pong, &last_read));
+    let mut connection = pin!(connection);
+    let failed = poll_fn(|cx| {
+        if let Poll::Ready(ended) = connection.as_mut().poll(cx) {
+            return Poll::Ready(ended.err().map(|error| error.to_string()));
+        }
+        keepalive
+            .as_mut()
+            .poll(cx)
+            .map(|()| Some("keepalive ping failed to receive ACK within timeout".to_owned()))
+    })
+    .await;
+    if let Some(error) = failed {
         tracing::debug!(%error, "Connection failed");
+    }
+}
+
+/// Pings the server as grpc-go's keep-alive does: once nothing has been read
+/// for [`DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME`], whether or not calls are open.
+/// It returns when nothing has been read for
+/// [`DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT`] after a ping, the
+/// acknowledgement included, and the connection fails.
+async fn keepalive(runtime: &Runtime, ping_pong: &mut PingPong, last_read: &Cell<Instant>) {
+    loop {
+        let idle_until = last_read.get() + DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME;
+        if runtime.now() < idle_until {
+            runtime.sleep_until(idle_until).await;
+            continue;
+        }
+        // Fails only once the connection is gone, whose driver then ends
+        let _ = ping_pong.send_ping(Ping::opaque());
+        let sent = runtime.now();
+        loop {
+            let quiet_until = last_read.get().max(sent) + DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT;
+            if runtime.now() >= quiet_until {
+                return;
+            }
+            let mut expiry = pin!(runtime.sleep_until(quiet_until));
+            let ponged = poll_fn(|cx| match ping_pong.poll_pong(cx) {
+                Poll::Ready(_) => Poll::Ready(true),
+                Poll::Pending => expiry.as_mut().poll(cx).map(|()| false),
+            });
+            if ponged.await {
+                break;
+            }
+        }
+    }
+}
+
+/// The IO of an HTTP/2 connection, which notes when it last read, for the
+/// keep-alive.
+struct ClientIo<I> {
+    io: I,
+    runtime: Runtime,
+    last_read: Rc<Cell<Instant>>,
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for ClientIo<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
+        if buf.filled().len() > before {
+            self.last_read.set(self.runtime.now());
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for ClientIo<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
@@ -484,7 +601,7 @@ const USER_AGENT_VALUE: &str = concat!("grpc-rust-oxia/", env!("CARGO_PKG_VERSIO
 /// of the call fails both with `DeadlineExceeded`, and resets the call with
 /// `CANCEL`, as grpc-go does. Dropped before its call has ended, it resets the
 /// call with `CANCEL`, as the cancel of grpc-go's context does.
-struct ClientStream {
+pub struct ClientStream {
     runtime: Runtime,
     http2: Rc<Http2>,
     deadline: Option<Instant>,
@@ -534,7 +651,7 @@ impl ClientStream {
     /// `Internal` after [`close_send`](Self::close_send); and
     /// `ResourceExhausted` for a message over
     /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
-    async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
+    pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
         let mut chunk = Some(Chunk::new(message)?);
         self.with_deadline(|state, cx| state.poll_send(cx, &mut chunk, &self.http2))
             .await
@@ -542,7 +659,7 @@ impl ClientStream {
 
     /// Ends the request, as grpc-go's `CloseSend`. It does nothing once the
     /// request or the call has ended.
-    fn close_send(&self) {
+    pub fn close_send(&self) {
         let mut state = self.state.borrow_mut();
         if !state.send_closed && state.status.is_none() {
             // Fails only when the stream is closed, and then nothing goes out
@@ -560,7 +677,7 @@ impl ClientStream {
     /// or that of a failure, as grpc-go gives it, such as `Unavailable` for a
     /// connection that broke, or `Internal` for a response that ends in the
     /// middle of a message, or without trailers.
-    async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
+    pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
         self.with_deadline(|state, cx| state.poll_recv(cx, &self.http2, self.expired()))
             .await
     }
@@ -918,6 +1035,89 @@ fn reason_code(reason: Reason) -> Code {
         | Reason::HTTP_1_1_REQUIRED => Code::Internal,
         _ => Code::Unknown,
     }
+}
+
+/// A stream of typed messages, as grpc-go's `GenericClientStream`: each
+/// request message is encoded before it goes, and each response message
+/// decoded once it has arrived.
+pub struct GenericClientStream<Req, Res> {
+    stream: ClientStream,
+    messages: PhantomData<fn(&Req) -> Res>,
+}
+
+impl<Req, Res> fmt::Debug for GenericClientStream<Req, Res> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.stream.fmt(f)
+    }
+}
+
+impl<Req: Message, Res: Message> GenericClientStream<Req, Res> {
+    /// The typed messages of `stream`.
+    pub fn new(stream: ClientStream) -> Self {
+        GenericClientStream {
+            stream,
+            messages: PhantomData,
+        }
+    }
+
+    /// Sends `request`, as grpc-go's `Send`.
+    ///
+    /// # Errors
+    ///
+    /// As [`ClientStream::send_msg`].
+    pub async fn send(&self, request: &Req) -> Result<(), Status> {
+        self.stream.send_msg(request.encode_to_bytes()).await
+    }
+
+    /// The next message of the response, or None once the call has ended with
+    /// `Ok`, as grpc-go's `Recv`.
+    ///
+    /// # Errors
+    ///
+    /// As [`ClientStream::recv_msg`], and `Internal` for a message that
+    /// doesn't decode, which ends the call.
+    pub async fn recv(&self) -> Result<Option<Res>, Status> {
+        match self.stream.recv_msg().await? {
+            Some(message) => self.decode(&message).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Ends the request, as grpc-go's `CloseSend`.
+    pub fn close_send(&self) {
+        self.stream.close_send();
+    }
+
+    /// Ends the request, and returns the single message of the response, as
+    /// grpc-go's `CloseAndRecv`.
+    ///
+    /// # Errors
+    ///
+    /// As [`recv`](Self::recv), and `Internal` when the server answers with no
+    /// message or more than one.
+    pub async fn close_and_recv(&self) -> Result<Res, Status> {
+        self.stream.close_send();
+        let message = self.stream.recv_single().await?;
+        self.decode(&message)
+    }
+
+    fn decode(&self, message: &[u8]) -> Result<Res, Status> {
+        decode(message).map_err(|status| {
+            self.stream
+                .state
+                .borrow_mut()
+                .finish(status, Some(Reason::CANCEL))
+        })
+    }
+}
+
+/// The message in `bytes`, or `Internal`, as grpc-go fails a message that
+/// doesn't decode.
+fn decode<M: Message>(bytes: &[u8]) -> Result<M, Status> {
+    M::decode_from_slice(bytes).map_err(|error| {
+        let message = format!("grpc: failed to unmarshal the received message: {error}");
+        Status::new(Code::Internal, message)
+    })
 }
 
 /// The status of a dial that failed, as grpc-go gives it.
