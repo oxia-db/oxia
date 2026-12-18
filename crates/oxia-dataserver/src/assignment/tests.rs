@@ -18,6 +18,7 @@ use std::task::Context;
 
 use buffa::Message;
 use oxia_alloc_counter::allocations;
+use oxia_common::metric::gather;
 use oxia_common::rpc::authority::Problem;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
 
@@ -471,6 +472,35 @@ fn test_client_updates_dropped_leaves_the_clients() {
         next.as_mut().poll(&mut cx),
         Poll::Ready(Some(single_shard_assignments("server2")))
     );
+}
+
+#[test]
+fn test_shard_assignment_dispatcher_active_clients_metric() {
+    const CLIENTS: usize = 1000;
+    let active = || {
+        let text = gather();
+        assert!(
+            text.contains("\n# TYPE oxia_server_shards_assignments_active_clients_count gauge\n")
+        );
+        text.lines()
+            .find_map(|line| {
+                line.strip_prefix("oxia_server_shards_assignments_active_clients_count{")
+            })
+            .and_then(|rest| rest.rsplit_once(' '))
+            .map(|(_, value)| value.parse::<f64>().unwrap())
+            .unwrap()
+    };
+
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    update(&dispatcher, single_shard_assignments("server1"));
+    let clients: Vec<_> = (0..CLIENTS)
+        .map(|_| dispatcher.register_for_updates(b"", None).unwrap())
+        .collect();
+    assert!(dispatcher.register_for_updates(b"unknown", None).is_err());
+    assert!(active() >= CLIENTS as f64);
+
+    drop(clients);
+    assert!(active() < CLIENTS as f64);
 }
 
 /// A client whose namespace a later version doesn't have any more gets
