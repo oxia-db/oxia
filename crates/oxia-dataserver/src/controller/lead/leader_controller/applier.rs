@@ -35,7 +35,7 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError};
-use crate::wal::{Wal, WalError};
+use crate::wal::Wal;
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 
@@ -226,9 +226,6 @@ impl<F: Fs> Applying<F> {
         checksum: &mut Option<Checksum>,
     ) -> Result<WriteResponse, LeaderError> {
         let mut reader = self.wal.reader(offset - 1)?;
-        if !reader.has_next() {
-            return Err(WalError::SegmentNotFound { offset }.into());
-        }
         let mut buf = Vec::new();
         let record = reader.read_next(&mut buf).await?;
         let entry =

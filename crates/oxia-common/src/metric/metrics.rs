@@ -187,9 +187,8 @@ impl PrometheusMetrics {
                 }
             })
             .expect("failed to spawn thread");
-        let started = started
-            .recv()
-            .unwrap_or_else(|_| Err(io::Error::other(THREAD_STOPPED)));
+        let started = started.recv();
+        let started = started.unwrap_or(Err(io::Error::other(THREAD_STOPPED)));
         match started {
             Ok(port) => Ok(PrometheusMetrics {
                 port,

@@ -509,6 +509,7 @@ fn test_start_and_accept_when_the_files_run_out() {
         return;
     }
     let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let stopped = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
     let limit = getrlimit(Resource::Nofile);
     let lowered = Rlimit {
         current: Some(64),
@@ -523,10 +524,13 @@ fn test_start_and_accept_when_the_files_run_out() {
     let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
     assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
 
-    // A file for the client's socket, and none for the server's
-    files.pop();
+    // A file for the socket of each client, and none for the servers'
+    files.truncate(files.len() - 2);
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    let _waiting = TcpStream::connect(("127.0.0.1", stopped.port())).unwrap();
     std::thread::sleep(Duration::from_millis(50));
+    // Closed while it waits to accept again
+    stopped.close();
     drop(files);
     let response = exchange(&mut stream, "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");

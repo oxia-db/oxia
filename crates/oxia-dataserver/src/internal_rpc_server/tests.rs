@@ -451,6 +451,22 @@ fn test_internal_replicate_fails_in_the_follower() {
     });
 }
 
+/// A snapshot that the follower fails to install, here as it is closed, ends
+/// the stream with the error of the follower.
+#[test]
+fn test_internal_send_snapshot_fails_in_the_follower() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let follower = director
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        follower.close().await.unwrap();
+        let (_, status) = env.stream(&director, SEND_SNAPSHOT, &[]).await;
+        assert_ne!(status.code(), Code::Ok, "{status:?}");
+    });
+}
+
 /// The namespace of a replication stream is a header that comes once.
 #[test]
 fn test_internal_replicate_namespace_header() {

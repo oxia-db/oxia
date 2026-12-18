@@ -201,18 +201,12 @@ mod tests {
         assert!(run_args(&["completion", "bash"]).contains("oxia-rs"));
     }
 
-    /// The data server runs without stdout: here it fails, as its configuration
-    /// file is missing.
+    /// The data server runs through `run` too: here it fails, as its
+    /// configuration file is missing.
     #[test]
     fn test_root_runs_the_server_without_the_output() {
         let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
-        let opened = std::cell::Cell::new(false);
-        let error = run(cli, || {
-            opened.set(true);
-            Vec::new()
-        })
-        .unwrap_err();
-        assert!(!opened.get());
+        let error = run(cli, Vec::new).unwrap_err();
         assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
     }
 }

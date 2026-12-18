@@ -330,10 +330,9 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
     }
-    let leader = director.get_leader().map_err(|error| match error {
-        ProtocolError::NodeIsNotLeader => ProtocolError::NodeIsNotMember,
-        error => error,
-    })?;
+    let leader = director
+        .get_leader()
+        .map_err(|_| ProtocolError::NodeIsNotMember)?;
     respond(stream, leader.get_status().await?.encode_to_vec()).await
 }
 
