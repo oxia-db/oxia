@@ -293,11 +293,12 @@ fn test_try_into_client_tls_conf_client_certificate() {
         };
         match (options.try_into_client_tls_conf(), want_error) {
             (Err(error), Some(want)) => assert_eq!(error.to_string(), want, "{name}"),
-            (Ok(Some(conf)), None) => assert_eq!(
-                conf.config.client_auth_cert_resolver.has_certs(),
-                want_client_cert,
-                "{name}"
-            ),
+            (Ok(Some(conf)), None) => {
+                let resolver = &conf.config.client_auth_cert_resolver;
+                assert_eq!(resolver.has_certs(), want_client_cert, "{name}");
+                let resolved = resolver.resolve(&[], &[SignatureScheme::ECDSA_NISTP256_SHA256]);
+                assert_eq!(resolved.is_some(), want_client_cert, "{name}");
+            }
             (got, _) => panic!("{name}: {got:?}"),
         }
     }

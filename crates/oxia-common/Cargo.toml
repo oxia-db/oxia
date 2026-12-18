@@ -62,5 +62,9 @@ twox-hash.workspace = true
 oxia-alloc-counter.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

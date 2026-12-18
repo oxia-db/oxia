@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Breaking change detection for the proto definitions, run on every pull request
-# by .github/workflows/ci-proto.yaml. To run it locally:
+# by .github/workflows/quality.yaml. To run it locally:
 #
 #   buf breaking --against 'https://github.com/oxia-db/oxia.git#branch=main'
 

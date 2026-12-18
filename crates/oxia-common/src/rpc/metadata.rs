@@ -38,7 +38,7 @@ pub type MetadataValueSupplier = Rc<dyn Fn() -> HashMap<String, String>>;
 ///
 /// `Internal`, when a name or a value can't be a header of HTTP/2, which
 /// grpc-go fails the call with when it sends it.
-pub(crate) fn with_outgoing_metadata(
+pub fn with_outgoing_metadata(
     metadata: &mut HeaderMap,
     values_supplier: &MetadataValueSupplier,
 ) -> Result<(), Status> {

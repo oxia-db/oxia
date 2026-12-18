@@ -350,8 +350,7 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
 }
 
 /// Whether the directory `dir` holds anything, which it doesn't if it doesn't
-/// exist: Go's `pathExists`, for a directory that roble's filesystem can only
-/// empty.
+/// exist.
 pub(super) async fn holds_files<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
     match fs.list(dir).await {
         Ok(entries) => Ok(!entries.is_empty()),

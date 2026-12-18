@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: CI
+# The Go modules. The Rust jobs are in rust.yaml.
+name: CI (Go)
 
 on:
   pull_request:
@@ -36,10 +37,15 @@ env:
 
 jobs:
 
+  # The jobs below skip a pull request that changes only the Rust workspace. A
+  # job skipped by its condition satisfies a required check. If this job fails,
+  # its output is empty and they run; on a push to main, it doesn't run, and
+  # neither does its output skip them.
   changes:
     name: Changes
     if: github.event_name == 'pull_request'
-    runs-on: cncf-ubuntu-4-16-x86
+    # GitHub's runners start in seconds, where the jobs below wait on it
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
@@ -56,12 +62,15 @@ jobs:
           if [ -z "$files" ] || grep -qvE '^(crates/|docs/rust/|Cargo\.(toml|lock)$)' <<< "$files"; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Only the Rust workspace changed: skipping chaos-mesh and Maelstrom"
+            echo "Only the Rust workspace changed: skipping the Go jobs"
             echo "go=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
-    name: Build & Test
+  # Apart from Build & Test, so that it runs beside the tests, not before them
+  lint:
+    name: Lint
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
     runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
@@ -84,13 +93,6 @@ jobs:
           path: ~/go/bin
           key: ${{ runner.os }}-go-tools-${{ env.GO_LICENSE_VERSION }}-${{ env.GOLANGCI_LINT_VERSION }}
 
-      - name: Install protoc
-        run: |
-          PROTOC_VERSION=34.1
-          curl -fsSL -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          sudo unzip -o protoc.zip -d /usr/local bin/protoc 'include/*'
-          rm protoc.zip
-
       - name: Install Go tools
         run: |
           command -v go-license >/dev/null || go install github.com/palantir/go-license@${GO_LICENSE_VERSION}
@@ -98,11 +100,35 @@ jobs:
 
       - run: make license-check
 
-      - name: Build
-        run: make build
-
       - name: golangci-lint
         run: make lint
+
+  build:
+    name: Build & Test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
+    runs-on: cncf-ubuntu-16-64-x86
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.work'
+          cache: 'true'
+          cache-dependency-path: "go.work.sum"
+
+      - name: Install protoc
+        run: |
+          PROTOC_VERSION=34.1
+          curl -fsSL -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
+          sudo unzip -o protoc.zip -d /usr/local bin/protoc 'include/*'
+          rm protoc.zip
+
+      - name: Build
+        run: make build
 
       - name: Check git status if clean
         run: |
@@ -133,7 +159,7 @@ jobs:
           retention-days: 1
 
   coverage:
-    name: Full Coverage
+    name: Go Coverage
     needs: build
     runs-on: cncf-ubuntu-4-16-x86
     permissions:
@@ -150,47 +176,22 @@ jobs:
         run: make check-coverage
 
   chaos-mesh:
-    name: Run chaos-mesh
+    name: Chaos Mesh
     needs: changes
-    # They test only the Go server. A job skipped by its condition satisfies a
-    # required check; if the changes job fails, its output is empty and they run.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.go != 'false' }}
     runs-on: cncf-ubuntu-16-64-x86
     permissions:
-      contents: read # for actions/checkout to fetch code
-      security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
-      actions: read # only required for a private repository by github/codeql-action/upload-sarif to get the Action run status
+      contents: read
     steps:
       - uses: actions/checkout@v6
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-        with:
-          driver-opts: |
-            image=moby/buildkit:latest
-            network=host
+      # With Docker's own builder, which puts the image in Docker for kind to
+      # load. A layer cache in GitHub's cache didn't pay: COPY . . changes with
+      # every commit, so it saved only the apk layers, and writing it took
+      # longer than they do. trivy.yaml scans the image of main.
       - name: Build docker
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: false
-          load: true
-          tags: oxia:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@0.35.0
-        with:
-          image-ref: 'oxia:latest'
-          format: 'template'
-          template: '@/contrib/sarif.tpl'
-          output: 'trivy-results.sarif'
-          severity: 'LOW,MEDIUM,HIGH,CRITICAL'
-
-      - name: Upload Trivy scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: 'trivy-results.sarif'
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -t oxia:latest .
 
       - uses: helm/kind-action@v1.14.0
         with:
@@ -252,9 +253,8 @@ jobs:
 
       - name: Install Gnuplot
         run: |
-          sudo apt-get update && sudo apt-get install -y gnuplot
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gnuplot-nox
 
-      - run: make
       - run: make maelstrom
 
       - name: Download Maelstrom

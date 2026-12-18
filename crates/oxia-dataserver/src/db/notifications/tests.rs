@@ -240,11 +240,11 @@ fn test_parse_notification_batch() {
 #[test]
 fn test_db_notifications_read_from_cache() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut reader = db.notifications_reader(0);
         let mut stored = Vec::new();
         for offset in 0..3 {
-            write_notification(&mut db, offset).await;
+            write_notification(&db, offset).await;
             let value = stored_value(&db, &batch_key(offset)).await.unwrap();
             stored.push((offset, value));
         }
@@ -313,12 +313,12 @@ fn test_db_notifications_cache_checksum() {
 #[test]
 fn test_db_notifications_behind_the_cache() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         cache_notifications(&db);
 
         let total = cache::MAX_BATCHES as i64 + 10;
         for offset in 0..total {
-            write_notification(&mut db, offset).await;
+            write_notification(&db, offset).await;
         }
 
         // From the store, then from the cache
@@ -341,12 +341,12 @@ fn test_db_notifications_behind_the_cache() {
 #[test]
 fn test_db_delete_range_notification_records_cached() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
         cache_notifications(&db);
 
         for offset in 0..3 {
-            write_notification(&mut db, offset).await;
+            write_notification(&db, offset).await;
         }
         let request = WriteRequest {
             delete_ranges: vec![delete_range(
@@ -370,12 +370,12 @@ fn test_db_delete_range_notification_records_cached() {
 #[test]
 fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
         cache_notifications(&db);
 
         for offset in 0..3 {
-            write_notification(&mut db, offset).await;
+            write_notification(&db, offset).await;
         }
         // Up to the batch of the last write, excluded
         let request = WriteRequest {
@@ -402,9 +402,9 @@ fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
 #[test]
 fn test_notifications_tracker_committed_skips_disabled_notifications() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         cache_notifications(&db);
-        write_notification(&mut db, 0).await;
+        write_notification(&db, 0).await;
         db.enable_notifications(false);
         write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         db.enable_notifications(true);
@@ -416,7 +416,7 @@ fn test_notifications_tracker_committed_skips_disabled_notifications() {
                 .unwrap()
                 .is_none()
         );
-        write_notification(&mut db, 2).await;
+        write_notification(&db, 2).await;
         let batches = read_notifications(&db, &mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
         db.close().await.unwrap();
@@ -429,7 +429,7 @@ fn test_notifications_tracker_committed_skips_disabled_notifications() {
 #[test]
 fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let wakes: [Arc<WakeCounter>; 3] = Default::default();
         let mut readers: Vec<_> = wakes.iter().map(|_| db.notifications_reader(0)).collect();
         for (reader, wakes) in readers.iter_mut().zip(&wakes) {
@@ -440,7 +440,7 @@ fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
         // The last one leaves
         drop(readers.pop());
 
-        write_notification(&mut db, 0).await;
+        write_notification(&db, 0).await;
         let counts: Vec<usize> = wakes.iter().map(|wakes| wakes.count()).collect();
         assert_eq!(counts, [1, 1, 0]);
         db.close().await.unwrap();
@@ -523,7 +523,7 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
 #[test]
 fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // A key longer than a block of a table, of 16 KiB, that Snappy can't
         // shrink below one
         let mut x: u32 = 0x9e37_79b9;
@@ -543,7 +543,7 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
             put_raw(&db, &batch_key(offset), &batch).await;
         }
         db.kv.flush().await.unwrap();
-        write_notification(&mut db, 12).await;
+        write_notification(&db, 12).await;
         db.close().await.unwrap();
         let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
             .await
@@ -635,13 +635,13 @@ fn test_notifications_tracker_cached_write_allocations() {
 #[test]
 fn test_notifications_tracker_cached_read_allocations() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let mut reader = db.notifications_reader(0);
         let mut batches = NotificationBatches::default();
         // Batches of the same size
         for offsets in [0..4, 4..8] {
             for offset in offsets.clone() {
-                write_notification(&mut db, offset).await;
+                write_notification(&db, offset).await;
             }
             let (n, read) =
                 allocations(|| poll_now(db.read_next_notifications(&mut reader, &mut batches)));

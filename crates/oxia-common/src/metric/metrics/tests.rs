@@ -22,8 +22,8 @@ use oxia_runtime::Simulation;
 
 use super::*;
 use crate::metric::{
-    Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter, new_gauge,
-    new_latency_histogram, new_sync_gauge, new_up_down_counter,
+    METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter,
+    new_gauge, new_latency_histogram, new_sync_gauge, new_up_down_counter,
 };
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
@@ -103,6 +103,28 @@ fn test_gather_matches_go() {
         "{target}"
     );
     assert!(text.contains("# HELP target_info Target metadata\n# TYPE target_info gauge\n"));
+}
+
+/// The series of a family are in the order of their labels' values, as
+/// client_golang gives them, whatever the order they were recorded in.
+#[test]
+fn test_gather_orders_the_series_of_a_family() {
+    let counter = meter_provider()
+        .meter(METER_NAME)
+        .u64_counter("oxia_test_ordered")
+        .build();
+    counter.add(1, &labels_for_shard("default", 2));
+    counter.add(1, &labels_for_shard("default", 1));
+
+    let text = gather();
+
+    let first = text
+        .find("oxia_namespace=\"default\",shard=\"1\"} 1")
+        .unwrap();
+    let second = text
+        .find("oxia_namespace=\"default\",shard=\"2\"} 1")
+        .unwrap();
+    assert!(first < second, "{text}");
 }
 
 /// An executable whose name isn't UTF-8 names the service after it all the
@@ -234,6 +256,18 @@ fn test_write_labels_escapes_values() {
     write_labels(&mut text, &labels, Some("+Inf"));
 
     assert_eq!(text, "{a=\"x\\\"y\\\\z\\nw\",le=\"+Inf\"}");
+}
+
+#[test]
+fn test_compare_labels() {
+    let label = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let short = [label("b", "1")];
+    let long = [label("a", "1"), label("c", "0")];
+
+    assert_eq!(compare_labels(&short, &long), Ordering::Less);
+    assert_eq!(compare_labels(&long, &short), Ordering::Greater);
+    assert_eq!(compare_labels(&[label("a", "2")], &long), Ordering::Greater);
+    assert_eq!(compare_labels(&long, &long), Ordering::Equal);
 }
 
 #[test]

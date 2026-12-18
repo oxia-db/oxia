@@ -36,6 +36,7 @@ use oxia_runtime::Simulation;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
+use roble::{Disk, WriteBuf};
 
 /// The namespace of the stores of the tests.
 pub(super) const NAMESPACE: &str = "default";
@@ -1822,6 +1823,115 @@ fn test_kv_delete() {
     });
 }
 
+/// As Go's `TestPebbleSnapshot`: the chunks of a snapshot, written into the
+/// directory of another store, make a store that holds the keys, and closing
+/// the snapshot removes its files.
+#[test]
+fn test_kv_snapshot() {
+    simulate(async |factory, fs| {
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        put_keys(&kv, 100).await;
+        let mut snapshot = kv.snapshot().await.unwrap();
+        assert_eq!(
+            snapshot.base_path(),
+            Path::new("data/snapshots/shard-1/snapshot-1")
+        );
+
+        let copy = Factory::new(
+            StoreEnv::new(fs.clone(), factory.env.runtime.clone()),
+            FactoryOptions {
+                data_dir: PathBuf::from("copy"),
+                ..factory.options.clone()
+            },
+        );
+        let copy_dir = copy.database_dir(NAMESPACE, 1);
+        let mut offsets = std::collections::HashMap::new();
+        for chunk in read_snapshot(&mut snapshot).await {
+            let path = copy_dir.join(chunk.name());
+            let disk = match offsets.get(chunk.name()) {
+                None => fs.create(&path).await.unwrap(),
+                Some(_) => fs.open(&path, roble::Access::ReadWrite).await.unwrap(),
+            };
+            let offset = offsets.entry(chunk.name().to_owned()).or_insert(0u64);
+            let (written, _) = disk
+                .write(WriteBuf::new(chunk.content().to_vec()), *offset, ())
+                .await;
+            written.unwrap();
+            *offset += chunk.content().len() as u64;
+            disk.close().await.unwrap();
+        }
+        let path = snapshot.base_path().to_owned();
+        assert!(!fs.list(&path).await.unwrap().is_empty());
+        snapshot.close().await.unwrap();
+        assert!(fs.list(&path).await.unwrap().is_empty());
+        kv.close().await.unwrap();
+
+        let kv = copy.new_kv(NAMESPACE, 1, None).await.unwrap();
+        assert_eq!(kv.encoder(), Encoder::Natural);
+        assert_keys(&kv, 100).await;
+        kv.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestPebbleSnapshotPathsStayUniqueAcrossReopen`.
+#[test]
+fn test_kv_snapshot_paths_stay_unique_across_reopen() {
+    simulate(async |factory, fs| {
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        let held = kv.snapshot().await.unwrap();
+        kv.close().await.unwrap();
+
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        let next = kv.snapshot().await.unwrap();
+        assert_ne!(held.base_path(), next.base_path());
+        assert!(!fs.list(held.base_path()).await.unwrap().is_empty());
+
+        next.close().await.unwrap();
+        held.close().await.unwrap();
+        kv.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestPebbleCleanupSnapshots` and the part of
+/// `TestNewPebbleKVFactoryUsesDefaultOptions` that removes the snapshots: the
+/// snapshots that a previous run left behind are removed at startup, and
+/// there are none to remove on the first.
+#[test]
+fn test_cleanup_snapshots() {
+    let dir = std::env::temp_dir().join(format!("oxia-cleanup-snapshots-{}", std::process::id()));
+    let snapshots = dir.join("snapshots");
+    std::fs::create_dir_all(snapshots.join("shard-1").join("snapshot-1")).unwrap();
+    std::fs::write(snapshots.join("shard-1").join("snapshot-1").join("a"), b"a").unwrap();
+
+    cleanup_snapshots(&dir).unwrap();
+    assert!(!snapshots.exists());
+    cleanup_snapshots(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// As Go's `TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved`.
+#[test]
+fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "oxia-cleanup-snapshots-denied-{}",
+        std::process::id()
+    ));
+    let shard = dir.join("snapshots").join("shard-1");
+    std::fs::create_dir_all(&shard).unwrap();
+    std::fs::write(shard.join("file"), b"").unwrap();
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let removed = cleanup_snapshots(&dir);
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    assert_eq!(removed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}
+
 #[test]
 fn test_kv_get_within_batch() {
     simulate(async |factory, _| {
@@ -2448,56 +2558,6 @@ fn test_snapshot_loader_on_files() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// As Go's `TestPebbleSnapshot`: the chunks of a snapshot, written into the
-/// directory of another store, make a store that holds the keys, and closing
-/// the snapshot removes its files.
-#[test]
-fn test_kv_snapshot() {
-    simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        put_keys(&kv, 100).await;
-        let mut snapshot = kv.snapshot().await.unwrap();
-        assert_eq!(
-            snapshot.base_path(),
-            Path::new("data/snapshots/shard-1/snapshot-1")
-        );
-
-        let copy = Factory::new(
-            StoreEnv::new(fs.clone(), factory.env.runtime.clone()),
-            FactoryOptions {
-                data_dir: PathBuf::from("copy"),
-                ..factory.options.clone()
-            },
-        );
-        let copy_dir = copy.database_dir(NAMESPACE, 1);
-        let mut offsets = std::collections::HashMap::new();
-        for chunk in read_snapshot(&mut snapshot).await {
-            let path = copy_dir.join(chunk.name());
-            let disk = match offsets.get(chunk.name()) {
-                None => fs.create(&path).await.unwrap(),
-                Some(_) => fs.open(&path, roble::Access::ReadWrite).await.unwrap(),
-            };
-            let offset = offsets.entry(chunk.name().to_owned()).or_insert(0u64);
-            let (written, _) = disk
-                .write(WriteBuf::new(chunk.content().to_vec()), *offset, ())
-                .await;
-            written.unwrap();
-            *offset += chunk.content().len() as u64;
-            disk.close().await.unwrap();
-        }
-        let path = snapshot.base_path().to_owned();
-        assert!(!fs.list(&path).await.unwrap().is_empty());
-        snapshot.close().await.unwrap();
-        assert!(fs.list(&path).await.unwrap().is_empty());
-        kv.close().await.unwrap();
-
-        let kv = copy.new_kv(NAMESPACE, 1, None).await.unwrap();
-        assert_eq!(kv.encoder(), Encoder::Natural);
-        assert_keys(&kv, 100).await;
-        kv.close().await.unwrap();
-    });
-}
-
 /// A snapshot, installed by a loader, replaces the store of another shard, as
 /// the snapshot of a leader replaces the store of a follower: the part of
 /// Go's `TestPebbleSnapshot_Loader` that takes the snapshot of a store.
@@ -2534,25 +2594,6 @@ fn test_kv_snapshot_installs_through_the_loader() {
     });
 }
 
-/// As Go's `TestPebbleSnapshotPathsStayUniqueAcrossReopen`.
-#[test]
-fn test_kv_snapshot_paths_stay_unique_across_reopen() {
-    simulate(async |factory, fs| {
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        let held = kv.snapshot().await.unwrap();
-        kv.close().await.unwrap();
-
-        let kv = new_kv(&factory, Encoder::Natural).await;
-        let next = kv.snapshot().await.unwrap();
-        assert_ne!(held.base_path(), next.base_path());
-        assert!(!fs.list(held.base_path()).await.unwrap().is_empty());
-
-        next.close().await.unwrap();
-        held.close().await.unwrap();
-        kv.close().await.unwrap();
-    });
-}
-
 /// As Go's `TestPebbleDatabaseGenerationCountsReplacementsAndDeletions`.
 #[test]
 fn test_database_generation_counts_replacements_and_deletions() {
@@ -2585,47 +2626,6 @@ fn test_database_generation_counts_replacements_and_deletions() {
     });
 }
 
-/// As Go's `TestPebbleCleanupSnapshots` and the part of
-/// `TestNewPebbleKVFactoryUsesDefaultOptions` that removes the snapshots: the
-/// snapshots that a previous run left behind are removed at startup, and
-/// there are none to remove on the first.
-#[test]
-fn test_cleanup_snapshots() {
-    let dir = std::env::temp_dir().join(format!("oxia-cleanup-snapshots-{}", std::process::id()));
-    let snapshots = dir.join("snapshots");
-    std::fs::create_dir_all(snapshots.join("shard-1").join("snapshot-1")).unwrap();
-    std::fs::write(snapshots.join("shard-1").join("snapshot-1").join("a"), b"a").unwrap();
-
-    cleanup_snapshots(&dir).unwrap();
-    assert!(!snapshots.exists());
-    cleanup_snapshots(&dir).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// As Go's `TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved`.
-#[test]
-fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = std::env::temp_dir().join(format!(
-        "oxia-cleanup-snapshots-denied-{}",
-        std::process::id()
-    ));
-    let shard = dir.join("snapshots").join("shard-1");
-    std::fs::create_dir_all(&shard).unwrap();
-    std::fs::write(shard.join("file"), b"").unwrap();
-    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-    let removed = cleanup_snapshots(&dir);
-    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    if rustix::process::geteuid().is_root() {
-        // root removes the file all the same
-        return;
-    }
-    assert_eq!(removed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-}
-
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
@@ -2653,6 +2653,42 @@ pub(super) async fn put_all(kv: &Kv<SimFs>, keys: &[&[u8]]) {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
     }
     batch.commit().await.unwrap();
+}
+
+/// Checks that the store holds the `count` keys of [`put_keys`].
+async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
+    let mut buf = GetBuf::new();
+    for i in 0..count {
+        let key = format!("key-{i}");
+        let found = kv
+            .get(
+                key.as_bytes(),
+                Equal,
+                IteratorOpts::NO_INTERNAL_KEYS,
+                &mut buf,
+            )
+            .await
+            .unwrap();
+        assert!(found, "{key}");
+        assert_eq!(buf.value(), format!("v-{key}").as_bytes());
+    }
+}
+
+/// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
+pub(super) async fn put_keys(kv: &Kv<SimFs>, count: usize) {
+    let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
+    let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
+    put_all(kv, &keys).await;
+}
+
+/// Reads every chunk of `snapshot`, in order.
+pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
+    let mut chunks = Vec::new();
+    while snapshot.valid() {
+        chunks.push(snapshot.chunk().await.unwrap());
+        snapshot.next();
+    }
+    chunks
 }
 
 /// Puts `entry`, encoded into the batch.
@@ -3033,42 +3069,6 @@ async fn snapshot_files(
         files.push((entry.name.to_string_lossy().into_owned(), buf.into_vec()));
     }
     files
-}
-
-/// Checks that the store holds the `count` keys of [`snapshot_files`].
-async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
-    let mut buf = GetBuf::new();
-    for i in 0..count {
-        let key = format!("key-{i}");
-        let found = kv
-            .get(
-                key.as_bytes(),
-                Equal,
-                IteratorOpts::NO_INTERNAL_KEYS,
-                &mut buf,
-            )
-            .await
-            .unwrap();
-        assert!(found, "{key}");
-        assert_eq!(buf.value(), format!("v-{key}").as_bytes());
-    }
-}
-
-/// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
-pub(super) async fn put_keys(kv: &Kv<SimFs>, count: usize) {
-    let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
-    let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
-    put_all(kv, &keys).await;
-}
-
-/// Reads every chunk of `snapshot`, in order.
-pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
-    let mut chunks = Vec::new();
-    while snapshot.valid() {
-        chunks.push(snapshot.chunk().await.unwrap());
-        snapshot.next();
-    }
-    chunks
 }
 
 /// Runs `test` on the runtime of a core, with a factory of stores on a

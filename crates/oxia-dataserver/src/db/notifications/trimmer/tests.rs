@@ -42,7 +42,7 @@ fn test_notifications_trimmer() {
             let factory = stores
                 .cold_factory()
                 .notifications_retention(Duration::from_millis(10));
-            let mut db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
+            let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
             let opened = stores.runtime.now();
@@ -51,7 +51,7 @@ fn test_notifications_trimmer() {
                 cache_notifications(&db);
             }
             for offset in 0..100 {
-                write_at(&mut db, offset, start + 5 + offset as u64 * 10).await;
+                write_at(&db, offset, start + 5 + offset as u64 * 10).await;
             }
 
             // The time from the open, and the first batch retained then: the
@@ -187,7 +187,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
 fn test_notifications_trimmer_trim_notifications() {
     for cached in [false, true] {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             if cached {
                 // The pass drops the batches from the cache as well
                 cache_notifications(&db);
@@ -196,7 +196,7 @@ fn test_notifications_trimmer_trim_notifications() {
             // A pass with no batch deletes none
             db.trim_notifications(at(0), retention).await.unwrap();
             for offset in 0..100 {
-                write_at(&mut db, offset, offset as u64).await;
+                write_at(&db, offset, offset as u64).await;
             }
 
             // The time of each pass, and the first batch retained after it.
@@ -231,14 +231,14 @@ fn test_notifications_trimmer_trim_notifications() {
 fn test_notifications_trimmer_trimmed_offset() {
     for cached in [false, true] {
         simulate(async |stores| {
-            let mut db = stores.open(Encoder::Natural).await;
+            let db = stores.open(Encoder::Natural).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if cached {
                 cache_notifications(&db);
             }
             assert_eq!(db.trimmed_notifications_offset(), -1);
             for offset in 0..10 {
-                write_at(&mut db, offset, offset as u64).await;
+                write_at(&db, offset, offset as u64).await;
             }
             let checksum = db.checksum();
 
@@ -511,7 +511,7 @@ fn at(millis: u64) -> SystemTime {
 
 /// Applies at `offset`, at the time `timestamp`, a put of the key
 /// `key-<offset>`.
-async fn write_at(db: &mut Db<SimFs>, offset: i64, timestamp: u64) {
+async fn write_at(db: &Db<SimFs>, offset: i64, timestamp: u64) {
     let request = puts(vec![put(format!("key-{offset}"), "0")]);
     write_with(db, &request, offset, timestamp, &mut NoOpCallback)
         .await

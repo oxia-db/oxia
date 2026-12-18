@@ -36,9 +36,9 @@ use crate::wal;
 #[test]
 fn test_apply_log_entry_write_request() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
-        let checksum = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        let checksum = apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert_eq!(checksum, None);
 
         let response = get(&db, &get_value("follower-key")).await.unwrap();
@@ -52,12 +52,12 @@ fn test_apply_log_entry_write_request() {
 #[test]
 fn test_apply_log_entry_control_request() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         assert!(!db.features().contains(feature));
 
         let entry = control_entry(0, feature_enable(&[feature]));
-        let checksum = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        let checksum = apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert_eq!(checksum, Some(db.checksum()));
         assert!(db.features().contains(feature));
         db.close().await.unwrap();
@@ -70,14 +70,14 @@ fn test_apply_log_entry_control_request() {
 #[test]
 fn test_apply_log_entry_deferred_split_filter() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        let apply_put = async |db: &mut Db<SimFs>, term, offset, put: PutRequest| {
+        let db = stores.open(Encoder::Natural).await;
+        let apply_put = async |db: &Db<SimFs>, term, offset, put: PutRequest| {
             let mut entry = write_entry(offset, puts(vec![put]));
             entry.term = term;
             apply(db, &entry, &mut NoOpCallback).await.unwrap();
         };
         // The lower half of the hash space holds the key "a", and not "d"
-        apply_put(&mut db, 1, 0, put("d", "parent")).await;
+        apply_put(&db, 1, 0, put("d", "parent")).await;
         let filter = db::DeferredSplitFilter {
             max_hash: 0x7FFF_FFFF,
             parent_term: 1,
@@ -91,8 +91,8 @@ fn test_apply_log_entry_deferred_split_filter() {
             expected_version_id: Some(0),
             ..put("d", "updated")
         };
-        apply_put(&mut db, 1, 1, update).await;
-        apply_put(&mut db, 2, 2, put("a", "child")).await;
+        apply_put(&db, 1, 1, update).await;
+        apply_put(&db, 2, 2, put("a", "child")).await;
         let a = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(a.version.version_id, 2);
 
@@ -102,7 +102,7 @@ fn test_apply_log_entry_deferred_split_filter() {
             expected_version_id: Some(-1),
             ..put("d", "child")
         };
-        apply_put(&mut db, 2, 3, create).await;
+        apply_put(&db, 2, 3, create).await;
         let d = get(&db, &get_value("d")).await.unwrap();
         assert_eq!(d.status.as_known(), Some(Status::OK));
         assert_eq!(d.value.as_deref(), Some(b"child".as_slice()));
@@ -116,13 +116,13 @@ fn test_apply_log_entry_deferred_split_filter() {
 #[test]
 fn test_apply_log_entry_invalid_bytes() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
             value: b"invalid-protobuf-bytes".to_vec(),
             ..Default::default()
         };
-        let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
+        let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
         assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
         assert!(std::error::Error::source(&err).is_some());
@@ -204,7 +204,7 @@ fn test_apply_log_entry_rejected_write() {
 #[test]
 fn test_apply_log_entry_split_filter() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         // The lower half of the hash space holds the key "a", and not "d"
         let filter = db::SplitFilter {
             min_hash: 0,
@@ -215,7 +215,7 @@ fn test_apply_log_entry_split_filter() {
         for (term, offset, value) in [(1, 0, "parent"), (2, 1, "child")] {
             let mut entry = write_entry(offset, puts(vec![put("a", value), put("d", value)]));
             entry.term = term;
-            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+            apply(&db, &entry, &mut NoOpCallback).await.unwrap();
             assert_eq!(db.read_commit_offset().await.unwrap(), offset);
             let a = get(&db, &get_value("a")).await.unwrap();
             assert_eq!(a.value.as_deref(), Some(value.as_bytes()));
@@ -234,14 +234,14 @@ fn test_apply_log_entry_split_filter() {
 #[test]
 fn test_apply_log_entry_multiple_entries() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable(&[feature]));
-        apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+        apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         assert!(db.features().contains(feature));
         for (offset, (key, value)) in [("x", "1"), ("y", "2")].into_iter().enumerate() {
             let entry = write_entry(offset as i64 + 1, puts(vec![put(key, value)]));
-            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+            apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         }
 
         for (key, value) in [("x", "1"), ("y", "2")] {
@@ -259,7 +259,7 @@ fn test_apply_log_entry_multiple_entries() {
 #[test]
 fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let wal_factory = wal::Factory::new(
             stores.fs.clone(),
             stores.runtime.clone(),
@@ -285,7 +285,7 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
         while reader.has_next() {
             let record = reader.read_next(&mut buf).await.unwrap();
             let entry = LogEntry::decode_from_slice(record.payload).unwrap();
-            apply(&mut db, &entry, &mut NoOpCallback).await.unwrap();
+            apply(&db, &entry, &mut NoOpCallback).await.unwrap();
         }
         db.close().await.unwrap();
 
@@ -323,7 +323,7 @@ impl wal::CommitOffsetProvider for NoProvider {
 #[test]
 fn test_apply_log_entry_control_request_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let unsupported = EnumValue::from(i32::MAX);
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -333,7 +333,7 @@ fn test_apply_log_entry_control_request_error() {
             .into(),
             ..Default::default()
         };
-        let err = apply(&mut db, &control_entry(0, request), &mut NoOpCallback)
+        let err = apply(&db, &control_entry(0, request), &mut NoOpCallback)
             .await
             .unwrap_err();
         assert!(
@@ -350,9 +350,9 @@ fn test_apply_log_entry_control_request_error() {
 #[test]
 fn test_apply_log_entry_write_error() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put(FAILURE_KEY, "")]));
-        let err = apply(&mut db, &entry, &mut FakeCallback::failure())
+        let err = apply(&db, &entry, &mut FakeCallback::failure())
             .await
             .unwrap_err();
         assert!(
@@ -372,12 +372,12 @@ fn test_apply_log_entry_write_error() {
 #[test]
 fn test_apply_log_entry_unknown_type() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
+        let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
             ..Default::default()
         };
-        let err = apply(&mut db, &entry, &mut NoOpCallback).await.unwrap_err();
+        let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
         assert!(matches!(err, StateMachineError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
@@ -505,7 +505,7 @@ fn test_apply_log_entry_allocations() {
                 .unwrap();
             dbs.push(db);
         }
-        let [mut db, mut raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         let mut response = WriteResponse::default();
         let entries: Vec<_> = (0..2)
             .map(|offset| write_entry(offset, puts(vec![put("a", "v"), put("b", "v")])))
@@ -516,7 +516,7 @@ fn test_apply_log_entry_allocations() {
             .map(|entry| LogEntryView::decode_view(entry).unwrap())
             .collect();
         // Once, to grow the buffers
-        for db in [&mut db, &mut raw] {
+        for db in [&db, &raw] {
             let applied = poll_now(apply_log_entry(
                 db,
                 &entries[0],
@@ -558,7 +558,7 @@ fn test_apply_log_entry_allocations() {
 
 /// Applies `entry` to `db` with `callback`, as the follower receives it.
 async fn apply(
-    db: &mut Db<SimFs>,
+    db: &Db<SimFs>,
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
 ) -> Result<Option<Checksum>, StateMachineError> {

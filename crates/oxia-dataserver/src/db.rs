@@ -205,11 +205,15 @@ pub struct Db<F: Fs = FileFs> {
     kv: Rc<Kv<F>>,
     shard: i64,
     /// The version id of the last put committed: the next put has the one
-    /// after it.
+    /// after it. The writes own it and set it once they commit, holding
+    /// `scratch`; the reads only get it. A `Cell`, as the database is used
+    /// from one thread.
     committed_version_id: Cell<i64>,
     /// The checksum of the batches committed, or zero before the first that
-    /// `FEATURE_DB_CHECKSUM` chains.
+    /// `FEATURE_DB_CHECKSUM` chains. Owned as `committed_version_id`.
     committed_checksum: Cell<Checksum>,
+    /// The features enabled. The writes and [`Db::enable_feature`] own them;
+    /// the reads only get them.
     features: Cell<Features>,
     /// The tracker of the notification batches. The database owns it: its
     /// writes give it the batches they commit, and it ends the readers when
@@ -219,7 +223,8 @@ pub struct Db<F: Fs = FileFs> {
     /// which borrows the store, the scratch and the tracker through a pass.
     notifications_trimmer: NotificationsTrimmer,
     /// What the writes work with, kept from one write to the next (D39). The
-    /// write that holds it is the only one that runs.
+    /// write that holds it is the only one that runs: the writes own it, and
+    /// no read takes it.
     scratch: Rc<Mutex<Scratch>>,
     /// The waiters of the sequences. The database owns them: its writes give
     /// them the keys they commit, and they end when it closes or drops. Each

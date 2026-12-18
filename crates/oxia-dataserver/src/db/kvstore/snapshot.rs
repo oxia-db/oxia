@@ -40,13 +40,13 @@ pub(super) async fn new_snapshot<F: Fs>(kv: &Kv<F>) -> Result<Snapshot<F>, DbErr
             &path.join(formats::MARKER_FILE_NAME),
         )
         .await?;
-    let mut files: Vec<String> = kv
+    let mut files: Vec<(String, u64)> = kv
         .fs
         .list(&path)
         .await?
         .into_iter()
         .filter(|entry| !entry.is_dir)
-        .map(|entry| entry.name.to_string_lossy().into_owned())
+        .map(|entry| (entry.name.to_string_lossy().into_owned(), entry.size))
         .collect();
     files.sort();
     Ok(Snapshot {
@@ -78,11 +78,13 @@ pub(super) async fn new_snapshot<F: Fs>(kv: &Kv<F>) -> Result<Snapshot<F>, DbErr
 pub struct Snapshot<F: Fs = FileFs> {
     fs: F,
     path: PathBuf,
-    files: VecDeque<String>,
+    /// The names of the files left to read, and their sizes, which a
+    /// checkpoint never changes.
+    files: VecDeque<(String, u64)>,
     chunk_count: i32,
     chunk_index: i32,
-    /// The file being read, and its size.
-    file: Option<(F::Disk, u64)>,
+    /// The file being read.
+    file: Option<F::Disk>,
 }
 
 impl<F: Fs> fmt::Debug for Snapshot<F> {
@@ -164,25 +166,17 @@ impl<F: Fs> Snapshot<F> {
     ///
     /// [`DbError::Store`]: the file couldn't be opened, read or closed.
     pub async fn chunk(&mut self) -> Result<SnapshotChunk, DbError> {
-        let name = self.files.front().expect("a valid snapshot").clone();
+        let (name, size) = self.files.front().expect("a valid snapshot").clone();
         if self.chunk_index == 0 {
             let disk = self
                 .fs
                 .open(&self.path.join(&name), Access::ReadOnly)
                 .await?;
-            let size = disk.len().await;
-            let size = match size {
-                Ok(size) => size,
-                Err(e) => {
-                    let _ = disk.close().await;
-                    return Err(e.into());
-                }
-            };
             self.chunk_count = i32::try_from(size.div_ceil(MAX_SNAPSHOT_CHUNK_SIZE).max(1))
                 .expect("a file of less than 2 PiB");
-            self.file = Some((disk, size));
+            self.file = Some(disk);
         }
-        let (disk, size) = self.file.as_ref().expect("the file of the chunk is open");
+        let disk = self.file.as_ref().expect("the file of the chunk is open");
         let offset = self.chunk_index as u64 * MAX_SNAPSHOT_CHUNK_SIZE;
         let len = size.saturating_sub(offset).min(MAX_SNAPSHOT_CHUNK_SIZE) as usize;
         let mut content = Vec::new();
@@ -194,7 +188,7 @@ impl<F: Fs> Snapshot<F> {
             content = buf.into_vec();
         }
         if self.chunk_index == self.chunk_count - 1 {
-            let (disk, _) = self.file.take().expect("the file of the chunk is open");
+            let disk = self.file.take().expect("the file of the chunk is open");
             disk.close().await?;
         }
         Ok(SnapshotChunk {
@@ -214,7 +208,7 @@ impl<F: Fs> Snapshot<F> {
     /// [`DbError::Store`]: the filesystem failed.
     pub async fn close(mut self) -> Result<(), DbError> {
         let closed = match self.file.take() {
-            Some((disk, _)) => disk.close().await,
+            Some(disk) => disk.close().await,
             None => Ok(()),
         };
         let removed = remove_all(&self.fs, &self.path).await;

@@ -12,34 +12,55 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The entries that a follower appended to its WAL and hasn't applied yet,
+//! from `appended_entries.go`.
+
 use std::collections::VecDeque;
 
 use oxia_proto::replication::LogEntry;
 
-pub(super) const MAX_APPENDED_ENTRIES: usize = 1024;
-pub(super) const MAX_APPENDED_ENTRIES_BYTES: usize = 4 * 1024 * 1024;
+/// The most entries that [`AppendedEntries`] holds. A follower that keeps up
+/// with the leader only needs the entries between its commit offset and its
+/// head; one further behind reads the rest from the WAL.
+pub const MAX_APPENDED_ENTRIES: usize = 1024;
+/// The most bytes of values that [`AppendedEntries`] holds.
+pub const MAX_APPENDED_ENTRIES_BYTES: usize = 4 * 1024 * 1024;
 
+/// An entry that a replication stream appended to the WAL.
 #[derive(Debug)]
-pub(super) struct AppendedEntry {
-    pub(super) entry: LogEntry,
-    pub(super) entry_crc: u32,
+pub struct AppendedEntry {
+    /// The entry.
+    pub entry: LogEntry,
+    /// The chained CRC of the WAL after the entry.
+    pub entry_crc: u32,
 }
 
+/// A bounded FIFO of the entries that a follower's replication stream appended
+/// to the WAL, which its state applier applies instead of reading them back
+/// from the WAL, as Go's `appendedEntries`.
+///
+/// It holds consecutive entries, within [`MAX_APPENDED_ENTRIES`] entries and
+/// [`MAX_APPENDED_ENTRIES_BYTES`] bytes of values: once an entry doesn't fit,
+/// it drops the next ones too, until the state applier has taken all the
+/// entries it holds. The state applier reads the dropped entries from the WAL.
 #[derive(Debug, Default)]
-pub(super) struct AppendedEntries {
+pub struct AppendedEntries {
     ring: VecDeque<AppendedEntry>,
     bytes: usize,
 }
 
 impl AppendedEntries {
-    pub(super) fn new() -> Self {
+    /// An empty buffer, with room for [`MAX_APPENDED_ENTRIES`] entries.
+    pub fn new() -> Self {
         AppendedEntries {
             ring: VecDeque::with_capacity(MAX_APPENDED_ENTRIES),
             bytes: 0,
         }
     }
 
-    pub(super) fn add(&mut self, entry: LogEntry, entry_crc: u32) {
+    /// Holds an entry appended to the WAL, with the chained CRC of the WAL after
+    /// it, unless it doesn't follow the last entry held, or doesn't fit.
+    pub fn add(&mut self, entry: LogEntry, entry_crc: u32) {
         if let Some(last) = self.ring.back()
             && entry.offset != last.entry.offset + 1
         {
@@ -54,7 +75,11 @@ impl AppendedEntries {
         self.ring.push_back(AppendedEntry { entry, entry_crc });
     }
 
-    pub(super) fn take(&mut self, offset: i64) -> (Option<AppendedEntry>, i64) {
+    /// Removes and returns the entry at `offset`, when it is the first one held
+    /// after dropping the entries before it, which the state applier read from
+    /// the WAL instead. Also returns the offset of the first entry held:
+    /// `offset` when it took the entry, or [`i64::MAX`] when it holds none.
+    pub fn take(&mut self, offset: i64) -> (Option<AppendedEntry>, i64) {
         while self
             .ring
             .front()
@@ -71,7 +96,8 @@ impl AppendedEntries {
         (self.drop_first(), offset)
     }
 
-    pub(super) fn clear(&mut self) {
+    /// Drops all the entries held.
+    pub fn clear(&mut self) {
         self.ring.clear();
         self.bytes = 0;
     }
