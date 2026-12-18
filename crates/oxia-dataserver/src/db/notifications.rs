@@ -18,7 +18,7 @@
 //! the tracker of the batches, from which the subscribers read them, and which
 //! the trimmer deletes once past their retention.
 //!
-//! Not ported yet: the metrics of the reads.
+//! The tracker records Go's metrics of the notifications read.
 
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;

@@ -467,7 +467,7 @@ What the ported tests define (D5). The parts that no file or message shows:
   options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
-  and `oxia_dataserver_`, and the gRPC counters. Three things change, with the first
+  and `oxia_dataserver_`, and the gRPC counters. These change, with the first
   release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
@@ -480,6 +480,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   - **A series is exported from when what it measures starts**, at zero, where Go
     exports one once it is first recorded: nanometer makes the series of a counter or
     a histogram with its handle. A gauge that is set still waits for its first value.
+  - **A series goes with what it measures**: the ack offset of an observer once it is
+    removed, where Go keeps reporting it until the term ends, and the controllers of a
+    server that shuts down, which Go keeps in `oxia_server_leaders_count` and
+    `oxia_server_followers_count`.
   - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
     Rust SDK sizes each instrument's table to its limit up front. Past it, the series
     of a metric fold into one, `otel.metric.overflow`.

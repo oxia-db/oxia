@@ -31,9 +31,8 @@
 //! A store whose key encoding isn't the one asked for is converted to it when
 //! it opens (`formats`).
 //!
-//! Not ported yet: Oxia's own metrics of a store, such as
-//! `oxia_server_kv_write_ops`. The store's metrics are roble's (D21), which a
-//! factory exports when it is given a meter provider.
+//! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
+//! (D21), which a factory exports when it is given a meter provider.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
