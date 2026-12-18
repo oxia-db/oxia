@@ -539,8 +539,8 @@ TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait 
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
 TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
 TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_name_validation" }
-# Owed: TestSecondaryIndices_List, for its run through the leader controller, which comes with it. test_secondary_indices_list checks the list through the index, on the database.
-# Owed: TestSecondaryIndices_RangeScan, for its run through the leader controller, which comes with it. test_secondary_indices_range_scan checks the range scan through the index, on the database.
+TestSecondaryIndices_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_secondary_indices_list" }
+TestSecondaryIndices_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_secondary_indices_range_scan" }
 # Owed: TestSecondaryIndexRangeScanWithoutValues, for its run through the leader controller, which comes with it. test_secondary_index_range_scan_without_values checks the range scan through the index, on the database.
 # Owed: TestSecondaryIndexRangeScanReturnsRecordsAsOfStart, for its run through the leader controller, which comes with it. test_secondary_index_range_scan_returns_records_as_of_start checks the range scan through the index and the write during it, on the database.
 # Owed: TestSecondaryIndexRangeScanSkipsLeakedEntries, for its run through the leader controller and its session manager, which come with them. test_secondary_index_range_scan_skips_leaked_entries checks the list and the range scan through the index, on the database, with the key of the session.

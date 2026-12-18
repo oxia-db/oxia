@@ -14,9 +14,9 @@
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, CreateSessionRequestView, GetRequest, GetResponse,
+    CreateSessionRequest, CreateSessionRequestView, DeleteRangeRequest, GetRequest, GetResponse,
     GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch, NotificationType,
-    ReadRequest, ReadRequestView, Status,
+    PutRequest, ReadRequest, ReadRequestView, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
@@ -2082,6 +2082,185 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
         lc.close().await.unwrap();
         assert_eq!(gauges(), (None, None));
     });
+}
+
+#[test]
+fn test_secondary_indices_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
+        // Wrong index
+        assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
+
+        // Individual delete
+        lc.write(delete("/b")).await.unwrap();
+        let keys = index_list(&lc, "my-idx", "0", "99999").await;
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        // Range delete
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        let results = index_range_scan(&lc, "my-idx", "1", "3").await;
+        let records: Vec<_> = results
+            .iter()
+            .map(|r| {
+                (
+                    r.key.clone(),
+                    r.value.clone(),
+                    r.secondary_index_key.clone(),
+                )
+            })
+            .collect();
+        let record = |key: &str, value: &str| {
+            let value = Some(value.as_bytes().to_vec());
+            (Some(key.as_bytes().to_vec()), value.clone(), value)
+        };
+        assert_eq!(records, [record("/b", "1"), record("/c", "2")]);
+        // Wrong index
+        assert!(
+            index_range_scan(&lc, "wrong-idx", "/a", "/d")
+                .await
+                .is_empty()
+        );
+
+        // Individual delete
+        lc.write(delete("/b")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        // Range delete
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A get through an index reads the record of the secondary key.
+#[test]
+fn test_secondary_indices_get() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+        let get = GetRequest {
+            key: b"2".to_vec(),
+            include_value: true,
+            secondary_index_name: Some(b"my-idx".to_vec()),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get]).await.unwrap();
+        assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
+        assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+/// The statuses of the errors that no call of the tests above ends with.
+#[test]
+fn test_leader_error_status() {
+    let status = GrpcStatus::from(LeaderError::InvalidStatus {
+        status: ServingStatus::FENCED,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidStatus)
+    );
+    let status = GrpcStatus::from(LeaderError::Cancelled);
+    assert_eq!(status.code(), Code::Canceled);
+    let status = GrpcStatus::from(LeaderError::DatabaseReplaced);
+    assert_eq!(status.code(), Code::Unknown);
+}
+
+/// The puts of "/a" to "/e", with the values and secondary keys "0" to "4" in
+/// "my-idx".
+fn indexed_puts() -> WriteRequest {
+    let indexed = ["/a", "/b", "/c", "/d", "/e"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| PutRequest {
+            secondary_indexes: vec![SecondaryIndex {
+                index_name: b"my-idx".to_vec(),
+                secondary_key: i.to_string().into_bytes(),
+                ..SecondaryIndex::default()
+            }],
+            ..put(key, i.to_string())
+        })
+        .collect();
+    puts(indexed)
+}
+
+fn delete(key: &str) -> WriteRequest {
+    WriteRequest {
+        deletes: vec![DeleteRequest {
+            key: key.as_bytes().to_vec(),
+            ..DeleteRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+fn delete_range(start: &str, end: &str) -> WriteRequest {
+    WriteRequest {
+        delete_ranges: vec![DeleteRangeRequest {
+            start_inclusive: start.as_bytes().to_vec(),
+            end_exclusive: end.as_bytes().to_vec(),
+            ..DeleteRangeRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+async fn index_list(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..ListRequestView::default()
+    };
+    let mut keys = Vec::new();
+    lc.list(&request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+async fn index_range_scan(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..RangeScanRequestView::default()
+    };
+    let mut records = Vec::new();
+    lc.range_scan(&request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
 }
 
 pub(crate) struct Env {
