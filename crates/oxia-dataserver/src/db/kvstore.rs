@@ -45,6 +45,7 @@ use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
@@ -76,6 +77,10 @@ const DEFAULT_CACHE_SIZE_MB: usize = 100;
 /// The largest chunk of a file of a [`Snapshot`], in bytes, as Go's
 /// `MaxSnapshotChunkSize`.
 pub const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
+
+/// How long a database keeps its notification batches when the factory is
+/// given no retention, as the default of Go's `storage.notification.retention`.
+pub const DEFAULT_NOTIFICATIONS_RETENTION: Duration = Duration::from_secs(60 * 60);
 
 /// What the stores of a core run on: a filesystem, and the core's runtime,
 /// which runs their flushes and compactions.
@@ -162,6 +167,9 @@ pub struct Factory<F: Fs = FileFs> {
     /// What the stores export their metrics through. Without one, they record
     /// none, and read no clock for them.
     meter_provider: Option<Arc<dyn MeterProvider + Send + Sync>>,
+    /// How long the databases opened on the stores keep their notification
+    /// batches, as the retention that Go gives `NewDB`.
+    pub(in crate::db) notifications_retention: Duration,
     /// Names the snapshots of the stores, across their reopens, so that a new
     /// one never takes the directory of one that a caller still holds.
     snapshot_counter: Rc<Cell<i64>>,
@@ -182,6 +190,7 @@ impl<F: Fs> Factory<F> {
             options,
             caches,
             meter_provider: None,
+            notifications_retention: DEFAULT_NOTIFICATIONS_RETENTION,
             snapshot_counter: Rc::default(),
             generations: Rc::default(),
         }
@@ -201,6 +210,15 @@ impl<F: Fs> Factory<F> {
     pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
         self.caches = self.caches.meter_provider(&*provider, &[]);
         self.meter_provider = Some(provider);
+        self
+    }
+
+    /// Sets how long the databases opened on the stores keep their
+    /// notification batches, [`DEFAULT_NOTIFICATIONS_RETENTION`] otherwise:
+    /// each one trims those past it, every tenth of it, within 500 ms and 5
+    /// minutes.
+    pub fn notifications_retention(mut self, retention: Duration) -> Self {
+        self.notifications_retention = retention;
         self
     }
 
@@ -285,6 +303,7 @@ impl<F: Fs> Factory<F> {
                 generations: Rc::clone(&self.generations),
                 generation_key: generation_key(namespace, shard),
                 dir,
+                runtime: self.env.runtime.clone(),
             }),
             Err(source) => Err(DbError::Open { dir, source }),
         }
@@ -356,12 +375,18 @@ pub struct Kv<F: Fs = FileFs> {
     snapshot_counter: Rc<Cell<i64>>,
     generations: Rc<RefCell<HashMap<String, u64>>>,
     generation_key: String,
+    runtime: Runtime,
 }
 
 impl<F: Fs> Kv<F> {
     /// The encoding of the keys in the store.
     pub fn encoder(&self) -> Encoder {
         self.encoder
+    }
+
+    /// The runtime of the store's core, whose clock times its operations.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
     }
 
     /// A batch of writes to the store.

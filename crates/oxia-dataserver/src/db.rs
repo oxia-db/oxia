@@ -20,17 +20,21 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
-//! Not ported yet: the task that runs the trimmer of the notifications, the
-//! splits, but for the filter of the data that a split child takes from its
-//! parent (`split_filter`), with what the reads of a split child leave out, the
-//! checkpoints, the metrics, and the logs other than those of the operations
-//! that a write applies and of a reader of the notifications that waits. A
-//! store that a split left with a filter is refused.
+//! Each database runs the trimmer of its notifications from its open to its
+//! close (`notifications::trimmer`).
+//!
+//! Not ported yet: the splits, but for the filter of the data that a split
+//! child takes from its parent (`split_filter`), with what the reads of a split
+//! child leave out, the checkpoints, the metrics, and the logs other than those
+//! of the operations that a write applies, of a reader of the notifications
+//! that waits, and of a pass of the trimmer that fails. A store that a split
+//! left with a filter is refused.
 
 use std::cell::Cell;
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use buffa::{
     DecodeError, EnumValue, Message, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
@@ -53,7 +57,9 @@ use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
 use self::kvstore::{Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
-use self::notifications::{NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker};
+use self::notifications::{
+    NOTIFICATIONS_PREFIX, NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker,
+};
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 
@@ -189,7 +195,8 @@ impl UpdateCallback for NoOpCallback {
 /// waits on the store waits for it.
 #[derive(Debug)]
 pub struct Db<F: Fs = FileFs> {
-    kv: Kv<F>,
+    /// The store, which the notifications trimmer borrows through a pass.
+    kv: Rc<Kv<F>>,
     shard: i64,
     /// The version id of the last put committed: the next put has the one
     /// after it. The writes own it and set it once they commit, holding
@@ -205,11 +212,15 @@ pub struct Db<F: Fs = FileFs> {
     /// The tracker of the notification batches. The database owns it: its
     /// writes give it the batches they commit, and it ends the readers when
     /// the database closes or drops.
-    notifications_tracker: Tracker,
+    notifications_tracker: Rc<Tracker>,
+    /// The task that trims the notification batches past their retention,
+    /// which borrows the store, the scratch and the tracker through a pass.
+    notifications_trimmer: NotificationsTrimmer,
     /// What the writes work with, kept from one write to the next (D39). The
-    /// write that holds it is the only one that runs: the writes own it, and
-    /// no read takes it.
-    scratch: Mutex<Scratch>,
+    /// write that holds it is the only one that runs: the writes own it, a
+    /// pass of the notifications trimmer takes it as a write does, and no
+    /// read takes it.
+    scratch: Rc<Mutex<Scratch>>,
     /// The waiters of the sequences. The database owns them: its writes give
     /// them the keys they commit, and they end when it closes or drops. Each
     /// waiter borrows them, from the task that waits on it, until it drops.
@@ -277,24 +288,45 @@ impl<F: Fs> Db<F> {
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
             .unwrap_or(INVALID_OFFSET);
+        let kv = Rc::new(kv);
+        let scratch = Rc::default();
+        let notifications_tracker = Rc::new(Tracker::new(
+            last_notification_offset,
+            trimmed_notifications_offset,
+        ));
+        let notifications_trimmer = NotificationsTrimmer::start(
+            kv.runtime(),
+            namespace,
+            shard,
+            &kv,
+            &scratch,
+            &notifications_tracker,
+            factory.notifications_retention,
+        );
         Ok(Db {
             kv,
             shard,
             committed_version_id: Cell::new(committed_version_id),
             committed_checksum: Cell::new(committed_checksum),
             features: Cell::new(features),
-            notifications_tracker: Tracker::new(
-                last_notification_offset,
-                trimmed_notifications_offset,
-            ),
-            scratch: Mutex::default(),
+            notifications_tracker,
+            notifications_trimmer,
+            scratch,
             sequence_waiters: SequenceWaiters::default(),
         })
     }
 
-    /// Flushes the store, then closes it.
+    /// Stops the notifications trimmer, once its pass in progress ends, then
+    /// flushes the store and closes it.
     pub async fn close(self) -> Result<(), DbError> {
-        self.kv.close().await
+        let Db {
+            kv,
+            notifications_trimmer,
+            ..
+        } = self;
+        notifications_trimmer.close().await;
+        let kv = Rc::into_inner(kv).expect("only the stopped trimmer borrowed the store");
+        kv.close().await
     }
 
     /// Enables or disables the notifications, which the writes record, and
@@ -606,7 +638,7 @@ impl<F: Fs> Db<F> {
     /// The offset of the last log entry that the database applied, or
     /// [`INVALID_OFFSET`] if it applied none.
     pub async fn read_commit_offset(&self) -> Result<i64, DbError> {
-        let offset = read_number(&self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
+        let offset = read_number(&*self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
         Ok(offset.unwrap_or(INVALID_OFFSET))
     }
 
