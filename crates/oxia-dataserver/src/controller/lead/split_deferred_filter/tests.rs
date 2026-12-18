@@ -28,7 +28,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, Lc, SHARD, become_leader, new_term, read_all, simulate,
+    Env, Lc, SHARD, add_follower, become_leader, new_term, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
@@ -112,6 +112,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
+        add_follower(&lc, 2, "f1", (-1, -1), None).await.unwrap();
 
         env.runtime
             .sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
@@ -567,6 +568,8 @@ fn test_leader_controller_apply_deferred_split_filter() {
 
         // Another term
         lc.apply_deferred_split_filter(3).await;
+        let err = lc.propose_split_filter_step(3).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
 
         // A frozen shard refuses the steps: the deletion retries them until
         // the term ends

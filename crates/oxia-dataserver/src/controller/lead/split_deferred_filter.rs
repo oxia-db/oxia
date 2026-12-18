@@ -48,12 +48,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// when it was elected: the task first waits for a majority of the shard
     /// to hold the entries up to it. The caller holds the gate.
     pub(super) fn start_deferred_split_filter(&self, term: i64, commit_offset: i64) {
-        let Ok(db) = self.db() else {
+        let db = self
+            .db()
+            .ok()
+            .filter(|db| db.deferred_split_filter().is_some());
+        let Some(db) = db else {
             return;
         };
-        if db.deferred_split_filter().is_none() {
-            return;
-        }
         if !db
             .features()
             .contains(Feature::FEATURE_SPLIT_DEFERRED_FILTER)
@@ -74,20 +75,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let runtime = self.runtime.clone();
         self.runtime
             .spawn(async move {
-                let leading = wait_for_split_filter_quorum(&this, &runtime, term, commit_offset).await;
-                let Some(lc) = this.upgrade() else {
-                    return;
-                };
-                if !leading {
-                    tracing::info!(
-                        namespace = lc.namespace,
-                        shard = lc.shard,
-                        term,
-                        "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
-                    );
-                    return;
+                let lc = wait_for_split_filter_quorum(&this, &runtime, term, commit_offset).await;
+                if let Some(lc) = lc {
+                    lc.apply_deferred_split_filter(term).await;
                 }
-                lc.apply_deferred_split_filter(term).await;
             })
             .detach();
     }
@@ -213,22 +204,29 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 /// `waitForSplitFilterQuorum`: a step that can't be committed would hold back
 /// the next election of the shard, which must commit it, such as while the
 /// followers that missed the split install a snapshot of the child. Returns
-/// whether the node still leads `term`.
+/// the leader, while the node leads `term`.
 async fn wait_for_split_filter_quorum<F: Fs + 'static, R: ReplicationRpc + 'static>(
     lc: &std::rc::Weak<LeaderController<F, R>>,
     runtime: &oxia_runtime::Runtime,
     term: i64,
     offset: i64,
-) -> bool {
+) -> Option<Rc<LeaderController<F, R>>> {
     loop {
-        let Some(controller) = lc.upgrade() else {
-            return false;
-        };
-        let (held, leading) = controller.split_filter_quorum(term, offset);
-        drop(controller);
-        if held || !leading {
-            return leading;
+        let controller = lc.upgrade()?;
+        match controller.split_filter_quorum(term, offset) {
+            (true, true) => return Some(controller),
+            (_, false) => {
+                tracing::info!(
+                    namespace = controller.namespace,
+                    shard = controller.shard,
+                    term,
+                    "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
+                );
+                return None;
+            }
+            (false, true) => {}
         }
+        drop(controller);
         runtime.sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
     }
 }

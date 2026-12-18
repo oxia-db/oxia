@@ -584,6 +584,46 @@ fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     });
 }
 
+/// A cursor that advertises the commit offset, woken by an entry while the
+/// commit offset stays, sends the entry.
+#[test]
+fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
+    simulate(async |mut env| {
+        env.append_entries(1).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let fc = env.cursor(&tracker, 0, true);
+        env.eventually(|| env.provider.streams.get() == 1).await;
+        env.runtime.sleep(Duration::from_millis(100)).await;
+
+        env.append_entries(2).await;
+        tracker.advance_head_offset(1);
+        let mut req = env.next_append().await;
+        while req.entry.offset != 1 {
+            req = env.next_append().await;
+        }
+        assert_eq!(req.commit_offset, 0);
+        fc.close().await;
+    });
+}
+
+/// The acks of a stream that fails: the cursor opens another, whether it
+/// warns of the failure or, for one that ends the call, not.
+#[test]
+fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
+    for code in [Code::Internal, Code::Unavailable] {
+        simulate(async |env| {
+            env.append_entries(1).await;
+            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let fc = env.cursor(&tracker, 0, false);
+            env.eventually(|| env.provider.streams.get() == 1).await;
+
+            env.acks.send(Err(Status::new(code, "injected"))).unwrap();
+            env.eventually(|| env.provider.streams.get() == 2).await;
+            fc.close().await;
+        });
+    }
+}
+
 #[test]
 fn test_follower_cursor_logs_the_entries_at_debug_level() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());

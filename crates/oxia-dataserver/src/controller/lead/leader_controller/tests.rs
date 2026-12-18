@@ -2908,7 +2908,7 @@ async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
     new_term_with(lc, &request).await.unwrap();
 }
 
-async fn add_follower(
+pub(crate) async fn add_follower(
     lc: &Lc,
     term: i64,
     follower: &str,
