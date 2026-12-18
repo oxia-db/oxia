@@ -27,10 +27,12 @@
 //! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
 //! chunk by chunk, as Go's.
 //!
-//! Not ported yet: the conversion of a store to another key encoding, the
-//! installation of a snapshot, and Oxia's own metrics of a store, such as
-//! `oxia_server_kv_write_ops`. The conversion and the installation move and
-//! remove directories, which roble's filesystem doesn't do. The store's
+//! A store whose key encoding isn't the one asked for is converted to it when
+//! it opens (`formats`).
+//!
+//! Not ported yet: the installation of a snapshot, and Oxia's own metrics of
+//! a store, such as `oxia_server_kv_write_ops`. The installation moves and
+//! removes directories, which roble's filesystem doesn't do. The store's
 //! metrics are roble's (D21), which a factory exports when it is given a meter
 //! provider.
 
@@ -56,6 +58,7 @@ use roble::{Caches, DEFAULT_OPEN_TABLES, Db, FileFs, Fs, IndexedBatch, Options, 
 pub use roble::Comparison;
 
 use super::DbError;
+use formats::DbConversion;
 
 mod formats;
 mod snapshot;
@@ -207,8 +210,21 @@ impl<F: Fs> Factory<F> {
     }
 
     /// Opens the store of a shard, which it creates if there is none, with the
-    /// key encoding `key_sorting`, or with its own when that is `None`
+    /// key encoding `key_sorting`, or with its own when that is `None`, as
+    /// Go's `NewKV`. A store in another encoding is converted to it, and a
+    /// conversion that stopped before it did is finished or undone
     /// (`formats`).
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::UnknownKeyEncoding`]: no key sorting is asked for, and the
+    ///   marker of the store names no encoding.
+    /// - [`DbError::LegacyEncoding`]: the store has no marker.
+    /// - [`DbError::Conversion`]: the conversion failed. The store is left as
+    ///   it was, or converted with its backup left for the next open to
+    ///   remove.
+    /// - [`DbError::Open`]: the marker or the store couldn't be opened.
     pub async fn new_kv(
         &self,
         namespace: &str,
@@ -217,7 +233,16 @@ impl<F: Fs> Factory<F> {
     ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
         let dir = self.database_dir(namespace, shard);
-        let encoder = formats::prepare(&self.env.fs, &dir, key_sorting).await?;
+        let conversion = DbConversion::new(&self.env, &self.caches, &dir);
+        conversion.restore_backup().await?;
+        let encoder = formats::get_key_encoder(&self.env.fs, &dir, key_sorting).await?;
+        conversion.check_convert_db(encoder).await?;
+        formats::create_marker(&self.env.fs, &dir, encoder)
+            .await
+            .map_err(|source| DbError::Open {
+                dir: dir.clone(),
+                source,
+            })?;
         let mut options = Options::new()
             .caches(self.caches.clone())
             .wal(self.options.wal())
