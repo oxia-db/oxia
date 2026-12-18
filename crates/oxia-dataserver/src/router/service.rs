@@ -55,7 +55,7 @@ pub struct CoreState<S> {
     /// The streams between this core and the others.
     pub streams: Rc<Streams>,
     /// The core's copy of the assignments.
-    pub assignments: ShardAssignmentsDispatcher,
+    pub assignments: Rc<ShardAssignmentsDispatcher>,
     /// The id of the instance that the server is bound to, once it is: the
     /// one in the `MANIFEST` when the core started, or that of the handshake
     /// that bound it since.
@@ -100,7 +100,7 @@ impl<S: Shard> Service for PublicRouter<S> {
         match found.await {
             Ok((method, Some(target), message)) => {
                 let head = head(method, target, &mut call);
-                let assignments = Some(&core.assignments);
+                let assignments = Some(&*core.assignments);
                 pass(
                     &core.shards,
                     &core.streams,
@@ -306,7 +306,7 @@ async fn ask<S>(
 
 /// `ErrNodeIsNotLeader`, for `shard`, with the leader that the `assignments`
 /// name, if any, as Go's `resolveLeader` gives it on the public port.
-fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> Status {
+pub(crate) fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> Status {
     let Some(assignments) = assignments else {
         return ProtocolError::NodeIsNotLeader.into();
     };
