@@ -13,22 +13,26 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
+use bytes::Bytes;
+use http::HeaderMap;
 use oxia_common::rpc::grpc::Status;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, KeySortingType, NewTermOptions, NewTermRequest,
-    NewTermRequestView, ServingStatus,
+    Append, BecomeLeaderRequest, BecomeLeaderRequestView, EntryId, KeySortingType, NewTermOptions,
+    NewTermRequest, NewTermRequestView, ServingStatus, TruncateRequest, TruncateRequestView,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::{FactoryOptions, StoreEnv};
 use crate::db::read_checkpoint;
-use crate::db::tests::{put, puts};
+use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::inbox;
+use crate::router::method::{Port, find};
 use crate::router::shards::Shards;
-use crate::router::stream::CoreId;
+use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::wal::INVALID_OFFSET;
@@ -286,6 +290,90 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
             });
         }
     }
+}
+
+/// A follower with an entry in its log that fails to close is logged, and
+/// leaves the shard closed all the same.
+#[test]
+fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
+    let mut failed = false;
+    for n in 1..=20 {
+        let captured = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_writer({
+                let captured = captured.clone();
+                move || captured.clone()
+            })
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            simulate(async |env| {
+                let sd = env.shard(1);
+                let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
+                follower
+                    .new_term(&new_term_view(&new_term(1, 1)))
+                    .await
+                    .unwrap();
+                let truncate = TruncateRequest {
+                    shard: 1,
+                    term: 1,
+                    head_entry_id: EntryId {
+                        term: 1,
+                        offset: INVALID_OFFSET,
+                        ..EntryId::default()
+                    }
+                    .into(),
+                    ..TruncateRequest::default()
+                }
+                .encode_to_vec();
+                let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
+                follower.truncate(&truncate).await.unwrap();
+                let (sender, _inbox) = inbox();
+                let streams = Streams::new(CoreId(0), vec![sender]);
+                let head = Open {
+                    method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate")
+                        .unwrap(),
+                    shard: 1,
+                    term: Some(1),
+                    metadata: HeaderMap::new(),
+                    deadline: None,
+                };
+                let (caller, end) = streams.open_here(head, None);
+                let replicating = {
+                    let follower = Rc::clone(&follower);
+                    sd.runtime()
+                        .spawn(async move { follower.append_entries(end, 1).await })
+                };
+                let mut entry = write_entry(0, puts(vec![put("k", "v")]));
+                entry.term = 1;
+                let append = Append {
+                    term: 1,
+                    entry: entry.into(),
+                    commit_offset: INVALID_OFFSET,
+                    ..Append::default()
+                };
+                caller.credit().await;
+                caller.send(Bytes::from(append.encode_to_vec()));
+                assert!(matches!(caller.next().await, ToCaller::Message(_)));
+                drop(caller);
+                let _ = replicating.await;
+                drop(follower);
+
+                let fs = roble::Env::fs(env.kv.env()).clone();
+                fs.fail_at(n);
+                Shard::close(Rc::clone(&sd)).await;
+                fs.stop_failing();
+                assert!(sd.get_follower().is_err());
+            });
+        });
+        failed = captured
+            .text()
+            .contains("Failed to close the follower controller");
+        if failed {
+            break;
+        }
+    }
+    assert!(failed);
 }
 
 #[test]

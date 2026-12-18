@@ -31,7 +31,7 @@ use roble::{Access, Disk, ReadBuf};
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::lead::leader_controller::tests::{
-    become_leader, new_term as leader_new_term,
+    NoProvider, become_leader, new_term as leader_new_term,
 };
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir, kv_metric};
@@ -1568,6 +1568,37 @@ fn test_follower_controller_state_applier_logs_at_debug_level() {
     for message in ["Apply committed entries", "Reading entry"] {
         assert!(logs.iter().any(|line| line.contains(message)), "{logs:#?}");
     }
+}
+
+/// A log that starts after the commit offset of the database has no entry to
+/// apply next: the state applier logs that it can't read it.
+#[test]
+fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_database() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let wal = env.wal.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+            for offset in 5..=7 {
+                let mut entry = write_entry(offset, puts(vec![put("a", "v")]));
+                entry.term = 1;
+                wal.append(&entry).await.unwrap();
+            }
+            wal.close().await.unwrap();
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            truncate(&fc, 1, 1, 7).await.unwrap();
+            let stream = env.append_entries(&fc, 1);
+            stream.add_request(advertisement(7)).await;
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+            assert!(matches!(
+                stream.cancel().await,
+                Err(FollowerError::Canceled)
+            ));
+            fc.close().await.unwrap();
+        });
+    });
+    let failed = "Error opening reader used for applying committed entries";
+    assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
 }
 
 #[test]

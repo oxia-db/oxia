@@ -1156,6 +1156,31 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
     });
 }
 
+/// The end of a session that cleans up the secondary indexes of its ephemeral
+/// records fails on a record that doesn't decode, rather than leave its
+/// entries behind.
+#[test]
+fn test_session_update_operation_callback_on_delete_with_entry_fails_on_damaged_record() {
+    simulate(async |stores| {
+        let kv = new_kv(&stores, 1, Encoder::Natural).await;
+        let session = session_of(SESSION_ID);
+        let shadow = shadow_of(SESSION_ID, b"/a");
+        put_records(&kv, &[(&shadow, b""), (b"/a", &[0xff])]).await;
+
+        let mut batch = kv.write_batch();
+        let entry = StorageEntry::default();
+        let mut features = Features::NONE;
+        features.insert(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP);
+        let err = session_on_delete(&mut batch, &session, &entry, features)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, db::DbError::CorruptedRecord { key, .. } if key == b"/a"),
+            "{err}"
+        );
+    });
+}
+
 /// The write that deletes the key of a session fails when the scan of the
 /// session's shadow keys fails to read them, rather than leave the session's
 /// ephemeral records behind. Go makes the table of the shadow keys

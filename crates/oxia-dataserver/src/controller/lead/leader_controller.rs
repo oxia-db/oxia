@@ -1367,7 +1367,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   ended.
     /// - [`LeaderError::Session`] with [`SessionError::InvalidSessionTimeout`]:
     ///   the timeout is out of bounds.
-    /// - [`LeaderError::SessionNotRegistered`]: the put of its key failed.
     /// - Those of [`write`](Self::write).
     pub async fn create_session(
         &self,
@@ -2370,12 +2369,6 @@ pub enum LeaderError {
     /// A call to the sessions failed.
     #[error("{0}")]
     Session(#[from] SessionError),
-    /// The key of a new session was put with another status than OK.
-    #[error("failed to register session. invalid status {status:?}")]
-    SessionNotRegistered {
-        /// The status of the put.
-        status: EnumValue<oxia_proto::io::oxia::proto::v1::Status>,
-    },
     /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
     #[error("{}", ProtocolError::NotificationsNotEnabled)]
     NotificationsNotEnabled,
@@ -2413,7 +2406,6 @@ impl From<LeaderError> for Status {
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
-            | LeaderError::SessionNotRegistered { .. }
             | LeaderError::Wal(_)
             | LeaderError::Db(_)
             | LeaderError::Apply(_)

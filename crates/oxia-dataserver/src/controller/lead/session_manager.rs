@@ -355,7 +355,7 @@ impl Sessions {
         }
         .encode_to_vec();
         let mut session_id = 0;
-        let response = leader
+        leader
             .write_block(self, |offset| {
                 session_id = offset;
                 let mut key = Vec::new();
@@ -370,10 +370,6 @@ impl Sessions {
                 }
             })
             .await?;
-        let status = response.puts[0].status;
-        if status != Status::OK {
-            return Err(LeaderError::SessionNotRegistered { status });
-        }
         let identity: &[u8] = request.client_identity;
         let now = self.runtime.now();
         let mut manager = self.manager.borrow_mut();

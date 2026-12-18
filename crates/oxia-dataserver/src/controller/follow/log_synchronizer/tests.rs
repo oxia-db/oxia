@@ -60,6 +60,33 @@ fn test_log_synchronizer_duplicate_ack_only_synced() {
     });
 }
 
+/// The acks of a sync that takes more than the credit of the stream wait for
+/// more: the close of the synchronizer ends them.
+#[test]
+fn test_log_synchronizer_close_ends_the_acks_that_wait_for_credit() {
+    simulate(async |env| {
+        let count = 10_000;
+        for offset in 0..count {
+            env.wal.append_async(&entry(offset), None).await.unwrap();
+        }
+        let ls = env.log_synchronizer(count - 1);
+        env.add_request(Append {
+            term: 1,
+            entry: entry(count - 1).into(),
+            commit_offset: INVALID_OFFSET,
+            ..Append::default()
+        })
+        .await;
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(env.wal.last_offset(), count - 1);
+
+        env.close(&ls).await;
+        let acks = env.responses().await;
+        assert!(!acks.is_empty());
+        assert!(acks.len() < count as usize, "{}", acks.len());
+    });
+}
+
 #[test]
 fn test_log_synchronizer_reject_gap_on_empty_wal() {
     simulate(async |env| {
