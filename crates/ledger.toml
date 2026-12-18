@@ -280,9 +280,21 @@ TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::ser
 TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_remove_observer" }
 TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
-# Owed: TestPublicRpcServerGetNotifications, TestPublicRpcServerGetNotificationsLeaderClosed, for the public server over a fake leader: it serves the leader controller itself. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_disabled and test_leader_controller_notifications_close_leader check the errors that end the stream.
-# Owed: TestPublicRpcServerGetSequenceUpdates, TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesStreamDone, TestPublicRpcServerGetSequenceUpdatesError, for the public server over a fake leader: it serves the leader controller itself. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates checks the keys of the waiter and its end with the shard, and test_leader_controller_get_sequence_updates_not_leader the refusal.
-# Owed: TestPublicRpcServerCloseSessionError, for the warning of a close that fails otherwise, which needs a leader that fails it: the public server serves the leader controller itself, not a fake of it. oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading checks the errors of the close.
+TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_client_close" }
+TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_stream_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamLeaderControllerClosed = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_stream_leader_controller_closed" }
+TestPublicRpcServerWrite = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_write" }
+TestPublicRpcServerRead = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_read" }
+TestPublicRpcServerList = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_list" }
+TestPublicRpcServerRangeScan = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_range_scan" }
+TestPublicRpcServerListAndRangeScanEndInclusive = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_list_and_range_scan_end_inclusive" }
+TestPublicRpcServerGetNotifications = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_notifications" }
+TestPublicRpcServerGetNotificationsLeaderClosed = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_notifications_leader_closed" }
+TestPublicRpcServerGetSequenceUpdates = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates" }
+TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done" }
+# Owed: TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesError, for a waiter or a stream that fails, which needs a fake leader: the public server serves the leader controller itself. oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done checks the end of the stream with its client, and oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates_not_leader the refusal.
+TestPublicRpcServerCloseSessionError = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_close_session_error" }
 # Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_get_info_accepts_matching_instance_id" }

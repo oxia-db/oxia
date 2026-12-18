@@ -15,20 +15,29 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http::HeaderMap;
 use oxia_common::constant::DEFAULT_NAMESPACE;
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::io::oxia::proto::v1::{
-    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
+    CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, DeleteRangeRequest,
+    DeleteRequest, GetRequest, GetSequenceUpdatesRequest, ListRequest as PbListRequest,
+    NamespaceShardsAssignment, NotificationBatch, NotificationsRequest, PutRequest,
+    RangeScanRequest as PbRangeScanRequest, ReadRequest as PbReadRequest, SessionHeartbeat,
+    ShardAssignment, ShardAssignments, Status as PbStatus, WriteResponse,
+};
+use oxia_proto::replication::{
+    BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
 };
 
 use super::*;
-use crate::controller::shards_director::tests::simulate;
-use crate::router::inbox::inbox;
+use crate::controller::shards_director::tests::{Env, Sd, simulate};
+use crate::db::tests::{Logs, put, puts};
+use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
-use crate::router::stream::{CoreId, Open, Streams, ToCaller};
+use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
 
 #[test]
 fn test_leader_hint_without_client() {
@@ -80,4 +89,815 @@ fn test_leader_hint_without_client() {
         assert_eq!(hint, HashMap::from(expected));
         Shard::close(followed).await;
     });
+}
+
+#[test]
+fn test_public_rpc_server_write() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+
+        let request = puts(vec![put("a", "v")]);
+        let request = WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: b"b".to_vec(),
+                ..DeleteRequest::default()
+            }],
+            delete_ranges: vec![DeleteRangeRequest {
+                start_inclusive: b"c".to_vec(),
+                end_exclusive: b"d".to_vec(),
+                ..DeleteRangeRequest::default()
+            }],
+            ..request
+        };
+        let (responses, status) = calls.call(&led, "Write", &request).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        let response = WriteResponse::decode_from_slice(&responses[0]).unwrap();
+        assert_eq!(response.puts[0].status, PbStatus::OK);
+
+        // A write that the leader fails
+        led.get_leader().unwrap().close().await.unwrap();
+        let (_, status) = calls.call(&led, "Write", &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_rejects_key_that_is_not_valid_utf8() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let invalid = b"\xff\xffoxia/term".to_vec();
+        let requests = [
+            puts(vec![put(&invalid, "v")]),
+            WriteRequest {
+                deletes: vec![DeleteRequest {
+                    key: invalid.clone(),
+                    ..DeleteRequest::default()
+                }],
+                ..WriteRequest::default()
+            },
+            WriteRequest {
+                delete_ranges: vec![DeleteRangeRequest {
+                    start_inclusive: b"a".to_vec(),
+                    end_exclusive: invalid.clone(),
+                    ..DeleteRangeRequest::default()
+                }],
+                ..WriteRequest::default()
+            },
+        ];
+        for request in requests {
+            let (_, status) = calls.call(&led, "Write", &request).await;
+            assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
+        }
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_client_close() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+
+        write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
+        let ToCaller::Message(message) = caller.next().await else {
+            panic!("the write got no response")
+        };
+        let response = WriteResponse::decode_from_slice(&message).unwrap();
+        assert_eq!(response.puts[0].status, PbStatus::OK);
+
+        // The client closes its side: the stream ends with no more responses
+        caller.half_close();
+        let (responses, status) = finish(&caller).await;
+        assert!(responses.is_empty());
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+
+        write_on(&caller, &puts(vec![put("valid-key", "v")])).await;
+        let ToCaller::Message(_) = caller.next().await else {
+            panic!("the write got no response")
+        };
+        write_on(&caller, &puts(vec![put(b"\xff\xffoxia/term", "v")])).await;
+        let (_, status) = finish(&caller).await;
+        assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+/// Closing the leader ends the write streams open on it with a retryable
+/// error, so that the client retries its writes on the next leader.
+#[test]
+fn test_write_stream_leader_controller_closed() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+
+        write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
+        let ToCaller::Message(_) = caller.next().await else {
+            panic!("the write got no response")
+        };
+        led.get_leader().unwrap().close().await.unwrap();
+        write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
+        let (_, status) = finish(&caller).await;
+        let error = ProtocolError::from_status(&status);
+        assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+/// The client goes away: the stream ends, with the writes it proposed.
+#[test]
+fn test_write_stream_ends_when_the_client_cancels() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        write_on(&caller, &puts(vec![put("a", "v")])).await;
+        drop(caller);
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_read() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        // A value that fills a response by itself, and a small one
+        let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
+        let request = puts(vec![put("a", &large), put("b", "v")]);
+        calls.call(&led, "Write", &request).await;
+
+        let request = PbReadRequest {
+            gets: ["a", "b"]
+                .map(|key| GetRequest {
+                    key: key.into(),
+                    include_value: true,
+                    ..GetRequest::default()
+                })
+                .to_vec(),
+            ..PbReadRequest::default()
+        };
+        let (responses, status) = calls.call(&led, "Read", &request).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        let values: Vec<Vec<Vec<u8>>> = responses
+            .iter()
+            .map(|message| {
+                let response = ReadResponse::decode_from_slice(message).unwrap();
+                response
+                    .gets
+                    .into_iter()
+                    .filter_map(|get| get.value)
+                    .collect()
+            })
+            .collect();
+        assert_eq!(values, [vec![large], vec![b"v".to_vec()]]);
+
+        led.get_leader().unwrap().close().await.unwrap();
+        let (_, status) = calls.call(&led, "Read", &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_list() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        // Keys that take more than a response
+        let keys = many_keys();
+        let request = puts(keys.iter().map(|key| put(key, "v")).collect());
+        calls.call(&led, "Write", &request).await;
+
+        let request = PbListRequest {
+            start_inclusive: b"a".to_vec(),
+            end_exclusive: b"z".to_vec(),
+            ..PbListRequest::default()
+        };
+        let (responses, status) = calls.call(&led, "List", &request).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert_eq!(responses.len(), 2);
+        let listed: Vec<Vec<u8>> = responses
+            .iter()
+            .flat_map(|message| ListResponse::decode_from_slice(message).unwrap().keys)
+            .collect();
+        assert_eq!(listed, keys);
+
+        led.get_leader().unwrap().close().await.unwrap();
+        let (_, status) = calls.call(&led, "List", &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_range_scan() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        // More records than a response takes
+        let keys = many_keys();
+        let request = puts(keys.iter().map(|key| put(key, "v")).collect());
+        calls.call(&led, "Write", &request).await;
+
+        let request = PbRangeScanRequest {
+            start_inclusive: b"a".to_vec(),
+            end_exclusive: b"z".to_vec(),
+            ..PbRangeScanRequest::default()
+        };
+        let (responses, status) = calls.call(&led, "RangeScan", &request).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        let counts: Vec<usize> = responses
+            .iter()
+            .map(|message| {
+                RangeScanResponse::decode_from_slice(message)
+                    .unwrap()
+                    .records
+                    .len()
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [MAX_TOTAL_SCAN_BATCH_COUNT, MAX_TOTAL_SCAN_BATCH_COUNT, 100]
+        );
+
+        led.get_leader().unwrap().close().await.unwrap();
+        let (_, status) = calls.call(&led, "RangeScan", &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        Shard::close(led).await;
+    });
+}
+
+/// The leader includes the end of the range of a List or a RangeScan with
+/// end_inclusive only on a shard with FEATURE_RANGE_END_INCLUSIVE, and its
+/// responses say so: if the range is empty, it sends one with no keys.
+#[test]
+fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
+    struct Case {
+        feature: bool,
+        end_inclusive: bool,
+        keys: &'static [&'static str],
+        applied: bool,
+        responses: &'static [&'static [&'static str]],
+    }
+    let cases = [
+        // included
+        Case {
+            feature: true,
+            end_inclusive: true,
+            keys: &["a", "b"],
+            applied: true,
+            responses: &[&["a", "b"]],
+        },
+        // included, empty
+        Case {
+            feature: true,
+            end_inclusive: true,
+            keys: &[],
+            applied: true,
+            responses: &[&[]],
+        },
+        // without the feature
+        Case {
+            feature: false,
+            end_inclusive: true,
+            keys: &["a"],
+            applied: false,
+            responses: &[&["a"]],
+        },
+        // without the feature, empty
+        Case {
+            feature: false,
+            end_inclusive: true,
+            keys: &[],
+            applied: false,
+            responses: &[],
+        },
+        // not requested
+        Case {
+            feature: true,
+            end_inclusive: false,
+            keys: &["a"],
+            applied: false,
+            responses: &[&["a"]],
+        },
+        // not requested, empty
+        Case {
+            feature: true,
+            end_inclusive: false,
+            keys: &[],
+            applied: false,
+            responses: &[],
+        },
+    ];
+    for case in cases {
+        simulate(async |env| {
+            let features: &[Feature] = if case.feature {
+                &[Feature::FEATURE_RANGE_END_INCLUSIVE]
+            } else {
+                &[]
+            };
+            let led = lead(&env, features).await;
+            let calls = Calls::new();
+            if !case.keys.is_empty() {
+                let request = puts(case.keys.iter().map(|key| put(key, "v")).collect());
+                calls.call(&led, "Write", &request).await;
+            }
+
+            let request = PbListRequest {
+                start_inclusive: b"a".to_vec(),
+                end_exclusive: b"b".to_vec(),
+                end_inclusive: case.end_inclusive,
+                ..PbListRequest::default()
+            };
+            let (responses, status) = calls.call(&led, "List", &request).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            let mut listed = Vec::new();
+            for message in responses {
+                let response = ListResponse::decode_from_slice(&message).unwrap();
+                assert_eq!(response.end_inclusive, case.applied);
+                listed.push(response.keys);
+            }
+            assert_eq!(listed, expected_keys(case.responses));
+
+            let request = PbRangeScanRequest {
+                start_inclusive: b"a".to_vec(),
+                end_exclusive: b"b".to_vec(),
+                end_inclusive: case.end_inclusive,
+                ..PbRangeScanRequest::default()
+            };
+            let (responses, status) = calls.call(&led, "RangeScan", &request).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            let mut scanned = Vec::new();
+            for message in responses {
+                let response = RangeScanResponse::decode_from_slice(&message).unwrap();
+                assert_eq!(response.end_inclusive, case.applied);
+                scanned.push(
+                    response
+                        .records
+                        .into_iter()
+                        .filter_map(|r| r.key)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            assert_eq!(scanned, expected_keys(case.responses));
+            Shard::close(led).await;
+        });
+    }
+}
+
+#[test]
+fn test_public_rpc_server_get_notifications() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = NotificationsRequest {
+            shard: SHARD,
+            start_offset_exclusive: Some(-1),
+            ..NotificationsRequest::default()
+        };
+        let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
+        calls.call(&led, "Write", &puts(vec![put("a", "v")])).await;
+        // The batches of the entries without notifications come first
+        let batch = loop {
+            let ToCaller::Message(message) = caller.next().await else {
+                panic!("no notifications")
+            };
+            let batch = NotificationBatch::decode_from_slice(&message).unwrap();
+            if !batch.notifications.is_empty() {
+                break batch;
+            }
+        };
+        assert_eq!(batch.notifications[0].key.as_deref(), Some(&b"a"[..]));
+
+        // The client goes away
+        drop(caller);
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_get_notifications_leader_closed() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = NotificationsRequest {
+            shard: SHARD,
+            start_offset_exclusive: Some(-1),
+            ..NotificationsRequest::default()
+        };
+        let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
+        led.runtime().sleep(Duration::from_secs(1)).await;
+        led.get_leader().unwrap().close().await.unwrap();
+        let (_, status) = finish(&caller).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_get_sequence_updates() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let led = lead(&env, &[]).await;
+            let calls = Calls::new();
+            let sequential = PutRequest {
+                sequence_key_delta: vec![1],
+                partition_key: Some("x".into()),
+                ..put("a", "v")
+            };
+            calls.call(&led, "Write", &puts(vec![sequential])).await;
+
+            let request = GetSequenceUpdatesRequest {
+                shard: SHARD,
+                key: b"a".to_vec(),
+                ..GetSequenceUpdatesRequest::default()
+            };
+            let (caller, served) =
+                calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
+            let ToCaller::Message(message) = caller.next().await else {
+                panic!("no sequence update")
+            };
+            let response = GetSequenceUpdatesResponse::decode_from_slice(&message).unwrap();
+            assert_eq!(
+                response.highest_sequence_key,
+                format!("a-{:020}", 1).into_bytes()
+            );
+
+            // The waiter ends with the leader
+            led.get_leader().unwrap().close().await.unwrap();
+            let (_, status) = finish(&caller).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            served.await;
+            Shard::close(led).await;
+        })
+    });
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Get sequence update request")),
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn test_public_rpc_server_get_sequence_updates_stream_done() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"a".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        };
+        let (caller, served) = calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
+        led.runtime().sleep(Duration::from_secs(1)).await;
+        drop(caller);
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_sessions() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let led = lead(&env, &[]).await;
+            let calls = Calls::new();
+            let request = CreateSessionRequest {
+                shard: SHARD,
+                session_timeout_ms: 5_000,
+                ..CreateSessionRequest::default()
+            };
+            let (responses, status) = calls.call(&led, "CreateSession", &request).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            let session = CreateSessionResponse::decode_from_slice(&responses[0])
+                .unwrap()
+                .session_id;
+
+            let heartbeat = SessionHeartbeat {
+                shard: SHARD,
+                session_id: session,
+                ..SessionHeartbeat::default()
+            };
+            let (responses, status) = calls.call(&led, "KeepAlive", &heartbeat).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            assert_eq!(responses.len(), 1);
+
+            let close = CloseSessionRequest {
+                shard: SHARD,
+                session_id: session,
+                ..CloseSessionRequest::default()
+            };
+            let (responses, status) = calls.call(&led, "CloseSession", &close).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            assert_eq!(responses.len(), 1);
+
+            // The session is gone
+            let (_, status) = calls.call(&led, "KeepAlive", &heartbeat).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::SessionNotFound)
+            );
+            Shard::close(led).await;
+        })
+    });
+    // The heartbeats are logged at debug level
+    assert!(
+        logs.iter().any(|line| line.contains("Session keep alive")),
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn test_public_rpc_server_close_session_error() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let led = lead(&env, &[]).await;
+            let calls = Calls::new();
+            let close = CloseSessionRequest {
+                shard: SHARD,
+                session_id: 5,
+                ..CloseSessionRequest::default()
+            };
+            let (_, status) = calls.call(&led, "CloseSession", &close).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::SessionNotFound)
+            );
+
+            led.get_leader().unwrap().close().await.unwrap();
+            let (_, status) = calls.call(&led, "CloseSession", &close).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            let request = CreateSessionRequest {
+                shard: SHARD,
+                session_timeout_ms: 5_000,
+                ..CreateSessionRequest::default()
+            };
+            let (_, status) = calls.call(&led, "CreateSession", &request).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            Shard::close(led).await;
+        })
+    });
+    // A session that is already gone is not worth a warning
+    let warnings = logs
+        .iter()
+        .filter(|line| line.contains("Failed to close session"));
+    assert_eq!(warnings.count(), 1, "{logs:?}");
+}
+
+/// A client that goes away before the shard reads its request ends the call
+/// without an answer, whatever the method.
+#[test]
+fn test_public_rpc_server_call_cancelled_before_its_request() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let methods = [
+            "Write",
+            "Read",
+            "List",
+            "RangeScan",
+            "GetNotifications",
+            "GetSequenceUpdates",
+            "CreateSession",
+            "KeepAlive",
+            "CloseSession",
+        ];
+        for method in methods {
+            let (caller, end) = calls.open(&led, method, None);
+            drop(caller);
+            serve(&led, end).await;
+        }
+        Shard::close(led).await;
+    });
+}
+
+/// A method that isn't for a shard, which the router answers itself.
+#[test]
+fn test_public_rpc_server_method_not_for_a_shard() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "GetShardAssignments", None);
+        let (_, status) = finish(&caller).await;
+        assert_eq!(status.code(), Code::Unimplemented, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_closed_director() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        Shard::close(Rc::clone(&led)).await;
+        let (_, status) = Calls::new().call(&led, "Write", &puts(vec![])).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+const SHARD: i64 = 1;
+
+/// The director of [`SHARD`], whose leader leads term 1 alone, with
+/// `features`.
+async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
+    let director = env.shard(SHARD);
+    let leader = director
+        .get_or_create_leader(DEFAULT_NAMESPACE, None)
+        .await
+        .unwrap();
+    let new_term = NewTermRequest {
+        shard: SHARD,
+        term: 1,
+        ..NewTermRequest::default()
+    };
+    let bytes = new_term.encode_to_vec();
+    leader
+        .new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
+        .await
+        .unwrap();
+    let become_leader = BecomeLeaderRequest {
+        shard: SHARD,
+        term: 1,
+        replication_factor: 1,
+        features_supported: features.iter().map(|f| (*f).into()).collect(),
+        ..BecomeLeaderRequest::default()
+    };
+    let bytes = become_leader.encode_to_vec();
+    leader
+        .become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
+        .await
+        .unwrap();
+    director
+}
+
+/// The keys, from "a", that take two responses of a List and of a RangeScan.
+fn many_keys() -> Vec<Vec<u8>> {
+    (0..2100)
+        .map(|i| format!("a-{i:04}-{}", "k".repeat(1024)).into_bytes())
+        .collect()
+}
+
+fn expected_keys(responses: &[&[&str]]) -> Vec<Vec<Vec<u8>>> {
+    responses
+        .iter()
+        .map(|keys| keys.iter().map(|key| key.as_bytes().to_vec()).collect())
+        .collect()
+}
+
+/// Sends `request` on the stream of `caller`, once it may.
+async fn write_on(caller: &CallerEnd, request: &WriteRequest) {
+    caller.credit().await;
+    caller.send(Bytes::from(request.encode_to_vec()));
+}
+
+/// The responses that are left on the stream of `caller`, and the status
+/// that it ends with.
+async fn finish(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
+    let mut responses = Vec::new();
+    loop {
+        match caller.next().await {
+            ToCaller::Message(message) => {
+                caller.grant(credit_of(&message));
+                responses.push(message);
+            }
+            ToCaller::Close(status) => return (responses, status),
+            ToCaller::NotHere(_) => panic!("the shard is here"),
+        }
+    }
+}
+
+/// The calls of the public port to the shards of a core.
+struct Calls {
+    streams: Rc<Streams>,
+    _inbox: Inbox<ToCore>,
+}
+
+impl Calls {
+    fn new() -> Self {
+        let (sender, inbox) = inbox();
+        Calls {
+            streams: Streams::new(CoreId(0), vec![sender]),
+            _inbox: inbox,
+        }
+    }
+
+    /// Opens a call of `method` of `OxiaClient` to the shard of `director`.
+    fn open(
+        &self,
+        director: &Rc<Sd>,
+        method: &str,
+        request: Option<Bytes>,
+    ) -> (CallerEnd, ShardEnd) {
+        let head = Open {
+            method: find(
+                Port::Public,
+                &format!("/io.oxia.proto.v1.OxiaClient/{method}"),
+            )
+            .unwrap(),
+            shard: director.shard(),
+            term: None,
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        self.streams.open_here(head, request)
+    }
+
+    /// Opens a call as [`open`](Self::open), which the shard serves
+    /// meanwhile: until the returned task ends.
+    fn stream(
+        &self,
+        director: &Rc<Sd>,
+        method: &str,
+        request: Option<Bytes>,
+    ) -> (CallerEnd, oxia_runtime::JoinHandle<()>) {
+        let (caller, end) = self.open(director, method, request);
+        let director = Rc::clone(director);
+        let runtime = director.runtime().clone();
+        let served = runtime.spawn(async move { serve(&director, end).await });
+        (caller, served)
+    }
+
+    /// Calls `method` with `request`: its responses, and the status it ends
+    /// with.
+    async fn call(
+        &self,
+        director: &Rc<Sd>,
+        method: &str,
+        request: &impl Message,
+    ) -> (Vec<Bytes>, Status) {
+        let (caller, served) = self.stream(director, method, Some(message(request)));
+        let answer = finish(&caller).await;
+        served.await;
+        answer
+    }
+}
+
+fn message(request: &impl Message) -> Bytes {
+    Bytes::from(request.encode_to_vec())
+}
+
+/// The lines that `run` logs from the module, from the debug level on.
+fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    logs.text()
+        .lines()
+        .filter(|line| line.contains(" oxia_dataserver::public_rpc_server: "))
+        .map(str::to_owned)
+        .collect()
 }
