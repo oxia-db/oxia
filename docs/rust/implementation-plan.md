@@ -276,8 +276,8 @@ Go converts it, through the same directory names, which `Fs::rename` renames on 
 its tests run there. The snapshots are ported too: a store is checkpointed into one,
 whose files are read in chunks, and a leader's is installed in place of a store,
 through renames and syncs that the tests crash on the simulated disk
-([compatibility](4-compatibility.md) §2.3). Left for later are Oxia's own metrics of a
-store. Once warm, a get and a scan's seeks and steps allocate nothing, whether the
+([compatibility](4-compatibility.md) §2.3). A store records Oxia's own metrics too, under
+Go's names. Once warm, a get and a scan's seeks and steps allocate nothing, whether the
 store records its metrics or not, but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 

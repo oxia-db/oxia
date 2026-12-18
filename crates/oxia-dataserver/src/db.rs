@@ -31,14 +31,15 @@
 //!
 //! Not ported yet: the filter of a split child that applies its parent's
 //! entries filtered to its hash range, but for the filter of the data that it
-//! takes from its parent (`split_filter`), the metrics, and the logs other
-//! than those of the operations that a write applies, of a reader of the
-//! notifications that waits, and of a pass of the trimmer that fails. A store
-//! that such a split left with its filter is refused.
+//! takes from its parent (`split_filter`), and the logs other than those of
+//! the operations that a write applies, of a reader of the notifications
+//! that waits, and of a pass of the trimmer that fails. A store that such a
+//! split left with its filter is refused.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::Write as _;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -49,6 +50,9 @@ use oxia_common::compare::Encoder;
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
 use oxia_common::feature::{self, Features};
+use oxia_common::metric::{
+    Counter, LatencyHistogram, Unit, labels_for_shard, new_counter, new_latency_histogram,
+};
 use oxia_common::validation::InvalidNamespace;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, GetRequestView,
@@ -59,6 +63,7 @@ use oxia_proto::proto::__buffa::view::oneof::control_request;
 use oxia_proto::proto::ControlRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::{Feature, ShardStats};
+use oxia_runtime::{Instant, Runtime};
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
@@ -244,6 +249,19 @@ pub struct Db<F: Fs = FileFs> {
     /// as `deferred_split_filter`, and replaced by the writes that close them;
     /// the readers of the notifications take a copy.
     inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
+    batch_write_latency_histo: LatencyHistogram,
+    get_latency_histo: LatencyHistogram,
+    /// Shared with the lists and the scans, which record their latency once
+    /// their caller drops them, as Go's iterators do once closed.
+    list_latency_histo: Rc<LatencyHistogram>,
+    put_counter: Counter,
+    delete_counter: Counter,
+    delete_ranges_counter: Counter,
+    /// Shared with the prefix iterators, whose reads of records count as gets.
+    get_counter: Rc<Counter>,
+    get_sequence_updates_counter: Counter,
+    list_counter: Counter,
+    range_scan_counter: Counter,
 }
 
 /// The buffers of the writes.
@@ -313,11 +331,14 @@ impl<F: Fs> Db<F> {
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
             .unwrap_or(INVALID_OFFSET);
+        let labels = labels_for_shard(namespace, shard);
+        let counter = |name, description| new_counter(name, description, Unit("count"), &labels);
         let kv = Rc::new(kv);
         let scratch = Rc::default();
         let notifications_tracker = Rc::new(Tracker::new(
             last_notification_offset,
             trimmed_notifications_offset,
+            &labels,
         ));
         let notifications_trimmer = NotificationsTrimmer::start(
             kv.runtime(),
@@ -342,6 +363,46 @@ impl<F: Fs> Db<F> {
             write_ops_total: Cell::new(0),
             deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
             inherited_notifications: RefCell::new(inherited_notifications),
+            batch_write_latency_histo: new_latency_histogram(
+                "oxia_server_db_batch_write_latency",
+                "The time it takes to write a batch in the db",
+                &labels,
+            ),
+            get_latency_histo: new_latency_histogram(
+                "oxia_server_db_get_latency",
+                "The time it takes to get from the db",
+                &labels,
+            ),
+            list_latency_histo: Rc::new(new_latency_histogram(
+                "oxia_server_db_list_latency",
+                "The time it takes to read a list from the db",
+                &labels,
+            )),
+            put_counter: counter("oxia_server_db_puts", "The total number of put operations"),
+            delete_counter: counter(
+                "oxia_server_db_deletes",
+                "The total number of delete operations",
+            ),
+            delete_ranges_counter: counter(
+                "oxia_server_db_delete_ranges",
+                "The total number of delete ranges operations",
+            ),
+            get_counter: Rc::new(counter(
+                "oxia_server_db_gets",
+                "The total number of get operations",
+            )),
+            get_sequence_updates_counter: counter(
+                "oxia_server_db_get_sequence_updates",
+                "The total number of get sequence updates operations",
+            ),
+            list_counter: counter(
+                "oxia_server_db_lists",
+                "The total number of list operations",
+            ),
+            range_scan_counter: counter(
+                "oxia_server_db_range_scans",
+                "The total number of range-scan operations",
+            ),
         })
     }
 
@@ -451,6 +512,11 @@ impl<F: Fs> Db<F> {
         response: &mut WriteResponse,
         split_filter: Option<&DeferredSplitFilter>,
     ) -> Result<(), DbError> {
+        self.put_counter.add(request.puts.len() as u64);
+        self.delete_counter.add(request.deletes.len() as u64);
+        self.delete_ranges_counter
+            .add(request.delete_ranges.len() as u64);
+        let timer = self.batch_write_latency_histo.timer(self.kv.runtime());
         let result = self
             .apply_write(
                 request,
@@ -461,6 +527,7 @@ impl<F: Fs> Db<F> {
                 split_filter,
             )
             .await;
+        timer.done();
         if result.is_err() {
             // What the operations before the failure did isn't committed: Go
             // returns no response
@@ -713,7 +780,20 @@ impl<F: Fs> Db<F> {
         buf: &mut GetBuf,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
+        let timer = self.get_latency_histo.timer(self.kv.runtime());
+        self.get_counter.inc();
         add_one(&self.read_ops_total);
+        let got = self.get_record(request, buf, response).await;
+        timer.done();
+        got
+    }
+
+    async fn get_record(
+        &self,
+        request: &GetRequestView<'_>,
+        buf: &mut GetBuf,
+        response: &mut GetResponse,
+    ) -> Result<(), DbError> {
         let comparison = match request.comparison_type.as_known() {
             Some(KeyComparisonType::EQUAL) => Comparison::Equal,
             Some(KeyComparisonType::FLOOR) => Comparison::Floor,
@@ -747,7 +827,8 @@ impl<F: Fs> Db<F> {
 
     /// The keys that `request` lists, with their values, positioned on the
     /// first. A split child that holds records it doesn't keep skips them.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeptRecordsIter<F>, DbError> {
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<ListIter<F>, DbError> {
+        self.list_counter.inc();
         add_one(&self.read_ops_total);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
@@ -758,7 +839,10 @@ impl<F: Fs> Db<F> {
             .kv
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
             .await?;
-        KeptRecordsIter::new(it, filter).await
+        Ok(ListIter {
+            it: KeptRecordsIter::new(it, filter).await?,
+            timer: self.list_timer(),
+        })
     }
 
     /// The records that `request` scans, positioned on the first, as the
@@ -770,6 +854,7 @@ impl<F: Fs> Db<F> {
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<RangeScanIter<F>, DbError> {
+        self.range_scan_counter.inc();
         add_one(&self.read_ops_total);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
@@ -784,6 +869,7 @@ impl<F: Fs> Db<F> {
             it: KeptRecordsIter::new(it, filter).await?,
             // Unset is true: the clients that don't know the field want them
             include_values: request.include_values.unwrap_or(true),
+            timer: self.list_timer(),
         })
     }
 
@@ -795,14 +881,20 @@ impl<F: Fs> Db<F> {
         Ok(PrefixIter {
             it: self.kv.key_prefix_iterator(prefix, end)?,
             read_ops_total: Rc::clone(&self.read_ops_total),
+            get_counter: Rc::clone(&self.get_counter),
         })
     }
 
     /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
-    /// the list of an index, as Go's `ListPrefix`: it counts as a read.
-    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+    /// the list of an index, as Go's `ListPrefix`: it counts as a read and as
+    /// a list, whose latency it records once dropped.
+    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<ListPrefixIter<F>, DbError> {
+        self.list_counter.inc();
         add_one(&self.read_ops_total);
-        self.key_prefix_iterator(prefix, end)
+        Ok(ListPrefixIter {
+            it: self.key_prefix_iterator(prefix, end)?,
+            timer: self.list_timer(),
+        })
     }
 
     /// Takes a snapshot of the database's files, which a leader sends to a
@@ -826,6 +918,7 @@ impl<F: Fs> Db<F> {
     /// it gets the last key that the database holds, if any, then the key of
     /// every write that commits one.
     pub async fn get_sequence_updates(&self, sequence: &[u8]) -> Result<SequenceWaiter, DbError> {
+        self.get_sequence_updates_counter.inc();
         // Registered before the read, as in Go: a write that commits during
         // the read gives the waiter its key, which the read's doesn't override
         let waiter = self.sequence_waiters.register(sequence);
@@ -875,6 +968,78 @@ impl<F: Fs> Db<F> {
     pub fn trimmed_notifications_offset(&self) -> i64 {
         self.notifications_tracker.trimmed_offset()
     }
+
+    fn list_timer(&self) -> ListTimer {
+        let runtime = self.kv.runtime().clone();
+        let start = runtime.now();
+        (Rc::clone(&self.list_latency_histo), runtime, start)
+    }
+}
+
+/// The latency of a list or of a scan, from its start: the histogram, the clock
+/// and the start, which its iterator records once its caller drops it, as Go's
+/// iterators record theirs once closed.
+type ListTimer = (Rc<LatencyHistogram>, Runtime, Instant);
+
+fn record_list((histogram, runtime, start): &ListTimer) {
+    histogram.record(runtime.now() - *start);
+}
+
+/// The keys of a list, from [`Db::list`], as Go's `listIterator`: the iterator of
+/// the records kept, which records the latency of the list once dropped.
+#[derive(Debug)]
+pub struct ListIter<F: Fs = FileFs> {
+    it: KeptRecordsIter<F>,
+    timer: ListTimer,
+}
+
+impl<F: Fs> Deref for ListIter<F> {
+    type Target = KeptRecordsIter<F>;
+
+    fn deref(&self) -> &KeptRecordsIter<F> {
+        &self.it
+    }
+}
+
+impl<F: Fs> DerefMut for ListIter<F> {
+    fn deref_mut(&mut self) -> &mut KeptRecordsIter<F> {
+        &mut self.it
+    }
+}
+
+impl<F: Fs> Drop for ListIter<F> {
+    fn drop(&mut self) {
+        record_list(&self.timer);
+    }
+}
+
+/// The keys of the list of an index, from [`Db::list_prefix`], as Go's
+/// `listPrefixIterator`: a [`PrefixIter`] that records the latency of the list
+/// once dropped.
+#[derive(Debug)]
+pub struct ListPrefixIter<F: Fs = FileFs> {
+    it: PrefixIter<F>,
+    timer: ListTimer,
+}
+
+impl<F: Fs> Deref for ListPrefixIter<F> {
+    type Target = PrefixIter<F>;
+
+    fn deref(&self) -> &PrefixIter<F> {
+        &self.it
+    }
+}
+
+impl<F: Fs> DerefMut for ListPrefixIter<F> {
+    fn deref_mut(&mut self) -> &mut PrefixIter<F> {
+        &mut self.it
+    }
+}
+
+impl<F: Fs> Drop for ListPrefixIter<F> {
+    fn drop(&mut self) {
+        record_list(&self.timer);
+    }
 }
 
 /// The records of a range scan, from [`Db::range_scan`]. A method that moves
@@ -884,6 +1049,13 @@ impl<F: Fs> Db<F> {
 pub struct RangeScanIter<F: Fs = FileFs> {
     it: KeptRecordsIter<F>,
     include_values: bool,
+    timer: ListTimer,
+}
+
+impl<F: Fs> Drop for RangeScanIter<F> {
+    fn drop(&mut self) {
+        record_list(&self.timer);
+    }
 }
 
 impl<F: Fs> RangeScanIter<F> {
@@ -928,6 +1100,9 @@ impl<F: Fs> RangeScanIter<F> {
 pub struct PrefixIter<F: Fs = FileFs> {
     it: kvstore::PrefixIter<F>,
     read_ops_total: Rc<Cell<u64>>,
+    /// The database's, which the reads of records count in, as Go's
+    /// `prefixIterator` does.
+    get_counter: Rc<Counter>,
 }
 
 impl<F: Fs> PrefixIter<F> {
@@ -1000,6 +1175,7 @@ impl<F: Fs> PrefixIter<F> {
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
         add_one(&self.read_ops_total);
+        self.get_counter.inc();
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;

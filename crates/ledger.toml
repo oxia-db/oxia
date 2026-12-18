@@ -575,7 +575,7 @@ TestDBProcessWriteFailsWhenWriteFails = { ported = "oxia_dataserver::db::tests::
 TestDBProcessWriteFailsWhenRejectedWriteFailsToBeRecorded = { ported = "oxia_dataserver::db::tests::test_db_process_write_fails_when_rejected_write_fails_to_be_recorded" }
 TestDBProcessWriteDeleteFailsWhenWriteFails = { not_applicable = "As TestPebbleBatchDeleteFailsWhenDeleteFails of the kvstore: roble's batch fails a deletion only past the 4 GiB of a memtable. A write whose commit fails leaves the database as it was, as test_db_process_write_fails_when_write_fails checks." }
 TestDBProcessWriteDeleteRangeFailsWhenStorageFails = { ported = "oxia_dataserver::db::tests::test_db_process_write_delete_range_fails_when_storage_fails" }
-TestDBKeyPrefixIteratorFailsWhenScanFails = { not_applicable = "As TestPebbleKeyPrefixIteratorFailsWhenIteratorCannotBeCreated of the kvstore: making a roble snapshot and a scan of it reads nothing. Go also checks ListPrefix, which the Rust database doesn't have: the list of an index reads with key_prefix_iterator. A read of the iterator that fails fails, as test_prefix_iterator_record_fails_on_read_error checks." }
+TestDBKeyPrefixIteratorFailsWhenScanFails = { not_applicable = "As TestPebbleKeyPrefixIteratorFailsWhenIteratorCannotBeCreated of the kvstore: making a roble snapshot and a scan of it reads nothing. Go also checks ListPrefix, whose making, Db::list_prefix, reads nothing either. A read of the iterator that fails fails, as test_prefix_iterator_record_fails_on_read_error checks." }
 TestDBUpdateTermFailsWhenWriteFails = { ported = "oxia_dataserver::db::term::tests::test_db_update_term_fails_when_write_fails" }
 TestDBUpdateTermFailsWhenMarshalFails = { not_applicable = "The options are a bool and integers, whose JSON serde writes without failing: Go injects the failure of its marshal. A term whose update fails is recorded with its options or not at all, as test_db_update_term_fails_when_write_fails checks." }
 TestDBProcessWriteFailsWhenNotificationsMarshalFails = { not_applicable = "The notification batch of a write is encoded by hand, into a buffer that the write reuses, which can't fail (test_notification_batch_golden_bytes checks its bytes): Go injects the failure of the marshal of the batch for the cache of the notifications." }
@@ -745,6 +745,8 @@ TestPebbleSnapshotLoader_RejectsPathTraversal = { ported = "oxia_dataserver::db:
 TestPebbleFactoryNewSnapshotLoaderRejectsEmptyNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_new_snapshot_loader_rejects_empty_namespace" }
 TestPebbleSnapshotLoaderAddChunkRejectsUnfinishedFile = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_add_chunk_rejects_unfinished_file" }
 TestPebbleSnapshotLoaderFailsOnFilesystemErrors = { ported = "oxia_dataserver::db::kvstore::tests::test_snapshot_loader_fails_on_filesystem_errors" }
+TestPebbleReadWriteOpsMetrics = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_read_write_ops_metrics" }
+TestPebbleWriteStallMetrics = { not_applicable = "Pebble's write stalls, its stall time and its L0 sublevels, oxia_server_kv_pebble_*, which the Rust store doesn't export: its metrics are roble's own (D21), whose write stalls roble's list of metrics still owes (docs/rust/2-architecture.md §5)." }
 
 ["oxiad/dataserver/manifest"]
 TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }

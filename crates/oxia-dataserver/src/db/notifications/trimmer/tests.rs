@@ -163,7 +163,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
         let kv = stores.factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));
         let kv = Rc::new(kv.await.unwrap());
         let scratch = Rc::default();
-        let tracker = Rc::new(Tracker::new(-1, -1));
+        let tracker = Rc::new(Tracker::new(-1, -1, &[]));
         let runtime = &stores.runtime;
         let trimmer = NotificationsTrimmer::start(
             runtime,
