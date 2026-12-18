@@ -21,11 +21,14 @@
 //! too. And the tracker of the offsets that the leader synced and that its
 //! followers acknowledged, [`quorum_ack_tracker::QuorumAckTracker`]. And the
 //! sessions of a term, [`session_manager::SessionManager`], without its
-//! writes.
+//! writes. And the leader controller,
+//! [`leader_controller::LeaderController`], which opens the shard and leads
+//! it with no followers.
 //!
-//! Not ported yet: the leader controller and the cursors of the followers.
+//! Not ported yet: the cursors of the followers.
 
 mod bitset;
+pub mod leader_controller;
 pub mod quorum_ack_tracker;
 mod secondary_indexes;
 pub mod session;

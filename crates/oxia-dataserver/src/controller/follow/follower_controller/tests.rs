@@ -15,10 +15,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use buffa::Message;
+use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{
-    DeleteShardRequest, GetStatusRequest, LogEntry, NewTermOptions, NewTermRequest, TruncateRequest,
+    DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions, NewTermRequest,
+    TruncateRequest,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;

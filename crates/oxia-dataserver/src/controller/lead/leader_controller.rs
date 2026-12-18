@@ -1,0 +1,942 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The leader of a shard, as `leader_controller.go` is in Go: here its life,
+//! from opening the shard to leading it with no followers, and closing it,
+//! and its writes.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::rc::{Rc, Weak};
+use std::task::{Poll, Waker};
+use std::time::UNIX_EPOCH;
+
+use buffa::{EnumValue, Message, MessageView};
+use oxia_common::compare::Encoder;
+use oxia_common::constant::ProtocolError;
+use oxia_common::feature;
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
+use oxia_proto::replication::{
+    BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature, LogEntry, LogEntryView,
+    NewTermRequestView, NewTermResponse, ServingStatus,
+};
+use oxia_runtime::{JoinHandle, Runtime};
+use roble::Fs;
+use tokio::sync::{Mutex, RwLock, oneshot};
+
+use super::WrapperUpdateCallback;
+use super::quorum_ack_tracker::{ProgressWaiter, QuorumAckError, QuorumAckTracker};
+use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
+use crate::controller::statemachine::{StateMachineError, apply_log_entry};
+use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
+
+/// The value of a log entry with no operation: a write request without any,
+/// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
+/// one for its term, to commit the entries of the earlier terms.
+const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
+
+/// The leader of a shard, as Go's `leaderController`: it opens the shard's
+/// database and log, takes the terms that the coordinator gives it, and leads
+/// the shard once it is told to.
+///
+/// It owns the database and the log. A change of term or of role closes its
+/// gate, `role`, which the requests will pass, and waits for the ones already
+/// past it: it is the only thing in a shard that plays the part of a lock
+/// (`docs/rust/2-architecture.md` §3.2).
+///
+/// Its writes are proposed one at a time: each takes the next offset, and is
+/// appended to the log and queued for the task that applies the committed
+/// entries, in their order, with no other proposal in between. The writer then
+/// syncs the log, and waits for its entry to be applied.
+///
+/// Not ported yet: the followers and the observers, the reads, the sessions,
+/// the retries of an entry that fails to apply, the notifications and the
+/// sequences, the freeze and the splits, the checkpoints, the record of the
+/// checksums, the status, and the metrics.
+#[derive(Debug)]
+pub struct LeaderController<F: Fs> {
+    namespace: String,
+    shard: i64,
+    runtime: Runtime,
+    /// The database, until the shard closes.
+    db: RefCell<Option<Rc<Db<F>>>>,
+    wal: Rc<Wal<F>>,
+    /// The offset of the last entry applied to the database, which the trimming
+    /// of the log keeps the entries after.
+    applied_offset: Rc<Cell<i64>>,
+    /// The gate of the changes of term and of role.
+    role: RwLock<()>,
+    /// The turn of the proposals, which take their offsets and are appended to
+    /// the log one at a time, as Go's `proposeMu`.
+    proposing: Mutex<()>,
+    /// What the changes of term and of role change. No borrow of it is held
+    /// across a wait.
+    state: RefCell<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    status: ServingStatus,
+    term: i64,
+    term_options: TermOptions,
+    replication_factor: u32,
+    /// What leads the term, while the shard leads it.
+    leading: Option<Leading>,
+}
+
+#[derive(Debug)]
+struct Leading {
+    tracker: Rc<QuorumAckTracker>,
+    proposals: Rc<Proposals>,
+    /// The task that applies the committed entries.
+    applier: JoinHandle<()>,
+}
+
+impl<F: Fs + 'static> LeaderController<F> {
+    /// Opens the leader of `shard` of `namespace`, as Go's
+    /// `NewLeaderController`: its database, with the key sorting
+    /// `key_sorting`, or its own when that is `None`, then its log, whose
+    /// recovery discards only the entries past the commit offset of the
+    /// database. It serves no term until it is given one.
+    ///
+    /// # Errors
+    ///
+    /// - Those of [`Db::open`], of [`Db::read_term`], and of the reads of the
+    ///   database's commit offset.
+    /// - Those of [`wal::Factory::new_wal`].
+    pub async fn open(
+        kv_factory: &Rc<kvstore::Factory<F>>,
+        wal_factory: &wal::Factory<F>,
+        runtime: Runtime,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Rc<Self>, LeaderError> {
+        let db = Rc::new(Db::open(kv_factory, namespace, shard, key_sorting).await?);
+        let applied_offset = Rc::new(Cell::new(db.read_commit_offset().await?));
+        // Read before the log opens, unlike Go: a failure then leaves no log
+        // with its trimming running
+        let (term, term_options) = db.read_term().await?;
+        let wal = wal_factory
+            .new_wal(
+                namespace,
+                shard,
+                DbProvider {
+                    db: Rc::downgrade(&db),
+                    applied_offset: Rc::clone(&applied_offset),
+                },
+            )
+            .await?;
+        db.enable_notifications(term_options.notifications_enabled);
+        let status = if term == INVALID_TERM {
+            ServingStatus::NOT_MEMBER
+        } else {
+            ServingStatus::FENCED
+        };
+        tracing::info!(namespace, shard, term, "Created leader controller");
+        Ok(Rc::new(LeaderController {
+            namespace: namespace.to_owned(),
+            shard,
+            runtime,
+            db: RefCell::new(Some(db)),
+            wal,
+            applied_offset,
+            role: RwLock::new(()),
+            proposing: Mutex::new(()),
+            state: RefCell::new(State {
+                status,
+                term,
+                term_options,
+                replication_factor: 0,
+                leading: None,
+            }),
+        }))
+    }
+
+    /// The status of the shard.
+    pub fn status(&self) -> ServingStatus {
+        self.state.borrow().status
+    }
+
+    /// The term of the shard, or [`INVALID_TERM`] before the first one.
+    pub fn term(&self) -> i64 {
+        self.state.borrow().term
+    }
+
+    /// Fences the shard in the term of `request`, as Go's `NewTerm`: it
+    /// records the term, with its options, stops leading the term before, and
+    /// returns the head of its log and the commit offset of its database, for
+    /// the election.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidTerm`]: the term is before the shard's.
+    /// - [`LeaderError::InvalidStatus`]: the term is the shard's, which it
+    ///   left the fence of.
+    /// - [`LeaderError::UnsupportedFeatures`]: the term pins features that
+    ///   this binary doesn't support.
+    /// - Those of the database and of the log, which leave the shard fenced
+    ///   or not.
+    pub async fn new_term(
+        &self,
+        request: &NewTermRequestView<'_>,
+    ) -> Result<NewTermResponse, LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        let term = request.term;
+        {
+            let state = self.state.borrow();
+            if term < state.term {
+                return Err(LeaderError::InvalidTerm {
+                    term,
+                    current: state.term,
+                });
+            }
+            if term == state.term && state.status != ServingStatus::FENCED {
+                return Err(LeaderError::InvalidStatus {
+                    status: state.status,
+                });
+            }
+        }
+        let options = request.options.as_option();
+        let unsupported = feature::unsupported(
+            options
+                .into_iter()
+                .flat_map(|options| options.features.iter().copied()),
+        );
+        if !unsupported.is_empty() {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                ?unsupported,
+                "Rejecting new term: it pins features not supported by this binary"
+            );
+            return Err(LeaderError::UnsupportedFeatures {
+                term,
+                features: unsupported,
+            });
+        }
+
+        let term_options = TermOptions::of_new_term(options);
+        self.db()?
+            .update_term(term, &term_options, self.now_millis())
+            .await?;
+        self.db()?
+            .enable_notifications(term_options.notifications_enabled);
+        self.stop_leading().await;
+        {
+            let mut state = self.state.borrow_mut();
+            state.term = term;
+            state.term_options = term_options;
+            state.status = ServingStatus::FENCED;
+            state.replication_factor = 0;
+        }
+
+        // The head is the last entry synced: wait for the syncs in progress,
+        // so that it covers every entry of the log
+        self.wal.sync().await?;
+        let (head_entry_id, commit_offset) = self.log_state().await?;
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            head_term = head_entry_id.term,
+            head_offset = head_entry_id.offset,
+            commit_offset,
+            "Leader successfully initialized in new term"
+        );
+        Ok(NewTermResponse {
+            head_entry_id: head_entry_id.into(),
+            features_enabled: self.db()?.features().iter().map(EnumValue::from).collect(),
+            commit_offset: Some(commit_offset),
+            ..NewTermResponse::default()
+        })
+    }
+
+    /// Leads the shard in its term, as Go's `BecomeLeader`: it commits the
+    /// entries of its log, with an entry of its term if some aren't yet,
+    /// applies to the database the ones it doesn't hold, and serves the shard
+    /// from then on.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidStatus`]: the shard isn't fenced.
+    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`LeaderError::Replication`]: the request has followers, or a
+    ///   replication factor above one.
+    /// - [`LeaderError::MissingFeatures`]: the database enabled features that
+    ///   the ensemble doesn't support.
+    /// - Those of the database and of the log, and of the entries that don't
+    ///   apply.
+    ///
+    /// The shard stays fenced on a failure.
+    pub async fn become_leader(
+        &self,
+        request: &BecomeLeaderRequestView<'_>,
+    ) -> Result<(), LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        {
+            let state = self.state.borrow();
+            if state.status != ServingStatus::FENCED {
+                return Err(LeaderError::InvalidStatus {
+                    status: state.status,
+                });
+            }
+            if request.term != state.term {
+                return Err(LeaderError::InvalidTerm {
+                    term: request.term,
+                    current: state.term,
+                });
+            }
+        }
+        if let Err(error) = self.lead(request).await {
+            self.stop_leading().await;
+            let mut state = self.state.borrow_mut();
+            state.status = ServingStatus::FENCED;
+            state.replication_factor = 0;
+            return Err(error);
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = request.term,
+            "Started leading the shard"
+        );
+        Ok(())
+    }
+
+    async fn lead(&self, request: &BecomeLeaderRequestView<'_>) -> Result<(), LeaderError> {
+        if request.replication_factor > 1 || !request.follower_maps.is_empty() {
+            return Err(LeaderError::Replication {
+                replication_factor: request.replication_factor,
+            });
+        }
+        let term = request.term;
+        let head = self.last_entry_id().await?;
+        let db_commit_offset = self.db()?.read_commit_offset().await?;
+        // A leader seeded from a snapshot has an empty log while its database
+        // holds the entries up to the snapshot: its entries continue after them
+        let head_offset = head.offset.max(db_commit_offset);
+        let tracker = Rc::new(QuorumAckTracker::new(
+            request.replication_factor,
+            head_offset,
+            db_commit_offset,
+        ));
+        let mut waiter = tracker.waiter();
+        let mut commit_offset = head.offset;
+        if head_offset > db_commit_offset {
+            commit_offset = tracker.next_offset();
+            self.wal
+                .append(&LogEntry {
+                    term,
+                    offset: commit_offset,
+                    value: NO_OP_VALUE.to_vec(),
+                    timestamp: self.now_millis(),
+                    ..LogEntry::default()
+                })
+                .await?;
+            tracker.advance_head_offset(commit_offset);
+        }
+        waiter.wait_for_commit_offset(commit_offset).await?;
+        self.apply_all_entries(db_commit_offset).await?;
+
+        let enabled = self.db()?.features().iter().map(EnumValue::from);
+        let supported: Vec<_> = request.features_supported.iter().copied().collect();
+        let missing: Vec<_> = enabled.filter(|f| !supported.contains(f)).collect();
+        if !missing.is_empty() {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                ?missing,
+                "Refusing to lead: the ensemble does not support features already enabled on the shard"
+            );
+            return Err(LeaderError::MissingFeatures {
+                term,
+                features: missing,
+            });
+        }
+
+        let proposals = Rc::new(Proposals::default());
+        let applier = self.runtime.spawn(apply_committed(Applying {
+            namespace: self.namespace.clone(),
+            shard: self.shard,
+            db: self.db()?,
+            proposals: Rc::clone(&proposals),
+            waiter: tracker.waiter(),
+            applied_offset: Rc::clone(&self.applied_offset),
+        }));
+        {
+            let mut state = self.state.borrow_mut();
+            state.replication_factor = request.replication_factor;
+            state.status = ServingStatus::LEADER;
+            state.leading = Some(Leading {
+                tracker,
+                proposals,
+                applier,
+            });
+        }
+        // The features are enabled ahead of every write of the term: its
+        // entries are applied with the same features throughout
+        let enabled = self.db()?.features();
+        let disabled: Vec<_> = request
+            .features_supported
+            .iter()
+            .copied()
+            .filter(|f| feature::supported(*f).is_some_and(|f| !enabled.contains(f)))
+            .collect();
+        if !disabled.is_empty() {
+            let enable = FeatureEnableRequest {
+                features: disabled,
+                ..FeatureEnableRequest::default()
+            };
+            let value = LogEntryValue {
+                value: ControlRequest {
+                    value: enable.into(),
+                    ..ControlRequest::default()
+                }
+                .into(),
+                ..LogEntryValue::default()
+            };
+            let value = value.encode_to_vec();
+            self.propose(|_| value, None).await?;
+            self.sync().await?;
+        }
+        Ok(())
+    }
+
+    /// Writes `request`, as Go's `Write`: it appends it to the log, and
+    /// answers once it is applied to the database.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::EntryTooLarge`]: the write doesn't fit in a segment of
+    ///   the log.
+    /// - [`LeaderError::Db`] with [`DbError::WriteRejected`]: the write was
+    ///   rejected, and applied with no effect.
+    /// - [`LeaderError::NotApplied`]: the term ended, or an entry before it
+    ///   failed to apply, before it was applied: the next leader applies it.
+    /// - Those of the log, and of the database.
+    pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
+        let value = write_entry_value(request);
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            self.propose(|_| value, Some(answer)).await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+    }
+
+    /// Appends the entry of the value that `value` gives for its offset to
+    /// the log, and queues it to be applied, as Go's `proposeLocked`. The
+    /// caller holds the gate.
+    async fn propose(
+        &self,
+        value: impl FnOnce(i64) -> Vec<u8>,
+        answer: Option<Answer>,
+    ) -> Result<i64, LeaderError> {
+        let _turn = self.proposing.lock().await;
+        let (entry, tracker, proposals) = {
+            let state = self.state.borrow();
+            let leading = state
+                .leading
+                .as_ref()
+                .filter(|_| state.status == ServingStatus::LEADER)
+                .ok_or(LeaderError::NotLeader)?;
+            let offset = leading.tracker.peek_next_offset();
+            let entry = LogEntry {
+                term: state.term,
+                offset,
+                value: value(offset),
+                timestamp: self.now_millis(),
+                ..LogEntry::default()
+            };
+            (
+                entry,
+                Rc::clone(&leading.tracker),
+                Rc::clone(&leading.proposals),
+            )
+        };
+        let (size, max) = (entry.encoded_len() as usize, self.wal.max_entry_size());
+        if size > max {
+            return Err(LeaderError::EntryTooLarge { size, max });
+        }
+        self.wal.append_async(&entry, None).await?;
+        // Only once appended: an entry that fails to append takes no offset
+        let offset = tracker.next_offset();
+        proposals
+            .push(Proposal { entry, answer })
+            .map_err(|_| LeaderError::NotApplied { offset })?;
+        Ok(offset)
+    }
+
+    /// Syncs the log, and advances the head offset to the entries synced.
+    async fn sync(&self) -> Result<(), LeaderError> {
+        self.wal.sync().await?;
+        if let Some(leading) = &self.state.borrow().leading {
+            leading.tracker.advance_head_offset(self.wal.last_offset());
+        }
+        Ok(())
+    }
+
+    /// Stops leading the term: the entries not applied yet fail, and are left
+    /// to the next leader.
+    async fn stop_leading(&self) {
+        let leading = self.state.borrow_mut().leading.take();
+        if let Some(leading) = leading {
+            leading.proposals.close();
+            leading.tracker.close();
+            leading.applier.await;
+        }
+    }
+
+    /// Applies to the database the entries of the log after `commit_offset`,
+    /// the last one it applied, as Go's `applyAllEntriesIntoDB`.
+    async fn apply_all_entries(&self, commit_offset: i64) -> Result<(), LeaderError> {
+        let mut reader = self.wal.reader(commit_offset)?;
+        let mut buf = Vec::new();
+        let mut callback = WrapperUpdateCallback::default();
+        let mut response = WriteResponse::default();
+        while reader.has_next() {
+            let record = reader.read_next(&mut buf).await?;
+            let entry = LogEntryView::decode_view(record.payload)
+                .map_err(StateMachineError::InvalidEntry)?;
+            response.clear();
+            apply_log_entry(&*self.db()?, &entry, &mut callback, &mut response).await?;
+            self.applied_offset.set(entry.offset);
+        }
+        Ok(())
+    }
+
+    async fn log_state(&self) -> Result<(EntryId, i64), LeaderError> {
+        get_log_state(&self.wal, &*self.db()?).await
+    }
+
+    async fn last_entry_id(&self) -> Result<EntryId, LeaderError> {
+        get_last_entry_id_in_wal(&self.wal).await
+    }
+
+    /// Closes the shard, as Go's `Close`: it stops leading, then closes the
+    /// log, then the database, which it flushes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Wal::close`] and of [`Db::close`]. The database is closed
+    /// even when the log fails to.
+    pub async fn close(&self) -> Result<(), LeaderError> {
+        let _role = self.role.write().await;
+        self.shut_down(false).await
+    }
+
+    /// Closes the shard, and removes its log and its database, as Go's
+    /// `DeleteShard`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidTerm`]: the term is before the shard's, which
+    ///   closes it.
+    /// - Those of [`Wal::delete`] and of [`Db::delete`].
+    pub async fn delete_shard(
+        &self,
+        request: &DeleteShardRequestView<'_>,
+    ) -> Result<(), LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        let term = self.term();
+        if request.term < term {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                new_term = request.term,
+                "Invalid term when deleting shard"
+            );
+            let _ = self.shut_down(false).await;
+            return Err(LeaderError::InvalidTerm {
+                term: request.term,
+                current: term,
+            });
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            "Deleting shard"
+        );
+        self.shut_down(true).await
+    }
+
+    async fn shut_down(&self, delete: bool) -> Result<(), LeaderError> {
+        self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
+        self.stop_leading().await;
+        let Some(db) = self.db.borrow_mut().take() else {
+            return Ok(());
+        };
+        let wal = if delete {
+            self.wal.delete().await
+        } else {
+            self.wal.close().await
+        };
+        // The log's trimming held the database only weakly, and it ended
+        // with the log; the applier ended before
+        if let Some(db) = Rc::into_inner(db) {
+            if delete {
+                db.delete().await?;
+            } else {
+                db.close().await?;
+            }
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            "Closed leader controller"
+        );
+        Ok(wal?)
+    }
+
+    /// The offset of the last entry applied to the database, as Go's
+    /// `CommitOffset`.
+    pub fn commit_offset(&self) -> i64 {
+        self.applied_offset.get()
+    }
+
+    /// The database, until the shard closes.
+    fn db(&self) -> Result<Rc<Db<F>>, LeaderError> {
+        self.db.borrow().clone().ok_or(LeaderError::NotLeader)
+    }
+
+    fn now_millis(&self) -> u64 {
+        let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
+        now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
+
+#[derive(Debug)]
+struct Proposal {
+    entry: LogEntry,
+    answer: Option<Answer>,
+}
+
+#[derive(Debug, Default)]
+struct Proposals {
+    queue: RefCell<VecDeque<Proposal>>,
+    waker: RefCell<Option<Waker>>,
+    closed: Cell<bool>,
+}
+
+impl Proposals {
+    fn push(&self, proposal: Proposal) -> Result<(), Proposal> {
+        if self.closed.get() {
+            return Err(proposal);
+        }
+        self.queue.borrow_mut().push_back(proposal);
+        self.wake();
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.closed.set(true);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+
+    async fn next(&self) -> Option<Proposal> {
+        poll_fn(|cx| {
+            if let Some(proposal) = self.queue.borrow_mut().pop_front() {
+                return Poll::Ready(Some(proposal));
+            }
+            if self.closed.get() {
+                return Poll::Ready(None);
+            }
+            *self.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+struct Applying<F: Fs> {
+    namespace: String,
+    shard: i64,
+    db: Rc<Db<F>>,
+    proposals: Rc<Proposals>,
+    waiter: ProgressWaiter,
+    applied_offset: Rc<Cell<i64>>,
+}
+
+/// Applies the committed entries of the term, one at a time and in the order
+/// of their offsets, as Go's `applyCommitted`. Once an entry fails to apply,
+/// other than as a rejected request, or the term ends, the entries left fail,
+/// and the next leader applies them from the log: moving on would apply the
+/// next entries without it.
+async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
+    let mut callback = WrapperUpdateCallback::default();
+    let mut ended = false;
+    while let Some(proposal) = applying.proposals.next().await {
+        let offset = proposal.entry.offset;
+        let result = if ended
+            || applying
+                .waiter
+                .wait_for_commit_offset(offset)
+                .await
+                .is_err()
+        {
+            ended = true;
+            Err(LeaderError::NotApplied { offset })
+        } else {
+            let result = apply(&applying.db, &proposal.entry, &mut callback).await;
+            match &result {
+                Err(error) if !is_applied(&result) => {
+                    tracing::error!(
+                        namespace = applying.namespace,
+                        shard = applying.shard,
+                        offset,
+                        %error,
+                        "Failed to apply a committed entry: the term applies no other entry"
+                    );
+                    ended = true;
+                }
+                _ => applying.applied_offset.set(offset),
+            }
+            result.map(|response| response.write_response)
+        };
+        if ended {
+            applying.proposals.close();
+        }
+        if let Some(answer) = proposal.answer {
+            let _ = answer.send(result);
+        }
+    }
+}
+
+/// Whether the apply of an entry that returned `result` is complete, as Go's
+/// `isApplied`: a rejected request has no effect, but its entry is applied.
+fn is_applied(result: &Result<ApplyResponse, LeaderError>) -> bool {
+    matches!(
+        result,
+        Ok(_) | Err(LeaderError::Db(DbError::WriteRejected(_)))
+    )
+}
+
+/// Applies `entry` as the proposal that it holds: a rejected write is a
+/// database error, as the clients get it.
+async fn apply<F: Fs>(
+    db: &Db<F>,
+    entry: &LogEntry,
+    callback: &mut WrapperUpdateCallback,
+) -> Result<ApplyResponse, LeaderError> {
+    let proposal = LogProposal::from_log_entry(entry)?;
+    Ok(proposal.apply(db, callback).await?)
+}
+
+/// The id of the last entry that the log synced, or the invalid one if it holds
+/// none, as Go's `getLastEntryIdInWal`.
+async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
+where
+    F: Fs,
+    E: From<WalError> + From<StateMachineError>,
+{
+    let mut reader = wal.reverse_reader();
+    if !reader.has_next() {
+        return Ok(EntryId {
+            term: INVALID_TERM,
+            offset: INVALID_OFFSET,
+            ..EntryId::default()
+        });
+    }
+    let mut buf = Vec::new();
+    let record = reader.read_next(&mut buf).await?;
+    let entry =
+        LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
+    Ok(EntryId {
+        term: entry.term,
+        offset: entry.offset,
+        ..EntryId::default()
+    })
+}
+
+/// The head of the log, and the commit offset of the database, as Go's
+/// `GetLogState`: with an empty log, the head is at the commit offset, of no
+/// term. A follower reports them for its election too.
+pub(crate) async fn get_log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
+where
+    F: Fs,
+    E: From<WalError> + From<DbError> + From<StateMachineError>,
+{
+    let commit_offset = db.read_commit_offset().await?;
+    let mut head = get_last_entry_id_in_wal::<F, E>(wal).await?;
+    if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
+        head = EntryId {
+            term: INVALID_TERM,
+            offset: commit_offset,
+            ..EntryId::default()
+        };
+    }
+    Ok((head, commit_offset))
+}
+
+fn write_entry_value(request: WriteRequest) -> Vec<u8> {
+    LogEntryValue {
+        value: WriteRequests {
+            writes: vec![request],
+            ..WriteRequests::default()
+        }
+        .into(),
+        ..LogEntryValue::default()
+    }
+    .encode_to_vec()
+}
+
+/// What the log asks of its shard: the offset of the last entry applied to
+/// the database, which its recovery and its trimming keep the entries after,
+/// and the flush of the database, before the trimming removes them.
+#[derive(Debug)]
+struct DbProvider<F: Fs> {
+    db: Weak<Db<F>>,
+    applied_offset: Rc<Cell<i64>>,
+}
+
+impl<F: Fs> CommitOffsetProvider for DbProvider<F> {
+    fn commit_offset(&self) -> i64 {
+        self.applied_offset.get()
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        match self.db.upgrade() {
+            Some(db) => Ok(db.flush().await?),
+            // The shard closed it, after the log
+            None => Ok(()),
+        }
+    }
+}
+
+/// Why the leader of a shard fails a call.
+#[derive(Debug, thiserror::Error)]
+pub enum LeaderError {
+    /// The term is not the shard's, or before it, as Go's `ErrInvalidTerm`.
+    #[error("{}", ProtocolError::InvalidTerm)]
+    InvalidTerm {
+        /// The term of the call.
+        term: i64,
+        /// The term of the shard.
+        current: i64,
+    },
+    /// The shard isn't in the status the call needs, as Go's
+    /// `ErrInvalidStatus`.
+    #[error("{}", ProtocolError::InvalidStatus)]
+    InvalidStatus {
+        /// The status of the shard.
+        status: ServingStatus,
+    },
+    /// A new term pins features that this binary doesn't support, as Go's
+    /// wrapped `ErrUnsupportedFeatures`.
+    #[error(
+        "term {term} pins features {features:?} not supported by this binary: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    UnsupportedFeatures {
+        /// The term.
+        term: i64,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// The database enabled features that the ensemble of the term doesn't
+    /// all support, as Go's wrapped `ErrUnsupportedFeatures`: a member without
+    /// them would apply the entries differently.
+    #[error(
+        "cannot lead term {term}: features {features:?} are enabled in the database but not \
+         supported by the whole ensemble: {}",
+        ProtocolError::UnsupportedFeatures
+    )]
+    MissingFeatures {
+        /// The term.
+        term: i64,
+        /// The features.
+        features: Vec<EnumValue<Feature>>,
+    },
+    /// The shard doesn't lead, as Go's `ErrNodeIsNotLeader`.
+    #[error("{}", ProtocolError::NodeIsNotLeader)]
+    NotLeader,
+    /// An entry larger than a segment of the log, as Go's wrapped
+    /// `ErrWALEntryTooLarge`.
+    #[error("{size} bytes, larger than {max}: invalid argument: entry too large")]
+    EntryTooLarge {
+        /// The size of the entry, encoded.
+        size: usize,
+        /// The size of the largest entry.
+        max: usize,
+    },
+    /// The entry was appended, but not applied by this term: it ended, or an
+    /// entry before it failed to apply. As Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error(
+        "oxia: the term ended before applying the entry {offset}: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    NotApplied {
+        /// The offset of the entry.
+        offset: i64,
+    },
+    /// A term with followers, which are not ported yet.
+    #[error(
+        "the replication to followers is not supported yet: replication factor {replication_factor}"
+    )]
+    Replication {
+        /// The replication factor of the term.
+        replication_factor: u32,
+    },
+    /// The log failed.
+    #[error("{0}")]
+    Wal(#[from] WalError),
+    /// The database failed.
+    #[error("{0}")]
+    Db(#[from] DbError),
+    /// An entry of the log doesn't apply.
+    #[error("{0}")]
+    Apply(#[from] StateMachineError),
+    /// The tracker of the offsets closed before the entries were committed.
+    #[error("{0}")]
+    Tracker(#[from] QuorumAckError),
+    /// The shard is closed, as Go's `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    Closed,
+}
+
+#[cfg(test)]
+mod tests;
