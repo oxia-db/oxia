@@ -81,7 +81,7 @@ mod notifications;
 mod sequences;
 pub(crate) mod split_deferred_filter;
 mod split_filter;
-mod split_notifications;
+pub mod split_notifications;
 mod term;
 
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
@@ -437,6 +437,12 @@ impl<F: Fs> Db<F> {
         self.features.get()
     }
 
+    /// The store, for what needs it directly, such as
+    /// [`filter_db_for_split`], as Go's `RawKV`.
+    pub fn raw_kv(&self) -> &Kv<F> {
+        &self.kv
+    }
+
     /// Enables `feature`, for the writes from now on, without recording it.
     pub fn enable_feature(&self, feature: Feature) {
         let mut features = self.features.get();
@@ -483,12 +489,6 @@ impl<F: Fs> Db<F> {
     /// The filter recorded by [`Db::set_split_filter`], if any.
     pub fn split_filter(&self) -> Option<SplitFilter> {
         self.split_filter.get()
-    }
-
-    /// The store, for what needs it directly, such as
-    /// [`filter_db_for_split`], as Go's `RawKV`.
-    pub fn raw_kv(&self) -> &Kv<F> {
-        &self.kv
     }
 
     /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,

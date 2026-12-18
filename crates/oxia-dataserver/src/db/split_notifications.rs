@@ -34,7 +34,7 @@ pub(super) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notificatio
 /// The `last_offset` of the batches that a split child inherits at a split,
 /// until it writes a batch of its own: every batch it holds until then is
 /// inherited.
-const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
+pub const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
 
 /// The notification batches that a split child copied from its parent, which
 /// the other child copied as well, as Go's `inheritedNotifications`: one entry
@@ -44,19 +44,20 @@ const INHERITED_NOTIFICATIONS_OPEN: i64 = i64::MAX;
 /// notifications that the child delivers of it. The batches of the child's own
 /// writes follow the last split: it delivers them all. It is recorded in JSON,
 /// with Go's field names.
-pub(super) type InheritedNotifications = Vec<InheritedNotificationsSplit>;
+pub type InheritedNotifications = Vec<InheritedNotificationsSplit>;
 
 /// The batches that a split child inherited at a split.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub(super) struct InheritedNotificationsSplit {
+pub struct InheritedNotificationsSplit {
     /// The offset of the last batch that the child inherited at the split, or
     /// [`INHERITED_NOTIFICATIONS_OPEN`].
-    pub(super) last_offset: i64,
+    pub last_offset: i64,
     /// The range of the key hashes of the notifications that the child
     /// delivers, of the batches it inherited at the split.
-    pub(super) min_hash: u32,
-    pub(super) max_hash: u32,
+    pub min_hash: u32,
+    /// The upper bound of that range, as `min_hash` is its lower bound.
+    pub max_hash: u32,
 }
 
 /// The range of the key hashes of the notifications that a split child, of
@@ -71,7 +72,7 @@ pub(super) struct InheritedNotificationsSplit {
 /// space knows that it is on that side of the split, and delivers its own
 /// range. Any other child delivers all the notifications: the subscriber gets
 /// those of its range twice, rather than miss the others.
-pub(super) fn split_notifications_range(
+pub fn split_notifications_range(
     child_range: &HashRange,
     parent_range: Option<&HashRange>,
 ) -> (u32, u32) {
@@ -96,7 +97,7 @@ pub(super) fn split_notifications_range(
 /// max_hash]`, as Go's `withSplit`: of the batches that its parent inherited,
 /// those in the range of the parent that are in this range too, and of the
 /// batches of the parent, those in this range, up to the batch it writes first.
-pub(super) fn with_split(
+pub fn with_split(
     in_: &[InheritedNotificationsSplit],
     min_hash: u32,
     max_hash: u32,
@@ -119,17 +120,14 @@ pub(super) fn with_split(
 
 /// Whether the child hasn't written a batch of its own since its last split,
 /// as Go's `open`.
-pub(super) fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
+pub fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
     in_.last()
         .is_some_and(|split| split.last_offset == INHERITED_NOTIFICATIONS_OPEN)
 }
 
 /// The inherited notifications of a child whose batches of the last split end
 /// at `last_offset`, as Go's `closedAt`.
-pub(super) fn closed_at(
-    in_: &[InheritedNotificationsSplit],
-    last_offset: i64,
-) -> InheritedNotifications {
+pub fn closed_at(in_: &[InheritedNotificationsSplit], last_offset: i64) -> InheritedNotifications {
     let mut res = in_.to_vec();
     if let Some(last) = res.last_mut() {
         last.last_offset = last_offset;
@@ -140,7 +138,7 @@ pub(super) fn closed_at(
 /// Keeps in `batches` the notifications that the child delivers, as Go's
 /// `filter`: it filters the batches it inherited. A batch left without
 /// notifications stays, so that the subscriber moves past its offset.
-pub(super) fn filter(
+pub fn filter(
     in_: &[InheritedNotificationsSplit],
     batches: &mut NotificationBatches,
 ) -> Result<(), DbError> {
@@ -168,9 +166,6 @@ pub(super) fn filter(
     Ok(())
 }
 
-/// Adds to `filtered` the batch at `offset`, encoded in `batch`, with the
-/// notifications whose key hash is in `[min_hash, max_hash]`, as Go's
-/// `filterNotificationBatch`.
 fn filter_notification_batch(
     offset: i64,
     batch: &[u8],
@@ -208,4 +203,4 @@ pub(super) fn put_inherited_notifications<F: Fs>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

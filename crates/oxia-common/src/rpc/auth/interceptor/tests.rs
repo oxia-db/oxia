@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 
 use http::HeaderValue;
 use oxia_runtime::Simulation;
@@ -115,6 +117,34 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
 }
 
 #[test]
+fn test_grpc_authentication_delegator_intercept_rejects_refused_token() {
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let sim = Simulation::new(1);
+    let delegator = GrpcAuthenticationDelegator::new(sim.runtime(), Rc::new(RefusingProvider));
+
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let status = tracing::subscriber::with_default(subscriber, || {
+        sim.block_on(delegator.intercept(&bearer("secret-token-12345678"), Some(peer())))
+    })
+    .unwrap_err();
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "refused: unauthenticated");
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("Failed to authenticate token"), "{logs}");
+    assert!(logs.contains("[REDACTED]12345678"), "{logs}");
+    assert!(!logs.contains("secret-token"), "{logs}");
+}
+
+#[test]
 fn test_redact_token() {
     let cases = [
         ("empty", "", "[REDACTED]"),
@@ -164,4 +194,30 @@ fn bearer(token: &str) -> HeaderMap {
 
 fn peer() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 1234))
+}
+
+struct RefusingProvider;
+
+impl AuthenticationProvider for RefusingProvider {
+    fn authenticate<'a>(&'a self, _: &'a Runtime, _: &'a str) -> Authenticated<'a> {
+        Box::pin(async {
+            Err(AuthError::Unauthenticated(
+                "refused: unauthenticated".to_owned(),
+            ))
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

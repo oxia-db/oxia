@@ -13,8 +13,9 @@
 // limitations under the License.
 
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
-//! of a port, the providers that check a token, of which OIDC is the only
-//! one, and the interceptor that checks the bearer token of each call.
+//! of a port, the interface of the providers that check a token, of which OIDC
+//! is the only one, the cache of the tokens they verified, and the interceptor
+//! that checks the bearer token of each call.
 //!
 //! A server makes its provider once, and each core takes a copy of its own,
 //! [`OidcProvider`] being `Send` and `Clone`: the copies share nothing, so
@@ -36,6 +37,7 @@ pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, T
 pub use oidc::{
     ALLOWED_AUDIENCE_DEFAULT_VALUE, DEFAULT_USER_NAME_CALM, IssuerConfig, OidcOptions, OidcProvider,
 };
+pub use token_cache::TokenCache;
 
 #[cfg(test)]
 pub(crate) mod tests;

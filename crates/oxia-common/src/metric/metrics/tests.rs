@@ -129,7 +129,9 @@ fn test_gather_orders_the_series_of_a_family() {
 
 /// An executable whose name isn't UTF-8 names the service after it all the
 /// same, as Go does: in a process of its own, of a link to the test binary
-/// under such a name.
+/// under such a name. Only on Linux: macOS's APFS refuses a file name that
+/// isn't UTF-8, so no executable there has one.
+#[cfg(target_os = "linux")]
 #[test]
 fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
     use std::os::unix::ffi::OsStrExt;

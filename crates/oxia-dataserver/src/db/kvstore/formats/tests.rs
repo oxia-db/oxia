@@ -229,7 +229,7 @@ fn test_kv_db_conversion_read_failure() {
         fs.fail_when(move |op, path| op == Op::Read && path == second);
 
         // A factory of its own, whose cache holds none of the tables
-        let faulty = Factory::new(factory.env().clone(), factory.options.clone());
+        let faulty = Factory::new(factory.env.clone(), factory.options.clone());
         let err = faulty
             .new_kv(NAMESPACE, 0, Some(Encoder::Hierarchical))
             .await

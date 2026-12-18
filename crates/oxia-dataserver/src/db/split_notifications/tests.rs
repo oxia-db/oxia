@@ -26,7 +26,7 @@ use super::*;
 use crate::db::split_deferred_filter::tests::{
     apply_split_filter_step, control, partition_key_in, step_request,
 };
-use crate::db::split_filter::tests::{key_in_range, range, split_ranges};
+use crate::db::split_filter::tests::split_ranges;
 use crate::db::tests::{put, read_notifications, simulate, simulate_with_wal, text};
 use crate::db::{Db, DeferredSplitFilter, NoOpCallback};
 
@@ -49,8 +49,6 @@ fn test_split_notifications_range() {
             Some(&range(100, max)),
             (200, max),
         ),
-        // Without the range of the parent, a child that reaches a bound of the
-        // hash space is on that side, and any other delivers everything
         ("unknown parent, first child", range(0, 49), None, (0, 49)),
         (
             "unknown parent, last child",
@@ -74,10 +72,6 @@ fn test_split_notifications_range() {
     }
 }
 
-/// Follows a shard through two splits: of the whole hash space, at offset 10,
-/// then of its high child, whose low child is the shard, at offset 20. Of every
-/// batch, each notification is delivered by one of the three shards that
-/// replace the first one.
 #[test]
 fn test_inherited_notifications_filter() {
     let (keys, quarters) = quarter_keys();
@@ -100,12 +94,10 @@ fn test_inherited_notifications_filter() {
     for (name, child) in &children {
         for (offset, batch_keys) in filtered(child, &batches) {
             if offset == 25 {
-                // Its own batch, delivered whole
                 assert_eq!(batch_keys.len(), 4, "{name}, batch at {offset}");
                 continue;
             }
             if *name == "low" && offset == 15 {
-                // Not a batch of the low child: it has its own at this offset
                 continue;
             }
             delivered.entry(offset).or_default().extend(batch_keys);
@@ -117,8 +109,6 @@ fn test_inherited_notifications_filter() {
         assert_eq!(keys_of, keys, "batch at {offset}");
     }
 
-    // The shard of the third quarter delivers that quarter of the batch of the
-    // first shard, and the low half of the batch of the high child
     let expected: BTreeMap<i64, Vec<String>> = [
         (5, vec![keys[2].clone()]),
         (15, keys[..3].to_vec()),
@@ -131,7 +121,6 @@ fn test_inherited_notifications_filter() {
 #[test]
 fn test_inherited_notifications_filter_fails_on_corrupted_batch() {
     let in_ = with_split(&[], 0, u32::MAX);
-    // A notification that doesn't decode: the field 4, of one byte, 0xff
     let data = [4 << 3 | 2, 1, 0xff];
     let mut batches = NotificationBatches::default();
     batches.push(0, data, 1);
@@ -144,13 +133,41 @@ fn test_inherited_notifications_filter_fails_on_corrupted_batch() {
 }
 
 #[test]
+fn test_inherited_notifications_filter_without_split() {
+    let (keys, _) = quarter_keys();
+    let batches = [(5, keys.clone())];
+    assert_eq!(filtered(&[], &batches), batches.into());
+}
+
+#[test]
+fn test_inherited_notifications_filter_keeps_own_batches() {
+    let (keys, _) = quarter_keys();
+    let in_ = closed_at(&with_split(&[], 0, 0), 10);
+    let batches = [(15, keys.clone()), (25, keys.clone())];
+    assert_eq!(filtered(&in_, &batches), batches.into());
+}
+
+#[test]
+fn test_inherited_notifications_filter_keeps_batch_in_range() {
+    let (keys, _) = quarter_keys();
+    let in_ = closed_at(&with_split(&[], 0, u32::MAX), 10);
+    let batches = [(5, keys.clone()), (15, keys.clone())];
+    assert_eq!(filtered(&in_, &batches), batches.into());
+}
+
+#[test]
+fn test_is_open() {
+    let in_ = with_split(&[], 0, u32::MAX);
+    assert!(is_open(&in_));
+    assert!(!is_open(&closed_at(&in_, 10)));
+    assert!(!is_open(&[]));
+}
+
+#[test]
 fn test_closed_at_without_split() {
     assert!(closed_at(&[], 5).is_empty());
 }
 
-/// The high child of a split delivers, of the batches it inherits, those of
-/// its side of the split, until it writes its own batches, which it delivers
-/// whole.
 #[test]
 fn test_db_inherited_notifications() {
     simulate(async |stores| {
@@ -159,8 +176,6 @@ fn test_db_inherited_notifications() {
         let (left, right) = split_ranges();
         let whole = range(0, u32::MAX);
 
-        // A batch of the parent in the snapshot that seeds the child, and one
-        // that the child applies after it
         write(&child, &put_keys(&keys, None), 0, false).await;
         child
             .set_deferred_split_filter(filter_of(&right, 1), Some(&whole), 0)
@@ -170,8 +185,6 @@ fn test_db_inherited_notifications() {
         let inherited: BTreeMap<_, _> = [(0, keys[2..].to_vec()), (1, keys[2..].to_vec())].into();
         assert_eq!(read_notified_keys(&child, 0).await, inherited);
 
-        // The first writes of the child's own terms: the records it places by
-        // their partition key can have their key outside its range
         let pk = partition_key_in(&right);
         write(&child, &put_keys(&keys, Some(&pk)), 2, false).await;
         write(&child, &put_keys(&keys[..1], Some(&pk)), 3, false).await;
@@ -182,15 +195,12 @@ fn test_db_inherited_notifications() {
         let own: BTreeMap<_, _> = [(2, keys.clone()), (3, keys[..1].to_vec())].into();
         assert_eq!(read_notified_keys(&child, 2).await, own);
 
-        // The low child, which holds the same inherited batches, delivers the
-        // others
         let (min, max) = split_notifications_range(&left, Some(&whole));
         let low_child = closed_at(&with_split(&[], min, max), 1);
         let batches = [(0, keys.clone()), (1, keys.clone())];
         let others: BTreeMap<_, _> = [(0, keys[..2].to_vec()), (1, keys[..2].to_vec())].into();
         assert_eq!(filtered(&low_child, &batches), others);
 
-        // Recorded in the database
         child.close().await.unwrap();
         let child = stores.open(Encoder::Natural).await;
         assert_eq!(read_notified_keys(&child, 0).await, expected);
@@ -198,8 +208,6 @@ fn test_db_inherited_notifications() {
     });
 }
 
-/// A child whose deferred filter completes before it writes records there
-/// where its inherited batches end: its writes after it are its own.
 #[test]
 fn test_db_inherited_notifications_filter_completion() {
     simulate(async |stores| {
@@ -229,9 +237,6 @@ fn test_db_inherited_notifications_filter_completion() {
     });
 }
 
-/// The low child of the high child of a split delivers, of the batches of the
-/// first parent, those of the third quarter of the hash space, and of the
-/// batches of the high child, those of the low three quarters.
 #[test]
 fn test_db_inherited_notifications_child_of_child() {
     simulate(async |stores| {
@@ -268,8 +273,6 @@ fn test_db_inherited_notifications_child_of_child() {
     });
 }
 
-/// The batches of the parent end where the child writes its first batch: a
-/// write that fails to record it leaves them open, as it records them.
 #[test]
 fn test_db_close_inherited_notifications_fails_when_write_fails() {
     let mut failed = 0;
@@ -304,9 +307,6 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
     );
 }
 
-/// The last step of the filter records that the batches of the parent end
-/// before it: a step that fails to record it leaves the filter, and the
-/// inherited batches open.
 #[test]
 fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
     let mut failed = 0;
@@ -332,8 +332,6 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
     assert!(failed > 0, "no step failed");
 }
 
-/// A key whose hash is in each quarter of the hash space, sorted as the
-/// quarters, with the quarters.
 fn quarter_keys() -> (Vec<String>, Vec<HashRange>) {
     let quarter = u32::MAX / 4 + 1;
     (0..4)
@@ -345,8 +343,6 @@ fn quarter_keys() -> (Vec<String>, Vec<HashRange>) {
         .unzip()
 }
 
-/// The keys of the notifications of each of `batches`, of their offset, that
-/// a child with `in_` delivers, sorted.
 fn filtered(
     in_: &[InheritedNotificationsSplit],
     batches: &[(i64, Vec<String>)],
@@ -389,7 +385,6 @@ fn filtered(
         .collect()
 }
 
-/// The keys of the notifications of each batch from `start` on, sorted.
 async fn read_notified_keys(db: &Db<SimFs>, start: i64) -> BTreeMap<i64, Vec<String>> {
     let mut reader = db.notifications_reader(start);
     let batches = read_notifications(db, &mut reader).await.unwrap().unwrap();
@@ -420,7 +415,6 @@ fn put_keys(keys: &[String], partition_key: Option<&str>) -> WriteRequest {
     }
 }
 
-/// Applies `request` at `offset`, as the parent applied it if `parent`.
 async fn write(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
@@ -443,4 +437,19 @@ fn filter_of(hash_range: &HashRange, parent_term: i64) -> DeferredSplitFilter {
         parent_term,
         cursor: Vec::new(),
     }
+}
+
+fn range(min: u32, max: u32) -> HashRange {
+    HashRange {
+        min,
+        max,
+        ..HashRange::default()
+    }
+}
+
+fn key_in_range(format: &str, hash_range: &HashRange) -> String {
+    (0..1000)
+        .map(|i| format.replace("{}", &i.to_string()))
+        .find(|key| (hash_range.min..=hash_range.max).contains(&xxh332(key.as_bytes())))
+        .expect("no key in range")
 }

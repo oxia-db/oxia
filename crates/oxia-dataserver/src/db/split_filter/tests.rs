@@ -25,7 +25,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::db::Db;
 use crate::db::tests::{
-    Stores, batch_key, key_exists, notification_batch, notification_keys, put_raw, simulate,
+    Logs, Stores, batch_key, key_exists, notification_batch, notification_keys, put_raw, simulate,
     simulate_with_wal,
 };
 
@@ -596,6 +596,33 @@ fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
         });
     }
     assert!(failed > 0, "no chunk failed");
+}
+
+#[test]
+fn test_filter_db_for_split_logs() {
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        simulate(async |stores| {
+            let db = stores.open(Encoder::Hierarchical).await;
+            let (left, right) = split_ranges();
+            put_storage_entry(&db, &key_in_range("key-{}", &right), None).await;
+
+            filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+
+            db.close().await.unwrap();
+        });
+    });
+    let text = logs.text();
+    assert!(text.contains("Filtering database for shard split hash_range_min=0"));
+    assert!(text.contains("Split filter complete, committing deleted_keys=1"));
 }
 
 /// A filter that fails to be recorded isn't the database's.

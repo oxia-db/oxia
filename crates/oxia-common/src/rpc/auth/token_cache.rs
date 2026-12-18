@@ -38,19 +38,27 @@ struct TokenCacheEntry {
 }
 
 /// The cache of a core's provider, which only its core reads and writes.
+///
+/// It holds at most 10,000 tokens, and forgets all of them when a new one
+/// would go past that bound.
 #[derive(Debug, Clone, Default)]
-pub(super) struct TokenCache {
+pub struct TokenCache {
     entries: RefCell<HashMap<String, TokenCacheEntry>>,
 }
 
 impl TokenCache {
-    pub(super) fn get(&self, token: &str, now: SystemTime) -> Option<String> {
+    /// The user name of `token`, if it was verified and is still taken at
+    /// `now`.
+    pub fn get(&self, token: &str, now: SystemTime) -> Option<String> {
         let entries = self.entries.borrow();
         let entry = entries.get(token)?;
         (now < entry.expiry).then(|| entry.user_name.clone())
     }
 
-    pub(super) fn put(&self, token: &str, user_name: &str, expiry: SystemTime, now: SystemTime) {
+    /// Takes `token` as verified for `user_name` until `expiry`, or for at
+    /// most a minute from `now`, so that a revoked key stops being trusted
+    /// soon.
+    pub fn put(&self, token: &str, user_name: &str, expiry: SystemTime, now: SystemTime) {
         let expiry = expiry.min(now + TOKEN_CACHE_MAX_TTL);
         let mut entries = self.entries.borrow_mut();
         if entries.len() >= TOKEN_CACHE_MAX_ENTRIES {
