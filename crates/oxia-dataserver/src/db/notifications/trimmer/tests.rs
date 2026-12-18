@@ -156,6 +156,33 @@ fn test_notifications_trimmer_stops_when_database_closes() {
     });
 }
 
+/// The trimmer ends at its next pass once the store it trims is gone.
+#[test]
+fn test_notifications_trimmer_ends_once_the_store_is_gone() {
+    simulate(async |stores| {
+        let kv = stores.factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));
+        let kv = Rc::new(kv.await.unwrap());
+        let scratch = Rc::default();
+        let tracker = Rc::new(Tracker::new(-1, -1, &[]));
+        let runtime = &stores.runtime;
+        let trimmer = NotificationsTrimmer::start(
+            runtime,
+            NAMESPACE,
+            1,
+            &kv,
+            &scratch,
+            &tracker,
+            IDLE_RETENTION,
+        );
+        Rc::into_inner(kv).unwrap().close().await.unwrap();
+        runtime.sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL * 2).await;
+
+        let before = runtime.now();
+        trimmer.close().await;
+        assert_eq!(runtime.now(), before);
+    });
+}
+
 #[test]
 fn test_notifications_trimmer_trim_notifications() {
     for cached in [false, true] {

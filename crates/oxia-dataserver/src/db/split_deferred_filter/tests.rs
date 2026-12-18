@@ -526,6 +526,28 @@ fn test_deferred_split_filter_unreadable_record() {
     });
 }
 
+/// A write of the child leaves a record whose entry can't be read to the
+/// write, which fails on it.
+#[test]
+fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
+    simulate(async |stores| {
+        let (_, right) = split_ranges();
+        let db = stores.open(Encoder::Natural).await;
+        let key = key_in_range("other-{}", &right);
+        put_raw(&db, key.as_bytes(), &[0xff, 0xff]).await;
+        set_left_child_filter(&db).await;
+
+        let request = WriteRequest {
+            puts: vec![put(&key, "child")],
+            ..WriteRequest::default()
+        };
+        let err = write(&db, &request, 100).await.unwrap_err();
+        assert!(matches!(err, DbError::CorruptedRecord { .. }), "{err}");
+        assert!(key_exists(&db, key.as_bytes()).await);
+        db.close().await.unwrap();
+    });
+}
+
 /// A range scan that starts before the last step skips the records that the
 /// step deletes, which its iterator still holds.
 #[test]

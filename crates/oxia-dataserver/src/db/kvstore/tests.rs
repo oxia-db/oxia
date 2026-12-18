@@ -3108,6 +3108,7 @@ pub(crate) enum Op {
     SyncDir,
     DiskUsage,
     Lock,
+    Len,
     Read,
 }
 
@@ -3227,6 +3228,7 @@ impl Disk for FaultDisk {
     type Class = ();
 
     async fn len(&self) -> roble::Result<u64> {
+        self.fs.check(Op::Len, &self.path)?;
         self.disk.len().await
     }
 

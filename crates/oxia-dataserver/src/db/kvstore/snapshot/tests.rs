@@ -19,7 +19,9 @@ use oxia_common::compare::Encoder;
 use roble::{Fs, WriteBuf};
 
 use super::*;
-use crate::db::kvstore::tests::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
+use crate::db::kvstore::tests::{
+    NAMESPACE, Op, new_kv, on_disk, put_keys, read_snapshot, simulate,
+};
 use crate::db::kvstore::{MAX_SNAPSHOT_CHUNK_SIZE, formats};
 
 /// As Go's `TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists`.
@@ -180,6 +182,23 @@ fn test_snapshot_chunk_fails_on_filesystem_errors() {
             kv.close().await.unwrap();
         });
     }
+}
+
+/// The read of a chunk fails when the size of its file can't be read.
+#[test]
+fn test_snapshot_chunk_fails_when_the_size_of_the_file_fails() {
+    on_disk("snapshot-len", async |factory, fs| {
+        let kv = factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));
+        let kv = kv.await.unwrap();
+        let mut snapshot = kv.snapshot().await.unwrap();
+        fs.fail_when(|op, _| op == Op::Len);
+        let err = snapshot.chunk().await.unwrap_err();
+        assert!(err.to_string().contains("injected (Len)"), "{err}");
+        fs.heal();
+        assert!(snapshot.file.is_none());
+        snapshot.close().await.unwrap();
+        kv.close().await.unwrap();
+    });
 }
 
 /// As Go's `TestPebbleSnapshotChunkClosesFileOfChunkMultipleSize`: a file of
