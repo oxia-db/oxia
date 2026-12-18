@@ -556,42 +556,12 @@ impl<F: Fs + 'static> LeaderController<F> {
         Ok(())
     }
 
-    /// The head of the log, and the commit offset of the database, as Go's
-    /// `GetLogState`: with an empty log, the head is at the commit offset, of
-    /// no term.
     async fn log_state(&self) -> Result<(EntryId, i64), LeaderError> {
-        let commit_offset = self.db()?.read_commit_offset().await?;
-        let mut head = self.last_entry_id().await?;
-        if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
-            head = EntryId {
-                term: INVALID_TERM,
-                offset: commit_offset,
-                ..EntryId::default()
-            };
-        }
-        Ok((head, commit_offset))
+        get_log_state(&self.wal, &*self.db()?).await
     }
 
-    /// The id of the last entry that the log synced, or the invalid one if it
-    /// holds none, as Go's `getLastEntryIdInWal`.
     async fn last_entry_id(&self) -> Result<EntryId, LeaderError> {
-        let mut reader = self.wal.reverse_reader();
-        if !reader.has_next() {
-            return Ok(EntryId {
-                term: INVALID_TERM,
-                offset: INVALID_OFFSET,
-                ..EntryId::default()
-            });
-        }
-        let mut buf = Vec::new();
-        let record = reader.read_next(&mut buf).await?;
-        let entry =
-            LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
-        Ok(EntryId {
-            term: entry.term,
-            offset: entry.offset,
-            ..EntryId::default()
-        })
+        get_last_entry_id_in_wal(&self.wal).await
     }
 
     /// Closes the shard, as Go's `Close`: it stops leading, then closes the
@@ -773,6 +743,52 @@ impl<F: Fs + 'static> LeaderController<F> {
         }
         Ok(())
     }
+}
+
+/// The id of the last entry that the log synced, or the invalid one if it holds
+/// none, as Go's `getLastEntryIdInWal`.
+async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
+where
+    F: Fs,
+    E: From<WalError> + From<StateMachineError>,
+{
+    let mut reader = wal.reverse_reader();
+    if !reader.has_next() {
+        return Ok(EntryId {
+            term: INVALID_TERM,
+            offset: INVALID_OFFSET,
+            ..EntryId::default()
+        });
+    }
+    let mut buf = Vec::new();
+    let record = reader.read_next(&mut buf).await?;
+    let entry =
+        LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
+    Ok(EntryId {
+        term: entry.term,
+        offset: entry.offset,
+        ..EntryId::default()
+    })
+}
+
+/// The head of the log, and the commit offset of the database, as Go's
+/// `GetLogState`: with an empty log, the head is at the commit offset, of no
+/// term. A follower reports them for its election too.
+pub(crate) async fn get_log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
+where
+    F: Fs,
+    E: From<WalError> + From<DbError> + From<StateMachineError>,
+{
+    let commit_offset = db.read_commit_offset().await?;
+    let mut head = get_last_entry_id_in_wal::<F, E>(wal).await?;
+    if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
+        head = EntryId {
+            term: INVALID_TERM,
+            offset: commit_offset,
+            ..EntryId::default()
+        };
+    }
+    Ok((head, commit_offset))
 }
 
 /// What the log asks of its shard: the offset of the last entry applied to

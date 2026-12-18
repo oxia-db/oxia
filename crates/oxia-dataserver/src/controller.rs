@@ -14,8 +14,9 @@
 
 //! The roles of a shard, as `oxiad/dataserver/controller` is in Go.
 //!
-//! Not ported yet: the leader and follower controllers.
+//! Not ported yet: the followers of a leader.
 
+pub mod follow;
 pub mod lead;
 pub mod shards_director;
 pub mod statemachine;

@@ -288,6 +288,11 @@ impl<F: Fs> Db<F> {
         self.kv.close().await
     }
 
+    /// Closes the store and removes its files, as Go's `Delete`.
+    pub async fn delete(self) -> Result<(), DbError> {
+        self.kv.delete().await
+    }
+
     /// Enables or disables the notifications, which the writes record, and
     /// the readers read. A reader that waits keeps waiting.
     pub fn enable_notifications(&self, enabled: bool) {
