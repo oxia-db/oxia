@@ -30,4 +30,4 @@ pub mod grpc_server;
 pub mod grpcmetrics;
 pub mod instance_id;
 pub mod metadata;
-mod tcp;
+pub(crate) mod tcp;

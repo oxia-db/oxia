@@ -1452,7 +1452,7 @@ pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
 
 /// Runs `run` with the logs, from the debug level, going nowhere: so that
 /// they are written.
-fn logging<T>(run: impl FnOnce() -> T) -> T {
+pub(crate) fn logging<T>(run: impl FnOnce() -> T) -> T {
     // As in the tests of the listener: with a second subscriber, each log
     // asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
