@@ -411,6 +411,9 @@ TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dataserver::controlle
 TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
+TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
+TestReadCheckpointFailsWithoutDatabase = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_fails_without_database" }
+TestReadCheckpointFailsOnCorruptState = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_fails_on_corrupt_state" }
 TestDB_Notifications = { ported = "oxia_dataserver::db::tests::test_db_notifications" }
 TestDB_NotificationsCancelWait = { ported = "oxia_dataserver::db::tests::test_db_notifications_cancel_wait" }
 TestDB_NotificationsCommitBeforeWaiterParks = { ported = "oxia_dataserver::db::tests::test_db_notifications_commit_before_waiter_parks" }
@@ -566,6 +569,10 @@ TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::seco
 TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 
 ["oxiad/dataserver/database/kvstore"]
+TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }
+TestOpenSnapshotReaderFailsWithoutDatabase = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_without_database" }
+TestSnapshotReaderGetRejectsRangeReads = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_snapshot_reader_get_rejects_range_reads" }
+TestSnapshotReaderGetReturnsReadError = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_snapshot_reader_get_returns_read_error" }
 TestPebbleMemTablesLeaveTheBlockCache = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_mem_tables_leave_the_block_cache" }
 TestPebbleMemTableSlots = { not_applicable = "The room that Go's factory adds to Pebble's cache for the memtables of the shards, which Pebble takes from its cache. roble's memtables take nothing from its cache, which test_factory_mem_tables_leave_the_block_cache checks." }
 TestPebbleDbConversionFromMarkerlessDb = { not_applicable = "The conversion of a store from the oldest key encoding, oxia-slash-spans, which roble can't read: the Rust server refuses a store without a marker, which a Go server of 0.15 or later converted when it opened it (D20). test_check_convert_db_refuses_legacy_encoding checks the refusal." }

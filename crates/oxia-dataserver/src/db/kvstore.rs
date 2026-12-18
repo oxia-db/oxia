@@ -65,8 +65,10 @@ use formats::DbConversion;
 
 mod formats;
 mod snapshot;
+mod snapshot_reader;
 
 pub use snapshot::{Snapshot, SnapshotChunk};
+pub use snapshot_reader::{SnapshotReader, open_snapshot_reader};
 
 /// The directory of the stores when the options give none.
 const DEFAULT_DATA_DIR: &str = "data";

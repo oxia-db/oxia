@@ -3763,7 +3763,7 @@ pub(crate) struct Stores {
     pub(crate) factory: Factory<SimFs>,
     pub(crate) fs: SimFs,
     pub(crate) runtime: Runtime,
-    env: StoreEnv<SimFs>,
+    pub(crate) env: StoreEnv<SimFs>,
     options: FactoryOptions,
 }
 
