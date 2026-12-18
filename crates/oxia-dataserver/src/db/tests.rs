@@ -816,6 +816,103 @@ fn test_db_same_key_mutations() {
     });
 }
 
+#[test]
+fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Hierarchical).await;
+        let key = "/runs/r/notification/key-00004944";
+        write(&db, &puts(vec![put(key, "v0")]), 0).await.unwrap();
+        let request = WriteRequest {
+            deletes: vec![delete(key)],
+            ..Default::default()
+        };
+        let response = write(&db, &request, 1).await.unwrap();
+        assert_eq!(delete_statuses(&response), [Status::OK]);
+
+        let request = puts(vec![put(key, "v1"), put(key, "v1")]);
+        let response = write(&db, &request, 2).await.unwrap();
+        assert_eq!(
+            put_results(&response),
+            [(Status::OK, Some((1, 0))), (Status::OK, Some((2, 1)))]
+        );
+        let batch = notification_batch(&db, 2).await.unwrap();
+        let modified = (
+            key.to_string(),
+            NotificationType::KEY_MODIFIED,
+            Some(2),
+            None,
+        );
+        assert_eq!(summary(&batch).3, [modified]);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_random_writes_match_a_model() {
+    for (seed, encoder) in [(1, Encoder::Hierarchical), (2, Encoder::Natural)] {
+        simulate(async |stores| {
+            let mut random = Lcg(seed);
+            let key = |index: u64| format!("/runs/r/notification/key-{index:08}");
+            let mut model = std::collections::BTreeMap::<String, i64>::new();
+            let mut db = stores.open(encoder).await;
+            for offset in 0..3000 {
+                let mut request = WriteRequest::default();
+                let mut ranges = Vec::new();
+                for _ in 0..=random.below(4) {
+                    match random.below(10) {
+                        0..=5 => request.puts.push(put(key(random.below(400)), "v")),
+                        6..=8 => request.deletes.push(delete(&key(random.below(400)))),
+                        _ => {
+                            let start = random.below(400);
+                            ranges.push((key(start), key(start + random.below(300))));
+                        }
+                    }
+                }
+                let mut expected_counts = Vec::new();
+                for put in &request.puts {
+                    let key = text(&put.key);
+                    let count = model.get(&key).map_or(0, |count| count + 1);
+                    model.insert(key, count);
+                    expected_counts.push(count);
+                }
+                let expected_found: Vec<_> = request
+                    .deletes
+                    .iter()
+                    .map(|delete| model.remove(&text(&delete.key)).is_some())
+                    .collect();
+                for (start, end) in &ranges {
+                    model.retain(|key, _| key < start || key >= end);
+                    request.delete_ranges.push(delete_range(start, end));
+                }
+
+                let response = write(&db, &request, offset).await.unwrap();
+                let counts: Vec<_> = response
+                    .puts
+                    .iter()
+                    .map(|put| put.version.as_option().unwrap().modifications_count)
+                    .collect();
+                assert_eq!(counts, expected_counts, "offset {offset}");
+                let found: Vec<_> = delete_statuses(&response)
+                    .into_iter()
+                    .map(|status| status == Status::OK)
+                    .collect();
+                assert_eq!(found, expected_found, "offset {offset}");
+                match random.below(50) {
+                    0 => db.kv.flush().await.unwrap(),
+                    1 => {
+                        db.close().await.unwrap();
+                        db = stores.open(encoder).await;
+                    }
+                    _ => {}
+                }
+            }
+            let expected: Vec<_> = model.into_keys().collect();
+            assert_eq!(list_all(&db).await, expected);
+            db.close().await.unwrap();
+        });
+    }
+}
+
 /// Each put of a key takes the next version id, and counts one more
 /// modification.
 #[test]
@@ -4595,4 +4692,16 @@ fn unhex(hex: &str) -> Vec<u8> {
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.
 pub(crate) fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound
+    }
 }
