@@ -45,12 +45,12 @@ fn test_help() {
 
 #[test]
 fn test_usage_error() {
-    let out = oxia_rs(&["server"]);
+    let out = oxia_rs(&["coordinator"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         String::from_utf8(out.stderr)
             .unwrap()
-            .contains("unrecognized subcommand 'server'")
+            .contains("unrecognized subcommand 'coordinator'")
     );
 }
 

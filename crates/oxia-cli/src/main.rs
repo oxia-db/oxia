@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn test_root_rejects_unknown_command() {
         assert_eq!(
-            parse(&["server"]).unwrap_err().kind(),
+            parse(&["coordinator"]).unwrap_err().kind(),
             ErrorKind::InvalidSubcommand
         );
     }
