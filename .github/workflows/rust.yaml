@@ -12,14 +12,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The Rust workspace (docs/rust). The Go jobs are in ci-build-test.yaml.
-name: CI Rust
+# The Rust workspace (docs/rust). The Go jobs are in go.yaml.
+name: CI (Rust)
 
 on:
   pull_request:
     branches:
       - main
       - 'release-*'
+    # What the workspace builds or tests from. None of these checks is
+    # required, so a pull request that skips them can still merge. The tests
+    # read the golden files and the test data of the Go code.
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      # The configuration of cargo and its tools, none of them in use yet
+      - '.cargo/**'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '*rustfmt.toml'
+      - '*clippy.toml'
+      - 'docs/rust/**'
+      - 'common/proto/**'
+      - '**/testdata/**'
+      - '.github/workflows/rust.yaml'
+      - '.github/scripts/rust/**'
   push:
     branches:
       - main
@@ -51,13 +69,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
         # Linux, where io_uring runs, and macOS, for development
-        os: [cncf-ubuntu-4-16-x86, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - platform: linux-x86_64
+            runner: cncf-ubuntu-4-16-x86
+          - platform: macos-arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -65,7 +87,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   coverage:
-    name: Coverage
+    name: Rust Coverage
     runs-on: cncf-ubuntu-4-16-x86
     permissions:
       contents: read
@@ -98,7 +120,7 @@ jobs:
       # job summary
       - name: Summarize
         id: summary
-        run: python3 .github/scripts/coverage-summary.py target/coverage.json
+        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json
       # Under coverage/rust on main: the baseline that pull requests are
       # measured against below. A pull request's run measures its merge with
       # the base, not its head, so it posts under coverage/rust/pr, which
@@ -124,7 +146,7 @@ jobs:
       # Above 99% of the lines (D25). After the totals, so that a run that
       # fails here has still said what the coverage was.
       - name: Fail below 99% of the lines
-        run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under 99
+        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under 99
       # What a pull request into main is measured against (D43): the totals
       # that the run on main posted as the coverage/rust status of its base
       # commit, so nothing is stored in the repository for it. A pull request
@@ -155,4 +177,4 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         env:
           BASE_LINES: ${{ steps.base.outputs.lines }}
-        run: python3 .github/scripts/coverage-summary.py target/coverage.json --fail-under "$BASE_LINES"
+        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under "$BASE_LINES"
