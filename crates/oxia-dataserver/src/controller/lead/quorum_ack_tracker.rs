@@ -25,8 +25,8 @@
 //! the writes in the order of their offsets (`docs/rust/2-architecture.md`
 //! §3.2).
 //!
-//! Not ported yet: the acker of an observer, such as a split child, whose
-//! acknowledgments don't count, which comes with the splits.
+//! The acker of an observer, such as a member of a split child, doesn't count
+//! for the commit offset ([`new_no_op_cursor_acker`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -35,6 +35,7 @@ use std::iter;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+use oxia_common::metric::SyncGauge;
 use oxia_common::quorum::majority;
 
 use super::bitset::BitSet;
@@ -79,9 +80,32 @@ struct Shared {
     /// The task of each waiter, while it waits, in the order the waiters came:
     /// a simulation wakes them in the same order at every run.
     waiters: RefCell<Vec<Rc<RefCell<Option<Waker>>>>>,
+    /// The gauges of the head and of the commit offsets, from
+    /// [`QuorumAckTracker::report_offsets`] until the tracker closes.
+    offset_gauges: RefCell<Option<OffsetGauges>>,
+}
+
+#[derive(Debug)]
+struct OffsetGauges {
+    head: SyncGauge,
+    commit: SyncGauge,
 }
 
 impl Shared {
+    fn set_head_offset(&self, head_offset: i64) {
+        self.head_offset.set(head_offset);
+        if let Some(gauges) = &*self.offset_gauges.borrow() {
+            gauges.head.record(head_offset);
+        }
+    }
+
+    fn set_commit_offset(&self, commit_offset: i64) {
+        self.commit_offset.set(commit_offset);
+        if let Some(gauges) = &*self.offset_gauges.borrow() {
+            gauges.commit.record(commit_offset);
+        }
+    }
+
     /// Wakes the waiters that wait, to check again what they wait for.
     fn wake_waiters(&self) {
         for slot in self.waiters.borrow().iter() {
@@ -113,7 +137,7 @@ impl Shared {
         if new_commit_offset > commit_offset {
             pending_acks.drain(..(new_commit_offset - commit_offset) as usize);
             drop(pending_acks);
-            self.commit_offset.set(new_commit_offset);
+            self.set_commit_offset(new_commit_offset);
             self.wake_waiters();
         }
     }
@@ -136,6 +160,7 @@ impl QuorumAckTracker {
                 cursors: Cell::new(0),
                 closed: Cell::new(false),
                 waiters: RefCell::default(),
+                offset_gauges: RefCell::new(None),
             }),
         }
     }
@@ -173,9 +198,9 @@ impl QuorumAckTracker {
         if shared.closed.get() || head_offset <= previous {
             return;
         }
-        shared.head_offset.set(head_offset);
+        shared.set_head_offset(head_offset);
         if shared.required_acks == 0 {
-            shared.commit_offset.set(head_offset);
+            shared.set_commit_offset(head_offset);
         } else {
             let added = (head_offset - previous) as usize;
             let acks = iter::repeat_n(BitSet::default(), added);
@@ -210,10 +235,20 @@ impl QuorumAckTracker {
         shared.ack_range(index as usize, shared.commit_offset.get() + 1, ack_offset);
         shared.cursors.set(index + 1);
         Ok(CursorAcker {
-            shared: Rc::clone(&self.shared),
+            shared: Some(Rc::clone(&self.shared)),
             index: index as usize,
             last_acked_offset: ack_offset,
         })
+    }
+
+    /// Reports the head offset to `head` and the commit offset to `commit`,
+    /// from now on until the tracker closes, which unregisters them, as Go's
+    /// leader registers the gauges of the tracker of the term that it leads.
+    pub fn report_offsets(&self, head: SyncGauge, commit: SyncGauge) {
+        let shared = &*self.shared;
+        head.record(shared.head_offset.get());
+        commit.record(shared.commit_offset.get());
+        *shared.offset_gauges.borrow_mut() = Some(OffsetGauges { head, commit });
     }
 
     /// A waiter, for a task that waits for the offsets to advance.
@@ -228,9 +263,10 @@ impl QuorumAckTracker {
 
     /// Closes the tracker, as Go's `Close`: the waits fail, and the
     /// acknowledgments and the advances of the head offset change nothing from
-    /// then on.
+    /// then on. The gauges of its offsets leave the export.
     pub fn close(&self) {
         self.shared.closed.set(true);
+        drop(self.shared.offset_gauges.borrow_mut().take());
         self.shared.wake_waiters();
     }
 }
@@ -245,7 +281,8 @@ impl Drop for QuorumAckTracker {
 /// The acknowledgments of the cursor of a follower, as Go's `CursorAcker`.
 #[derive(Debug)]
 pub struct CursorAcker {
-    shared: Rc<Shared>,
+    /// The tracker, or none for the acker of an observer.
+    shared: Option<Rc<Shared>>,
     /// The index of the cursor: its bit in the acknowledgments of an entry.
     index: usize,
     /// The offset of the last entry that the cursor acknowledged.
@@ -262,7 +299,9 @@ impl CursorAcker {
     /// only a broken or hostile follower sends, nor does any once the tracker
     /// is closed.
     pub fn ack(&mut self, offset: i64) {
-        let shared = &*self.shared;
+        let Some(shared) = self.shared.as_deref() else {
+            return;
+        };
         if shared.closed.get() || offset > shared.head_offset.get() {
             return;
         }
@@ -270,6 +309,16 @@ impl CursorAcker {
         let from = self.last_acked_offset.max(shared.commit_offset.get()) + 1;
         shared.ack_range(self.index, from, offset);
         self.last_acked_offset = self.last_acked_offset.max(offset);
+    }
+}
+
+/// The acker of an observer, such as a member of a split child, as Go's
+/// `NewNoOpCursorAcker`: its acknowledgments don't count for the commit offset.
+pub fn new_no_op_cursor_acker() -> CursorAcker {
+    CursorAcker {
+        shared: None,
+        index: 0,
+        last_acked_offset: -1,
     }
 }
 
