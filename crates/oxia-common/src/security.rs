@@ -24,7 +24,7 @@
 
 use std::fmt;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use compio_tls::rustls::client::ResolvesClientCert;
 use compio_tls::rustls::client::danger::{
@@ -178,17 +178,22 @@ pub struct ClientTlsConfig {
 impl ClientTlsConfig {
     /// The configuration that grpc-go dials a target of TLS, `tls://`, with
     /// when it's given none: TLS 1.2 at least, the certificates of the system,
-    /// and the host of the target.
+    /// and the host of the target. The certificates are read once, by the
+    /// first call of the process.
     pub fn system() -> ClientTlsConfig {
-        let provider = Arc::new(ring_provider());
-        let mut config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("checked: ring's provider speaks the default versions")
-            .with_root_certificates(system_cert_pool())
-            .with_no_client_auth();
-        config.alpn_protocols = vec![ALPN_H2.to_vec()];
+        static SYSTEM: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+        let config = SYSTEM.get_or_init(|| {
+            let provider = Arc::new(ring_provider());
+            let mut config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("checked: ring's provider speaks the default versions")
+                .with_root_certificates(system_cert_pool())
+                .with_no_client_auth();
+            config.alpn_protocols = vec![ALPN_H2.to_vec()];
+            Arc::new(config)
+        });
         ClientTlsConfig {
-            config: Arc::new(config),
+            config: Arc::clone(config),
             server_name: String::new(),
         }
     }

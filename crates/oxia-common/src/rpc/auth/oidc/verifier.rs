@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,6 +37,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_tls::TlsConnector;
+use compio_tls::rustls::ClientConfig;
 use http::header::{CACHE_CONTROL, HOST, LOCATION, USER_AGENT};
 use http::{Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty};
@@ -939,14 +940,23 @@ async fn get_once(
     if !https {
         return request(runtime, TcpIo::new(stream), uri, no_cache).await;
     }
-    let mut config = (*ClientTlsConfig::system().config).clone();
-    config.alpn_protocols.clear();
-    let connector = TlsConnector::from(Arc::new(config));
+    let connector = TlsConnector::from(Arc::clone(http_tls_config()));
     let stream = connector
         .connect(host, stream)
         .await
         .map_err(|error| format!("tls: {error}"))?;
     request(runtime, TlsIo::new(stream), uri, no_cache).await
+}
+
+/// The TLS of the fetches: the system's, which offers HTTP/2 with ALPN, without
+/// it, the client speaking HTTP/1.1 alone. Made once.
+fn http_tls_config() -> &'static Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let mut config = (*ClientTlsConfig::system().config).clone();
+        config.alpn_protocols.clear();
+        Arc::new(config)
+    })
 }
 
 async fn request<I>(
