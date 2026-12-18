@@ -92,8 +92,15 @@ fn main() -> ExitCode {
     } else {
         logs.init();
     }
-    let mut out = io::stdout().lock();
-    match run(cli, &mut out).and_then(|()| out.flush()) {
+    // The data server logs from all its threads: stdout stays unlocked
+    let result = match cli.command {
+        Some(Command::Server(cmd)) => cmd.exec(),
+        _ => {
+            let mut out = io::stdout().lock();
+            run(cli, &mut out).and_then(|()| out.flush())
+        }
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
