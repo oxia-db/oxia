@@ -59,6 +59,7 @@ use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 pub mod kvstore;
 mod notifications;
 mod sequences;
+pub mod split_notifications;
 mod term;
 
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
@@ -1472,6 +1473,9 @@ pub enum DbError {
     /// or which a control request enables.
     #[error("features not supported by this binary: {0:?}")]
     UnsupportedFeatures(Vec<EnumValue<Feature>>),
+    /// A notification batch that a split filters doesn't decode.
+    #[error("failed to deserialize notification batch: {0}")]
+    CorruptedNotificationBatch(#[source] DecodeError),
     /// The store holds `key`, a record of a split child, whose writes the
     /// splits change: they are not ported yet.
     #[error(

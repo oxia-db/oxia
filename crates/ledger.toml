@@ -451,6 +451,10 @@ TestDBGetSequenceUpdatesAboveMaxInt64 = { ported = "oxia_dataserver::db::tests::
 TestDB_OverrideVersionId = { ported = "oxia_dataserver::db::tests::test_db_override_version_id" }
 TestDB_ChecksumPersistence = { ported = "oxia_dataserver::db::tests::test_db_checksum_persistence" }
 TestDB_ChecksumUpdatesOnWrite = { ported = "oxia_dataserver::db::tests::test_db_checksum_updates_on_write" }
+TestSplitNotificationsRange = { ported = "oxia_dataserver::db::split_notifications::tests::test_split_notifications_range" }
+TestInheritedNotifications_Filter = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter" }
+TestInheritedNotificationsFilterFailsOnCorruptedBatch = { ported = "oxia_dataserver::db::split_notifications::tests::test_inherited_notifications_filter_fails_on_corrupted_batch" }
+TestInheritedNotificationsFilterFailsWhenMarshalFails = { not_applicable = "A batch of notifications is encoded with buffa, which has no error to fail with." }
 TestDB_ChecksumDeterministic = { ported = "oxia_dataserver::db::tests::test_db_checksum_deterministic" }
 TestDB_ShowInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_show_internal_keys" }
 TestDeserializeMetadata = { not_applicable = "Go's DeserializeMetadata decodes a record without its value into an entry of the pool, and copies out the strings that would point into the buffer, which the test overwrites. Rust decodes a record as a view of its bytes, which the borrow checker keeps alive and unchanged while the view lives: nothing is copied, and nothing outlives the bytes. The tests that read the records check the fields, e.g. test_db_get_client_identity." }
