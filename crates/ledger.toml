@@ -626,7 +626,7 @@ TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_da
 TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
 TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter" }
 # Owed: TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails, for a check of an entry that fails, which comes with a hook of the database.
-# Owed: TestLeaderControllerReportsTheObserverAckOffsetGauge, for the gauge of the ack offset of an observer, which comes with the metrics of the data server.
+TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_the_observer_ack_offset_gauge" }
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
 TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }
@@ -656,7 +656,7 @@ TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_da
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
 # Owed: TestLeaderControllerBecomeLeaderFailsWhenTheWalEntriesCantBeApplied, for the failure of the database, which comes with its failpoints in the leader's tests. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied checks an entry that doesn't decode.
-# Owed: TestLeaderControllerReportsOffsetGaugesWhileLeading, for the leader's gauges of its head and commit offsets, oxia_server_leader_head_offset and oxia_server_leader_commit_offset, which come with the leader's metrics.
+TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_offset_gauges_while_leading" }
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }

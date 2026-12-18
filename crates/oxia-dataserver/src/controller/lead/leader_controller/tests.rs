@@ -34,6 +34,7 @@ use super::*;
 use crate::controller::lead::follower_cursor::tests::NoSnapshot;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
+use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
@@ -838,6 +839,43 @@ fn test_leader_controller_propose_record_checksum() {
     });
 }
 
+/// The leader reports the checksum of its database once it applies a
+/// `RecordChecksumRequest`, and the CRC of the request's record in its log,
+/// and the latency of its writes. Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_its_checksums() {
+    simulate(async |env| {
+        let namespace = "leader-checksums";
+        let lc = env.open_in(namespace).await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+
+        lc.propose_record_checksum().await;
+        let db_checksum = lc.db().unwrap().checksum();
+        let last = entries(&lc).await.last().unwrap().offset;
+        let mut reader = lc.wal.reader(last - 1).unwrap();
+        let mut buf = Vec::new();
+        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
+        assert_eq!(
+            kv_metric("oxia_dataserver_db_checksum_count", namespace),
+            Some(f64::from(db_checksum.0))
+        );
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        let writes = kv_metric(
+            "oxia_server_leader_write_latency_milliseconds_count",
+            namespace,
+        );
+        // The feature's entry, the write, and the request of the checksum
+        assert_eq!(writes, Some(3.0));
+        lc.close().await.unwrap();
+    });
+}
+
 /// Not in the Go tests.
 #[test]
 fn test_leader_controller_propose_record_checksum_logs_a_failure() {
@@ -1637,6 +1675,56 @@ fn test_leader_controller_remove_observer() {
 }
 
 #[test]
+fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 1, "ack-gauge-observer", invalid, Some(7))
+            .await
+            .unwrap();
+        let labels = ["follower=\"ack-gauge-observer:7\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_observer_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        // Unlike Go, which leaves it, the gauge goes with the observer
+        remove_observer(&lc, 1, "ack-gauge-observer", 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            metric("oxia_server_observer_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// The leader reports the ack offset of each of its followers while it leads
+/// the term. Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let request = become_leader_request(
+            1,
+            3,
+            &[("ack-gauge-follower", INVALID_TERM, INVALID_OFFSET)],
+        );
+        become_leader_with(&lc, &request).await.unwrap();
+        let labels = ["follower=\"ack-gauge-follower\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_follower_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(
+            metric("oxia_server_follower_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_notifications() {
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -1964,6 +2052,38 @@ fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
     });
 }
 
+#[test]
+fn test_leader_controller_reports_offset_gauges_while_leading() {
+    simulate(async |env| {
+        let namespace = "leader-offset-gauges";
+        let lc = env.open_in(namespace).await;
+        let gauges = || {
+            (
+                kv_metric("oxia_server_leader_head_offset", namespace),
+                kv_metric("oxia_server_leader_commit_offset", namespace),
+            )
+        };
+        let wal_last_offset = || Some(lc.wal.last_offset() as f64);
+
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        assert_eq!(gauges(), (wal_last_offset(), wal_last_offset()));
+
+        // A fenced node does not lead the shard: it doesn't report the offsets
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(gauges(), (None, None));
+
+        new_term(&lc, 3).await.unwrap();
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
+        assert_eq!(gauges(), (wal_last_offset(), wal_last_offset()));
+
+        lc.close().await.unwrap();
+        assert_eq!(gauges(), (None, None));
+    });
+}
+
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
     fs: SimFs,
@@ -1994,6 +2114,22 @@ impl Env {
             self.runtime.clone(),
             Rc::clone(&self.rpc),
             NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A leader of the shard of `namespace`, whose metrics no other test's
+    /// share.
+    async fn open_in(&self, namespace: &str) -> Rc<Lc> {
+        LeaderController::open(
+            &self.kv,
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            namespace,
             SHARD,
             Some(Encoder::Hierarchical),
         )

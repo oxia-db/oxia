@@ -24,6 +24,7 @@ use roble::sim::SimFs;
 use tokio::sync::{Mutex, mpsc};
 
 use super::*;
+use crate::db::kvstore::tests::metric;
 use crate::db::kvstore::{self, StoreEnv};
 use crate::db::tests::{Logs, put, puts, write};
 use crate::rpc::rpc_provider::SendSnapshotClient;
@@ -344,6 +345,66 @@ fn test_follower_cursor_send_snapshot() {
     });
 }
 
+/// The cursor of a follower, and that of an observer, record the snapshots
+/// that they send under their own names: those started, failed and completed,
+/// the bytes sent and the time of the transfers. Not in the Go tests.
+#[test]
+fn test_follower_cursor_records_its_snapshots() {
+    for observer in [false, true] {
+        simulate(async |mut env| {
+            write(&env.db, &puts(vec![put("key", "value")]), 0)
+                .await
+                .unwrap();
+            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let follower = format!("snapshot-metrics-{observer}");
+            let fc = if observer {
+                FollowerCursor::new_observer(
+                    &env.runtime,
+                    &follower,
+                    1,
+                    NAMESPACE,
+                    SHARD,
+                    Rc::clone(&env.provider),
+                    &tracker,
+                    Rc::clone(&env.wal),
+                    Rc::clone(&env.db),
+                    INVALID_OFFSET,
+                    None,
+                    None,
+                )
+            } else {
+                env.cursor_of(&follower, &tracker, INVALID_OFFSET)
+            };
+            env.next_snapshot().await;
+            let failure = Status::new(Code::Unavailable, "unavailable");
+            env.snapshot_responses.send(Err(failure)).unwrap();
+            env.next_snapshot().await;
+            env.snapshot_responses
+                .send(Ok(SnapshotResponse {
+                    ack_offset: 0,
+                    ..SnapshotResponse::default()
+                }))
+                .unwrap();
+            env.eventually(|| fc.ack_offset() == 0).await;
+
+            let prefix = if observer {
+                "oxia_server_observer_snapshots"
+            } else {
+                "oxia_server_snapshots"
+            };
+            let follower_label = format!("follower=\"{follower}\"");
+            let labels = [follower_label.as_str(), "namespace=\"default\""];
+            let value = |suffix| metric(&format!("{prefix}_{suffix}"), &labels);
+            assert_eq!(value("started_count_total"), Some(2.0));
+            assert_eq!(value("failed_count_total"), Some(1.0));
+            assert_eq!(value("completed_count_total"), Some(1.0));
+            assert_eq!(value("transfer_time_milliseconds_count"), Some(1.0));
+            assert!(value("sent_bytes_total").unwrap() > 0.0);
+            fc.close().await;
+        });
+    }
+}
+
 /// Closing the cursor while it sends a snapshot ends the send, and removes
 /// the files of the snapshot before the close returns.
 #[test]
@@ -590,6 +651,28 @@ struct Env {
 }
 
 impl Env {
+    fn cursor_of(
+        &self,
+        follower: &str,
+        tracker: &Rc<QuorumAckTracker>,
+        ack_offset: i64,
+    ) -> FollowerCursor {
+        FollowerCursor::new(
+            &self.runtime,
+            follower,
+            1,
+            NAMESPACE,
+            SHARD,
+            Rc::clone(&self.provider),
+            tracker,
+            Rc::clone(&self.wal),
+            Rc::clone(&self.db),
+            ack_offset,
+            false,
+        )
+        .unwrap()
+    }
+
     fn cursor(
         &self,
         tracker: &Rc<QuorumAckTracker>,
@@ -739,10 +822,8 @@ impl ReplicateStreamProvider for FakeProvider {
         term: i64,
         metadata: &[(&'static str, String)],
     ) -> Result<FakeStream, Status> {
-        assert_eq!(
-            (follower, namespace, shard, term),
-            ("f1", NAMESPACE, SHARD, 1)
-        );
+        assert!(follower == "f1" || follower.starts_with("snapshot-metrics-"));
+        assert_eq!((namespace, shard, term), (NAMESPACE, SHARD, 1));
         *self.metadata.borrow_mut() = metadata.to_vec();
         self.streams.set(self.streams.get() + 1);
         (self.get_replicate_stream.borrow_mut())()?;
@@ -763,10 +844,8 @@ impl ReplicateStreamProvider for FakeProvider {
         term: i64,
         metadata: &[(&'static str, String)],
     ) -> Result<FakeSnapshot, Status> {
-        assert_eq!(
-            (follower, namespace, shard, term),
-            ("f1", NAMESPACE, SHARD, 1)
-        );
+        assert!(follower == "f1" || follower.starts_with("snapshot-metrics-"));
+        assert_eq!((namespace, shard, term), (NAMESPACE, SHARD, 1));
         *self.snapshot_metadata.borrow_mut() = metadata.to_vec();
         self.snapshots.set(self.snapshots.get() + 1);
         self.open.set(self.open.get() + 1);

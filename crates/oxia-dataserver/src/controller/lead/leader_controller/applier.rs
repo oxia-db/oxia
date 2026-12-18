@@ -20,16 +20,17 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use buffa::{Message, MessageView};
+use oxia_common::crc::Checksum;
 use oxia_common::time::backoff::BackOff;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::Runtime;
+use oxia_runtime::{Instant, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::LeaderError;
+use super::{LeaderError, Metrics};
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
@@ -41,6 +42,10 @@ pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 #[derive(Debug)]
 pub(super) struct Proposal {
     pub(super) entry: LogEntry,
+    /// The CRC of the record of the entry in the log.
+    pub(super) crc: u32,
+    /// When the entry was proposed, which its write latency runs from.
+    pub(super) proposed_at: Instant,
     pub(super) answer: Option<Answer>,
 }
 
@@ -108,6 +113,7 @@ pub(super) struct Applying<F: Fs> {
     pub(super) proposals: Rc<Proposals>,
     pub(super) waiter: ProgressWaiter,
     pub(super) applied_offset: Rc<Cell<i64>>,
+    pub(super) metrics: Rc<Metrics>,
 }
 
 /// Applies the committed entries of the term, one at a time and in the order
@@ -130,12 +136,19 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
-            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
+            let mut checksum = None;
+            let mut result =
+                apply(&applying.db, &proposal.entry, &mut callback, &mut checksum).await;
             if !is_applied(&result) {
-                result = applying.retry_apply(offset, result, &mut callback).await;
+                result = applying
+                    .retry_apply(offset, result, &mut callback, &mut checksum)
+                    .await;
             }
             if is_applied(&result) {
                 applying.applied_offset.set(offset);
+                if let Some(checksum) = checksum {
+                    applying.metrics.record_checksums(checksum, proposal.crc);
+                }
             } else {
                 ended = true;
             }
@@ -144,6 +157,8 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
         if ended {
             applying.proposals.close();
         }
+        let latency = applying.runtime.now() - proposal.proposed_at;
+        applying.metrics.write_latency.record(latency);
         if let Some(answer) = proposal.answer {
             let _ = answer.send(result);
         }
@@ -168,6 +183,7 @@ impl<F: Fs> Applying<F> {
         offset: i64,
         mut result: Result<WriteResponse, LeaderError>,
         callback: &mut WrapperUpdateCallback,
+        checksum: &mut Option<Checksum>,
     ) -> Result<WriteResponse, LeaderError> {
         let mut backoff = BackOff::new(self.runtime.clone());
         while let Err(error) = &result
@@ -199,7 +215,7 @@ impl<F: Fs> Applying<F> {
                 // The failed apply can have modified the request, like the key
                 // of a sequential put: apply the entry as it was appended to
                 // the log
-                result = self.apply_from_wal(offset, callback).await;
+                result = self.apply_from_wal(offset, callback, checksum).await;
             }
         }
         result
@@ -211,6 +227,7 @@ impl<F: Fs> Applying<F> {
         &self,
         offset: i64,
         callback: &mut WrapperUpdateCallback,
+        checksum: &mut Option<Checksum>,
     ) -> Result<WriteResponse, LeaderError> {
         let mut reader = self.wal.reader(offset - 1)?;
         if !reader.has_next() {
@@ -220,7 +237,7 @@ impl<F: Fs> Applying<F> {
         let record = reader.read_next(&mut buf).await?;
         let entry =
             LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
-        apply(&self.db, &entry, callback).await
+        apply(&self.db, &entry, callback, checksum).await
     }
 }
 
@@ -228,6 +245,7 @@ async fn apply<F: Fs>(
     db: &Db<F>,
     entry: &LogEntry,
     callback: &mut WrapperUpdateCallback,
+    checksum: &mut Option<Checksum>,
 ) -> Result<WriteResponse, LeaderError> {
     let value =
         LogEntryValueView::decode_view(&entry.value).map_err(StateMachineError::InvalidEntry)?;
@@ -246,8 +264,10 @@ async fn apply<F: Fs>(
             }
         }
         Some(log_entry_value::Value::ControlRequest(request)) => {
-            db.process_control_request(*request, entry.offset, entry.timestamp, callback)
-                .await?;
+            *checksum = Some(
+                db.process_control_request(*request, entry.offset, entry.timestamp, callback)
+                    .await?,
+            );
         }
         None => return Err(StateMachineError::UnknownEntryType.into()),
     }

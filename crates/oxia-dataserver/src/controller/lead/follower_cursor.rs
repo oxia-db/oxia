@@ -20,11 +20,9 @@
 //! The cursor of an observer, such as a member of a split child, doesn't count
 //! for the commit offset, and seeds the observer with a snapshot.
 //!
-//! Not ported yet: the metrics of the snapshots: Go's
-//! `oxia_server_follower_cursor_snapshots_{started,completed,failed}`,
-//! `oxia_server_follower_cursor_snapshots_sent_bytes` and
-//! `oxia_server_follower_cursor_snapshots_transfer_time`, which come with the
-//! data server's metrics.
+//! A cursor records the snapshots that it sends, as Go's does: under
+//! `oxia_server_snapshots_*`, or `oxia_server_observer_snapshots_*` for an
+//! observer.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -37,6 +35,9 @@ use buffa::Message;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, ProtocolError,
+};
+use oxia_common::metric::{
+    Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::time::backoff::BackOff;
@@ -74,6 +75,103 @@ pub struct FollowerCursor {
 struct Offsets {
     last_pushed: Cell<i64>,
     ack_offset: Cell<i64>,
+    /// The gauge that the leader reads the ack offset from, once it gave it.
+    ack_offset_gauge: RefCell<Option<SyncGauge>>,
+}
+
+impl Offsets {
+    fn set_ack_offset(&self, ack_offset: i64) {
+        self.ack_offset.set(ack_offset);
+        if let Some(gauge) = &*self.ack_offset_gauge.borrow() {
+            gauge.record(ack_offset);
+        }
+    }
+}
+
+/// What a cursor records of the snapshots that it sends, as Go's
+/// `followerCursor` does.
+struct SnapshotMetrics {
+    transfer_time: LatencyHistogram,
+    started: Counter,
+    completed: Counter,
+    failed: Counter,
+    bytes_sent: Counter,
+}
+
+impl SnapshotMetrics {
+    fn new(observer: bool, namespace: &str, shard: i64, follower: &str) -> Self {
+        let labels = [
+            KeyValue::new("namespace", namespace.to_owned()),
+            KeyValue::new("shard", shard),
+            KeyValue::new("follower", follower.to_owned()),
+        ];
+        let count = Unit("count");
+        if observer {
+            SnapshotMetrics {
+                transfer_time: new_latency_histogram(
+                    "oxia_server_observer_snapshots_transfer_time",
+                    "The time taken to transfer a full snapshot to an observer",
+                    &labels,
+                ),
+                started: new_counter(
+                    "oxia_server_observer_snapshots_started",
+                    "The number of DB snapshots started for observers",
+                    count,
+                    &labels,
+                ),
+                completed: new_counter(
+                    "oxia_server_observer_snapshots_completed",
+                    "The number of DB snapshots completed for observers",
+                    count,
+                    &labels,
+                ),
+                failed: new_counter(
+                    "oxia_server_observer_snapshots_failed",
+                    "The number of DB snapshots failed for observers",
+                    count,
+                    &labels,
+                ),
+                bytes_sent: new_counter(
+                    "oxia_server_observer_snapshots_sent",
+                    "The amount of data sent as snapshot to observers",
+                    Unit::BYTES,
+                    &labels,
+                ),
+            }
+        } else {
+            SnapshotMetrics {
+                transfer_time: new_latency_histogram(
+                    "oxia_server_snapshots_transfer_time",
+                    "The time taken to transfer a full snapshot",
+                    &labels,
+                ),
+                started: new_counter(
+                    "oxia_server_snapshots_started",
+                    "The number of DB snapshots started",
+                    count,
+                    &labels,
+                ),
+                completed: new_counter(
+                    "oxia_server_snapshots_completed",
+                    "The number of DB snapshots completed",
+                    count,
+                    &labels,
+                ),
+                failed: new_counter(
+                    "oxia_server_snapshots_failed",
+                    "The number of DB snapshots failed",
+                    count,
+                    &labels,
+                ),
+                bytes_sent: new_counter(
+                    "oxia_server_snapshots_sent",
+                    "The amount of data sent as snapshot",
+                    Unit::BYTES,
+                    &labels,
+                ),
+            }
+        }
+    }
 }
 
 impl FollowerCursor {
@@ -178,7 +276,9 @@ impl FollowerCursor {
         let offsets = Rc::new(Offsets {
             last_pushed: Cell::new(ack_offset),
             ack_offset: Cell::new(ack_offset),
+            ack_offset_gauge: RefCell::new(None),
         });
+        let snapshot_metrics = SnapshotMetrics::new(role.observer, namespace, shard, follower);
         let cursor = Cursor {
             runtime: runtime.clone(),
             term,
@@ -195,6 +295,7 @@ impl FollowerCursor {
             back_off: RefCell::new(BackOff::new(runtime.clone())),
             closing: Cell::new(false),
             sending_snapshot: Cell::new(false),
+            snapshot_metrics,
         };
         let (close, closed) = oneshot::channel();
         let run = runtime.spawn(async move {
@@ -244,6 +345,14 @@ impl FollowerCursor {
     /// `AckOffset`.
     pub fn ack_offset(&self) -> i64 {
         self.offsets.ack_offset.get()
+    }
+
+    /// Reports the ack offset to `gauge`, from now on until the cursor ends,
+    /// which unregisters it, as Go's leader registers the gauge of the ack
+    /// offset of each of its cursors.
+    pub fn report_ack_offset(&self, gauge: SyncGauge) {
+        gauge.record(self.offsets.ack_offset.get());
+        *self.offsets.ack_offset_gauge.borrow_mut() = Some(gauge);
     }
 }
 
@@ -309,6 +418,7 @@ struct Cursor<F: Fs, R> {
     back_off: RefCell<BackOff>,
     closing: Cell<bool>,
     sending_snapshot: Cell<bool>,
+    snapshot_metrics: SnapshotMetrics,
 }
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
@@ -327,7 +437,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                     follower = self.follower,
                     "Follower reported not-member status, resetting ack offset to trigger snapshot"
                 );
-                self.offsets.ack_offset.set(INVALID_OFFSET);
+                self.offsets.set_ack_offset(INVALID_OFFSET);
                 self.offsets.last_pushed.set(INVALID_OFFSET);
             }
             let retry_after = self.back_off.borrow_mut().next_back_off();
@@ -356,7 +466,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 .await?;
         }
         if self.should_send_snapshot() {
-            self.send_snapshot().await?;
+            let timer = self.snapshot_metrics.transfer_time.timer(&self.runtime);
+            if let Err(error) = self.send_snapshot().await {
+                self.snapshot_metrics.failed.inc();
+                return Err(error);
+            }
+            timer.done();
         }
         if seeding && self.offsets.ack_offset.get() == INVALID_OFFSET {
             return Err(CursorError::SnapshotWithoutEntry);
@@ -401,6 +516,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     }
 
     async fn send_snapshot(&self) -> Result<(), CursorError> {
+        self.snapshot_metrics.started.inc();
         let stream = self
             .provider
             .send_snapshot(
@@ -464,6 +580,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 .await?;
             chunks_count += 1;
             total_size += size;
+            self.snapshot_metrics.bytes_sent.add(size);
             snapshot.next();
         }
         tracing::debug!(
@@ -486,7 +603,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             follower_ack_offset = response.ack_offset,
             "Successfully sent snapshot to follower"
         );
-        self.offsets.ack_offset.set(response.ack_offset);
+        self.offsets.set_ack_offset(response.ack_offset);
+        self.snapshot_metrics.completed.inc();
         Ok(())
     }
 
@@ -640,7 +758,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 "Received ack"
             );
             self.acker.borrow_mut().ack(ack.offset);
-            self.offsets.ack_offset.set(ack.offset);
+            self.offsets.set_ack_offset(ack.offset);
             self.back_off.borrow_mut().reset();
         }
     }

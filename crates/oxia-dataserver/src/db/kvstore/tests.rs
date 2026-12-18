@@ -3258,10 +3258,16 @@ impl Disk for FaultDisk {
 /// The value of the metric `name` of the shard 1 of `namespace`, as the
 /// endpoint of the metrics gives it.
 pub(crate) fn kv_metric(name: &str, namespace: &str) -> Option<f64> {
-    let namespace = format!("oxia_namespace=\"{namespace}\"");
+    metric(name, &[&format!("oxia_namespace=\"{namespace}\"")])
+}
+
+/// The value of the series of the metric `name` whose labels have each of
+/// `labels`, written `key="value"`, as the endpoint of the metrics gives it.
+pub(crate) fn metric(name: &str, labels: &[&str]) -> Option<f64> {
     oxia_common::metric::gather().lines().find_map(|line| {
         let (series, value) = line.rsplit_once(' ')?;
-        let labels = series.strip_prefix(name)?.strip_prefix('{')?;
-        labels.contains(&namespace).then(|| value.parse().unwrap())
+        let series = series.strip_prefix(name)?.strip_prefix('{')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
     })
 }
