@@ -197,10 +197,10 @@ mod tests {
         let (publish, mut options) = watch::channel(Options::read(&path).unwrap());
         watch_config(path.clone(), publish).unwrap();
 
-        fs::write(&path, "server: [").unwrap();
+        replace(&path, "server: [");
         thread::sleep(CONFIG_POLL_INTERVAL * 2);
         assert!(!options.has_changed().unwrap());
-        fs::write(&path, level("debug")).unwrap();
+        replace(&path, &level("debug"));
         for _ in 0..100 {
             if options.has_changed().unwrap() {
                 break;
@@ -211,5 +211,13 @@ mod tests {
         assert_eq!(current.observability.log.level, "debug");
         drop(options);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replaces the file at `path` with `content` at once, as a rename, so that
+    /// the watch never reads it truncated.
+    fn replace(path: &std::path::Path, content: &str) {
+        let written = path.with_extension("tmp");
+        fs::write(&written, content).unwrap();
+        fs::rename(&written, path).unwrap();
     }
 }
