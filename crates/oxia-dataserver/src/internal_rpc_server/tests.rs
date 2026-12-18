@@ -697,6 +697,33 @@ fn test_internal_call_cancelled_before_its_request() {
     });
 }
 
+/// A coordinator that goes away once it sent its request gets no answer.
+#[test]
+fn test_internal_call_cancelled_after_its_request() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let head = Open {
+            method: find(Port::Internal, NEW_TERM).unwrap(),
+            shard: 1,
+            term: None,
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        let request = Bytes::from(new_term(1, 1).encode_to_vec());
+        let (caller, end) = env.streams.open_here(head, Some(request));
+        env.fs.pause_at(1);
+        let mut served = pin!(serve(&director, end));
+        assert!(poll_now(served.as_mut()).is_pending());
+        drop(caller);
+        served.await;
+        assert_eq!(
+            director.get_leader().unwrap().status(),
+            oxia_proto::replication::ServingStatus::FENCED
+        );
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
 /// A request that isn't a message of the method ends the call, as grpc-go
 /// answers one that it can't decode.
 #[test]

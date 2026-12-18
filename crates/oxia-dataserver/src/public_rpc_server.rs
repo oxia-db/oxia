@@ -109,9 +109,8 @@ async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
             let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
             validate_keys(&request)?;
             let written = leader.propose_write(request).await?;
-            if pending.send(written).await.is_err() {
-                return Ok(());
-            }
+            let sent = pending.send(written).await;
+            sent.expect("the responses are sent while the requests are received");
         }
     };
     let sending = async {

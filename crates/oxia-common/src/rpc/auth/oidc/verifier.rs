@@ -968,12 +968,22 @@ async fn request<I>(
 where
     I: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(HyperIo(io))
+    exchange(runtime, io, uri, no_cache)
         .await
-        .map_err(|error| error.to_string())?;
-    let _driver = runtime.spawn(async move {
-        let _ = connection.await;
-    });
+        .map_err(|error| error.to_string())
+}
+
+async fn exchange<I>(
+    runtime: &Runtime,
+    io: I,
+    uri: &Uri,
+    no_cache: bool,
+) -> Result<http::Response<Bytes>, Box<dyn std::error::Error>>
+where
+    I: AsyncRead + AsyncWrite + Unpin + 'static,
+{
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(HyperIo(io)).await?;
+    let _driver = runtime.spawn(connection);
     let authority = uri.authority().map_or("", |authority| authority.as_str());
     let path = uri.path_and_query().map_or("/", |path| path.as_str());
     let mut request = Request::get(path)
@@ -982,14 +992,9 @@ where
     if no_cache {
         request = request.header(CACHE_CONTROL, "no-cache");
     }
-    let request = request
-        .body(Empty::<Bytes>::new())
-        .map_err(|error| error.to_string())?;
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(|error| error.to_string())?;
+    let request = request.body(Empty::<Bytes>::new())?;
+    let response = sender.send_request(request).await?;
     let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(|error| error.to_string())?;
+    let body = body.collect().await?;
     Ok(http::Response::from_parts(parts, body.to_bytes()))
 }

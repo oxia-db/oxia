@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::HashMap;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +34,7 @@ use oxia_proto::replication::{
 
 use super::*;
 use crate::controller::shards_director::tests::{Env, Sd, simulate};
-use crate::db::tests::{Logs, put, puts};
+use crate::db::tests::{Logs, poll_now, put, puts};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
@@ -234,6 +235,26 @@ fn test_write_stream_ends_when_the_client_cancels() {
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
         served.await;
+        Shard::close(led).await;
+    });
+}
+
+/// The client goes away once it closed its side: the stream ends without
+/// the responses of the writes it proposed.
+#[test]
+fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = message(&puts(vec![put("a", "v")]));
+        let (caller, end) = calls.open(&led, "WriteStream", Some(request));
+        caller.half_close();
+        {
+            let mut served = pin!(serve(&led, end));
+            assert!(poll_now(served.as_mut()).is_pending());
+            drop(caller);
+            served.await;
+        }
         Shard::close(led).await;
     });
 }
