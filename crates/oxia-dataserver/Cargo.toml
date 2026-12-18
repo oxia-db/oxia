@@ -25,6 +25,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 buffa.workspace = true
+backon.workspace = true
 bytes.workspace = true
 http.workspace = true
 num_cpus.workspace = true

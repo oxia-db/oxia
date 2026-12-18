@@ -31,6 +31,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
+use backon::ExponentialBackoff;
 use buffa::Message;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -40,7 +41,7 @@ use oxia_common::metric::{
     Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::time::backoff::BackOff;
+use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use oxia_runtime::{JoinHandle, Runtime};
@@ -292,7 +293,7 @@ impl FollowerCursor {
             db,
             offsets: Rc::clone(&offsets),
             role,
-            back_off: RefCell::new(BackOff::new(runtime.clone())),
+            back_off: RefCell::new(new_back_off(runtime)),
             closing: Cell::new(false),
             sending_snapshot: Cell::new(false),
             snapshot_metrics,
@@ -415,7 +416,7 @@ struct Cursor<F: Fs, R> {
     db: Rc<Db<F>>,
     offsets: Rc<Offsets>,
     role: Role,
-    back_off: RefCell<BackOff>,
+    back_off: RefCell<ExponentialBackoff>,
     closing: Cell<bool>,
     sending_snapshot: Cell<bool>,
     snapshot_metrics: SnapshotMetrics,
@@ -440,7 +441,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 self.offsets.set_ack_offset(INVALID_OFFSET);
                 self.offsets.last_pushed.set(INVALID_OFFSET);
             }
-            let retry_after = self.back_off.borrow_mut().next_back_off();
+            let retry_after = self
+                .back_off
+                .borrow_mut()
+                .next()
+                .expect("the backoff never ends");
             tracing::warn!(
                 namespace = self.namespace,
                 shard = self.shard,
@@ -759,7 +764,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             );
             self.acker.borrow_mut().ack(ack.offset);
             self.offsets.set_ack_offset(ack.offset);
-            self.back_off.borrow_mut().reset();
+            *self.back_off.borrow_mut() = new_back_off(&self.runtime);
         }
     }
 }

@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::time::backoff::BackOff;
+use oxia_common::time::backoff::new_back_off;
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SplitFilterRequest};
 use oxia_proto::replication::{Feature, ServingStatus};
 use roble::Fs;
@@ -113,7 +113,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             "Deleting the records outside the hash range of the shard, held since its split"
         );
-        let mut back_off = BackOff::new(self.runtime.clone());
+        let mut back_off = new_back_off(&self.runtime);
         loop {
             let (pending, leading) = self.split_filter_pending(term);
             if !leading {
@@ -135,9 +135,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 return;
             }
             match self.propose_split_filter_step(term).await {
-                Ok(()) => back_off.reset(),
+                Ok(()) => back_off = new_back_off(&self.runtime),
                 Err(error) => {
-                    let retry_after = back_off.next_back_off();
+                    let retry_after = back_off.next().expect("the backoff never ends");
                     tracing::warn!(
                         namespace = self.namespace,
                         shard = self.shard,

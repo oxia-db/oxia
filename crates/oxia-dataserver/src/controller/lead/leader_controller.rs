@@ -35,7 +35,7 @@ use oxia_common::metric::{
     new_sync_gauge,
 };
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::time::backoff::BackOff;
+use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
@@ -1811,14 +1811,14 @@ impl<F: Fs> Applying<F> {
         mut result: Result<ApplyResponse, LeaderError>,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<ApplyResponse, LeaderError> {
-        let mut backoff = BackOff::new(self.runtime.clone());
+        let mut backoff = new_back_off(&self.runtime);
         while let Err(error) = &result
             && !is_applied(&result)
         {
             if self.proposals.closed.get() {
                 return Err(LeaderError::NotApplied { offset });
             }
-            let retry_after = backoff.next_back_off();
+            let retry_after = backoff.next().expect("the backoff never ends");
             tracing::error!(
                 namespace = self.namespace,
                 shard = self.shard,
