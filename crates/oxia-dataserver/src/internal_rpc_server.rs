@@ -255,7 +255,7 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         ProtocolError::NodeIsNotLeader => ProtocolError::NodeIsNotMember,
         error => error,
     })?;
-    respond(stream, leader.get_status().await.encode_to_vec()).await
+    respond(stream, leader.get_status().await?.encode_to_vec()).await
 }
 
 /// The output of `future`, or none if the client cancels the call first.

@@ -168,5 +168,5 @@ async fn lead(
 }
 
 async fn head(leader: &Leader) -> i64 {
-    leader.get_status().await.head_offset
+    leader.get_status().await.unwrap().head_offset
 }

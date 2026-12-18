@@ -95,7 +95,7 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// log until it is, or the term ends: the next entries wait for it.
 ///
 /// Not ported yet: the observers, the freeze and the splits, the status and the
-/// deletion of the shard, the statistics of its status, and the metrics.
+/// deletion of the shard, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -1097,9 +1097,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .ok_or(LeaderError::NotLeader)
     }
 
-    /// The status of the shard, as Go's `GetStatus`.
-    pub async fn get_status(&self) -> GetStatusResponse {
+    /// The status of the shard, as Go's `GetStatus`, with the statistics of
+    /// its database while it has one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Db::stats`].
+    pub async fn get_status(&self) -> Result<GetStatusResponse, LeaderError> {
         let _role = self.role.read().await;
+        let db = self.db.borrow().clone();
+        let shard_stats = match db {
+            Some(db) => Some(db.stats().await?),
+            None => None,
+        };
         let state = self.state.borrow();
         let (head_offset, commit_offset) =
             state
@@ -1111,18 +1121,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                         leading.tracker.commit_offset(),
                     )
                 });
-        GetStatusResponse {
+        Ok(GetStatusResponse {
             term: state.term,
             status: state.status.into(),
             head_offset,
             commit_offset,
+            shard_stats: shard_stats.into(),
             term_features: TermFeatures {
                 features: state.term_options.features.clone(),
                 ..TermFeatures::default()
             }
             .into(),
             ..GetStatusResponse::default()
-        }
+        })
     }
 
     /// Applies to the database the entries of the log after `commit_offset`,

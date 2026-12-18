@@ -533,7 +533,7 @@ TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead
 TestLeaderController_AddFollowerRepeated = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_repeated" }
 TestLeaderController_AddFollower_Truncate = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_truncate" }
 TestLeaderController_AddFollowerCheckTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_check_term" }
-# Owed: TestLeaderController_GetStatus, for the statistics of the shard, which come with the database's statistics. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_status checks the term, the status and the offsets.
+TestLeaderController_GetStatus = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_status" }
 TestLeaderController_GetStatusReportsTermFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_status_reports_term_features" }
 TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_rejects_unsupported_features" }
 TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }

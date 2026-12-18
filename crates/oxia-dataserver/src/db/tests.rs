@@ -3542,6 +3542,40 @@ fn test_db_range_scan_allocations() {
     });
 }
 
+/// Not in the Go tests: the statistics count the reads as Go's do, a record
+/// that an iterator of a prefix reads as a get, and the operations of the
+/// writes applied.
+#[test]
+fn test_db_stats() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let request = WriteRequest {
+            puts: vec![put("a", "0"), put("p/1", "1")],
+            deletes: vec![delete("b")],
+            delete_ranges: vec![delete_range("x", "y")],
+            ..Default::default()
+        };
+        write(&db, &request, 0).await.unwrap();
+        db.flush().await.unwrap();
+
+        get(&db, &get_value("a")).await.unwrap();
+        list(&db, &ListRequest::default()).await;
+        range_scan(&db, &RangeScanRequest::default()).await;
+        let mut it = db.key_prefix_iterator(b"p/", b"").unwrap();
+        it.seek_ge(b"p/").await.unwrap();
+        it.record(b"a", b"", false, &mut GetResponse::default())
+            .await
+            .unwrap();
+        db.list_prefix(b"p/", b"").unwrap();
+
+        let stats = db.stats().await.unwrap();
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.read_ops_total, 5);
+        assert_eq!(stats.write_ops_total, 4);
+        db.close().await.unwrap();
+    });
+}
+
 /// A prefix iterator moves over the keys with its prefix, and reads the record
 /// of any key as a get with EQUAL finds it when the iterator was made, with the
 /// keys of the entry of the index that points to it. Go reads them through the

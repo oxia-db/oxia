@@ -1034,7 +1034,7 @@ fn test_leader_controller_add_follower_check_term() {
 fn test_leader_controller_get_status() {
     simulate(async |env| {
         let lc = env.open().await;
-        let status = lc.get_status().await;
+        let status = lc.get_status().await.unwrap();
         assert_eq!(
             (status.head_offset, status.commit_offset),
             (INVALID_OFFSET, INVALID_OFFSET)
@@ -1044,11 +1044,14 @@ fn test_leader_controller_get_status() {
         write(&lc, "a").await.unwrap();
         write(&lc, "b").await.unwrap();
 
-        let status = lc.get_status().await;
+        let status = lc.get_status().await.unwrap();
         assert_eq!(status.term, 2);
         assert_eq!(status.status, ServingStatus::LEADER);
         assert_eq!(status.head_offset, 1);
         assert_eq!(status.commit_offset, 1);
+        let stats = status.shard_stats.as_option().unwrap();
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.write_ops_total, 2);
         lc.close().await.unwrap();
     });
 }
@@ -1059,14 +1062,14 @@ fn test_leader_controller_get_status_reports_term_features() {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let status = lc.get_status().await;
+        let status = lc.get_status().await.unwrap();
         assert!(status.term_features.as_option().is_some());
         assert!(status.term_features.features.is_empty());
 
         let checksum = [Feature::FEATURE_DB_CHECKSUM];
         new_term_with_features(&lc, 2, &checksum).await;
         become_leader(&lc, 2, 1, &checksum).await.unwrap();
-        let status = lc.get_status().await;
+        let status = lc.get_status().await.unwrap();
         assert_eq!(status.term, 2);
         assert_eq!(
             status.term_features.features,

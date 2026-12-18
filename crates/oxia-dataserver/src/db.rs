@@ -30,6 +30,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use buffa::{
     DecodeError, EnumValue, Message, MessageField, MessageView, RepeatedView, SizeCache, ViewEncode,
@@ -47,7 +48,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::__buffa::view::oneof::control_request;
 use oxia_proto::proto::ControlRequestView;
 use oxia_proto::proto::StorageEntryView;
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{Feature, ShardStats};
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
@@ -209,6 +210,11 @@ pub struct Db<F: Fs = FileFs> {
     /// them the keys they commit, and they end when it closes or drops. Each
     /// waiter borrows them, from the task that waits on it, until it drops.
     sequence_waiters: SequenceWaiters,
+    /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists, the
+    /// range scans, and the records that the iterators of a prefix read.
+    read_ops_total: Rc<Cell<u64>>,
+    /// The operations of the writes applied, as Go's `writeOpsTotal`.
+    write_ops_total: Cell<u64>,
 }
 
 /// The buffers of the writes.
@@ -284,12 +290,29 @@ impl<F: Fs> Db<F> {
             ),
             scratch: Mutex::default(),
             sequence_waiters: SequenceWaiters::default(),
+            read_ops_total: Rc::default(),
+            write_ops_total: Cell::new(0),
         })
     }
 
     /// Flushes the store, then closes it.
     pub async fn close(self) -> Result<(), DbError> {
         self.kv.close().await
+    }
+
+    /// The statistics of the shard, as Go's `Stats`: the bytes that the files of
+    /// the store take, and the reads and the operations of the writes since
+    /// the database opened.
+    ///
+    /// Not ported yet: whether the split filter is pending, which comes with
+    /// the splits.
+    pub async fn stats(&self) -> Result<ShardStats, DbError> {
+        Ok(ShardStats {
+            db_size_bytes: self.kv.disk_usage().await?,
+            read_ops_total: self.read_ops_total.get(),
+            write_ops_total: self.write_ops_total.get(),
+            ..ShardStats::default()
+        })
     }
 
     /// Closes the store and removes its files, as Go's `Delete`.
@@ -380,6 +403,7 @@ impl<F: Fs> Db<F> {
             callback,
             records_deleted: false,
         };
+        let ops = request.puts.len() + request.deletes.len() + request.delete_ranges.len();
         let applied = write.apply(request, response).await;
         if write.records_deleted {
             // Whether the write commits or not
@@ -394,6 +418,8 @@ impl<F: Fs> Db<F> {
             }
             result => result?,
         }
+        self.write_ops_total
+            .set(self.write_ops_total.get() + ops as u64);
         let version_id = write.version_id;
 
         let sizes = &mut scratch.sizes;
@@ -524,6 +550,7 @@ impl<F: Fs> Db<F> {
         buf: &mut GetBuf,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
+        add_one(&self.read_ops_total);
         let comparison = match request.comparison_type.as_known() {
             Some(KeyComparisonType::EQUAL) => Comparison::Equal,
             Some(KeyComparisonType::FLOOR) => Comparison::Floor,
@@ -553,6 +580,7 @@ impl<F: Fs> Db<F> {
     /// The keys that `request` lists, with their values, positioned on the
     /// first.
     pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeyIter<F>, DbError> {
+        add_one(&self.read_ops_total);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
@@ -569,6 +597,7 @@ impl<F: Fs> Db<F> {
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<RangeScanIter<F>, DbError> {
+        add_one(&self.read_ops_total);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
@@ -588,13 +617,18 @@ impl<F: Fs> Db<F> {
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now, with the record of any key at the same point in time. The iterator
     /// is positioned with `seek_ge` or `seek_lt`.
-    ///
-    /// The list of an index reads with it too, where Go makes another
-    /// (`ListPrefix`), which differs only by its metrics.
     pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
         Ok(PrefixIter {
             it: self.kv.key_prefix_iterator(prefix, end)?,
+            read_ops_total: Rc::clone(&self.read_ops_total),
         })
+    }
+
+    /// The iterator of [`key_prefix_iterator`](Self::key_prefix_iterator), for
+    /// the list of an index, as Go's `ListPrefix`: it counts as a read.
+    pub fn list_prefix(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+        add_one(&self.read_ops_total);
+        self.key_prefix_iterator(prefix, end)
     }
 
     /// Makes the batches committed durable, as Go's `Flush`: the log's
@@ -722,6 +756,7 @@ impl<F: Fs> RangeScanIter<F> {
 #[derive(Debug)]
 pub struct PrefixIter<F: Fs = FileFs> {
     it: kvstore::PrefixIter<F>,
+    read_ops_total: Rc<Cell<u64>>,
 }
 
 impl<F: Fs> PrefixIter<F> {
@@ -768,6 +803,7 @@ impl<F: Fs> PrefixIter<F> {
         include_value: bool,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
+        add_one(&self.read_ops_total);
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;
@@ -1319,6 +1355,10 @@ fn feature_flag_key(number: i32, key: &mut Vec<u8>) {
     key.clear();
     key.extend_from_slice(FEATURE_FLAG_PREFIX);
     write!(key, "{number:010}").expect("a Vec takes every write");
+}
+
+fn add_one(counter: &Cell<u64>) {
+    counter.set(counter.get() + 1);
 }
 
 /// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the
