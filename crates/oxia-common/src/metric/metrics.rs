@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::io;
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Weak};
 use std::task::Poll;
@@ -49,8 +49,12 @@ use oxia_runtime::Runtime;
 use tokio::sync::oneshot;
 
 use super::histogram::HistogramProducer;
-use crate::rpc::grpc_server;
+use crate::rpc::grpc_server::{self, Backoff};
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
+
+/// Why the metrics don't start when their thread ends before it reports its
+/// start, which it does only if it panics.
+const THREAD_STOPPED: &str = "the metrics thread stopped";
 
 /// The content type of the text format of Prometheus, as promhttp gives it.
 const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -183,19 +187,18 @@ impl PrometheusMetrics {
                 }
             })
             .expect("failed to spawn thread");
-        match started.recv() {
-            Ok(Ok(port)) => Ok(PrometheusMetrics {
+        let started = started
+            .recv()
+            .unwrap_or_else(|_| Err(io::Error::other(THREAD_STOPPED)));
+        match started {
+            Ok(port) => Ok(PrometheusMetrics {
                 port,
                 stop: Some(stop),
                 thread: Some(thread),
             }),
-            Ok(Err(error)) => {
+            Err(error) => {
                 let _ = thread.join();
                 Err(start_error(error))
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(start_error(io::Error::other("the metrics thread stopped")))
             }
         }
     }
@@ -253,38 +256,63 @@ async fn serve(
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         TlsAcceptor::from(Arc::new(config))
     });
+    accept_loop(&runtime, &listener, acceptor, stopped).await;
+    // compio closes a socket that is dropped on its runtime later, which ends
+    // with this thread: the port is free once it returns
+    let _ = listener.close().await;
+}
+
+/// Serves the connections of `listener` until `stopped` ends, or an accept
+/// fails for good. An accept that fails for a while, as when the files run
+/// out, is retried after a delay, as Go's `http.Server.Serve` does.
+async fn accept_loop(
+    runtime: &Runtime,
+    listener: &TcpListener,
+    acceptor: Option<TlsAcceptor>,
+    stopped: oneshot::Receiver<Infallible>,
+) {
     let mut stopped = pin!(stopped);
+    let mut backoff = Backoff::default();
     loop {
-        let accepted = {
-            let mut accept = pin!(listener.accept());
-            poll_fn(|cx| {
-                if stopped.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                accept.as_mut().poll(cx).map(Some)
-            })
-            .await
-        };
-        match accepted {
-            None => {
-                // compio closes a socket that is dropped on its runtime later,
-                // which ends with this thread: the port is free once it returns
-                let _ = listener.close().await;
-                return;
-            }
+        let error = match until_stopped(stopped.as_mut(), listener.accept()).await {
+            None => return,
             Some(Ok((stream, peer))) => {
+                backoff.reset();
                 tcp::set_options(&stream);
                 runtime
                     .spawn(serve_connection(stream, peer, acceptor.clone()))
                     .detach();
+                continue;
             }
-            Some(Err(error)) => {
-                tracing::error!(%error, "Failed to serve metrics");
-                let _ = listener.close().await;
-                return;
-            }
+            Some(Err(error)) => error,
+        };
+        let Some(delay) = backoff.after(&error) else {
+            tracing::error!(%error, "Failed to serve metrics");
+            return;
+        };
+        tracing::warn!(%error, ?delay, "Accept failed, retrying");
+        if until_stopped(stopped.as_mut(), runtime.sleep(delay))
+            .await
+            .is_none()
+        {
+            return;
         }
     }
+}
+
+/// The output of `future`, unless `stopped` ends first.
+async fn until_stopped<T>(
+    mut stopped: Pin<&mut oneshot::Receiver<Infallible>>,
+    future: impl Future<Output = T>,
+) -> Option<T> {
+    let mut future = pin!(future);
+    poll_fn(|cx| {
+        if stopped.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        future.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 async fn serve_connection(

@@ -357,7 +357,7 @@ async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
 /// `Serve`: 5 ms after the first failure, twice as long after each one that
 /// follows, up to a second, and 5 ms again once an accept succeeds.
 #[derive(Debug, Default)]
-struct Backoff {
+pub(crate) struct Backoff {
     /// The last delay, or zero since the last accept that succeeded.
     delay: Duration,
 }
@@ -365,7 +365,7 @@ struct Backoff {
 impl Backoff {
     /// The delay after `error`, or None when the error isn't temporary, and
     /// the server stops accepting.
-    fn after(&mut self, error: &io::Error) -> Option<Duration> {
+    pub(crate) fn after(&mut self, error: &io::Error) -> Option<Duration> {
         if !is_temporary(error) {
             return None;
         }
@@ -378,7 +378,7 @@ impl Backoff {
     }
 
     /// Starts again from the first delay, after an accept that succeeded.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.delay = Duration::ZERO;
     }
 }

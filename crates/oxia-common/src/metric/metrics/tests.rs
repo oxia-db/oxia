@@ -405,3 +405,69 @@ fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
     let _ = stream.read_to_end(&mut response);
     String::from_utf8(response).unwrap()
 }
+
+/// An accept that fails for good stops the serving, which logs it: here on a
+/// socket that doesn't listen.
+#[test]
+fn test_accept_loop_stops_when_an_accept_fails_for_good() {
+    crate::rpc::connection::tests::logging(|| {
+        Runtime::block_on_compio(async |runtime| {
+            let socket =
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            let address = SocketAddr::from(([127, 0, 0, 1], 0));
+            socket.bind(&address.into()).unwrap();
+            let listener = TcpListener::from_std(socket.into()).unwrap();
+            let (_stop, stopped) = oneshot::channel();
+            accept_loop(&runtime, &listener, None, stopped).await;
+        })
+        .unwrap();
+    });
+}
+
+/// When the files run out, the metrics don't start, and an accept that fails
+/// is retried until a file is free, as Go's `http.Server.Serve` does: in a
+/// process of its own, whose files the test runs out of.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_start_and_accept_when_the_files_run_out() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::test_start_and_accept_when_the_files_run_out");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+        return;
+    }
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let limit = getrlimit(Resource::Nofile);
+    let lowered = Rlimit {
+        current: Some(64),
+        maximum: limit.maximum,
+    };
+    setrlimit(Resource::Nofile, lowered).unwrap();
+    let mut files = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        files.push(file);
+    }
+
+    let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
+    assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
+
+    // A file for the client's socket, and none for the server's
+    files.pop();
+    let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    drop(files);
+    let response = exchange(&mut stream, "/metrics");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    metrics.close();
+}

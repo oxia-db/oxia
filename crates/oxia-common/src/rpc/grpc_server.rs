@@ -67,6 +67,7 @@ mod listener;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use listener::Backoff;
 pub use listener::{GrpcServer, StartError, bind};
 
 /// The calls that a server serves.
