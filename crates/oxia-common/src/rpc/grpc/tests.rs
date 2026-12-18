@@ -552,3 +552,72 @@ fn vectored(chunk: &Chunk, n: usize) -> Vec<Vec<u8>> {
         .map(|slice| slice.to_vec())
         .collect()
 }
+
+#[test]
+fn test_decode_message() {
+    for &(message, encoded) in GO_ENCODED_MESSAGES {
+        assert_eq!(decode_message(encoded.as_bytes()), message, "{encoded:?}");
+    }
+    for (value, decoded) in [
+        ("", ""),
+        ("100%", "100%"),
+        ("100%2", "100%2"),
+        ("%zz", "%zz"),
+        ("%FF", "\u{fffd}"),
+    ] {
+        assert_eq!(decode_message(value.as_bytes()), decoded, "{value:?}");
+    }
+}
+
+#[test]
+fn test_decode_details() {
+    let detail = detail("a/b", &[1, 2]);
+    let status = Status::new(Code::Aborted, "x").with_detail(detail);
+    let encoded = encode_details(&status).unwrap();
+    let encoded = encoded.as_bytes();
+    let decoded = decode_details(Code::Aborted, "y".to_owned(), &[encoded]);
+    assert_eq!(decoded, status);
+    let plain = Status::new(Code::Aborted, "y");
+    for details in [&[][..], &[encoded, encoded], &[b"a"], &[b"AAAA"]] {
+        let decoded = decode_details(Code::Aborted, "y".to_owned(), details);
+        assert_eq!(decoded, plain, "{details:?}");
+    }
+    let mismatch = decode_details(Code::NotFound, "y".to_owned(), &[encoded]);
+    assert_eq!(mismatch.code(), Code::Internal);
+    assert!(
+        mismatch
+            .message()
+            .starts_with("grpc-status-details-bin mismatch: grpc-status=NotFound"),
+        "{mismatch}"
+    );
+}
+
+#[test]
+fn test_code_of() {
+    for &(code, number, _) in GO_CODES {
+        assert_eq!(code_of(number), code);
+    }
+    assert_eq!(code_of(17), Code::Unknown);
+    assert_eq!(code_of(u32::MAX), Code::Unknown);
+}
+
+/// Durations, and the `grpc-timeout` that grpc-go 1.85's `EncodeDuration`
+/// writes for each.
+#[test]
+fn test_encode_timeout() {
+    for (timeout, encoded) in [
+        (Duration::ZERO, "0n"),
+        (Duration::from_nanos(1), "1n"),
+        (Duration::from_nanos(99_999_999), "99999999n"),
+        (Duration::from_nanos(100_000_000), "100000u"),
+        (Duration::from_nanos(100_000_001), "100001u"),
+        (Duration::from_millis(1500), "1500000u"),
+        (Duration::from_secs(30), "30000000u"),
+        (Duration::from_secs(100_000), "100000S"),
+        (Duration::from_secs(1_000_000), "1000000S"),
+        (Duration::from_secs(100_000_000), "1666667M"),
+        (Duration::from_secs(10_000_000_000), "2777778H"),
+    ] {
+        assert_eq!(encode_timeout(timeout), encoded, "{timeout:?}");
+    }
+}
