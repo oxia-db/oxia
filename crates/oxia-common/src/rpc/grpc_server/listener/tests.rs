@@ -19,7 +19,9 @@ use std::net::TcpListener as StdListener;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
-use compio::io::AsyncWriteExt;
+use compio::io::{AsyncRead, AsyncWriteExt};
+use compio_tls::rustls::ClientConnection;
+use compio_tls::rustls::pki_types::ServerName;
 use h2::client::SendRequest;
 use http::{HeaderValue, Request};
 use serde_json::json;
@@ -33,6 +35,7 @@ use crate::rpc::auth::{
 };
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
 use crate::rpc::tcp::TcpIo;
+use crate::security::TlsOptions;
 use crate::security::tests::TempDir;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
@@ -337,6 +340,43 @@ fn test_grpc_server_close_waits_for_the_calls() {
         assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
         closing.await;
         assert!(closed.get());
+    });
+}
+
+/// Close ends a connection whose TLS handshake waits for its client.
+#[test]
+fn test_grpc_server_close_ends_the_handshakes() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-close");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = ClientConnection::new(config, name).unwrap();
+        let mut hello = Vec::new();
+        tls.write_tls(&mut hello).unwrap();
+        client.write_all(hello).await.unwrap();
+        let compio::BufResult(read, _) = client.read(Vec::with_capacity(1)).await;
+        assert_eq!(read.unwrap(), 1);
+
+        server.close().await;
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if read.unwrap() == 0 {
+                break;
+            }
+        }
     });
 }
 
@@ -679,6 +719,41 @@ fn test_accept_sets_the_options_of_go() {
         let interval = socket.tcp_keepalive_interval().unwrap();
         assert_eq!(interval, Duration::from_secs(15));
         assert_eq!(socket.tcp_keepalive_retries().unwrap(), 9);
+    });
+}
+
+/// A TLS handshake that its client doesn't complete within grpc-go's 120 s
+/// ends the connection: in a simulation, whose clock goes on while the
+/// handshake, which only compio's runtime would complete, never does.
+#[test]
+fn test_serve_tcp_ends_a_handshake_that_takes_too_long() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = accept(&listener).await.unwrap();
+        let dir = TempDir::new("listener-tls-timeout");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let acceptor = TlsAcceptor::from(tls.unwrap());
+        let simulation = oxia_runtime::Simulation::new(1);
+        let runtime = simulation.runtime();
+        let closing = Rc::<Closing>::default();
+        let waiter = Closing::waiter(&closing);
+        let service = Echo::new(&runtime);
+        let start = runtime.now();
+
+        let served = serve_tcp(
+            runtime.clone(),
+            stream,
+            peer,
+            service,
+            Some(acceptor),
+            waiter,
+        );
+        simulation.block_on(served);
+
+        assert_eq!(runtime.now() - start, HANDSHAKE_TIMEOUT);
     });
 }
 

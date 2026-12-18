@@ -15,6 +15,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::pending;
 use std::net::TcpListener as StdListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use h2::server::SendResponse;
@@ -505,6 +506,40 @@ fn test_connection_skips_the_verification_when_insecure() {
         let connection = connect_tls(&runtime, &server, client);
 
         invoke(&connection, UNARY).await.unwrap();
+    });
+}
+
+/// A server of TLS that doesn't choose HTTP/2 with ALPN fails, as grpc-go
+/// fails it.
+#[test]
+fn test_connection_fails_a_server_of_tls_without_alpn() {
+    run(|runtime| async move {
+        let dir = TempDir::new("connection-tls-alpn");
+        let tls = dir.key_pair("server").try_into_server_tls_conf();
+        let mut config = (*tls.unwrap().unwrap()).clone();
+        config.alpn_protocols.clear();
+        let acceptor = compio_tls::TlsAcceptor::from(Arc::new(config));
+        let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepting = runtime.spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            acceptor.accept(stream).await
+        });
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let tls = client.try_into_client_tls_conf().unwrap();
+        let target = format!("127.0.0.1:{port}");
+        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
+
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+
+        assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+        let expected = "missing selected ALPN property";
+        assert!(status.message().contains(expected), "{status:?}");
+        accepting.await.unwrap();
     });
 }
 
