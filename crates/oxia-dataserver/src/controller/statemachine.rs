@@ -51,7 +51,7 @@ pub async fn apply_log_entry<F: Fs>(
     match value.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
-                .process_control_request(*request, entry.offset, entry.timestamp)
+                .process_control_request(*request, entry.offset, entry.timestamp, callback)
                 .await?;
             Ok(Some(checksum))
         }

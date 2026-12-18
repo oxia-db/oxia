@@ -30,6 +30,8 @@ use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_
 use crate::controller::lead::delete_entries;
 use crate::controller::lead::session_manager::delete_shadow_key;
 
+pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
+
 /// The filter commits its deletions in chunks of at most this many operations,
 /// or bytes: about half of the shard goes, which in one batch would grow to
 /// the scale of GBs. Nothing reads through the batch, and the child doesn't

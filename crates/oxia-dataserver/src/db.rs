@@ -20,17 +20,23 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
+//! A split child holds all the records of its parent until the split
+//! completes, with a deferred filter that its reads and its own writes apply,
+//! and that it deletes the other records with, in steps
+//! (`split_deferred_filter`). It delivers, of the notifications that it
+//! inherits, those of its side of the split (`split_notifications`).
+//!
 //! Each database runs the trimmer of its notifications from its open to its
 //! close (`notifications::trimmer`).
 //!
-//! Not ported yet: the splits, but for the filter of the data that a split
-//! child takes from its parent (`split_filter`), with what the reads of a split
-//! child leave out, the metrics, and the logs other than those of the
-//! operations that a write applies, of a reader of the notifications that
-//! waits, and of a pass of the trimmer that fails. A store that a split left
-//! with a filter is refused.
+//! Not ported yet: the filter of a split child that applies its parent's
+//! entries filtered to its hash range, but for the filter of the data that it
+//! takes from its parent (`split_filter`), the metrics, and the logs other
+//! than those of the operations that a write applies, of a reader of the
+//! notifications that waits, and of a pass of the trimmer that fails. A store
+//! that such a split left with its filter is refused.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -57,25 +63,28 @@ use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
 use self::kvstore::{
-    Comparison, Factory, GetBuf, IteratorOpts, KeyIter, Kv, Snapshot, SnapshotReader, WriteBatch,
+    Comparison, Factory, GetBuf, IteratorOpts, Kv, Snapshot, SnapshotReader, WriteBatch,
 };
 use self::notifications::{
     NOTIFICATIONS_PREFIX, NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker,
 };
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
+use self::split_filter::SPLIT_FILTER_KEY;
 
 mod checkpoint;
 pub use self::checkpoint::{Checkpoint, read_checkpoint};
 pub mod kvstore;
 mod notifications;
 mod sequences;
+pub(crate) mod split_deferred_filter;
 mod split_filter;
 pub mod split_notifications;
 mod term;
 
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
+pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
 pub use self::split_filter::{filter_db_for_split, filter_write_request_for_split};
 pub use self::term::{INVALID_TERM, TermOptions};
 
@@ -97,15 +106,6 @@ const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
 /// The start of the keys of the features that the shard enabled: each ends
 /// with the number of its feature, in 10 digits.
 const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
-
-/// The records that a split leaves in the database of a child: its filters,
-/// and the notifications it inherited from its parent. They change how the
-/// child applies the writes.
-const SPLIT_KEYS: [&[u8]; 3] = [
-    b"__oxia/split-filter",
-    b"__oxia/split-deferred-filter",
-    b"__oxia/split-notifications",
-];
 
 /// A range deletion with more records than this deletes them with one range
 /// deletion, rather than one deletion each.
@@ -234,6 +234,16 @@ pub struct Db<F: Fs = FileFs> {
     read_ops_total: Rc<Cell<u64>>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     write_ops_total: Cell<u64>,
+    /// The deferred filter of a split child that still holds records outside
+    /// its hash range: its reads and its own writes skip them. The database
+    /// owns it: [`Db::set_deferred_split_filter`] and the control requests
+    /// that apply its steps replace it, once committed. A read takes it before
+    /// it reads the store, and keeps it.
+    deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
+    /// The notification batches that a split child inherited, or none. Owned
+    /// as `deferred_split_filter`, and replaced by the writes that close them;
+    /// the readers of the notifications take a copy.
+    inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
 }
 
 /// The buffers of the writes.
@@ -251,6 +261,7 @@ struct Scratch {
     sequence_updates: SequenceUpdates,
     /// The sizes of the messages of an entry, as it is encoded.
     sizes: SizeCache,
+    dropped: Notifications,
 }
 
 impl<F: Fs> Db<F> {
@@ -259,7 +270,8 @@ impl<F: Fs> Db<F> {
     /// one to the next.
     ///
     /// Fails if the database has enabled a feature that this binary doesn't
-    /// support, or if it is the database of a split child.
+    /// support, if it is the database of a split child that filters the entries
+    /// of its parent, or if a record of a deferred split filter doesn't parse.
     pub async fn open(
         factory: &Factory<F>,
         namespace: &str,
@@ -280,19 +292,23 @@ impl<F: Fs> Db<F> {
         if !committed_checksum.is_zero() {
             features.insert(Feature::FEATURE_DB_CHECKSUM);
         }
-        for key in SPLIT_KEYS {
-            if kv
-                .get(
-                    key,
-                    Comparison::Equal,
-                    IteratorOpts::NO_INTERNAL_KEYS,
-                    &mut buf,
-                )
-                .await?
-            {
-                return Err(DbError::SplitChild { key });
-            }
+        if kv
+            .get(
+                SPLIT_FILTER_KEY,
+                Comparison::Equal,
+                IteratorOpts::NO_INTERNAL_KEYS,
+                &mut buf,
+            )
+            .await?
+        {
+            return Err(DbError::SplitChild {
+                key: SPLIT_FILTER_KEY,
+            });
         }
+        let deferred_split_filter =
+            split_deferred_filter::read_deferred_split_filter(&kv, &mut buf).await?;
+        let inherited_notifications =
+            split_deferred_filter::read_inherited_notifications(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -324,6 +340,8 @@ impl<F: Fs> Db<F> {
             sequence_waiters: SequenceWaiters::default(),
             read_ops_total: Rc::default(),
             write_ops_total: Cell::new(0),
+            deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
+            inherited_notifications: RefCell::new(inherited_notifications),
         })
     }
 
@@ -341,12 +359,10 @@ impl<F: Fs> Db<F> {
     }
 
     /// The statistics of the shard, as Go's `Stats`: the bytes that the files of
-    /// the store take, and the reads and the operations of the writes since
-    /// the database opened. It doesn't fail, as Go's, whose size Pebble tracks
-    /// in memory: a size that the walk of the files can't read is 0.
-    ///
-    /// Not ported yet: whether the split filter is pending, which comes with
-    /// the deferred split filter; it is false.
+    /// the store take, the reads and the operations of the writes since the
+    /// database opened, and whether a split child still holds records
+    /// outside its hash range. It doesn't fail, as Go's, whose size Pebble
+    /// tracks in memory: a size that the walk of the files can't read is 0.
     pub async fn stats(&self) -> ShardStats {
         let db_size_bytes = self.kv.disk_usage().await.unwrap_or_else(|error| {
             tracing::warn!(shard = self.shard, %error, "Failed to read the size of the database");
@@ -356,6 +372,7 @@ impl<F: Fs> Db<F> {
             db_size_bytes,
             read_ops_total: self.read_ops_total.get(),
             write_ops_total: self.write_ops_total.get(),
+            split_filter_pending: self.deferred_split_filter.borrow().is_some(),
             ..ShardStats::default()
         }
     }
@@ -409,8 +426,40 @@ impl<F: Fs> Db<F> {
         callback: &mut impl UpdateCallback,
         response: &mut WriteResponse,
     ) -> Result<(), DbError> {
+        let split_filter = self.deferred_split_filter();
+        if split_filter.is_some() {
+            self.close_inherited_notifications(commit_offset, timestamp)
+                .await?;
+        }
+        self.write_with_filter(
+            request,
+            commit_offset,
+            timestamp,
+            callback,
+            response,
+            split_filter.as_deref(),
+        )
+        .await
+    }
+
+    async fn write_with_filter(
+        &self,
+        request: WriteRequestView<'_>,
+        commit_offset: i64,
+        timestamp: u64,
+        callback: &mut impl UpdateCallback,
+        response: &mut WriteResponse,
+        split_filter: Option<&DeferredSplitFilter>,
+    ) -> Result<(), DbError> {
         let result = self
-            .apply_write(request, commit_offset, timestamp, callback, response)
+            .apply_write(
+                request,
+                commit_offset,
+                timestamp,
+                callback,
+                response,
+                split_filter,
+            )
             .await;
         if result.is_err() {
             // What the operations before the failure did isn't committed: Go
@@ -429,6 +478,7 @@ impl<F: Fs> Db<F> {
         timestamp: u64,
         callback: &mut impl UpdateCallback,
         response: &mut WriteResponse,
+        split_filter: Option<&DeferredSplitFilter>,
     ) -> Result<(), DbError> {
         let mut scratch = self.scratch.lock().await;
         let scratch = &mut *scratch;
@@ -448,6 +498,7 @@ impl<F: Fs> Db<F> {
             timestamp,
             callback,
             records_deleted: false,
+            split_filter,
         };
         let ops = request.puts.len() + request.deletes.len() + request.delete_ranges.len();
         let applied = write.apply(request, response).await;
@@ -537,6 +588,10 @@ impl<F: Fs> Db<F> {
     /// batch of its own, and returns the checksum of the database as it was
     /// before, which the request records.
     ///
+    /// A step of the deferred filter of a split child drops the records that
+    /// the child doesn't keep, with what `callback` deletes with them, and
+    /// the last step ends the filter.
+    ///
     /// Fails on a request to enable a feature that this binary doesn't
     /// support: applying the entries after it with the feature off would
     /// silently diverge from the replicas that support it.
@@ -545,14 +600,18 @@ impl<F: Fs> Db<F> {
         request: ControlRequestView<'_>,
         commit_offset: i64,
         timestamp: u64,
+        callback: &mut impl UpdateCallback,
     ) -> Result<Checksum, DbError> {
+        let mut step = None;
         let features = match request.value {
             Some(control_request::Value::FeatureEnable(enable)) => enable.features,
             // The checksum that it records is the one returned
             Some(control_request::Value::RecordChecksum(_)) => RepeatedView::default(),
-            Some(control_request::Value::SplitFilter(_)) | None => {
-                return Err(DbError::UnsupportedControlRequest);
+            Some(control_request::Value::SplitFilter(split_filter)) => {
+                step = Some(split_filter);
+                RepeatedView::default()
             }
+            None => return Err(DbError::UnsupportedControlRequest),
         };
         let unsupported = feature::unsupported(features.iter().copied());
         if !unsupported.is_empty() {
@@ -560,7 +619,12 @@ impl<F: Fs> Db<F> {
         }
 
         let mut scratch = self.scratch.lock().await;
-        let Scratch { key, sizes, .. } = &mut *scratch;
+        let Scratch {
+            key,
+            sizes,
+            dropped,
+            ..
+        } = &mut *scratch;
         let mut batch = self.kv.write_batch();
         put_number(
             &mut batch,
@@ -575,6 +639,20 @@ impl<F: Fs> Db<F> {
             feature_flag_key(number, key);
             put_number(&mut batch, sizes, key, i64::from(number), timestamp)?;
         }
+        let mut split_filter = None;
+        let mut inherited = None;
+        if let Some(step) = &step {
+            split_filter = self
+                .apply_split_filter(&mut batch, step, callback, dropped, timestamp)
+                .await?;
+            if split_filter.is_none() {
+                inherited = self.close_inherited_notifications_with_filter(
+                    &mut batch,
+                    commit_offset,
+                    timestamp,
+                )?;
+            }
+        }
         batch.commit().await?;
         for feature in features
             .iter()
@@ -582,7 +660,46 @@ impl<F: Fs> Db<F> {
         {
             self.enable_feature(feature);
         }
+        if step.is_some() {
+            self.deferred_split_filter
+                .replace(split_filter.map(Rc::new));
+        }
+        if let Some(inherited) = inherited {
+            self.inherited_notifications.replace(inherited);
+        }
         Ok(self.committed_checksum.get())
+    }
+
+    async fn close_inherited_notifications(
+        &self,
+        offset: i64,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        if !split_notifications::is_open(&self.inherited_notifications.borrow()) {
+            return Ok(());
+        }
+        let closed =
+            split_notifications::closed_at(&self.inherited_notifications.borrow(), offset - 1);
+        let mut batch = self.kv.write_batch();
+        split_notifications::put_inherited_notifications(&mut batch, &closed, timestamp)?;
+        batch.commit().await?;
+        self.inherited_notifications.replace(closed);
+        Ok(())
+    }
+
+    fn close_inherited_notifications_with_filter(
+        &self,
+        batch: &mut WriteBatch<'_, F>,
+        offset: i64,
+        timestamp: u64,
+    ) -> Result<Option<split_notifications::InheritedNotifications>, DbError> {
+        let inherited = self.inherited_notifications.borrow();
+        if !split_notifications::is_open(&inherited) {
+            return Ok(None);
+        }
+        let closed = split_notifications::closed_at(&inherited, offset - 1);
+        split_notifications::put_inherited_notifications(batch, &closed, timestamp)?;
+        Ok(Some(closed))
     }
 
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -609,6 +726,11 @@ impl<F: Fs> Db<F> {
                 ));
             }
         };
+        if let Some(filter) = self.deferred_split_filter() {
+            return self
+                .get_kept(request, comparison, &filter, buf, response)
+                .await;
+        }
         if !self
             .kv
             .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
@@ -624,21 +746,26 @@ impl<F: Fs> Db<F> {
     }
 
     /// The keys that `request` lists, with their values, positioned on the
-    /// first.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeyIter<F>, DbError> {
+    /// first. A split child that holds records it doesn't keep skips them.
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<KeptRecordsIter<F>, DbError> {
         add_one(&self.read_ops_total);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        self.kv
+        let filter = self.deferred_split_filter();
+        let it = self
+            .kv
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
-            .await
+            .await?;
+        KeptRecordsIter::new(it, filter).await
     }
 
     /// The records that `request` scans, positioned on the first, as the
     /// store holds them now: the writes committed after it don't change what
     /// it returns.
+    /// A split child that holds records it doesn't keep skips them, as of the
+    /// filter when the scan starts.
     pub async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
@@ -648,12 +775,13 @@ impl<F: Fs> Db<F> {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
+        let filter = self.deferred_split_filter();
         let it = self
             .kv
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
             .await?;
         Ok(RangeScanIter {
-            it,
+            it: KeptRecordsIter::new(it, filter).await?,
             // Unset is true: the clients that don't know the field want them
             include_values: request.include_values.unwrap_or(true),
         })
@@ -733,9 +861,13 @@ impl<F: Fs> Db<F> {
         reader: &mut NotificationsReader,
         batches: &mut NotificationBatches,
     ) -> Result<bool, DbError> {
-        self.notifications_tracker
+        let read = self
+            .notifications_tracker
             .read_next(&self.kv, reader, batches)
-            .await
+            .await?;
+        let inherited = self.inherited_notifications.borrow().clone();
+        split_notifications::filter(&inherited, batches)?;
+        Ok(read)
     }
 
     /// The offset of the last notification batch that the retention deleted,
@@ -750,7 +882,7 @@ impl<F: Fs> Db<F> {
 /// range, and after an error.
 #[derive(Debug)]
 pub struct RangeScanIter<F: Fs = FileFs> {
-    it: KeyIter<F>,
+    it: KeptRecordsIter<F>,
     include_values: bool,
 }
 
@@ -799,6 +931,31 @@ pub struct PrefixIter<F: Fs = FileFs> {
 }
 
 impl<F: Fs> PrefixIter<F> {
+    /// Whether a split child with `filter` keeps the entry of a secondary
+    /// index at `index_key`, at the point in time of the iterator, as Go's
+    /// `KeepsIndexEntry`: it keeps the record of the entry, and the record has
+    /// the entry. A key that is no entry is kept: the reads of the index
+    /// handle it.
+    pub async fn keeps_index_entry(
+        &mut self,
+        filter: &DeferredSplitFilter,
+        index_key: &[u8],
+    ) -> Result<bool, DbError> {
+        let mut primary_key = Vec::new();
+        let Ok(Some(_)) =
+            crate::controller::lead::parse_secondary_index_key(index_key, &mut primary_key)
+        else {
+            return Ok(true);
+        };
+        let value = self.it.lookup(&primary_key).await?;
+        Ok(split_deferred_filter::keeps_index_entry(
+            filter,
+            index_key,
+            &primary_key,
+            value,
+        ))
+    }
+
     /// Whether it is on a key.
     pub fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -872,6 +1029,7 @@ struct Write<'w, 'b, F: Fs, C> {
     /// Whether a range deletion of internal keys deleted notification
     /// batches, which can't stay cached.
     records_deleted: bool,
+    split_filter: Option<&'w DeferredSplitFilter>,
 }
 
 /// The kinds of operations of a write request.
@@ -929,6 +1087,33 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         Ok(())
     }
 
+    async fn filter_entry(
+        &mut self,
+        key: &[u8],
+        value: Option<Vec<u8>>,
+    ) -> Result<Option<Vec<u8>>, DbError> {
+        let (Some(filter), Some(bytes)) = (self.split_filter, value.as_deref()) else {
+            return Ok(value);
+        };
+        let Ok(entry) = decode_entry(key, bytes) else {
+            return Ok(value);
+        };
+        if filter.keeps(key, &entry) {
+            return Ok(value);
+        }
+        self.callback
+            .on_delete(
+                self.batch,
+                &mut self.scratch.dropped,
+                key,
+                &entry,
+                self.features,
+            )
+            .await?;
+        self.batch.delete(key)?;
+        Ok(None)
+    }
+
     /// Applies `put`.
     async fn put(
         &mut self,
@@ -969,7 +1154,8 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 Err(SequenceError::Store(e)) => return Err(e),
             }
         } else {
-            self.batch.get(put.key).await?
+            let existing = self.batch.get(put.key).await?;
+            self.filter_entry(put.key, existing).await?
         };
         let key: &[u8] = if sequential {
             &self.scratch.key
@@ -1068,6 +1254,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         response: &mut DeleteResponse,
     ) -> Result<(), DbError> {
         let existing = self.batch.get(delete.key).await?;
+        let existing = self.filter_entry(delete.key, existing).await?;
         let existing = existing
             .as_deref()
             .map(|value| decode_record(delete.key, value))
@@ -1568,21 +1755,29 @@ pub enum DbError {
     /// or which a control request enables.
     #[error("features not supported by this binary: {0:?}")]
     UnsupportedFeatures(Vec<EnumValue<Feature>>),
+    /// The record of the deferred filter of a split child holds no filter in
+    /// JSON.
+    #[error("invalid deferred split filter: {0}")]
+    InvalidDeferredSplitFilter(#[source] serde_json::Error),
+    /// The record of the notifications that a split child inherited holds
+    /// none in JSON.
+    #[error("invalid inherited notifications: {0}")]
+    InvalidInheritedNotifications(#[source] serde_json::Error),
     /// A notification batch that a split filters doesn't decode.
     #[error("failed to deserialize notification batch: {0}")]
     CorruptedNotificationBatch(#[source] DecodeError),
-    /// The store holds `key`, a record of a split child, whose writes the
-    /// splits change: they are not ported yet.
+    /// The store holds `key`, the filter of a split child that applies the
+    /// entries of its parent filtered to its hash range, which is not ported
+    /// yet.
     #[error(
-        "the database is a split child's, with the record {}: the splits are not supported yet",
+        "the database is a split child's, with the record {}: its filter is not supported yet",
         key.escape_ascii()
     )]
     SplitChild {
         /// The key of the record.
         key: &'static [u8],
     },
-    /// A control request that the database doesn't apply: an unknown one, or
-    /// a step of a split's filter, which is not ported yet.
+    /// A control request that the database doesn't apply: an unknown one.
     #[error("unsupported control request")]
     UnsupportedControlRequest,
     /// A get with a comparison type that doesn't exist.
