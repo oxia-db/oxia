@@ -24,7 +24,8 @@
 //! finds an entry by its secondary key, and reads its record at the same point
 //! in time too.
 //!
-//! Not ported yet: the entries that the reads of a split child leave out.
+//! The reads of a split child that holds records outside its hash range skip
+//! their entries (`kept_index_entries`).
 
 use std::cmp::Ordering;
 

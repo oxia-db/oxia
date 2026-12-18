@@ -25,8 +25,8 @@
 //! the writes in the order of their offsets (`docs/rust/2-architecture.md`
 //! §3.2).
 //!
-//! Not ported yet: the acker of an observer, such as a split child, whose
-//! acknowledgments don't count, which comes with the splits.
+//! The acker of an observer, such as a member of a split child, doesn't count
+//! for the commit offset ([`new_no_op_cursor_acker`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
