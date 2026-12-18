@@ -141,6 +141,11 @@ pub enum StateMachineError {
     // Go's message
     #[error("unknown proposal type")]
     UnknownEntryType,
+    /// The entry of a leader holds other than one write request, as a
+    /// leader appends one per entry.
+    // Go's message
+    #[error("expected a single write request in the log entry, found {0}")]
+    WriteRequestCount(usize),
     /// The database failed to apply a request of the entry.
     #[error("{0}")]
     Db(#[from] db::DbError),

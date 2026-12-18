@@ -15,7 +15,7 @@
 //! The proposals of a leader, as `proposal.go` is in Go: the requests that it
 //! appends to its log, and applies to its database once they are committed.
 
-use buffa::{MessageView, RepeatedView};
+use buffa::MessageView;
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
@@ -35,12 +35,12 @@ pub enum Proposal<'a> {
     Control(ControlProposal<'a>),
 }
 
-/// The writes of a client, as Go's `WriteProposal`.
+/// A write of a client, as Go's `WriteProposal`.
 #[derive(Debug)]
 pub struct WriteProposal<'a> {
     offset: i64,
     timestamp: u64,
-    requests: RepeatedView<'a, WriteRequestView<'a>>,
+    request: WriteRequestView<'a>,
 }
 
 /// A request of the leader itself, like the record of a checksum, as Go's
@@ -66,17 +66,24 @@ pub struct ApplyResponse {
 impl<'a> Proposal<'a> {
     /// Rebuilds the proposal that a leader appended as `entry`, as Go's
     /// `NewProposalFromLogEntry`. Fails when the value of the entry doesn't
-    /// decode, or holds no request.
+    /// decode, or holds no request, or other than one write request: a leader
+    /// appends one per entry.
     pub fn from_log_entry(entry: &'a LogEntry) -> Result<Self, StateMachineError> {
         let value = LogEntryValueView::decode_view(&entry.value)
             .map_err(StateMachineError::InvalidEntry)?;
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         match value.value {
-            Some(log_entry_value::Value::Requests(requests)) => Ok(Self::Write(WriteProposal {
-                offset,
-                timestamp,
-                requests: requests.writes,
-            })),
+            Some(log_entry_value::Value::Requests(requests)) => {
+                let count = requests.writes.len();
+                match requests.writes.into_iter().next() {
+                    Some(request) if count == 1 => Ok(Self::Write(WriteProposal {
+                        offset,
+                        timestamp,
+                        request,
+                    })),
+                    _ => Err(StateMachineError::WriteRequestCount(count)),
+                }
+            }
             Some(log_entry_value::Value::ControlRequest(request)) => {
                 Ok(Self::Control(ControlProposal {
                     offset,
@@ -115,16 +122,14 @@ impl<'a> Proposal<'a> {
         let mut response = ApplyResponse::default();
         match self {
             Self::Write(proposal) => {
-                for request in proposal.requests {
-                    db.process_write(
-                        request,
-                        proposal.offset,
-                        proposal.timestamp,
-                        callback,
-                        &mut response.write_response,
-                    )
-                    .await?;
-                }
+                db.process_write(
+                    proposal.request,
+                    proposal.offset,
+                    proposal.timestamp,
+                    callback,
+                    &mut response.write_response,
+                )
+                .await?;
             }
             Self::Control(proposal) => {
                 response.checksum = Some(

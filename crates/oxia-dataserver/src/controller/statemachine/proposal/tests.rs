@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::EnumValue;
+use buffa::{EnumValue, Message};
 use oxia_common::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::Status;
-use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, RecordChecksumRequest};
+use oxia_proto::io::oxia::proto::v1::{Status, WriteRequest};
+use oxia_proto::proto::{
+    ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
+};
 use oxia_proto::replication::LogEntry;
 
 use super::*;
@@ -77,6 +79,24 @@ fn test_new_proposal_from_log_entry() {
         assert_eq!((proposal.offset(), proposal.timestamp()), (4, 8));
         let response = proposal.apply(&db, &mut NoOpCallback).await.unwrap();
         assert_eq!(response.checksum, Some(db.checksum()));
+
+        let requests = WriteRequests {
+            writes: vec![WriteRequest::default(), WriteRequest::default()],
+            ..Default::default()
+        };
+        let value = LogEntryValue {
+            value: requests.into(),
+            ..Default::default()
+        };
+        let entry = LogEntry {
+            value: value.encode_to_vec(),
+            ..Default::default()
+        };
+        let err = Proposal::from_log_entry(&entry).unwrap_err();
+        assert!(
+            matches!(err, StateMachineError::WriteRequestCount(2)),
+            "{err}"
+        );
         db.close().await.unwrap();
     });
 }

@@ -716,7 +716,7 @@ TestNewControlProposal = { not_applicable = "The leader builds the values of its
 TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
 TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
 TestControlProposalApplyReturnsDBError = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
-# Owed: TestNewProposalFromLogEntry, for an entry of more than one write request, which comes with the check that a leader appends one per entry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry checks the write and the control proposals.
+TestNewProposalFromLogEntry = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
 TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
 TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
