@@ -16,8 +16,11 @@
 //! `oxiad/dataserver/controller/statemachine` is in Go: by a follower, and by
 //! a server that replays its log.
 //!
-//! Not ported yet: the proposals of the leader, and the split filters, with
-//! which a split child applies the entries of its parent.
+//! Not ported yet: the split filters, with which a split child applies the
+//! entries of its parent.
+//!
+//! The proposals of the leader, which the leader applies itself, are in
+//! [`proposal`].
 
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
@@ -28,6 +31,8 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 use crate::db::{self, Db, UpdateCallback};
+
+pub mod proposal;
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database
@@ -76,10 +81,15 @@ pub enum StateMachineError {
     // Go's message
     #[error("unknown proposal type")]
     UnknownEntryType,
+    /// The entry of a leader holds other than one write request, as a
+    /// leader appends one per entry.
+    // Go's message
+    #[error("expected a single write request in the log entry, found {0}")]
+    WriteRequestCount(usize),
     /// The database failed to apply a request of the entry.
     #[error("{0}")]
     Db(#[from] db::DbError),
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

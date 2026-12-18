@@ -395,6 +395,14 @@ TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::sta
 TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_control_request_error" }
 TestApplyLogEntryWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_error" }
 TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_unknown_type" }
+TestNewWriteProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a write proposal." }
+TestNewControlProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a control proposal." }
+TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
+TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
+TestControlProposalApplyReturnsDBError = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
+TestNewProposalFromLogEntry = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
+TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
+TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestDB_Notifications = { ported = "oxia_dataserver::db::tests::test_db_notifications" }

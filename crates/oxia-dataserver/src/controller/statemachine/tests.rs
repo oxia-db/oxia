@@ -326,7 +326,7 @@ async fn apply(
 }
 
 /// The log entry at `offset` of the write `request`, as the leader writes it.
-fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
+pub(crate) fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
     let requests = WriteRequests {
         writes: vec![request],
         ..Default::default()
@@ -341,7 +341,7 @@ fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
 }
 
 /// The log entry at `offset` of the control request `request`.
-fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
+pub(crate) fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
     log_entry(
         offset,
         LogEntryValue {
