@@ -21,6 +21,10 @@ use serde::Deserialize;
 
 use crate::codec::null_as_default;
 
+mod token_cache;
+
+pub use token_cache::TokenCache;
+
 #[cfg(test)]
 mod tests;
 
