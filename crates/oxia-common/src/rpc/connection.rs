@@ -33,7 +33,6 @@ use std::fmt;
 use std::future::poll_fn;
 use std::io;
 use std::marker::PhantomData;
-use std::mem;
 use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
 use std::str;
@@ -188,7 +187,8 @@ impl Connection {
             disconnected: Cell::new(false),
             health: RefCell::new(None),
         });
-        let health = health_check_loop(Rc::downgrade(&connection), health_interval);
+        let health =
+            health_check_loop(runtime.clone(), Rc::downgrade(&connection), health_interval);
         *connection.health.borrow_mut() = Some(runtime.spawn(health));
         Ok(connection)
     }
@@ -344,12 +344,9 @@ impl Drop for Connection {
 /// Checks the server's health every `interval`, as Go's `healthCheckLoop`,
 /// until the connection closes, the server doesn't implement the checks, or
 /// the checks break the connection.
-async fn health_check_loop(connection: Weak<Connection>, interval: Duration) {
+async fn health_check_loop(runtime: Runtime, connection: Weak<Connection>, interval: Duration) {
     let mut consecutive_failures = 0;
     loop {
-        let Some(runtime) = connection.upgrade().map(|c| c.runtime.clone()) else {
-            return;
-        };
         runtime.sleep(interval).await;
         let Some(connection) = connection.upgrade() else {
             return;
@@ -508,11 +505,11 @@ impl Http2 {
         deadline: Option<Instant>,
     ) -> Result<ClientStream, Status> {
         let head = request_head(uri, metadata, deadline.map(|d| d - runtime.now()));
-        let ready = self.send_request.clone().ready().await;
-        let mut send_request = ready.map_err(|error| self.status_of(&error, false))?;
-        let (response, send) = send_request
-            .send_request(head, false)
-            .map_err(|error| self.status_of(&error, false))?;
+        let sent = async {
+            let mut send_request = self.send_request.clone().ready().await?;
+            send_request.send_request(head, false)
+        };
+        let (response, send) = sent.await.map_err(|error| self.status_of(&error, false))?;
         Ok(ClientStream::new(runtime, self, deadline, response, send))
     }
 
@@ -597,9 +594,8 @@ async fn keepalive(runtime: &Runtime, ping_pong: &mut PingPong, last_read: &Cell
             runtime.sleep_until(idle_until).await;
             continue;
         }
-        if ping_pong.send_ping(Ping::opaque()).is_err() {
-            return;
-        }
+        // Fails only once the connection is gone, whose driver then ends
+        let _ = ping_pong.send_ping(Ping::opaque());
         let sent = runtime.now();
         loop {
             let quiet_until = last_read.get().max(sent) + DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT;
@@ -722,6 +718,7 @@ impl ClientStream {
                 send,
                 send_closed: false,
                 response: ResponseState::Head(response),
+                body_ended: false,
                 deframer: MessageDeframer::new(MAX_GRPC_FRAME_SIZE),
                 held: 0,
                 status: None,
@@ -837,7 +834,10 @@ struct StreamState {
     send: SendStream<Chunk>,
     /// Whether the request has ended.
     send_closed: bool,
+    /// The response, until its headers arrive, then its body.
     response: ResponseState,
+    /// Whether the messages of the response have all arrived.
+    body_ended: bool,
     deframer: MessageDeframer,
     /// The bytes read from the response whose window h2 holds still.
     held: usize,
@@ -853,12 +853,8 @@ struct StreamState {
 enum ResponseState {
     /// Its headers haven't arrived.
     Head(ResponseFuture),
-    /// Its messages arrive.
+    /// Its headers have arrived.
     Body(RecvStream),
-    /// Its messages have arrived: its trailers haven't.
-    Trailers(RecvStream),
-    /// It has ended.
-    Done,
 }
 
 impl StreamState {
@@ -869,38 +865,42 @@ impl StreamState {
         chunk: &mut Option<Chunk>,
         http2: &Http2,
     ) -> Poll<Result<(), Status>> {
+        if self.status.is_none() && self.send_closed {
+            let message = "SendMsg called after CloseSend";
+            return Poll::Ready(Err(Status::new(Code::Internal, message)));
+        }
+        if self.status.is_none()
+            && let Some(pending) = chunk.take()
+        {
+            self.send.reserve_capacity(bytes::Buf::remaining(&pending));
+            if self.send.capacity() == 0 {
+                match self.send.poll_capacity(cx) {
+                    // poll_capacity reads the capacity as capacity() does: it
+                    // is ready only with none, once the stream is closed
+                    Poll::Ready(Some(Ok(_))) | Poll::Pending => {
+                        *chunk = Some(pending);
+                        self.sender = Some(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Err(_)) | None) => {}
+                }
+            } else {
+                // h2 reclaims the room of a stream that closes: room means an
+                // open stream, and a message fits in one send, which
+                // MAX_SEND_MESSAGE_LEN bounds
+                self.send
+                    .send_data(pending, false)
+                    .expect("checked: the stream is open, and the message fits");
+                return Poll::Ready(Ok(()));
+            }
+        }
+        // The stream is closed: the response tells why
         loop {
             if let Some(status) = &self.status {
                 return Poll::Ready(Err(status.clone()));
             }
-            if self.send_closed {
-                let message = "SendMsg called after CloseSend";
-                return Poll::Ready(Err(Status::new(Code::Internal, message)));
-            }
-            let pending = chunk.as_ref().expect("taken once sent");
-            self.send.reserve_capacity(bytes::Buf::remaining(pending));
-            if self.send.capacity() > 0 {
-                let sent = self.send.send_data(chunk.take().expect("checked"), false);
-                if sent.is_ok() {
-                    return Poll::Ready(Ok(()));
-                }
-            } else {
-                match self.send.poll_capacity(cx) {
-                    Poll::Ready(Some(Ok(_))) => continue,
-                    Poll::Ready(Some(Err(_)) | None) => {}
-                    Poll::Pending => {
-                        self.sender = Some(cx.waker().clone());
-                        return Poll::Pending;
-                    }
-                }
-            }
-            // The stream is closed: the response tells why
-            while self.status.is_none() {
-                if self.poll_response(cx, http2, false).is_pending() {
-                    self.sender = Some(cx.waker().clone());
-                    return Poll::Pending;
-                }
-            }
+            self.sender = Some(cx.waker().clone());
+            ready!(self.poll_response(cx, http2, false));
         }
     }
 
@@ -937,8 +937,9 @@ impl StreamState {
         }
     }
 
-    /// Reads what has arrived of the response: its headers, a frame of its
-    /// messages, or its trailers. Ready once it has read one.
+    /// Reads what has arrived of the response, whose call hasn't ended: its
+    /// headers, a frame of its messages, or its trailers. Ready once it has
+    /// read one.
     fn poll_response(&mut self, cx: &mut Context<'_>, http2: &Http2, expired: bool) -> Poll<()> {
         let failed = |error: &h2::Error| http2.status_of(error, expired);
         match &mut self.response {
@@ -948,37 +949,30 @@ impl StreamState {
                     self.finish(failed(&error), None);
                 }
             },
-            ResponseState::Body(body) => match ready!(body.poll_data(cx)) {
+            ResponseState::Body(body) if !self.body_ended => match ready!(body.poll_data(cx)) {
                 Some(Ok(data)) => {
                     self.held += data.len();
                     self.deframer.push(data);
-                    wake(&mut self.receiver, cx);
+                    self.receiver.take().into_iter().for_each(Waker::wake);
                 }
                 Some(Err(error)) => {
                     self.finish(failed(&error), None);
                 }
-                None => {
-                    let ResponseState::Body(body) =
-                        mem::replace(&mut self.response, ResponseState::Done)
-                    else {
-                        unreachable!("checked: a body")
-                    };
-                    self.response = ResponseState::Trailers(body);
-                }
+                None => self.body_ended = true,
             },
-            ResponseState::Trailers(body) => {
-                let status = match ready!(body.poll_trailers(cx)) {
-                    Ok(Some(trailers)) => trailer_status(&trailers),
-                    Ok(None) => Status::new(
+            ResponseState::Body(body) => {
+                // Once its messages have ended, h2 has the whole response: it has
+                // trailers, or none, and reading them doesn't fail
+                let status = match ready!(body.poll_trailers(cx)).ok().flatten() {
+                    Some(trailers) => trailer_status(&trailers),
+                    None => Status::new(
                         Code::Internal,
                         "server closed the stream without sending trailers",
                     ),
-                    Err(error) => failed(&error),
                 };
                 let reset = (!self.send_closed).then_some(Reason::NO_ERROR);
                 self.finish(status, reset);
             }
-            ResponseState::Done => unreachable!("a stream that is done has its status"),
         }
         Poll::Ready(())
     }
@@ -1003,7 +997,6 @@ impl StreamState {
             if let Some(reason) = reset {
                 self.send.send_reset(reason);
             }
-            self.response = ResponseState::Done;
             self.status = Some(status);
             for waker in [self.sender.take(), self.receiver.take()]
                 .into_iter()
@@ -1228,13 +1221,4 @@ fn deadline_exceeded() -> Status {
 /// `ErrClientConnClosing`.
 fn client_conn_closing() -> Status {
     Status::new(Code::Canceled, "grpc: the client connection is closing")
-}
-
-/// Wakes the waker in `slot`, unless it is that of `cx`.
-fn wake(slot: &mut Option<Waker>, cx: &Context<'_>) {
-    if let Some(waker) = slot.take()
-        && !waker.will_wake(cx.waker())
-    {
-        waker.wake();
-    }
 }

@@ -281,12 +281,105 @@ fn test_connection_reconnects_to_restarted_server() {
 fn test_connection_transport_shares_one_dial() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        let first = connection.transport();
-        let second = connection.transport();
-        let (first, second) = (first.await.unwrap(), second.await.unwrap());
-        assert!(Rc::ptr_eq(&first, &second));
+        let mut first = pin!(connection.transport());
+        let mut second = pin!(connection.transport());
+        let (mut one, mut other) = (None, None);
+        poll_fn(|cx| {
+            if one.is_none()
+                && let Poll::Ready(http2) = first.as_mut().poll(cx)
+            {
+                one = Some(http2.unwrap());
+            }
+            if other.is_none()
+                && let Poll::Ready(http2) = second.as_mut().poll(cx)
+            {
+                other = Some(http2.unwrap());
+            }
+            if one.is_some() && other.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        assert!(Rc::ptr_eq(&one.unwrap(), &other.unwrap()));
         server.close().await;
     });
+}
+
+#[test]
+fn test_connection_drop_stops_the_health_checks() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            Rc::new(|_| {}),
+            Duration::from_millis(10),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let weak = Rc::downgrade(&connection);
+        drop(connection);
+        runtime.sleep(Duration::from_millis(50)).await;
+        assert!(weak.upgrade().is_none());
+        server.close().await;
+    });
+}
+
+/// A dial that the server never answers fails after grpc-go's 20 s: the
+/// queue of its listener is full, so the system drops the dial's SYN.
+#[test]
+fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
+    run(|runtime| async move {
+        let listener = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None);
+        let listener = listener.unwrap();
+        let address: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        listener.bind(&address.into()).unwrap();
+        listener.listen(0).unwrap();
+        let address = listener.local_addr().unwrap().as_socket().unwrap();
+        let _queued = std::net::TcpStream::connect(address).unwrap();
+        let connection = connect(&runtime, &address.to_string());
+        let started = runtime.now();
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+        assert!(status.message().contains("i/o timeout"), "{status}");
+        assert!(runtime.now() - started >= MIN_CONNECT_TIMEOUT);
+    });
+}
+
+#[test]
+fn test_client_stream_recv_msg_fails_with_internal_on_a_malformed_response() {
+    let status = simulate(|runtime| async move {
+        let (client, mut server) = duplex(1 << 16);
+        let http2 = Rc::new(handshake(&runtime, client).await.unwrap());
+        let stream = open(&runtime, &http2, None).await;
+        let mut block = Vec::new();
+        for (name, value) in [(":status", "200"), ("connection", "close")] {
+            block.push(0);
+            for part in [name, value] {
+                block.push(u8::try_from(part.len()).unwrap());
+                block.extend_from_slice(part.as_bytes());
+            }
+        }
+        let len = u32::try_from(block.len()).unwrap().to_be_bytes();
+        let mut frames = vec![0, 0, 0, 4, 0, 0, 0, 0, 0];
+        frames.extend_from_slice(&[len[1], len[2], len[3], 1, 4, 0, 0, 0, 1]);
+        frames.extend_from_slice(&block);
+        server.write_all(&frames).await.unwrap();
+        let (mut read, _write) = tokio::io::split(server);
+        let reading = runtime.spawn(async move {
+            let mut buf = vec![0; 1 << 16];
+            while read.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        let status = stream.recv_msg().await.unwrap_err();
+        drop(reading);
+        status
+    });
+    assert_eq!(status.code(), Code::Internal, "{status}");
 }
 
 #[test]
@@ -1128,7 +1221,20 @@ impl Drop for Ends<'_> {
 
 /// Runs `test` on a runtime of compio's.
 pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+    logging(|| Runtime::block_on_compio(test).unwrap());
+}
+
+/// Runs `run` with the logs, from the debug level, going nowhere: so that
+/// they are written.
+pub(crate) fn logging<T>(run: impl FnOnce() -> T) -> T {
+    // As in the tests of the listener: with a second subscriber, each log
+    // asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, run)
 }
 
 /// Starts a server of `fake` on a port of 127.0.0.1.
@@ -1198,7 +1304,7 @@ async fn poll_once<F: Future + Unpin>(mut future: F) -> Poll<F::Output> {
 /// Runs `test` in a simulation.
 fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
     let simulation = Simulation::new(0);
-    simulation.block_on(test(simulation.runtime()))
+    logging(|| simulation.block_on(test(simulation.runtime())))
 }
 
 /// A call that a server of h2's accepted.
@@ -1266,4 +1372,17 @@ fn headers(fields: &[(&'static str, &'static str)]) -> HeaderMap {
         headers.append(name, HeaderValue::from_static(value));
     }
     headers
+}
+
+#[test]
+fn test_client_stream_send_msg_returns_the_server_reset_once_it_arrived() {
+    let status = simulate(|runtime| async move {
+        let (http2, server) = pair(&runtime).await;
+        let stream = open(&runtime, &http2, None).await;
+        let (_, mut respond) = server.next(&runtime).await;
+        respond.send_reset(Reason::CANCEL);
+        runtime.sleep(Duration::from_millis(10)).await;
+        stream.send_msg(Bytes::from_static(b"a")).await.unwrap_err()
+    });
+    assert_eq!(status.code(), Code::Canceled);
 }

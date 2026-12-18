@@ -123,10 +123,17 @@ fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_th
                 commit_offset: offset,
                 ..Default::default()
             };
-            stream.send(&append).await.unwrap();
-            assert_eq!(stream.recv().await.unwrap().unwrap().offset, offset);
+            ReplicateClient::send(&stream, &append).await.unwrap();
+            assert_eq!(
+                ReplicateClient::recv(&stream)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .offset,
+                offset
+            );
         }
-        assert_eq!(stream.recv().await, Ok(None));
+        assert_eq!(ReplicateClient::recv(&stream).await, Ok(None));
         assert_eq!(
             fake.events(),
             [
@@ -165,9 +172,9 @@ fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
                 content: vec![1; 100_000],
                 ..Default::default()
             };
-            stream.send(&chunk).await.unwrap();
+            SendSnapshotClient::send(&stream, &chunk).await.unwrap();
         }
-        let response = stream.close_and_recv().await.unwrap();
+        let response = SendSnapshotClient::close_and_recv(stream).await.unwrap();
         assert_eq!(response.ack_offset, 3);
         assert_eq!(
             fake.events(),
@@ -192,8 +199,8 @@ fn test_replicate_client_drop_cancels_the_call() {
             commit_offset: 1,
             ..Default::default()
         };
-        stream.send(&append).await.unwrap();
-        assert!(stream.recv().await.unwrap().is_some());
+        ReplicateClient::send(&stream, &append).await.unwrap();
+        assert!(ReplicateClient::recv(&stream).await.unwrap().is_some());
         drop(stream);
         for _ in 0..10_000 {
             if fake
