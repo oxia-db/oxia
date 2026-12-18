@@ -135,10 +135,21 @@ TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_g
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
 
 ["common/rpc"]
+TestClientPool_RemovesConnectionAfterHealthFailure = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_after_health_failure" }
+TestClientPool_RemovesConnectionWhenHealthPingHangs = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_when_health_ping_hangs" }
+TestClientPool_KeepsConnectionOnTransientHealthFailures = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_on_transient_health_failures" }
+TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_after_consecutive_health_failures" }
+TestClientPool_KeepsConnectionWhenHealthIsServing = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_is_serving" }
+TestClientPool_KeepsConnectionWhenHealthCheckIsUnsupported = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_check_is_unsupported" }
+# Owed: TestClientPoolGetRpcReturnsConnectionError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of. test_client_pool_get_rpc_returns_connection_error checks the targets that the pool refuses.
+TestClientPoolGetRpcReusesConnection = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_get_rpc_reuses_connection" }
+TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: Connection::close returns nothing, and closing it again does nothing. test_client_pool_close_closes_the_connections checks the close." }
+TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_ignores_connection_close_error" }
+TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_keeps_other_targets" }
 # Owed: TestConnectionReconnectsToNewAddressOfRestartedServer, for a name whose address changes, which comes with the network seam that a test resolves names through. test_connection_reconnects_to_restarted_server checks the reconnect to a server restarted on its address.
 TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::test_connection_dials_name_of_tls_target" }
 # Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of.
-# Owed: TestConnectionCloseStopsHealthPingInFlight, for the checks of the server's health, which come with the pool of the connections.
+TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::test_connection_close_stops_health_ping_in_flight" }
 
 ["common/rpc/grpcmetrics"]
 # Owed: TestUnary, for the counts of unary calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.

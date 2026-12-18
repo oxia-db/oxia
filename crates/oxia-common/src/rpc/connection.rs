@@ -19,15 +19,16 @@
 //! A connection dials its target when a call first needs it, over TCP or TLS, and
 //! again when the call after its HTTP/2 connection broke needs it, as
 //! grpc-go's `ClientConn` does. It pings the server as grpc-go's keep-alive,
-//! with Oxia's settings.
+//! with Oxia's settings, and checks the health of the server, as Go's
+//! connection does, every 10 s: once the server says that it doesn't serve,
+//! or after 3 checks in a row that fail, it tells its pool, which closes it.
 //!
 //! A call fails with grpc-go's codes, at the points where grpc-go fails it: a
 //! connection that can't be dialed or that breaks fails its calls with
 //! `Unavailable`, a deadline that passes with `DeadlineExceeded`, and a
 //! response that isn't gRPC's with the code of its HTTP status (D46).
 //!
-//! Not ported yet: the checks of the server's health, the authentication of
-//! the calls, nor their metrics.
+//! Not ported yet: the authentication of the calls, nor their metrics.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -40,7 +41,7 @@ use std::str;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
-use buffa::Message;
+use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_tls::TlsConnector;
@@ -49,6 +50,8 @@ use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
 use http::header::{CONTENT_TYPE, TE, USER_AGENT};
 use http::uri::Authority;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_runtime::{Instant, JoinHandle, Runtime};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -57,11 +60,12 @@ use crate::rpc::grpc::{
     Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
     code_of, content_subtype, decode_details, decode_message, encode_timeout, is_valid_bin_value,
 };
+use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
 use crate::rpc::tcp::{self, TcpIo, TlsIo};
 use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
 pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
@@ -78,8 +82,27 @@ const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// `minConnectTimeout`.
 const MIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The cadence of the checks of the server's health: Go's
+/// `defaultConnectionHealthInterval`.
+const DEFAULT_CONNECTION_HEALTH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The deadline of a check of the server's health: Go's
+/// `defaultConnectionHealthPingTimeout`.
+const DEFAULT_CONNECTION_HEALTH_PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The checks that fail in a row after which the connection is broken: Go's
+/// `connectionHealthFailureThreshold`.
+const CONNECTION_HEALTH_FAILURE_THRESHOLD: u32 = 3;
+
+/// The method that checks the server's health.
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+/// What a connection calls, with its target, once it is broken: Go's
+/// `connectionFailureCallback`.
+pub(crate) type ConnectionFailureCallback = Rc<dyn Fn(&str)>;
+
 /// A connection to the server of a target, as Go's `connection`, on which
-/// calls go: grpc-go's `ClientConn`.
+/// calls go: grpc-go's `ClientConn`, with the checks of the server's health.
 ///
 /// It stays on the core that made it.
 pub struct Connection {
@@ -90,10 +113,18 @@ pub struct Connection {
     /// The TLS that the connection dials with, if any.
     tls: Option<ClientTlsConfig>,
     authority: Authority,
+    metadata: Option<MetadataValueSupplier>,
+    on_failure: ConnectionFailureCallback,
+    health_ping_timeout: Duration,
     /// The HTTP/2 connection that the calls go on, which a call dials when
     /// there is none, or when it broke.
     transport: RefCell<Transport>,
     closed: Cell<bool>,
+    /// Whether the checks of the server's health have broken the connection.
+    disconnected: Cell<bool>,
+    /// The task that checks the server's health, until the connection
+    /// closes.
+    health: RefCell<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for Connection {
@@ -108,7 +139,8 @@ impl fmt::Debug for Connection {
 impl Connection {
     /// A connection to `target`, as Go's `newConnection`: `host:port`, which
     /// it dials when a call first needs it, looking the host up on each
-    /// dial.
+    /// dial. Each call gets the metadata of `metadata` too, and `on_failure`
+    /// is told once the checks of the server's health break the connection.
     ///
     /// It dials with `tls`, as grpc-go does with the credentials of a
     /// configuration; else a target of TLS, `tls://host:port`, with
@@ -117,10 +149,34 @@ impl Connection {
     /// # Errors
     ///
     /// `InvalidArgument` for a target that isn't `host:port`.
-    pub fn new(
+    pub(crate) fn new(
         runtime: &Runtime,
         target: &str,
         tls: Option<ClientTlsConfig>,
+        metadata: Option<MetadataValueSupplier>,
+        on_failure: ConnectionFailureCallback,
+    ) -> Result<Rc<Connection>, Status> {
+        Connection::with_health_config(
+            runtime,
+            target,
+            tls,
+            metadata,
+            on_failure,
+            DEFAULT_CONNECTION_HEALTH_INTERVAL,
+            DEFAULT_CONNECTION_HEALTH_PING_TIMEOUT,
+        )
+    }
+
+    /// As [`new`](Self::new), with the cadence and the deadline of the checks
+    /// of the server's health, as Go's `newConnectionWithHealthConfig`.
+    pub(crate) fn with_health_config(
+        runtime: &Runtime,
+        target: &str,
+        tls: Option<ClientTlsConfig>,
+        metadata: Option<MetadataValueSupplier>,
+        on_failure: ConnectionFailureCallback,
+        health_interval: Duration,
+        health_ping_timeout: Duration,
     ) -> Result<Rc<Connection>, Status> {
         tracing::debug!(component = "rpc-connection", %target, "Creating new GRPC connection");
         let (address, tls) = match target.strip_prefix(ADDRESS_SCHEMA_TLS) {
@@ -143,15 +199,24 @@ impl Connection {
             }
             tls
         });
-        Ok(Rc::new(Connection {
+        let connection = Rc::new(Connection {
             runtime: runtime.clone(),
             target: target.to_owned(),
             address: address.to_owned(),
             tls,
             authority,
+            metadata,
+            on_failure,
+            health_ping_timeout,
             transport: RefCell::new(Transport::Idle),
             closed: Cell::new(false),
-        }))
+            disconnected: Cell::new(false),
+            health: RefCell::new(None),
+        });
+        let health =
+            health_check_loop(runtime.clone(), Rc::downgrade(&connection), health_interval);
+        *connection.health.borrow_mut() = Some(runtime.spawn(health));
+        Ok(connection)
     }
 
     /// The target of the connection.
@@ -195,10 +260,13 @@ impl Connection {
     pub async fn new_stream(
         self: &Rc<Self>,
         method: &str,
-        metadata: HeaderMap,
+        mut metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
         let deadline = timeout.map(|timeout| self.runtime.now() + timeout);
+        if let Some(supplier) = &self.metadata {
+            with_outgoing_metadata(&mut metadata, supplier)?;
+        }
         let uri = Uri::builder()
             .scheme(if self.tls.is_some() { "https" } else { "http" })
             .authority(self.authority.clone())
@@ -221,13 +289,14 @@ impl Connection {
         }
     }
 
-    /// Closes the connection, as Go's `Close`: it closes its HTTP/2
-    /// connection, which fails the calls on it with `Canceled`, as it does
-    /// those that come after.
+    /// Closes the connection, as Go's `Close`: it stops checking the server's
+    /// health, and closes its HTTP/2 connection, which fails the calls on it
+    /// with `Canceled`, as it does those that come after.
     pub fn close(&self) {
         if self.closed.replace(true) {
             return;
         }
+        drop(self.health.take());
         if let Transport::Ready(http2) = self.transport.replace(Transport::Idle) {
             http2.close();
         }
@@ -266,11 +335,79 @@ impl Connection {
         }
         Ok(http2)
     }
+
+    /// Checks the server's health once, as Go's `healthClient.Check`.
+    async fn check_health(self: &Rc<Self>) -> Result<EnumValue<ServingStatus>, Status> {
+        let request = HealthCheckRequest::default().encode_to_bytes();
+        let timeout = Some(self.health_ping_timeout);
+        let response = self
+            .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+            .await?;
+        let response = decode::<HealthCheckResponse>(&response)?;
+        Ok(response.status)
+    }
+
+    /// Tells the pool that the connection broke, from a task of its own, as
+    /// Go's `notifyDisconnect`.
+    fn notify_disconnect(&self) {
+        let on_failure = Rc::clone(&self.on_failure);
+        let target = self.target.clone();
+        let notify = async move { on_failure(&target) };
+        self.runtime.spawn(notify).detach();
+    }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        // The health task may hold the last reference: it ends on its own
+        // once it finds the connection gone
+        if let Some(health) = self.health.take() {
+            health.detach();
+        }
         self.close();
+    }
+}
+
+/// Checks the server's health every `interval`, as Go's `healthCheckLoop`,
+/// until the connection closes, the server doesn't implement the checks, or
+/// the checks break the connection.
+async fn health_check_loop(runtime: Runtime, connection: Weak<Connection>, interval: Duration) {
+    let mut consecutive_failures = 0;
+    loop {
+        runtime.sleep(interval).await;
+        let Some(connection) = connection.upgrade() else {
+            return;
+        };
+        let checked = connection.check_health().await;
+        let target = &connection.target;
+        let should_disconnect = match checked {
+            Err(status) if status.code() == Code::Unimplemented => {
+                tracing::debug!(%target, "Connection health ping is unsupported");
+                return;
+            }
+            Ok(status) if status == ServingStatus::SERVING => {
+                consecutive_failures = 0;
+                false
+            }
+            Ok(status) => {
+                tracing::warn!(%target, ?status, "Connection health ping returned unhealthy status");
+                true
+            }
+            Err(error) => {
+                consecutive_failures += 1;
+                tracing::warn!(
+                    %target,
+                    consecutive_failures,
+                    %error,
+                    "Connection health ping failed"
+                );
+                consecutive_failures >= CONNECTION_HEALTH_FAILURE_THRESHOLD
+            }
+        };
+        if should_disconnect && !connection.disconnected.replace(true) {
+            connection.notify_disconnect();
+            return;
+        }
     }
 }
 

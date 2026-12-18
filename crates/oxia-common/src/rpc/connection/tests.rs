@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::pending;
 use std::io;
 use std::net::TcpListener as StdListener;
@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h2::server::SendResponse;
-use oxia_proto::grpc::health::v1::HealthCheckRequest;
 use oxia_proto::io::oxia::proto::v1::GetRequest;
 use oxia_runtime::Simulation;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
@@ -198,7 +197,11 @@ fn test_connection_invoke_sends_the_metadata() {
     run(|runtime| async move {
         let fake = Fake::new();
         let server = start(&runtime, &fake).await;
-        let connection = connect(&runtime, &format!("127.0.0.1:{}", server.port()));
+        let supplier: MetadataValueSupplier =
+            Rc::new(|| HashMap::from([("instance-id".to_owned(), "instance-1".to_owned())]));
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection =
+            Connection::new(&runtime, &target, None, Some(supplier), Rc::new(|_| {})).unwrap();
         let mut metadata = HeaderMap::new();
         metadata.insert("shard-id", HeaderValue::from_static("1"));
         let timeout = Some(Duration::from_secs(60));
@@ -208,7 +211,10 @@ fn test_connection_invoke_sends_the_metadata() {
         let [event] = events.as_slice() else {
             panic!("{events:?}");
         };
-        assert!(event == r#"Some("1") Some("5")"#, "{event}");
+        assert!(
+            event == r#"Some("1") Some("instance-1") Some("5")"#,
+            "{event}"
+        );
         server.close().await;
     });
 }
@@ -218,6 +224,18 @@ fn test_connection_invoke_refuses_a_malformed_method() {
     run(|runtime| async move {
         let connection = connect(&runtime, "127.0.0.1:1");
         let status = invoke(&connection, "no slash").await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+        let supplier: MetadataValueSupplier =
+            Rc::new(|| HashMap::from([("bad key".to_owned(), String::new())]));
+        let connection = Connection::new(
+            &runtime,
+            "127.0.0.1:1",
+            None,
+            Some(supplier),
+            Rc::new(|_| {}),
+        )
+        .unwrap();
+        let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Internal);
     });
 }
@@ -231,7 +249,8 @@ fn test_connection_new_rejects_malformed_targets() {
             "user@localhost:1",
             "tls://localhost",
         ] {
-            let status = Connection::new(&runtime, target, None).unwrap_err();
+            let status =
+                Connection::new(&runtime, target, None, None, Rc::new(|_| {})).unwrap_err();
             assert_eq!(status.code(), Code::InvalidArgument, "{target}");
             assert!(
                 status.message().starts_with("error connecting to"),
@@ -263,6 +282,30 @@ fn test_connection_reconnects_to_restarted_server() {
             runtime.sleep(Duration::from_millis(10)).await;
         }
         assert!(answered);
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_drop_stops_the_health_checks() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            None,
+            Rc::new(|_| {}),
+            Duration::from_millis(10),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let weak = Rc::downgrade(&connection);
+        drop(connection);
+        runtime.sleep(Duration::from_millis(50)).await;
+        assert!(weak.upgrade().is_none());
         server.close().await;
     });
 }
@@ -483,7 +526,7 @@ fn test_connection_fails_a_server_of_tls_without_alpn() {
         };
         let tls = client.try_into_client_tls_conf().unwrap();
         let target = format!("127.0.0.1:{port}");
-        let connection = Connection::new(&runtime, &target, tls).unwrap();
+        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
 
         let status = invoke(&connection, UNARY).await.unwrap_err();
 
@@ -520,7 +563,7 @@ fn test_connection_fails_the_call_when_a_server_of_tls_resets_the_connection() {
         };
         let tls = client.try_into_client_tls_conf().unwrap();
         let target = format!("127.0.0.1:{port}");
-        let connection = Connection::new(&runtime, &target, tls).unwrap();
+        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
 
         let status = invoke(&connection, UNARY).await.unwrap_err();
 
@@ -562,6 +605,40 @@ fn test_connection_presents_its_certificate_to_a_server_of_mutual_tls() {
 
         let connection = connect_tls(&runtime, &server, client);
         invoke(&connection, UNARY).await.unwrap();
+    });
+}
+
+#[test]
+fn test_connection_close_stops_health_ping_in_flight() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        fake.health.set(Health::Blocking);
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let failed = Rc::new(Cell::new(false));
+        let on_failure: ConnectionFailureCallback = {
+            let failed = Rc::clone(&failed);
+            Rc::new(move |_| failed.set(true))
+        };
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            None,
+            on_failure,
+            Duration::from_millis(1),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+        until(&runtime, || fake.events().contains(&"check".to_owned())).await;
+        connection.close();
+        until(&runtime, || {
+            fake.events().contains(&"check ended".to_owned())
+        })
+        .await;
+        assert!(!connection.disconnected.get());
+        assert!(!failed.get());
+        drop(server);
     });
 }
 
@@ -1214,7 +1291,7 @@ fn test_request_head() {
 }
 
 /// The unary method of [`Fake`], which echoes its request.
-const UNARY: &str = "/test.Fake/Unary";
+pub(crate) const UNARY: &str = "/test.Fake/Unary";
 /// The method of [`Fake`] that echoes each message of its request.
 const BIDI: &str = "/test.Fake/Bidi";
 /// The method of [`Fake`] that never answers.
@@ -1222,19 +1299,35 @@ const HANG: &str = "/test.Fake/Hang";
 /// The method of [`Fake`] that records the metadata of its request.
 const METADATA: &str = "/test.Fake/Metadata";
 
-/// A service of the tests, whose methods answer as their names say.
-struct Fake {
+/// What [`Fake`] answers to the checks of its health.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Health {
+    Serving,
+    NotServing,
+    /// Fails this many checks, then serves.
+    Failing(u32),
+    /// Never answers.
+    Blocking,
+    /// Doesn't implement the checks.
+    Unimplemented,
+}
+
+/// A service of the tests: the health service, and methods that answer as
+/// their names say.
+pub(crate) struct Fake {
+    pub(crate) health: Cell<Health>,
     events: RefCell<Vec<String>>,
 }
 
 impl Fake {
-    fn new() -> Rc<Fake> {
+    pub(crate) fn new() -> Rc<Fake> {
         Rc::new(Fake {
+            health: Cell::new(Health::Serving),
             events: RefCell::default(),
         })
     }
 
-    fn events(&self) -> Vec<String> {
+    pub(crate) fn events(&self) -> Vec<String> {
         self.events.borrow().clone()
     }
 
@@ -1245,6 +1338,7 @@ impl Fake {
     async fn serve(&self, mut call: Call<'_>) -> Result<(), Status> {
         let method = call.method().to_owned();
         match method.as_str() {
+            HEALTH_CHECK => self.check(call).await,
             UNARY => {
                 let message = call.requests.single().await?;
                 call.responses.send(message).await
@@ -1285,7 +1379,13 @@ impl Fake {
                 let metadata = call.metadata();
                 let value = |name| metadata.get(name).map(|value| value.to_str().unwrap());
                 let timeout = value("grpc-timeout").map(|timeout| &timeout[..1]);
-                self.push(&format!("{:?} {timeout:?}", value("shard-id")));
+                let seen = format!(
+                    "{:?} {:?} {:?}",
+                    value("shard-id"),
+                    value("instance-id"),
+                    timeout,
+                );
+                self.push(&seen);
                 call.requests.single().await?;
                 call.responses.send(Bytes::new()).await
             }
@@ -1294,6 +1394,35 @@ impl Fake {
                 format!("unknown method {method}"),
             )),
         }
+    }
+
+    async fn check(&self, mut call: Call<'_>) -> Result<(), Status> {
+        decode::<HealthCheckRequest>(&call.requests.single().await?)?;
+        let status = match self.health.get() {
+            Health::Serving => ServingStatus::SERVING,
+            Health::NotServing => ServingStatus::NOT_SERVING,
+            Health::Failing(0) => {
+                self.health.set(Health::Serving);
+                ServingStatus::SERVING
+            }
+            Health::Failing(left) => {
+                self.health.set(Health::Failing(left - 1));
+                return Err(Status::new(Code::DeadlineExceeded, "health check too slow"));
+            }
+            Health::Blocking => {
+                self.push("check");
+                let _ends = Ends(self, "check ended");
+                return pending().await;
+            }
+            Health::Unimplemented => {
+                return Err(Status::new(Code::Unimplemented, "unknown service"));
+            }
+        };
+        let response = HealthCheckResponse {
+            status: status.into(),
+            ..Default::default()
+        };
+        call.responses.send(response.encode_to_bytes()).await
     }
 }
 
@@ -1316,7 +1445,7 @@ impl Drop for Ends<'_> {
 }
 
 /// Runs `test` on a runtime of compio's.
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     logging(|| Runtime::block_on_compio(test).unwrap());
 }
 
@@ -1334,7 +1463,7 @@ fn logging<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// Starts a server of `fake` on a port of 127.0.0.1.
-async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
+pub(crate) async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
     let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake)).await;
     started.unwrap()
 }
@@ -1362,7 +1491,7 @@ fn server_fake(server: &ServerOf) -> Rc<Fake> {
 
 /// A connection to `target`, whose failure does nothing.
 fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
-    Connection::new(runtime, target, None).unwrap()
+    Connection::new(runtime, target, None, None, Rc::new(|_| {})).unwrap()
 }
 
 /// Calls `method` of [`Fake`] with an empty request.
@@ -1382,7 +1511,7 @@ fn free_port() -> u16 {
 }
 
 /// Waits until `done`, for 10 s at most.
-async fn until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
+pub(crate) async fn until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
     for _ in 0..10_000 {
         if done() {
             return;
@@ -1534,5 +1663,5 @@ impl TlsServer {
 fn connect_tls(runtime: &Runtime, server: &TlsServer, options: TlsOptions) -> Rc<Connection> {
     let tls = options.try_into_client_tls_conf().unwrap();
     let target = format!("127.0.0.1:{}", server.port());
-    Connection::new(runtime, &target, tls).unwrap()
+    Connection::new(runtime, &target, tls, None, Rc::new(|_| {})).unwrap()
 }

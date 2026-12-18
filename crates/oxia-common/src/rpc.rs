@@ -18,11 +18,12 @@
 //! Only the authority of a request, the check of the instance id of the
 //! internal port, the options of the authentication, gRPC's wire format, the
 //! server's side of a connection, and the client's, over TCP or TLS, with its
-//! unary calls, which grpc-go gives the Go code, and the metrics of the calls
-//! are ported yet.
+//! unary calls, which grpc-go gives the Go code, the metrics of the calls, and
+//! the pool of the clients' connections are ported yet.
 
 pub mod auth;
 pub mod authority;
+pub mod client_pool;
 pub mod connection;
 pub mod grpc;
 pub mod grpc_server;
