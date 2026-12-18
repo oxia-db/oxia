@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::HashMap;
+use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -795,7 +796,10 @@ async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
     };
     let bytes = become_leader.encode_to_vec();
     leader
-        .become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
+        .become_leader(
+            &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
+            pending(),
+        )
         .await
         .unwrap();
     director

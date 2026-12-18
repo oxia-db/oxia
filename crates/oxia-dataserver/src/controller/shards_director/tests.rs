@@ -23,6 +23,7 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use std::future::pending;
 
 use super::*;
 use crate::controller::statemachine::tests::write_entry;
@@ -61,7 +62,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         };
         let bytes = request.encode_to_vec();
         let view = BecomeLeaderRequestView::decode_view(&bytes).unwrap();
-        leader.become_leader(&view).await.unwrap();
+        leader.become_leader(&view, pending()).await.unwrap();
         for key in ["a", "b"] {
             leader.write(puts(vec![put(key, "v")])).await.unwrap();
         }
@@ -552,7 +553,7 @@ async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingTy
     };
     let bytes = request.encode_to_vec();
     let view = BecomeLeaderRequestView::decode_view(&bytes).unwrap();
-    leader.become_leader(&view).await.unwrap();
+    leader.become_leader(&view, pending()).await.unwrap();
     sd
 }
 

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::pending;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
@@ -294,13 +295,15 @@ fn test_internal_new_term_get_or_create_leader_error() {
 
 /// A coordinator that cancels BecomeLeader while the leader waits for its
 /// followers to commit the entries of its log ends the call, as Go's leader
-/// waits with the context of the call.
+/// waits with the context of the call: it closes the cursors of the
+/// followers it started.
 #[test]
 fn test_internal_become_leader_cancelled_while_the_followers_commit() {
-    let rpc = |_| {
-        let rpc = FakeReplicationRpc::default();
-        rpc.manual_acks.set(true);
-        Rc::new(rpc)
+    let fake = Rc::new(FakeReplicationRpc::default());
+    fake.manual_acks.set(true);
+    let rpc = {
+        let fake = Rc::clone(&fake);
+        move |_| fake
     };
     simulate_with(rpc, async |env| {
         let wal = wal::Factory::new(
@@ -348,6 +351,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             .timeout(Duration::from_secs(1), &mut served)
             .await;
         assert!(waited.is_err());
+        assert_eq!(fake.open.get(), 1);
 
         drop(caller);
         served.await;
@@ -356,6 +360,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             director.get_leader().unwrap().status(),
             oxia_proto::replication::ServingStatus::FENCED
         );
+        assert_eq!(fake.open.get(), 0);
         director.get_leader().unwrap().close().await.unwrap();
     });
 }
@@ -891,7 +896,10 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         };
         let bytes = become_leader.encode_to_vec();
         leader
-            .become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
+            .become_leader(
+                &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
+                pending(),
+            )
             .await
             .unwrap();
         director

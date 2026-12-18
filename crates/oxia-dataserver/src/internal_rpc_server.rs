@@ -16,10 +16,6 @@
 //! `internal_rpc_server.go`: those of the coordinator, and those of the
 //! leaders of other servers. The router has answered the others.
 
-use std::future::poll_fn;
-use std::pin::pin;
-use std::task::Poll;
-
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_common::constant::METADATA_NAMESPACE;
@@ -108,12 +104,13 @@ async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     );
     let leader = director.get_or_create_leader(&namespace, None).await?;
     // Go's leader waits for its followers with the context of the call
-    let Some(led) = until_cancelled(stream, leader.become_leader(&request)).await else {
-        return Err(cancelled());
-    };
-    led.inspect_err(|error| {
-        tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
-    })?;
+    let cancel = async { while !matches!(stream.next().await, ToShard::Cancel) {} };
+    leader
+        .become_leader(&request, cancel)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
+        })?;
     respond(stream, BecomeLeaderResponse::default().encode_to_vec()).await
 }
 
@@ -334,19 +331,6 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .get_leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     respond(stream, leader.get_status().await?.encode_to_vec()).await
-}
-
-/// The output of `future`, or none if the client cancels the call first.
-async fn until_cancelled<T>(stream: &ShardEnd, future: impl Future<Output = T>) -> Option<T> {
-    let mut future = pin!(future);
-    let mut cancelled = pin!(async { while !matches!(stream.next().await, ToShard::Cancel) {} });
-    poll_fn(|cx| {
-        if let Poll::Ready(output) = future.as_mut().poll(cx) {
-            return Poll::Ready(Some(output));
-        }
-        cancelled.as_mut().poll(cx).map(|()| None)
-    })
-    .await
 }
 
 pub(crate) fn cancelled() -> Status {

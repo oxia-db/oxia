@@ -21,6 +21,7 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use std::future::pending;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
@@ -192,7 +193,10 @@ async fn lead(
     }
     .encode_to_vec();
     leader
-        .become_leader(&BecomeLeaderRequestView::decode_view(&become_leader).unwrap())
+        .become_leader(
+            &BecomeLeaderRequestView::decode_view(&become_leader).unwrap(),
+            pending(),
+        )
         .await
         .unwrap();
     leader

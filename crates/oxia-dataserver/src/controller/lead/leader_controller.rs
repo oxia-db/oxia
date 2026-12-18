@@ -302,6 +302,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// # Errors
     ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
     /// - [`LeaderError::InvalidTerm`]: the term is before the shard's.
     /// - [`LeaderError::InvalidStatus`]: the term is the shard's, which it
     ///   left the fence of.
@@ -314,6 +315,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         request: &NewTermRequestView<'_>,
     ) -> Result<NewTermResponse, LeaderError> {
         let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
         let term = request.term;
         {
             let state = self.state.borrow();
@@ -395,6 +399,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// # Errors
     ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
     /// - [`LeaderError::InvalidStatus`]: the shard isn't fenced.
     /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's, or a
     ///   follower's head entry has a later term than the leader's.
@@ -408,12 +413,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - Those of the database and of the log, and of the entries that don't
     ///   apply.
     ///
+    /// - [`LeaderError::Cancelled`]: `cancelled` completed while the leader
+    ///   waited for its followers to commit, as the context of Go's call.
+    ///
     /// The shard stays fenced on a failure.
     pub async fn become_leader(
         &self,
         request: &BecomeLeaderRequestView<'_>,
+        cancelled: impl Future<Output = ()>,
     ) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
         {
             let state = self.state.borrow();
             if state.status != ServingStatus::FENCED {
@@ -428,7 +440,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 });
             }
         }
-        if let Err(error) = self.lead(request).await {
+        if let Err(error) = self.lead(request, cancelled).await {
             self.stop_leading().await;
             let mut state = self.state.borrow_mut();
             state.status = ServingStatus::FENCED;
@@ -444,7 +456,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         Ok(())
     }
 
-    async fn lead(&self, request: &BecomeLeaderRequestView<'_>) -> Result<(), LeaderError> {
+    async fn lead(
+        &self,
+        request: &BecomeLeaderRequestView<'_>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<(), LeaderError> {
         let term = request.term;
         let head = self.last_entry_id().await?;
         self.state.borrow_mut().leader_election_head_entry_id = head.clone();
@@ -492,7 +508,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .await?;
             tracker.advance_head_offset(commit_offset);
         }
-        waiter.wait_for_commit_offset(commit_offset).await?;
+        let mut committed = pin!(waiter.wait_for_commit_offset(commit_offset));
+        let mut cancelled = pin!(cancelled);
+        poll_fn(|cx| {
+            if let Poll::Ready(committed) = committed.as_mut().poll(cx) {
+                return Poll::Ready(committed.map_err(LeaderError::from));
+            }
+            cancelled
+                .as_mut()
+                .poll(cx)
+                .map(|()| Err(LeaderError::Cancelled))
+        })
+        .await?;
         self.apply_all_entries(db_commit_offset).await?;
         let stored_sessions = read_sessions(&*self.db()?).await.inspect_err(|error| {
             tracing::error!(

@@ -20,6 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::StorageEntry;
+use std::future::pending;
 use std::time::Duration;
 
 use oxia_proto::replication::{
@@ -2179,6 +2180,20 @@ fn test_leader_controller_freeze_fails_when_closed() {
     });
 }
 
+/// A closed leader rejects the calls of the election, as Go's
+/// `ErrResourceUnavailable`.
+#[test]
+fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let err = new_term(&lc, 2).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
 /// A freeze returns once the writes accepted before it are synced: it fails
 /// when the sync fails.
 #[test]
@@ -2603,8 +2618,11 @@ pub(crate) async fn become_leader_with(
     request: &BecomeLeaderRequest,
 ) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
-    lc.become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
-        .await
+    lc.become_leader(
+        &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
+        pending(),
+    )
+    .await
 }
 
 fn head(response: &NewTermResponse) -> (i64, i64) {
