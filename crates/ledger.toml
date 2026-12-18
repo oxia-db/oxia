@@ -108,6 +108,28 @@ TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by 
 ["common/hash"]
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
 
+["common/metric"]
+# Owed: TestAdder_Uncontended, for the counters, which come with counter.rs.
+# Owed: TestAdder_Contended, for the counters, which come with counter.rs.
+# Owed: TestCounter_ExportedDataUnchanged, for the counters, which come with counter.rs.
+# Owed: TestNewCounterPanicsOnInvalidName, for the counters, which come with counter.rs.
+# Owed: TestNewUpDownCounterPanicsOnInvalidName, for the counters, which come with counter.rs.
+# Owed: TestCounter_MeterRestored, for the counters, which come with counter.rs.
+# Owed: TestPanicOnErrPanicsWithMetricName, for the counters, which come with counter.rs.
+TestGetAttrSetConvertsLabelTypes = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts. Rust's are typed KeyValues: test_labels_for_shard checks those of a shard, and test_gather_matches_go how they are exported." }
+TestGetAttrSetPanicsOnInvalidLabelType = { not_applicable = "Go's labels are a map of any value, which getAttrSet converts or refuses. Rust's are typed KeyValues." }
+# Owed: TestHistogram_ExportedDataUnchanged, for Oxia's histograms, which come with histogram.rs. test_gather_matches_go checks how a histogram is exported.
+# Owed: TestTimer_RecordsElapsedTime, for the timer of a latency histogram, which comes with histogram.rs.
+# Owed: TestGaugeUnregisterStopsObserving, for the gauges, which come with gauge.rs.
+# Owed: TestGaugeUnregisterLogsFailure, for the gauges, which come with gauge.rs.
+# Owed: TestNewGaugeCallbackSkipsCanceledCollection, for the gauges, which come with gauge.rs.
+# Owed: TestNewGaugePanicsOnInvalidName, for the gauges, which come with gauge.rs.
+# Owed: TestNewGaugePanicsOnRegisterFailure, for the gauges, which come with gauge.rs.
+# Owed: TestNewSyncGaugePanicsOnInvalidName, for the gauges, which come with gauge.rs.
+# Owed: TestSyncGaugeRecord, for the gauges, which come with gauge.rs.
+# Owed: TestElapsedMicrosMatchesMonotonicClock, for the clock of the timers, which comes with histogram.rs.
+# Owed: TestCalibrateReturnsZeroWithoutTicks, for the clock of the timers, which comes with histogram.rs.
+
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
@@ -155,6 +177,15 @@ TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tes
 TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
 TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
 # Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
+
+["oxiad/common/metric"]
+TestMustNewMeterProviderPanicsOnRegisterFailure = { not_applicable = "Go registers its exporter in the registry of client_golang, which may refuse it. The Rust exporter collects through a reader of its own, with no registry." }
+# Owed: TestPrometheusMetrics, for the endpoint that serves the metrics, which comes with PrometheusMetrics. test_gather_matches_go checks what it serves.
+# Owed: TestStartServesMetricsOverTLS, for the endpoint over TLS, which comes with PrometheusMetrics.
+# Owed: TestStartRejectsTLSConfigWithoutCertificates, for the endpoint over TLS, which comes with PrometheusMetrics.
+# Owed: TestStartReturnsListenError, for the endpoint's bind, which comes with PrometheusMetrics.
+# Owed: TestPrometheusMetricsServeLogsFailure, for the endpoint's serving, which comes with PrometheusMetrics.
+# Owed: TestNoCardinalityLimit, for more than 2000 series of a metric: Go turns the SDK's limit off, where the Rust SDK sizes each instrument's table to its limit up front. test_gather_matches_go checks the series of a shard.
 
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
