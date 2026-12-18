@@ -238,7 +238,7 @@ fn test_reader_on_file_fs() {
     let dir = TempDir::new("reader");
     compio::runtime::Runtime::new().unwrap().block_on(async {
         let open = async || {
-            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None)
+            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None, &[])
                 .await
                 .unwrap()
         };
