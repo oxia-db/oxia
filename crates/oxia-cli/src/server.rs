@@ -58,13 +58,16 @@ impl Cmd {
             Some(path) => Options::read(path).map_err(io::Error::other)?,
             None => self.options(),
         };
+        let signals = catch_signals()?;
         let server = Server::new(options).map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),
             "Started the data server"
         );
-        wait_for_shutdown()?;
+        // A signal while it closes is caught too, and ignored, as Go's
+        // NotifyContext until the process returns
+        let _ = signals.recv();
         tracing::info!("Shutting down the data server");
         server.close().map_err(io::Error::other)
     }
@@ -89,18 +92,39 @@ impl Cmd {
     }
 }
 
-/// Waits for SIGINT or SIGTERM, as Go's `WaitUntilSignal`.
-fn wait_for_shutdown() -> io::Result<()> {
-    compio::runtime::Runtime::new()?.block_on(async {
-        let interrupt = std::pin::pin!(compio::signal::ctrl_c());
-        let terminate = std::pin::pin!(compio::signal::unix::signal(libc::SIGTERM));
-        let (mut interrupt, mut terminate) = (interrupt, terminate);
-        std::future::poll_fn(|cx| {
-            if let std::task::Poll::Ready(result) = interrupt.as_mut().poll(cx) {
-                return std::task::Poll::Ready(result);
-            }
-            terminate.as_mut().poll(cx)
-        })
-        .await
-    })
+/// Catches SIGINT and SIGTERM from now until the process exits, on a thread
+/// of its own: each one sends on the returned channel.
+fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+    let (sender, signals) = std::sync::mpsc::channel();
+    let (ready, started) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("oxia-signals".to_owned())
+        .spawn(move || {
+            let caught = compio::runtime::Runtime::new().map(|runtime| {
+                runtime.block_on(async {
+                    let mut interrupt = std::pin::pin!(compio::signal::ctrl_c());
+                    let mut terminate = std::pin::pin!(compio::signal::unix::signal(libc::SIGTERM));
+                    let _ = ready.send(Ok(()));
+                    loop {
+                        let caught = std::future::poll_fn(|cx| {
+                            if interrupt.as_mut().poll(cx).is_ready() {
+                                interrupt.set(compio::signal::ctrl_c());
+                                return std::task::Poll::Ready(());
+                            }
+                            if terminate.as_mut().poll(cx).is_ready() {
+                                terminate.set(compio::signal::unix::signal(libc::SIGTERM));
+                                return std::task::Poll::Ready(());
+                            }
+                            std::task::Poll::Pending
+                        });
+                        caught.await;
+                        let _ = sender.send(());
+                    }
+                })
+            });
+            let Err(error) = caught;
+            let _ = ready.send(Err(error));
+        })?;
+    started.recv().map_err(io::Error::other)??;
+    Ok(signals)
 }
