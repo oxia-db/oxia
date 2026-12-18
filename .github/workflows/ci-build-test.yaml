@@ -36,6 +36,30 @@ env:
 
 jobs:
 
+  changes:
+    name: Changes
+    if: github.event_name == 'pull_request'
+    runs-on: cncf-ubuntu-4-16-x86
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.diff.outputs.go }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The PR's merge commit and its first parent, the base branch
+          fetch-depth: 2
+      - name: Check for changes outside the Rust workspace
+        id: diff
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          if [ -z "$files" ] || grep -qvE '^(crates/|docs/rust/|Cargo\.(toml|lock)$)' <<< "$files"; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only the Rust workspace changed: skipping chaos-mesh and Maelstrom"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build & Test
     runs-on: cncf-ubuntu-16-64-x86
@@ -127,7 +151,10 @@ jobs:
 
   chaos-mesh:
     name: Run chaos-mesh
-    if: github.event_name == 'pull_request'
+    needs: changes
+    # They test only the Go server. A job skipped by its condition satisfies a
+    # required check; if the changes job fails, its output is empty and they run.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.go != 'false' }}
     runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read # for actions/checkout to fetch code
@@ -201,7 +228,8 @@ jobs:
 
   maelstrom:
     name: Maelstrom
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.go != 'false' }}
     runs-on: cncf-ubuntu-16-64-x86
     permissions:
       contents: read
