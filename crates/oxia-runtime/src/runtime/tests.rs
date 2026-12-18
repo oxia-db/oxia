@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::future::{self, Future, poll_fn};
 use std::hint::black_box;
+use std::net::{TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::process::Command;
@@ -158,25 +159,36 @@ fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
 /// opens one. It runs in a process of its own, whose limit of files it lowers.
 #[test]
 fn test_runtime_block_on_compio_returns_the_error_of_compio() {
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let _files = exhaust_files();
-        let started = Runtime::block_on_compio(|_| async {});
-        let error = started.unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
+    if !in_child_process("test_runtime_block_on_compio_returns_the_error_of_compio") {
         return;
     }
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::test_runtime_block_on_compio_returns_the_error_of_compio");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    let _files = exhaust_files();
+    let started = Runtime::block_on_compio(|_| async {});
+    let error = started.unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
+}
+
+/// A runtime probes the operations of io_uring as it starts: once it runs, it
+/// accepts on io_uring though io_uring can't be set up anymore, as when the
+/// files run out. A probe at the first accept failed, and the accept ran on a
+/// thread, which owned the socket that it accepted twice and closed it twice.
+/// It runs in a process of its own, whose probe no other test has made.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
+    if !in_child_process("test_runtime_block_on_compio_probes_io_uring_as_it_starts") {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Runtime::block_on_compio(|_| async move {
+        deny_io_uring_setup();
+        let listener = compio::net::TcpListener::from_std(listener).unwrap();
+        let client = TcpStream::connect(address).unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), client.local_addr().unwrap());
+    });
+    accepted.unwrap();
 }
 
 #[test]
@@ -327,6 +339,27 @@ fn test_panic_message() {
     assert_eq!(messages, ["literal", "formatted", "Box<dyn Any>"]);
 }
 
+/// Whether the test runs in the process of its own that it starts, which
+/// passes, as it does in the process of the tests.
+fn in_child_process(test: &str) -> bool {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    false
+}
+
 /// Lowers the limit of files of the process, and opens files until it may
 /// open no more.
 fn exhaust_files() -> Vec<File> {
@@ -374,4 +407,48 @@ fn assert_no_allocations(rt: &Runtime) {
             .poll(&mut Context::from_waker(Waker::noop()))
     });
     assert_eq!((allocations, poll), (0, Poll::Ready(Ok(7))));
+}
+
+/// Fails `io_uring_setup` on this thread, as when no file is left, with a
+/// filter of seccomp.
+#[cfg(target_os = "linux")]
+fn deny_io_uring_setup() {
+    use libc::{
+        BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW,
+        SECCOMP_RET_ERRNO, sock_filter,
+    };
+
+    let statement = |code: u32, k: u32| sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let mut filter = [
+        statement(BPF_LD | BPF_W | BPF_ABS, 0),
+        sock_filter {
+            code: (BPF_JMP | BPF_JEQ | BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_io_uring_setup as u32,
+        },
+        statement(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | libc::EMFILE as u32),
+        statement(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    rustix::thread::set_no_new_privs(true).unwrap();
+    #[allow(unsafe_code, reason = "seccomp has no safe wrapper")]
+    // SAFETY: the program points to its filter, which outlives the call, and
+    // the kernel copies it.
+    let installed = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const program,
+        )
+    };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
 }
