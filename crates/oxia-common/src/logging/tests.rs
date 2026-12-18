@@ -34,6 +34,31 @@ fn test_reconfigure_logger_dynamic_level_change() {
     configure_logger(Level::INFO, true);
 }
 
+/// A logger that isn't configured doesn't change: in a process of its own,
+/// where no test configured it.
+#[test]
+fn test_reconfigure_logger_without_a_logger_returns_false() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let changed = reconfigure_logger(&LogOptions {
+            level: "debug".to_owned(),
+        });
+        assert!(!changed);
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_reconfigure_logger_without_a_logger_returns_false");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
 #[test]
 fn test_reconfigure_logger_no_change_returns_false() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);

@@ -122,3 +122,44 @@ fn test_histogram_record_allocates_nothing() {
 
     assert_eq!(n, 0);
 }
+
+/// The histograms of i64 go out as they are, and what isn't a histogram
+/// doesn't go out.
+#[test]
+fn test_histogram_converts_only_histograms() {
+    let now = std::time::SystemTime::now();
+    let point = HistogramDataPoint::new(Vec::new(), vec![1.0], vec![0, 1], 2_i64);
+    let data = HistogramData::new(
+        vec![point],
+        now,
+        now,
+        opentelemetry_sdk::metrics::Temporality::Cumulative,
+    );
+    let i64s = Metric::new(
+        "i64s".to_owned(),
+        String::new(),
+        String::new(),
+        AggregatedMetrics::I64(MetricData::Histogram(data)),
+    );
+    let converted = histogram(&i64s, true).unwrap();
+    assert!(matches!(
+        converted.data(),
+        AggregatedMetrics::I64(MetricData::Histogram(_))
+    ));
+
+    let gauge = opentelemetry_sdk::metrics::data::Gauge::new(
+        vec![opentelemetry_sdk::metrics::data::GaugeDataPoint::new(
+            Vec::new(),
+            1_i64,
+        )],
+        None,
+        now,
+    );
+    let gauge = Metric::new(
+        "gauge".to_owned(),
+        String::new(),
+        String::new(),
+        AggregatedMetrics::I64(MetricData::Gauge(gauge)),
+    );
+    assert!(histogram(&gauge, true).is_none());
+}

@@ -717,3 +717,84 @@ async fn answer(mut stream: compio::net::TcpStream, routes: Rc<RefCell<HashMap<S
         let _ = stream.write_all(response.into_bytes()).await;
     }
 }
+
+/// A get that has no answer within [`HTTP_TIMEOUT`] fails, as Go's client
+/// does: in a simulation, whose clock goes on while the connection, which
+/// only compio's runtime would complete, never does.
+#[test]
+fn test_get_times_out() {
+    run(|_| async {
+        let simulation = oxia_runtime::Simulation::new(1);
+        let url = "http://127.0.0.1:9/keys";
+        let error = simulation
+            .block_on(get(&simulation.runtime(), url, false))
+            .unwrap_err();
+        let expected = format!(
+            "Get {url:?}: context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+        );
+        assert_eq!(error, expected);
+    });
+}
+
+/// A get over TLS trusts the authorities of the system, which
+/// `SSL_CERT_FILE` names, as Go's: in a process of its own, where it names
+/// the test's.
+#[test]
+fn test_get_over_tls_trusts_the_system() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    let Some(dir) = std::env::var_os(CHILD) else {
+        let dir = crate::security::tests::TempDir::new("oidc-https");
+        let authority = crate::security::tests::Authority::new("ca");
+        let (cert, key) = authority.issue("localhost", &["localhost"]);
+        dir.write("cert.pem", &cert);
+        dir.write("key.pem", &key);
+        let ca = dir.write("ca.pem", &authority.pem);
+        let ca = std::path::Path::new(&ca);
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::test_get_over_tls_trusts_the_system");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(CHILD, ca.parent().unwrap())
+            .env("SSL_CERT_FILE", ca)
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    run(|runtime| async move {
+        let tls = crate::security::TlsOptions {
+            cert_file: dir.join("cert.pem").to_string_lossy().into_owned(),
+            key_file: dir.join("key.pem").to_string_lossy().into_owned(),
+            ..crate::security::TlsOptions::default()
+        };
+        let tls = tls.try_into_server_tls_conf().unwrap().unwrap();
+        let acceptor = compio_tls::TlsAcceptor::from(tls);
+        let listener = TcpListener::bind("localhost:0").await.unwrap();
+        let url = format!(
+            "https://localhost:{}/keys",
+            listener.local_addr().unwrap().port()
+        );
+        let _serving = runtime.spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(stream).await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let compio::BufResult(read, buffer) =
+                    stream.read(Vec::<u8>::with_capacity(4096)).await;
+                if read.unwrap_or(0) == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer);
+            }
+            let _ = stream.write_all(ok("keys").into_bytes()).await;
+            let _ = compio::io::AsyncWrite::shutdown(&mut stream).await;
+        });
+        let response = get(&runtime, &url, false).await.unwrap();
+        assert_eq!(response.body().as_ref(), b"keys");
+    });
+}

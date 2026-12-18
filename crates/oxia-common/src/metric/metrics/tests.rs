@@ -105,6 +105,48 @@ fn test_gather_matches_go() {
     assert!(text.contains("# HELP target_info Target metadata\n# TYPE target_info gauge\n"));
 }
 
+/// An executable whose name isn't UTF-8 names the service after it all the
+/// same, as Go does: in a process of its own, of a link to the test binary
+/// under such a name.
+#[test]
+fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let target = gather()
+            .lines()
+            .find(|line| line.starts_with("target_info{"))
+            .unwrap()
+            .to_owned();
+        assert!(
+            target.contains("service_name=\"unknown_service:oxia-\u{fffd}\""),
+            "{target}"
+        );
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let link = exe.with_file_name(std::ffi::OsStr::from_bytes(b"oxia-\xff"));
+    let _ = std::fs::remove_file(&link);
+    std::fs::hard_link(&exe, &link).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_gather_names_the_service_after_an_executable_not_in_utf8");
+    let output = std::process::Command::new(&link)
+        .arg0("oxia-test")
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .env_remove("OTEL_SERVICE_NAME")
+        .env_remove("OTEL_RESOURCE_ATTRIBUTES")
+        .output();
+    std::fs::remove_file(&link).unwrap();
+    let output = output.unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
 #[test]
 fn test_name_of() {
     let cases = [
@@ -404,6 +446,25 @@ fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
     // error, after the response
     let _ = stream.read_to_end(&mut response);
     String::from_utf8(response).unwrap()
+}
+
+/// An exponential histogram, which Oxia doesn't record, is left out.
+#[test]
+fn test_add_metric_leaves_out_an_exponential_histogram() {
+    use opentelemetry_sdk::metrics::Temporality;
+    use opentelemetry_sdk::metrics::data::ExponentialHistogram;
+
+    let now = std::time::SystemTime::now();
+    let data = ExponentialHistogram::<f64>::new(Vec::new(), now, now, Temporality::Cumulative);
+    let metric = Metric::new(
+        "exponential".to_owned(),
+        String::new(),
+        String::new(),
+        AggregatedMetrics::F64(MetricData::ExponentialHistogram(data)),
+    );
+    let mut families = BTreeMap::new();
+    add_metric(&mut families, &metric, &[]);
+    assert!(families.is_empty());
 }
 
 /// An accept that fails for good stops the serving, which logs it: here on a

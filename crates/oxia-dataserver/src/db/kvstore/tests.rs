@@ -2621,7 +2621,7 @@ pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) ->
         sync_data: false,
     };
     let factory = Factory::new(StoreEnv::new(fs.clone(), simulation.runtime()), options);
-    simulation.block_on(test(factory, fs))
+    crate::tests::logged(|| simulation.block_on(test(factory, fs)))
 }
 
 /// The store of shard 1, with `encoder`.
@@ -3060,18 +3060,20 @@ pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<Snapsho
 /// simulated filesystem doesn't.
 pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
     let dir = TempDir::new(name);
-    Runtime::block_on_compio(async |runtime| {
-        let fs = FaultFs::default();
-        let options = FactoryOptions {
-            data_dir: dir.0.join("data"),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        };
-        let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
-        test(factory, fs).await
+    crate::tests::logged(|| {
+        Runtime::block_on_compio(async |runtime| {
+            let fs = FaultFs::default();
+            let options = FactoryOptions {
+                data_dir: dir.0.join("data"),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            };
+            let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+            test(factory, fs).await
+        })
+        .unwrap()
     })
-    .unwrap()
 }
 
 /// A directory of its own, removed once dropped, for a store on disk.
