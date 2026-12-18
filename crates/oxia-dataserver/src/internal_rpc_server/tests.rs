@@ -932,11 +932,13 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
     });
     let (sender, core_inbox) = inbox();
     let streams = Streams::new(CoreId(0), vec![sender]);
-    simulation.block_on(test(Env {
-        runtime,
-        fs: fs.clone(),
-        shards,
-        streams,
-        _inbox: core_inbox,
-    }));
+    crate::tests::logged(|| {
+        simulation.block_on(test(Env {
+            runtime,
+            fs: fs.clone(),
+            shards,
+            streams,
+            _inbox: core_inbox,
+        }))
+    });
 }

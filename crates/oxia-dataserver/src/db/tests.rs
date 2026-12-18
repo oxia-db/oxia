@@ -4014,7 +4014,7 @@ pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -
         env,
         options,
     };
-    simulation.block_on(test(stores))
+    crate::tests::logged(|| simulation.block_on(test(stores)))
 }
 
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,

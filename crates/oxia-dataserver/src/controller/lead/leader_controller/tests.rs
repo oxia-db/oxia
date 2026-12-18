@@ -2409,13 +2409,15 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
             ..wal::FactoryOptions::default()
         },
     );
-    simulation.block_on(test(Env {
-        kv: Rc::new(kv),
-        fs,
-        wal,
-        runtime,
-        rpc: Rc::default(),
-    }))
+    crate::tests::logged(|| {
+        simulation.block_on(test(Env {
+            kv: Rc::new(kv),
+            fs,
+            wal,
+            runtime,
+            rpc: Rc::default(),
+        }))
+    })
 }
 
 pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {

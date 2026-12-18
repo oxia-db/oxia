@@ -969,44 +969,46 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             sync_data: false,
         },
     );
-    simulation.block_on(async {
-        let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
-        let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap();
-        let db = Rc::new(db);
-        let (appends, appends_rx) = mpsc::unbounded_channel();
-        let (acks, acks_rx) = mpsc::unbounded_channel();
-        let (snapshot_events, snapshot_events_rx) = mpsc::unbounded_channel();
-        let (snapshot_responses, snapshot_responses_rx) = mpsc::unbounded_channel();
-        let provider = Rc::new(FakeProvider {
-            appends,
-            acks: Rc::new(Mutex::new(acks_rx)),
-            streams: Cell::new(0),
-            open: Rc::default(),
-            snapshots: Cell::new(0),
-            snapshot_sends: Rc::default(),
-            block_snapshot: Rc::default(),
-            snapshot_events,
-            snapshot_responses: Rc::new(Mutex::new(snapshot_responses_rx)),
-            get_replicate_stream: RefCell::new(Box::new(|| Ok(()))),
-            send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
-            metadata: RefCell::default(),
-            snapshot_metadata: RefCell::default(),
-        });
-        test(Env {
-            runtime: runtime.clone(),
-            fs,
-            wal: Rc::clone(&wal),
-            db: Rc::clone(&db),
-            provider,
-            appends: appends_rx,
-            acks,
-            snapshot_events: snapshot_events_rx,
-            snapshot_responses,
+    crate::tests::logged(|| {
+        simulation.block_on(async {
+            let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+            let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
+                .await
+                .unwrap();
+            let db = Rc::new(db);
+            let (appends, appends_rx) = mpsc::unbounded_channel();
+            let (acks, acks_rx) = mpsc::unbounded_channel();
+            let (snapshot_events, snapshot_events_rx) = mpsc::unbounded_channel();
+            let (snapshot_responses, snapshot_responses_rx) = mpsc::unbounded_channel();
+            let provider = Rc::new(FakeProvider {
+                appends,
+                acks: Rc::new(Mutex::new(acks_rx)),
+                streams: Cell::new(0),
+                open: Rc::default(),
+                snapshots: Cell::new(0),
+                snapshot_sends: Rc::default(),
+                block_snapshot: Rc::default(),
+                snapshot_events,
+                snapshot_responses: Rc::new(Mutex::new(snapshot_responses_rx)),
+                get_replicate_stream: RefCell::new(Box::new(|| Ok(()))),
+                send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
+                metadata: RefCell::default(),
+                snapshot_metadata: RefCell::default(),
+            });
+            test(Env {
+                runtime: runtime.clone(),
+                fs,
+                wal: Rc::clone(&wal),
+                db: Rc::clone(&db),
+                provider,
+                appends: appends_rx,
+                acks,
+                snapshot_events: snapshot_events_rx,
+                snapshot_responses,
+            })
+            .await;
+            wal.close().await.unwrap();
+            Rc::into_inner(db).unwrap().close().await.unwrap();
         })
-        .await;
-        wal.close().await.unwrap();
-        Rc::into_inner(db).unwrap().close().await.unwrap();
     });
 }

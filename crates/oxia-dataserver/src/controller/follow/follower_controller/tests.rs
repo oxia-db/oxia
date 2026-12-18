@@ -2529,18 +2529,7 @@ impl ReplicateStream {
 fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
     let env = Env::new(SimFs::new(), simulation.runtime(), Path::new(""));
-    // The logs are written to nowhere, at the debug level: their fields are
-    // evaluated, as in a server that logs them
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(std::io::sink)
-        .finish();
-    if tracing::dispatcher::get_default(|current| current.is::<tracing::subscriber::NoSubscriber>())
-    {
-        tracing::subscriber::with_default(subscriber, || simulation.block_on(test(env)))
-    } else {
-        simulation.block_on(test(env))
-    }
+    crate::tests::logged(|| simulation.block_on(test(env)))
 }
 
 /// Runs `test` on the runtime of a core, on a filesystem on disk, in a

@@ -394,22 +394,24 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let (sender, inbox) = inbox();
     let streams = Streams::new(CoreId(0), vec![sender]);
     let (caller, end) = streams.open_here(head(), None);
-    simulation.block_on(async {
-        let wal = factory.new_wal("test", 0, NoProvider).await.unwrap();
-        let env = Env {
-            runtime: runtime.clone(),
-            wal: Rc::clone(&wal),
-            advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
-            last_appended_offset: Rc::new(Cell::new(INVALID_OFFSET)),
-            state_applier_cond: Rc::new(Notify::new()),
-            streams,
-            caller,
-            end: RefCell::new(Some(end)),
-            _inbox: inbox,
-        };
-        let result = test(env).await;
-        let _ = wal.close().await;
-        result
+    crate::tests::logged(|| {
+        simulation.block_on(async {
+            let wal = factory.new_wal("test", 0, NoProvider).await.unwrap();
+            let env = Env {
+                runtime: runtime.clone(),
+                wal: Rc::clone(&wal),
+                advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
+                last_appended_offset: Rc::new(Cell::new(INVALID_OFFSET)),
+                state_applier_cond: Rc::new(Notify::new()),
+                streams,
+                caller,
+                end: RefCell::new(Some(end)),
+                _inbox: inbox,
+            };
+            let result = test(env).await;
+            let _ = wal.close().await;
+            result
+        })
     })
 }
 

@@ -463,9 +463,11 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
     let shards = Shards::new(CoreId(1), control, move |shard, entry| {
         director.new_shard(shard, entry)
     });
-    simulation.block_on(test(Env {
-        kv,
-        shards,
-        assignments,
-    }));
+    crate::tests::logged(|| {
+        simulation.block_on(test(Env {
+            kv,
+            shards,
+            assignments,
+        }))
+    });
 }

@@ -76,3 +76,19 @@ pub(crate) fn output(command: &mut Command) -> Output {
     };
     child.wait_with_output().unwrap()
 }
+
+/// Runs `run` with its logs written to nowhere, at the trace level, unless a
+/// test already set where they go: their fields are evaluated, as in a server
+/// that logs them.
+pub(crate) fn logged<T>(run: impl FnOnce() -> T) -> T {
+    if !tracing::dispatcher::get_default(|current| {
+        current.is::<tracing::subscriber::NoSubscriber>()
+    }) {
+        return run();
+    }
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, run)
+}
