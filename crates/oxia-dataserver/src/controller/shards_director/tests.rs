@@ -236,6 +236,58 @@ fn test_shards_director_delete_shard_leader_error() {
     });
 }
 
+/// A shard without a controller deletes through a follower opened for it,
+/// which refuses an older term, and the shard stays without one. A delete
+/// after the shard left the table deletes again.
+#[test]
+fn test_shards_director_delete_shard_without_controller() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        Shard::close(sd).await;
+
+        let sd = env.shard(1);
+        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        assert!(matches!(err, DirectorError::Follower(_)), "{err}");
+        assert!(matches!(
+            sd.get_follower(),
+            Err(DirectorError::ShardNotMember { .. })
+        ));
+
+        sd.delete_shard(&delete_request(2)).await.unwrap();
+        sd.delete_shard(&delete_request(2)).await.unwrap();
+    });
+}
+
+/// A controller that fails to close leaves the shard closed all the same.
+#[test]
+fn test_shards_director_close_when_the_controller_fails_to_close() {
+    for leading in [true, false] {
+        for n in 1..=40 {
+            simulate(async |env| {
+                let sd = if leading {
+                    let sd = lead(&env, 1, 1, None).await;
+                    let leader = sd.get_leader().unwrap();
+                    leader.write(puts(vec![put("k", "v")])).await.unwrap();
+                    sd
+                } else {
+                    let sd = env.shard(1);
+                    let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
+                    follower
+                        .new_term(&new_term_view(&new_term(1, 1)))
+                        .await
+                        .unwrap();
+                    sd
+                };
+                let fs = roble::Env::fs(env.kv.env()).clone();
+                fs.fail_at(n);
+                Shard::close(Rc::clone(&sd)).await;
+                fs.stop_failing();
+                assert!(sd.get_leader().is_err());
+            });
+        }
+    }
+}
+
 #[test]
 fn test_shards_director_delete_shard_follower_error() {
     simulate(async |env| {
