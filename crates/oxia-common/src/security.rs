@@ -52,7 +52,7 @@ use crate::codec::null_as_default;
 pub use compio_tls::rustls;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// TLS 1.2, as Go's `tls.VersionTLS12`.
 pub const VERSION_TLS12: u16 = 0x0303;

@@ -440,6 +440,15 @@ impl Chunk {
             message,
         })
     }
+
+    /// No bytes, to end a stream with no message.
+    pub(crate) fn end() -> Self {
+        Chunk {
+            prefix: [0; PREFIX_LEN],
+            sent: PREFIX_LEN,
+            message: Bytes::new(),
+        }
+    }
 }
 
 impl Buf for Chunk {
