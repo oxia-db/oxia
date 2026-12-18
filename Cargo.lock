@@ -1177,6 +1177,8 @@ dependencies = [
  "h2",
  "http",
  "libc",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "oxia-alloc-counter",
  "oxia-proto",
  "oxia-runtime",

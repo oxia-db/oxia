@@ -22,6 +22,7 @@ pub mod crc;
 pub mod feature;
 pub mod hash;
 pub mod logging;
+pub mod metric;
 pub mod option;
 pub mod quorum;
 pub mod rpc;
