@@ -1228,6 +1228,7 @@ name = "oxia-runtime"
 version = "0.0.0-dev"
 dependencies = [
  "compio",
+ "libc",
  "oxia-alloc-counter",
  "rustix",
  "thiserror",
