@@ -20,8 +20,6 @@
 //! push them and ask for them are in [`no_shard`](crate::router::no_shard).
 //! The health of the server is told from them too, in
 //! [`health`](crate::router::health).
-//!
-//! Not ported yet: the gauge of the clients, which comes with the metrics.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -32,6 +30,7 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_common::rpc::authority;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::sharding::generate_shards;
@@ -122,6 +121,23 @@ struct Shared {
     /// assignments, in the order the clients came: a simulation wakes them in
     /// the same order at every run.
     clients: RefCell<Vec<Rc<RefCell<Option<Waker>>>>>,
+    active_clients: ActiveClients,
+}
+
+/// The streams of the clients, which the cores add up, as Go's gauge of the
+/// clients of the server's dispatcher.
+#[derive(Debug)]
+struct ActiveClients(UpDownCounter);
+
+impl Default for ActiveClients {
+    fn default() -> Self {
+        ActiveClients(new_up_down_counter(
+            "oxia_server_shards_assignments_active_clients",
+            "The number of client currently connected for fetching the shards assignments updates",
+            Unit("count"),
+            &[],
+        ))
+    }
 }
 
 /// The latest assignments.
@@ -268,6 +284,7 @@ impl ShardAssignmentsDispatcher {
         };
         let slot = Rc::default();
         shared.clients.borrow_mut().push(Rc::clone(&slot));
+        shared.active_clients.0.inc();
         Ok(ClientUpdates {
             shared: Rc::clone(shared),
             slot,
@@ -388,6 +405,7 @@ impl Drop for ClientUpdates {
             .clients
             .borrow_mut()
             .retain(|slot| !Rc::ptr_eq(slot, &self.slot));
+        self.shared.active_clients.0.dec();
     }
 }
 
