@@ -225,7 +225,7 @@ TestGetAuthority = { ported = "oxia_common::rpc::authority::tests::test_get_auth
 TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_before_serve_starts" }
 TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_releases_port" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error" }
-# Owed: TestGrpcServerStartRejectsUnsupportedAuthProvider, for the check of the provider of authentication, which comes with authentication.
+# Owed: TestGrpcServerStartRejectsUnsupportedAuthProvider, for the refusal of a provider that Oxia doesn't have, which comes with making the provider from the options: the Rust server takes a provider made already. test_grpc_server_serve_checks_the_token_of_each_call checks that the server runs the provider it takes.
 TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }

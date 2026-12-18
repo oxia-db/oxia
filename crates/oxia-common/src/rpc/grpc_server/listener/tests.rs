@@ -19,14 +19,19 @@ use std::net::TcpListener as StdListener;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
-use compio::io::AsyncWriteExt;
+use compio::io::{AsyncRead, AsyncWriteExt};
+use compio_tls::rustls::ClientConnection;
+use compio_tls::rustls::pki_types::ServerName;
 use h2::client::SendRequest;
-use http::Request;
+use http::{HeaderValue, Request};
 use socket2::SockRef;
 
 use super::*;
+use crate::rpc::auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
 use crate::rpc::tcp::TcpIo;
+use crate::security::TlsOptions;
+use crate::security::tests::TempDir;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
 /// h2's windows, both ways.
@@ -39,6 +44,86 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
         let message: Bytes = (0..1 << 20).map(|i: u32| i as u8).collect();
         let answered = call(&requests, unary(), &message).await;
         assert_eq!(answered, (vec![message], OK.to_owned()));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_grpc_server_serve_checks_the_token_of_each_call() {
+    run(async {
+        let runtime = Runtime::compio();
+        let service = Echo::new(&runtime);
+        let provider: Rc<dyn AuthenticationProvider> = Rc::new(TokenProvider);
+        let started = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            service,
+            None,
+            Some(provider),
+        );
+        let server = started.await.unwrap();
+        let requests = connect(&runtime, server.port()).await;
+        let with_token = |token: &str| {
+            let mut request = unary();
+            let token = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
+            request
+                .headers_mut()
+                .insert(METADATA_AUTHORIZATION_KEY, token);
+            request
+        };
+
+        let answered = call(&requests, with_token("good"), b"hello").await;
+        assert_eq!(
+            answered,
+            (vec![Bytes::from_static(b"hello")], OK.to_owned())
+        );
+
+        let (messages, status) = call(&requests, unary(), b"hello").await;
+        assert!(messages.is_empty());
+        let expected = r#"grpc-status="16" grpc-message="unauthenticated: empty token""#;
+        assert_eq!(status, expected);
+
+        let (messages, status) = call(&requests, with_token("bad"), b"hello").await;
+        assert!(messages.is_empty());
+        let expected = r#"grpc-status="16" grpc-message="bad token: unauthenticated""#;
+        assert_eq!(status, expected);
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_grpc_server_start_serves_calls_over_tls() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let stream = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let connector = compio_tls::TlsConnector::from(config);
+        let stream = connector.connect("localhost", stream).await.unwrap();
+        assert_eq!(stream.negotiated_alpn().as_deref(), Some(&b"h2"[..]));
+        let (requests, connection) = h2::client::handshake(TlsIo::new(stream)).await.unwrap();
+        runtime
+            .spawn(async move {
+                let _ = connection.await;
+            })
+            .detach();
+
+        let answered = call(&requests, unary(), b"hello").await;
+        assert_eq!(
+            answered,
+            (vec![Bytes::from_static(b"hello")], OK.to_owned())
+        );
         server.close().await;
     });
 }
@@ -85,7 +170,15 @@ fn test_grpc_server_start_returns_listen_error() {
         let taken = StdListener::bind("127.0.0.1:0").unwrap();
         let address = taken.local_addr().unwrap().to_string();
         let runtime = Runtime::compio();
-        let started = GrpcServer::start(&runtime, "public", &address, Echo::new(&runtime)).await;
+        let started = GrpcServer::start(
+            &runtime,
+            "public",
+            &address,
+            Echo::new(&runtime),
+            None,
+            None,
+        )
+        .await;
         let Err(error) = started else {
             panic!("the server started on a port that is taken");
         };
@@ -101,7 +194,15 @@ fn test_grpc_server_start_returns_listen_error() {
 fn test_grpc_server_start_returns_address_error() {
     run(async {
         let runtime = Runtime::compio();
-        let started = GrpcServer::start(&runtime, "public", "localhost", Echo::new(&runtime)).await;
+        let started = GrpcServer::start(
+            &runtime,
+            "public",
+            "localhost",
+            Echo::new(&runtime),
+            None,
+            None,
+        )
+        .await;
         let Err(error) = started else {
             panic!("the server started on an address without a port");
         };
@@ -121,9 +222,16 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
     run(async {
         let runtime = Runtime::compio();
         let service = Echo::new(&runtime);
-        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
-            .await
-            .unwrap();
+        let server = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let requests = connect(&runtime, server.port()).await;
         let gated = runtime.spawn({
             let requests = requests.clone();
@@ -146,7 +254,8 @@ fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
     run(async {
         let runtime = Runtime::compio();
         let sockets = bind("test", "127.0.0.1:0", cores(2)).await.unwrap();
-        let serve = |socket| GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime));
+        let serve =
+            |socket| GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime), None, None);
         let servers: Vec<_> = sockets.into_iter().map(serve).collect();
         let port = servers[0].port();
         assert_eq!(servers[1].port(), port);
@@ -205,9 +314,16 @@ fn test_grpc_server_close_waits_for_the_calls() {
     run(async {
         let runtime = Runtime::compio();
         let service = Echo::new(&runtime);
-        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::clone(&service))
-            .await
-            .unwrap();
+        let server = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let port = server.port();
         let requests = connect(&runtime, port).await;
         let gated = runtime.spawn({
@@ -237,6 +353,117 @@ fn test_grpc_server_close_waits_for_the_calls() {
         assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
         closing.await;
         assert!(closed.get());
+    });
+}
+
+/// Close ends a connection whose TLS handshake waits for its client.
+#[test]
+fn test_grpc_server_close_ends_the_handshakes() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-close");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = ClientConnection::new(config, name).unwrap();
+        let mut hello = Vec::new();
+        tls.write_tls(&mut hello).unwrap();
+        client.write_all(hello).await.unwrap();
+        let compio::BufResult(read, _) = client.read(Vec::with_capacity(1)).await;
+        assert_eq!(read.unwrap(), 1);
+
+        server.close().await;
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if read.unwrap() == 0 {
+                break;
+            }
+        }
+    });
+}
+
+#[test]
+fn test_grpc_server_ends_a_connection_whose_handshake_fails() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-plain");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec())
+            .await
+            .unwrap();
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if !matches!(read, Ok(1..)) {
+                break;
+            }
+        }
+        server.close().await;
+    });
+}
+
+/// A record of TLS that doesn't decrypt ends its connection.
+#[test]
+fn test_grpc_server_ends_a_connection_whose_records_dont_decrypt() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-corrupt");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut tls = ClientConnection::new(config, name).unwrap();
+        while tls.is_handshaking() || tls.wants_write() {
+            if tls.wants_write() {
+                let mut records = Vec::new();
+                tls.write_tls(&mut records).unwrap();
+                client.write_all(records).await.unwrap();
+                continue;
+            }
+            let compio::BufResult(read, records) = client.read(Vec::with_capacity(4096)).await;
+            read.unwrap();
+            tls.read_tls(&mut records.as_slice()).unwrap();
+            tls.process_new_packets().unwrap();
+        }
+
+        let corrupt = vec![0x17, 0x03, 0x03, 0x00, 0x20];
+        let corrupt = [corrupt, vec![7; 0x20]].concat();
+        client.write_all(corrupt).await.unwrap();
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if !matches!(read, Ok(1..)) {
+                break;
+            }
+        }
+        server.close().await;
     });
 }
 
@@ -276,6 +503,7 @@ fn test_grpc_server_serve_logs_failure() {
                 address,
                 listener,
                 Echo::new(&runtime),
+                None,
                 Rc::clone(&closing),
             );
             let server = GrpcServer {
@@ -581,6 +809,41 @@ fn test_accept_sets_the_options_of_go() {
     });
 }
 
+/// A TLS handshake that its client doesn't complete within grpc-go's 120 s
+/// ends the connection: in a simulation, whose clock goes on while the
+/// handshake, which only compio's runtime would complete, never does.
+#[test]
+fn test_serve_tcp_ends_a_handshake_that_takes_too_long() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = accept(&listener).await.unwrap();
+        let dir = TempDir::new("listener-tls-timeout");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let acceptor = TlsAcceptor::from(tls.unwrap());
+        let simulation = oxia_runtime::Simulation::new(1);
+        let runtime = simulation.runtime();
+        let closing = Rc::<Closing>::default();
+        let waiter = Closing::waiter(&closing);
+        let service = Echo::new(&runtime);
+        let start = runtime.now();
+
+        let served = serve_tcp(
+            runtime.clone(),
+            stream,
+            peer,
+            service,
+            Some(acceptor),
+            waiter,
+        );
+        simulation.block_on(served);
+
+        assert_eq!(runtime.now() - start, HANDSHAKE_TIMEOUT);
+    });
+}
+
 /// The delays of grpc-go after the accepts that fail: from 5 ms, twice as
 /// long each time, up to a second, and none after an error that isn't
 /// temporary.
@@ -779,7 +1042,7 @@ fn accepted(sockets: &[StdListener], port: u16) -> Vec<usize> {
 /// A server of `Echo` on `bind_address`.
 async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
     let service = Echo::new(runtime);
-    let started = GrpcServer::start(runtime, "test", bind_address, service).await;
+    let started = GrpcServer::start(runtime, "test", bind_address, service, None, None).await;
     started.unwrap()
 }
 
@@ -873,5 +1136,20 @@ impl Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+struct TokenProvider;
+
+impl AuthenticationProvider for TokenProvider {
+    fn authenticate<'a>(&'a self, _: &'a Runtime, token: &'a str) -> Authenticated<'a> {
+        Box::pin(async move {
+            match token {
+                "good" => Ok("user".to_owned()),
+                _ => Err(AuthError::Unauthenticated(
+                    "bad token: unauthenticated".to_owned(),
+                )),
+            }
+        })
     }
 }

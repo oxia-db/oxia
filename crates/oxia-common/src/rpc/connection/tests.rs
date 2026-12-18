@@ -271,7 +271,8 @@ fn test_connection_reconnects_to_restarted_server() {
         server.close().await;
         let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{status}");
-        let server = GrpcServer::start(&runtime, "test", &target, Rc::clone(&fake)).await;
+        let server =
+            GrpcServer::start(&runtime, "test", &target, Rc::clone(&fake), None, None).await;
         let server = server.unwrap();
         let mut answered = false;
         for _ in 0..100 {
@@ -1464,7 +1465,8 @@ fn logging<T>(run: impl FnOnce() -> T) -> T {
 
 /// Starts a server of `fake` on a port of 127.0.0.1.
 pub(crate) async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
-    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake)).await;
+    let started =
+        GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake), None, None).await;
     started.unwrap()
 }
 
