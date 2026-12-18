@@ -64,8 +64,7 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// of log and of database close, and the task that applies the entries passes,
 /// one entry at a time.
 ///
-/// Not ported yet: the splits, the conversion of the database to the key
-/// sorting of a term, and the metrics.
+/// Not ported yet: the splits and the metrics.
 pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
@@ -423,9 +422,10 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// - [`FollowerError::InvalidTerm`]: the term is before the follower's.
     /// - [`FollowerError::UnsupportedFeatures`]: the term pins features that
     ///   this binary doesn't support.
-    /// - [`FollowerError::Unavailable`]: the database has another key sorting
-    ///   than the term's, which it isn't converted to yet, or the database or
-    ///   the log failed.
+    /// - [`FollowerError::Unavailable`]: the conversion of the database to the
+    ///   key sorting of the term failed, which leaves it as it was, or without
+    ///   a database if it can't be opened again, or the database or the log
+    ///   failed.
     pub async fn new_term(
         &self,
         req: &NewTermRequestView<'_>,
@@ -483,17 +483,19 @@ impl<F: Fs + 'static> FollowerController<F> {
             synchronizer.close().await;
         }
 
-        let db = self.db()?;
+        // The database takes the key sorting of the term, as a leader opens its
+        // database with it: a database created without a term, e.g. for a
+        // stream of the leader that reached the node first, sorts
+        // hierarchically
         let key_sorting = new_term_options.and_then(|options| encoder_of(options.key_sorting));
-        if let Some(wanted) = key_sorting.filter(|wanted| *wanted != db.encoder()) {
-            let error = DbError::OtherKeyEncoding {
-                dir: self.kv_factory.database_dir(&self.namespace, self.shard),
-                found: db.encoder(),
-                wanted,
-            };
-            return Err(unavailable("database conversion failed", error));
+        let encoder = self.db()?.encoder();
+        if key_sorting.is_some_and(|wanted| wanted != encoder) {
+            self.convert_database(new_term_options)
+                .await
+                .map_err(|e| unavailable("database conversion failed", e))?;
         }
 
+        let db = self.db()?;
         let db_option = TermOptions::of_new_term(new_term_options);
         db.enable_notifications(db_option.notifications_enabled);
         db.update_term(new_term, &db_option, self.now_millis())
@@ -537,6 +539,63 @@ impl<F: Fs + 'static> FollowerController<F> {
             commit_offset: Some(commit_offset),
             ..NewTermResponse::default()
         })
+    }
+
+    /// Opens the database again with the key sorting of a new term, which
+    /// converts it. If it can't, it opens the database as it is, for the next
+    /// new term to convert. Must be called while holding the lock.
+    async fn convert_database(
+        &self,
+        new_term_options: Option<&NewTermOptionsView<'_>>,
+    ) -> Result<(), FollowerError> {
+        // The follower keeps its commit offset: flush the entries it applied,
+        // which a close that fails could lose
+        self.db()?.flush().await?;
+        // The store is closed even when its close reports an error, so a
+        // failed close is recovered by opening it again as well
+        let old_db = self.db.borrow_mut().take().and_then(Rc::into_inner);
+        let closed = match old_db {
+            Some(old_db) => old_db.close().await.map_err(FollowerError::from),
+            None => Ok(()),
+        };
+        let converted = match closed {
+            Ok(()) => init_database(
+                &self.kv_factory,
+                &self.namespace,
+                self.shard,
+                new_term_options,
+            )
+            .await
+            .map(|(_, _, db)| *self.db.borrow_mut() = Some(Rc::new(db))),
+            Err(error) => Err(error),
+        };
+        let Err(error) = converted else {
+            return Ok(());
+        };
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            %error,
+            "Recovering database after failed conversion"
+        );
+        match init_database(&self.kv_factory, &self.namespace, self.shard, None).await {
+            Ok((_, _, db)) => {
+                *self.db.borrow_mut() = Some(Rc::new(db));
+                Err(error)
+            }
+            Err(init_error) => {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    error = %init_error,
+                    "Failed to recover database, follower is in a broken state"
+                );
+                Err(FollowerError::FailedRecovery {
+                    error: Box::new(error),
+                    recovery: Box::new(init_error),
+                })
+            }
+        }
     }
 
     /// Truncates the log after the head entry of `req`, which the leader of
@@ -1313,6 +1372,15 @@ pub enum FollowerError {
     /// An entry of the log doesn't apply.
     #[error("{0}")]
     Apply(#[from] StateMachineError),
+    /// The database failed, and so did opening it again as it was, as Go's
+    /// combined errors: the follower is left without a database.
+    #[error("{error}; {recovery}")]
+    FailedRecovery {
+        /// Why the database failed.
+        error: Box<FollowerError>,
+        /// Why it couldn't be opened again.
+        recovery: Box<FollowerError>,
+    },
 }
 
 impl FollowerError {
@@ -1337,6 +1405,7 @@ impl FollowerError {
             | FollowerError::Wal(_)
             | FollowerError::Db(_)
             | FollowerError::Apply(_)
+            | FollowerError::FailedRecovery { .. }
             | FollowerError::DatabaseReplaced => {
                 return Status::new(Code::Unknown, self.to_string());
             }

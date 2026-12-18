@@ -380,10 +380,10 @@ TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dataser
 TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
 # Owed: TestFollowerControllerNewTermFailsWhenHeadEntryReadFails, for a read of the log's head that fails, which comes with a hook of the log.
 TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock" }
-# Owed: TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting, for the conversion of the database, which comes with the conversion of a store. test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting checks that a new term fails without it.
-# Owed: TestFollowerControllerNewTermConvertsDatabaseWithRecords, for the conversion of the database, which comes with the conversion of a store.
-# Owed: TestFollowerControllerNewTermRecoversFromFailedConversion, for the conversion of the database, which comes with the conversion of a store.
-# Owed: TestFollowerControllerNewTermFailsToRecoverDatabase, for the conversion of the database, which comes with the conversion of a store.
+TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_converts_database_to_term_key_sorting" }
+TestFollowerControllerNewTermConvertsDatabaseWithRecords = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_converts_database_with_records" }
+TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_recovers_from_failed_conversion" }
+TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_fails_to_recover_database" }
 TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
 TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_fails_when_wal_truncate_fails" }
 TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_refuses_below_the_commit_offset" }

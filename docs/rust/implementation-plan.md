@@ -271,10 +271,9 @@ the metrics of its stores through it, roble's own (D21), with the labels that Go
 the metrics of a shard. The counters go out through the provider, and the histograms,
 the latencies among them, through nanometer's `Producer`, which a reader of the
 OpenTelemetry SDK takes (§2): the tests give it to theirs, and the server will give it
-to its own. Left for later are Oxia's own metrics of a store, and the
-conversion of a store to another key encoding and the snapshots, which rename and
-remove directories, something roble's filesystem doesn't do: until then, a store that
-a conversion of the Go server left with a backup is refused. Once warm, a get and a
+to its own. A store in another key encoding than the one asked for is converted as
+Go converts it, through the same directory names, which `Fs::rename` renames on disk:
+its tests run there. Left for later are Oxia's own metrics of a store. Once warm, a get and a
 scan's seeks and steps allocate nothing, whether the store records its metrics or not,
 but a get that reads past the internal keys on a snapshot. What roble allocates
 elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.

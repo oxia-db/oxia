@@ -26,6 +26,7 @@ use roble::{Access, Disk, ReadBuf};
 
 use super::*;
 use crate::controller::statemachine::tests::write_entry;
+use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
 use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use crate::db::tests::{put, puts};
 use crate::db::{NoOpCallback, read_checkpoint};
@@ -1159,35 +1160,145 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
         .unwrap();
         assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
         fc.close().await.unwrap();
+    });
+}
 
-        let err = new_term_with(
-            &FollowerController::new(
-                Rc::clone(&env.kv),
-                &env.wal,
-                env.runtime.clone(),
-                NAMESPACE,
-                SHARD,
-                None,
-            )
-            .await
-            .unwrap(),
-            &NewTermRequest {
-                term: 1,
-                options: NewTermOptions {
-                    key_sorting: KeySortingType::HIERARCHICAL.into(),
-                    ..NewTermOptions::default()
-                }
-                .into(),
-                ..NewTermRequest::default()
-            },
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with("database conversion failed: oxia: resource unavailable; "),
-            "{err}"
-        );
+#[test]
+fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
+    on_disk("follower-converts", async |env| {
+        let fc = env.open().await;
+        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+
+        new_term_with(&fc, &natural_term(1)).await.unwrap();
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+
+        // A new term without a key sorting, or with the same one, leaves the
+        // database open
+        env.fs.fail_when(|op, _| op == Op::Lock);
+        new_term(&fc, 2).await.unwrap();
+        new_term_with(&fc, &natural_term(3)).await.unwrap();
+        env.fs.heal();
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        assert_eq!(fc.term(), 3);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_term_converts_database_with_records() {
+    on_disk("follower-converts-records", async |env| {
+        let fc = env.follower_with_records().await;
+
+        new_term_with(&fc, &natural_term(2)).await.unwrap();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.commit_offset(), 1);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+
+        truncate(&fc, 2, 1, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 2, &[("a", "2")], 2))
+            .await;
+        env.eventually(|| fc.commit_offset() == 2).await;
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("2"));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A conversion that fails, at the flush of the database or at the open that
+/// converts it, leaves the database as it was, for the next new term to
+/// convert. Go fails the close too, which roble's can't: the flush before it
+/// left nothing for it to write.
+#[test]
+fn test_follower_controller_new_term_recovers_from_failed_conversion() {
+    for case in ["flush", "open"] {
+        on_disk("follower-failed-conversion", async |env| {
+            let dir = env.kv.database_dir(NAMESPACE, SHARD);
+            let (fc, status) = if case == "flush" {
+                // Records applied, for the flush to write
+                let fc = env.follower_with_records().await;
+                env.fs.fail_when(move |op, path| {
+                    op == Op::Create
+                        && path.parent() == Some(&dir)
+                        && path.extension().is_some_and(|ext| ext == "sst")
+                });
+                (fc, ServingStatus::FOLLOWER)
+            } else {
+                let fc = env.open().await;
+                env.fs
+                    .fail_when(move |op, path| op == Op::Lock && path.parent() != Some(&dir));
+                (fc, ServingStatus::NOT_MEMBER)
+            };
+
+            let err = new_term_with(&fc, &natural_term(2)).await.unwrap_err();
+            assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+            assert!(
+                err.to_string().starts_with("database conversion failed: ")
+                    && err.to_string().contains("injected"),
+                "{case}: {err}"
+            );
+            assert_eq!(fc.status(), status, "{case}");
+            assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+
+            env.fs.heal();
+            new_term_with(&fc, &natural_term(2)).await.unwrap();
+            assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+            fc.close().await.unwrap();
+        });
+    }
+}
+
+/// The conversion fails, and so does the open of the database as it was: the
+/// follower is left without a database, which its close leaves out.
+#[test]
+fn test_follower_controller_new_term_fails_to_recover_database() {
+    on_disk("follower-no-recovery", async |env| {
+        let fc = env.open().await;
+
+        env.fs.fail_when(|op, _| op == Op::Lock);
+        let err = new_term_with(&fc, &natural_term(1)).await.unwrap_err();
+        assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+        assert!(err.to_string().contains("injected (Lock)"), "{err}");
+        assert!(fc.db.borrow().is_none());
+
+        env.fs.heal();
+        fc.close().await.unwrap();
+    });
+}
+
+/// A conversion that stopped with the database moved to its backup is undone
+/// by the open that recovers it, and done by a new term after a restart: the
+/// records are all there. Not in the Go tests.
+#[test]
+fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
+    on_disk("follower-interrupted-conversion", async |env| {
+        let fc = env.follower_with_records().await;
+        let mut tmp = env.kv.database_dir(NAMESPACE, SHARD).into_os_string();
+        tmp.push("-tmp-natural");
+        env.fs
+            .fail_when(move |op, path| op == Op::Rename && path == tmp);
+
+        new_term_with(&fc, &natural_term(2)).await.unwrap_err();
+        env.fs.heal();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        new_term_with(&fc, &natural_term(2)).await.unwrap();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.commit_offset(), 1);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        fc.close().await.unwrap();
     });
 }
 
@@ -1534,18 +1645,18 @@ fn test_follower_controller_checkpoint_returns_snapshot_error() {
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
-struct Env {
-    kv: Rc<Factory<SimFs>>,
-    leader_kv: Factory<SimFs>,
-    wal: wal::Factory<SimFs>,
+struct Env<F: Fs = SimFs> {
+    kv: Rc<Factory<F>>,
+    leader_kv: Factory<F>,
+    wal: wal::Factory<F>,
     runtime: Runtime,
-    fs: SimFs,
+    fs: F,
     streams: Rc<Streams>,
     _inbox: Inbox<crate::router::inbox::ToCore>,
 }
 
-impl Env {
-    async fn open(&self) -> Rc<FollowerController<SimFs>> {
+impl<F: Fs + 'static> Env<F> {
+    async fn open(&self) -> Rc<FollowerController<F>> {
         FollowerController::new(
             Rc::clone(&self.kv),
             &self.wal,
@@ -1558,20 +1669,35 @@ impl Env {
         .unwrap()
     }
 
-    async fn open_db(&self) -> Db<SimFs> {
+    async fn open_db(&self) -> Db<F> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
     }
 
-    async fn replicating_follower(&self) -> Rc<FollowerController<SimFs>> {
+    async fn replicating_follower(&self) -> Rc<FollowerController<F>> {
         let fc = self.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, 1, INVALID_OFFSET).await.unwrap();
         fc
     }
 
-    async fn append_uncommitted_entries(&self, fc: &Rc<FollowerController<SimFs>>, count: i64) {
+    /// A follower in term 1 that appended two entries, which put "a" to "0"
+    /// then "1", and applied both, up to the commit offset 1.
+    async fn follower_with_records(&self) -> Rc<FollowerController<F>> {
+        let fc = self.replicating_follower().await;
+        self.append_uncommitted_entries(&fc, 2).await;
+        let stream = self.append_entries(&fc, 1);
+        stream.add_request(advertisement(1)).await;
+        self.eventually(|| fc.commit_offset() == 1).await;
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+        fc
+    }
+
+    async fn append_uncommitted_entries(&self, fc: &Rc<FollowerController<F>>, count: i64) {
         let stream = self.append_entries(fc, 1);
         for offset in 0..count {
             stream
@@ -1603,7 +1729,7 @@ impl Env {
         self.streams.open_here(head, None)
     }
 
-    fn append_entries(&self, fc: &Rc<FollowerController<SimFs>>, term: i64) -> ReplicateStream {
+    fn append_entries(&self, fc: &Rc<FollowerController<F>>, term: i64) -> ReplicateStream {
         let (caller, end) = self.open_stream(REPLICATE, term);
         let fc = Rc::clone(fc);
         let handler = self
@@ -1614,7 +1740,7 @@ impl Env {
 
     async fn install_snapshot(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), FollowerError> {
         let (result, status) = self.install_snapshot_with_status(fc, chunks).await;
@@ -1626,7 +1752,7 @@ impl Env {
 
     async fn install_snapshot_with_status(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         chunks: &[SnapshotChunk],
     ) -> (Result<(), FollowerError>, Status) {
         let (caller, end) = self.open_stream(SEND_SNAPSHOT, 1);
@@ -1692,7 +1818,9 @@ impl Env {
                 .await
                 .unwrap();
             let len = disk.len().await.unwrap();
-            let (read, buf) = disk.read(ReadBuf::with_len(len as usize), 0, ()).await;
+            let (read, buf) = disk
+                .read(ReadBuf::with_len(len as usize), 0, Default::default())
+                .await;
             read.unwrap();
             disk.close().await.unwrap();
             chunks.push(SnapshotChunk {
@@ -1768,45 +1896,7 @@ impl ReplicateStream {
 
 fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
-    let fs = SimFs::new();
-    let runtime = simulation.runtime();
-    let kv_options = |data_dir: &str| FactoryOptions {
-        data_dir: data_dir.into(),
-        cache_size_mb: 1,
-        use_wal: false,
-        sync_data: false,
-    };
-    let kv = Rc::new(Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        kv_options("data"),
-    ));
-    let leader_kv = Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        kv_options("leader"),
-    );
-    let wal = wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let (sender, inbox) = inbox();
-    let streams = Streams::new(CoreId(0), vec![sender]);
-    let env = Env {
-        kv,
-        leader_kv,
-        wal,
-        runtime,
-        fs,
-        streams,
-        _inbox: inbox,
-    };
+    let env = Env::new(SimFs::new(), simulation.runtime(), Path::new(""));
     // The logs are written to nowhere, at the debug level: their fields are
     // evaluated, as in a server that logs them
     let subscriber = tracing_subscriber::fmt()
@@ -1818,6 +1908,59 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
         tracing::subscriber::with_default(subscriber, || simulation.block_on(test(env)))
     } else {
         simulation.block_on(test(env))
+    }
+}
+
+/// Runs `test` on the runtime of a core, on a filesystem on disk, in a
+/// directory of its own: a conversion of the database renames directories,
+/// which the simulated filesystem doesn't.
+fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
+    let dir = TempDir::new(name);
+    Runtime::block_on_compio(async |runtime| {
+        test(Env::new(FaultFs::default(), runtime, &dir.0)).await
+    })
+    .unwrap()
+}
+
+impl<F: Fs + 'static> Env<F> {
+    fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
+        let kv_options = |data_dir: &str| FactoryOptions {
+            data_dir: base_dir.join(data_dir),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        };
+        let kv = Rc::new(Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            kv_options("data"),
+        ));
+        let leader_kv = Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            kv_options("leader"),
+        );
+        let wal = wal::Factory::new(
+            fs.clone(),
+            runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: base_dir.join("wal"),
+                log: wal::Options {
+                    segment_size: 128 * 1024,
+                    sync_data: true,
+                },
+                ..wal::FactoryOptions::default()
+            },
+        );
+        let (sender, inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        Env {
+            kv,
+            leader_kv,
+            wal,
+            runtime,
+            fs,
+            streams,
+            _inbox: inbox,
+        }
     }
 }
 
@@ -1841,7 +1984,7 @@ fn advertisement(commit_offset: i64) -> Append {
     }
 }
 
-async fn apply(db: &Db<SimFs>, entry: &LogEntry) {
+async fn apply<F: Fs>(db: &Db<F>, entry: &LogEntry) {
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry(db, &view, &mut NoOpCallback, &mut WriteResponse::default())
@@ -1849,8 +1992,8 @@ async fn apply(db: &Db<SimFs>, entry: &LogEntry) {
         .unwrap();
 }
 
-async fn new_term(
-    fc: &FollowerController<SimFs>,
+async fn new_term<F: Fs + 'static>(
+    fc: &FollowerController<F>,
     term: i64,
 ) -> Result<NewTermResponse, FollowerError> {
     let request = NewTermRequest {
@@ -1861,8 +2004,8 @@ async fn new_term(
     new_term_with(fc, &request).await
 }
 
-async fn new_term_with(
-    fc: &FollowerController<SimFs>,
+async fn new_term_with<F: Fs + 'static>(
+    fc: &FollowerController<F>,
     request: &NewTermRequest,
 ) -> Result<NewTermResponse, FollowerError> {
     let bytes = request.encode_to_vec();
@@ -1870,8 +2013,8 @@ async fn new_term_with(
         .await
 }
 
-async fn truncate(
-    fc: &FollowerController<SimFs>,
+async fn truncate<F: Fs + 'static>(
+    fc: &FollowerController<F>,
     term: i64,
     head_term: i64,
     head_offset: i64,
@@ -1892,7 +2035,9 @@ async fn truncate(
         .await
 }
 
-fn get_status(fc: &FollowerController<SimFs>) -> Result<GetStatusResponse, FollowerError> {
+fn get_status<F: Fs + 'static>(
+    fc: &FollowerController<F>,
+) -> Result<GetStatusResponse, FollowerError> {
     let bytes = GetStatusRequest {
         shard: SHARD,
         ..GetStatusRequest::default()
@@ -1901,8 +2046,8 @@ fn get_status(fc: &FollowerController<SimFs>) -> Result<GetStatusResponse, Follo
     fc.get_status(&GetStatusRequestView::decode_view(&bytes).unwrap())
 }
 
-async fn delete(
-    fc: &FollowerController<SimFs>,
+async fn delete<F: Fs + 'static>(
+    fc: &FollowerController<F>,
     term: i64,
 ) -> Result<DeleteShardResponse, FollowerError> {
     let bytes = DeleteShardRequest {
@@ -1920,7 +2065,7 @@ fn head(response: &NewTermResponse) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
-async fn read_value(fc: &FollowerController<SimFs>, key: &str) -> Option<String> {
+async fn read_value<F: Fs + 'static>(fc: &FollowerController<F>, key: &str) -> Option<String> {
     let request = GetRequest {
         key: key.into(),
         include_value: true,
@@ -1956,4 +2101,18 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .filter(|line| line.contains("follower_controller"))
         .map(|line| line.trim_start().to_owned())
         .collect()
+}
+
+/// The request of a new term `term` that sorts the keys naturally.
+fn natural_term(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        shard: SHARD,
+        term,
+        options: NewTermOptions {
+            key_sorting: KeySortingType::NATURAL.into(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..NewTermRequest::default()
+    }
 }

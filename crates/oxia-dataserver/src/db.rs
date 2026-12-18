@@ -1419,22 +1419,6 @@ pub enum DbError {
         /// The name in the marker.
         name: String,
     },
-    /// The store has another key encoding than the one asked for. Go converts
-    /// it, which is not ported yet.
-    #[error(
-        "the store in {} has the {} key encoding, not {}: converting it is not supported yet",
-        dir.display(),
-        found.name(),
-        wanted.name()
-    )]
-    OtherKeyEncoding {
-        /// The directory of the store.
-        dir: PathBuf,
-        /// The encoding of the store.
-        found: Encoder,
-        /// The encoding asked for.
-        wanted: Encoder,
-    },
     /// The store has no marker of its key encoding: it is in the encoding
     /// before them, which roble can't read. A Go server of 0.15 or later
     /// converts it when it opens it (D20).
