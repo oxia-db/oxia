@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use oxia_common::metric::labels_for_shard;
 use oxia_common::validation::validate_namespace;
 use oxia_runtime::Runtime;
 use roble::Fs;
@@ -98,6 +99,7 @@ impl<F: Fs + 'static> Factory<F> {
                 &wal_path(&self.options.base_dir, namespace, shard),
                 self.options.log,
                 Some(commit_offset),
+                &labels_for_shard(namespace, shard),
             )
             .await?,
         );
