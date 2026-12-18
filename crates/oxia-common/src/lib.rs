@@ -15,12 +15,15 @@
 //! What the Oxia servers share, as `common` and `oxiad/common` are in Go. The
 //! modules follow the Go packages.
 
+pub mod codec;
 pub mod compare;
 pub mod constant;
 pub mod crc;
 pub mod feature;
+pub mod option;
 pub mod quorum;
 pub mod rpc;
+pub mod security;
 pub mod sharding;
 pub mod url;
 pub mod validation;

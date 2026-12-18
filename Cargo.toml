@@ -65,6 +65,10 @@ libc = "0.2"
 # histograms through a reader of the SDK. At roble's version: the producer
 # exports those of its own version's registry.
 nanometer = { version = "0.1", features = ["sdk"] }
+# The default number of cores of a data server (D15): the CPU limit of its
+# cgroup, v1 or v2, rounded up, else the CPUs that it may run on. std's
+# `available_parallelism` rounds the limit down.
+num_cpus = "1.17"
 # The meter provider that the stores export their metrics through (D21), at the
 # version that roble and nanometer pin, patched below
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
@@ -83,10 +87,16 @@ oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
-# The output of `oxia-rs version -o json`, and the options of a shard's term,
-# which its database keeps as Go writes them.
+# The output of `oxia-rs version -o json`, the options of a shard's term,
+# which its database keeps as Go writes them, and the configuration files of
+# the servers.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The configuration files of the servers, which the Go servers read with
+# yaml.v3. Like it, it takes YAML 1.1's booleans (`yes`, `off`), merge keys and
+# `1_000`, and refuses a key given twice. serde_yaml's forks refuse the
+# booleans and `1_000`, and ignore merge keys.
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider. From 0.3.3, for the data
 # syncs of the log, and the reads of its files into a reused buffer.

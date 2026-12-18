@@ -26,6 +26,7 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 http.workspace = true
+num_cpus.workspace = true
 opentelemetry.workspace = true
 oxia-common.workspace = true
 oxia-proto.workspace = true

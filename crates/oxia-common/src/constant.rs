@@ -26,6 +26,12 @@ pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";
 /// The namespace of a request that names none.
 pub const DEFAULT_NAMESPACE: &str = "default";
 
+/// The port of the clients' calls by default.
+pub const DEFAULT_PUBLIC_PORT: u16 = 6648;
+
+/// The port of the calls between the nodes by default.
+pub const DEFAULT_INTERNAL_PORT: u16 = 6649;
+
 /// The longest timeout of a session.
 pub const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
