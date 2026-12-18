@@ -81,6 +81,49 @@ does; any other error stops the server, which logs it. Where it differs:
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
 
+**TLS.** Go's options of TLS (`security.TLSOptions`), with the same keys, make the
+configurations of rustls: the key pair is read again at each handshake, and HTTP/2 is
+negotiated with ALPN, as grpc-go does. Where it differs, because of rustls on ring:
+
+- The cipher suites are ring's: TLS 1.2's ECDHE with AES-GCM or ChaCha20-Poly1305, of
+  which `cipherSuites` keeps the ones it lists, and TLS 1.3's, which aren't
+  configurable, as in Go. Go's other TLS 1.2 suites don't exist, and there is no
+  post-quantum key exchange, which Go 1.24 offers.
+- Versions that hold neither TLS 1.2 nor 1.3, such as `minVersion: 0x0305`, fail the
+  start, where Go fails each handshake.
+- A server that requires the clients' certificates without `trustedCaFile` trusts the
+  system's authorities, as Go does, but fails to start when the system has none. A
+  client certificate that can't be read at a handshake is not sent, where Go fails the
+  handshake.
+
+**Authentication.** The bearer token of each call is checked before the call reaches
+its service, and a failure is `UNAUTHENTICATED`, with Go's message. A verified token is
+cached as in Go, up to 10,000 tokens for at most a minute, but by each core, where Go
+shares one cache between its goroutines. An OIDC ID token is verified with
+`jsonwebtoken`, by the standard checks, without go-oidc's exceptions:
+
+- A token signed with ES512 (P-521) is refused: `jsonwebtoken` doesn't support it.
+- `exp` and `nbf` are checked with a leeway of 60 s, where go-oidc gives `exp` none
+  and `nbf` 5 minutes.
+
+**The gRPC client.** The connections that a server dials, such as to replicate, are
+gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
+`ClientConn` does with Oxia's options: a target is dialed when a call first needs it,
+and again after its connection broke; `tls://host:port` is dialed with TLS, with the
+system's authorities unless options are given; a dial gives up after 20 s; and the
+connection pings the server once it has read nothing for 10 s, and fails when nothing
+comes within 3 s. Calls fail with grpc-go's codes at the points where grpc-go fails
+them: `UNAVAILABLE` for a connection that can't be dialed or that broke,
+`DEADLINE_EXCEEDED` for a deadline that passed, which resets the call with `CANCEL`,
+and the code of its HTTP status for a response that isn't gRPC's. The texts of the
+statuses are the Rust server's own (D46).
+
+**Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
+backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
+longer each time, up to a minute, without end. Its jitter adds up to a whole interval,
+so a wait of interval `d` falls in `[d, 2d)`, where Go's falls in `[d/2, 3d/2]`. The
+random numbers come from the core's runtime, so a simulation replays the same waits.
+
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
 part of the protocol:
@@ -286,6 +329,9 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 
 - **Taken** by flushing the store and checkpointing it into
   `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
+  Closing it removes its files. The Rust server leaves the directory behind, empty, as
+  roble's filesystem removes no directory: the next start removes `snapshots`, as the
+  Go server's does.
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
@@ -439,8 +485,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
-  and `oxia_dataserver_`, and the gRPC counters. Three things change, with the first
-  release:
+  and `oxia_dataserver_`, and the gRPC counters. The text format is the one of Go's
+  exporter: the unit and `_total` in the names, the scope's labels, `target_info`, and
+  the series sorted. These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
@@ -449,6 +496,13 @@ What the ported tests define (D5). The parts that no file or message shows:
   - **The Go runtime's metrics are gone**, and the `oxia-golang` dashboard with them.
   - **`oxia_build_info`** keeps `version` and `commit`. Its third label, `go_version`,
     becomes `rust_version`: no dashboard here, nor the Helm chart, reads it.
+  - **A series is exported from when what it measures starts**, at zero, where Go
+    exports one once it is first recorded: nanometer makes the series of a counter or
+    a histogram with its handle. A gauge that is set still waits for its first value,
+    and its series goes once its last handle is dropped.
+  - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
+    Rust SDK sizes each instrument's table to its limit up front. Past it, the series
+    of a metric fold into one, `otel.metric.overflow`.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
   are logged at start, as the Go server's banner and `oxia version` give them today.
