@@ -48,6 +48,9 @@ use super::super::AuthError;
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
 use crate::security::ClientTlsConfig;
 
+#[cfg(test)]
+mod tests;
+
 /// Go's `base64.RawURLEncoding`: the URL's alphabet, without padding, and
 /// lenient on the bits after the last byte.
 pub(in crate::rpc::auth) const BASE64_URL: GeneralPurpose = GeneralPurpose::new(
