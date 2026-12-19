@@ -527,7 +527,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
         self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
             .await;
-        self.start_deferred_split_filter(term);
+        self.start_deferred_split_filter(term, self.applied_offset.get());
         Ok(())
     }
 

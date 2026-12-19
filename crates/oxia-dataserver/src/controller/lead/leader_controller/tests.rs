@@ -2534,7 +2534,10 @@ async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
 }
 
-async fn read_all(lc: &Lc, gets: Vec<GetRequest>) -> Result<Vec<GetResponse>, LeaderError> {
+pub(crate) async fn read_all(
+    lc: &Lc,
+    gets: Vec<GetRequest>,
+) -> Result<Vec<GetResponse>, LeaderError> {
     let request = ReadRequest {
         shard: Some(SHARD),
         gets,
@@ -2799,7 +2802,7 @@ async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
     new_term_with(lc, &request).await.unwrap();
 }
 
-async fn add_follower(
+pub(crate) async fn add_follower(
     lc: &Lc,
     term: i64,
     follower: &str,

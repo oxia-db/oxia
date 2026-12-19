@@ -24,7 +24,8 @@
 //! finds an entry by its secondary key, and reads its record at the same point
 //! in time too.
 //!
-//! Not ported yet: the entries that the reads of a split child leave out.
+//! The reads of a split child that holds records outside its hash range skip
+//! their entries (`kept_index_entries`).
 
 use std::cmp::Ordering;
 
@@ -44,6 +45,7 @@ use crate::db::{
     Db, DbError, ListPrefixIter, Notifications, PrefixIter, UpdateCallback, set_not_found,
 };
 
+use super::leader_controller::split_deferred_filter::kept_index_entries;
 use super::session_manager;
 
 /// The start of the keys of the entries of the secondary indexes.
@@ -416,8 +418,11 @@ impl<F: Fs> IndexListIter<F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
+        let split_filter = db.deferred_split_filter();
+        let mut entries = db.list_prefix(&prefix, &read_end)?;
+        kept_index_entries(split_filter, &mut entries, b"");
         let mut it = Self {
-            it: db.list_prefix(&prefix, &read_end)?,
+            it: entries,
             encoder,
             end_key_entries,
             encoded_end,
@@ -569,8 +574,23 @@ pub async fn secondary_index_get<F: Fs>(
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
     // hierarchical key sorting groups by level (see `IndexListIter::new`)
+    let split_filter = db.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
+    if split_filter.is_some() {
+        let end = secondary_get_skip_end(&buf.prefix, request);
+        kept_index_entries(split_filter, &mut it, &end);
+    }
     get_from(&mut it, db.encoder(), request, buf, response).await
+}
+
+fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8> {
+    let comparison = request.comparison_type.as_known();
+    let floor_of_plain_key = comparison == Some(KeyComparisonType::FLOOR)
+        && !request.key.iter().any(|&b| b == NUL || b == SEPARATOR);
+    if comparison == Some(KeyComparisonType::EQUAL) || floor_of_plain_key {
+        return [prefix, request.key, &[ENTRIES_END]].concat();
+    }
+    Vec::new()
 }
 
 /// The working space of the gets through an index: a caller that keeps it
