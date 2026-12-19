@@ -21,6 +21,8 @@ use std::time::Duration;
 use clap::Args;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 use tokio::sync::watch;
 
 use crate::common::version::{self, Info};
@@ -147,39 +149,19 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()
 }
 
 /// Catches SIGINT and SIGTERM from now until the process exits, on a thread
-/// of its own: each one sends on the returned channel.
+/// of its own: each one sends on the returned channel. The handlers are
+/// installed before it returns, and only write to a pipe, which is safe
+/// whatever the thread that the signal interrupts is doing.
 pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+    let mut caught = Signals::new([SIGINT, SIGTERM])?;
     let (sender, signals) = std::sync::mpsc::channel();
-    let (ready, started) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    thread::Builder::new()
         .name("oxia-signals".to_owned())
         .spawn(move || {
-            let caught = compio::runtime::Runtime::new().map(|runtime| {
-                runtime.block_on(async {
-                    let mut interrupt = std::pin::pin!(compio::signal::ctrl_c());
-                    let mut terminate = std::pin::pin!(compio::signal::unix::signal(libc::SIGTERM));
-                    let _ = ready.send(Ok(()));
-                    loop {
-                        let caught = std::future::poll_fn(|cx| {
-                            if interrupt.as_mut().poll(cx).is_ready() {
-                                interrupt.set(compio::signal::ctrl_c());
-                                return std::task::Poll::Ready(());
-                            }
-                            if terminate.as_mut().poll(cx).is_ready() {
-                                terminate.set(compio::signal::unix::signal(libc::SIGTERM));
-                                return std::task::Poll::Ready(());
-                            }
-                            std::task::Poll::Pending
-                        });
-                        caught.await;
-                        let _ = sender.send(());
-                    }
-                })
-            });
-            let Err(error) = caught;
-            let _ = ready.send(Err(error));
+            for _ in caught.forever() {
+                let _ = sender.send(());
+            }
         })?;
-    started.recv().map_err(io::Error::other)??;
     Ok(signals)
 }
 
@@ -216,13 +198,11 @@ mod tests {
 
     #[test]
     fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
+        use rustix::process::{Signal, getpid, kill_process};
+
         let signals = catch_signals().unwrap();
-        for signal in ["TERM", "INT"] {
-            let killed = std::process::Command::new("kill")
-                .args([format!("-{signal}"), std::process::id().to_string()])
-                .status()
-                .unwrap();
-            assert!(killed.success());
+        for signal in [Signal::TERM, Signal::INT].repeat(50) {
+            kill_process(getpid(), signal).unwrap();
             signals.recv_timeout(Duration::from_secs(10)).unwrap();
         }
         assert!(signals.try_recv().is_err());
