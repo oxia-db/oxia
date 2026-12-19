@@ -26,6 +26,8 @@ use roble::sim::SimFs;
 use std::cell::Cell;
 use std::future::pending;
 
+use oxia_common::rpc::connection::TcpDialer;
+
 use super::*;
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::{FactoryOptions, StoreEnv};
@@ -750,7 +752,7 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
         },
     );
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
     let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
     let (control, _inbox) = inbox();
     let shards = Shards::new(CoreId(1), control, {

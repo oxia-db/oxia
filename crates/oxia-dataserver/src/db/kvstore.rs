@@ -44,6 +44,7 @@ use std::future::Future;
 use std::io;
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -384,18 +385,16 @@ impl<F: Fs> Factory<F> {
 
 /// Removes the snapshots that a previous run of the server left in
 /// `data_dir`, the directory of the stores, as Go's factory does when it
-/// opens. The server calls it once, before its cores open their factories:
-/// roble's filesystem removes no directory, and the cores share the one of
-/// the snapshots.
+/// opens: the files of each. Their directories stay, empty, as roble's
+/// filesystem removes none; a snapshot takes one that holds no file. The
+/// server calls it once, before its cores open their factories, and the cores
+/// share the directory of the snapshots.
 ///
 /// # Errors
 ///
 /// The filesystem failed to remove them.
-pub fn cleanup_snapshots(data_dir: &Path) -> io::Result<()> {
-    match std::fs::remove_dir_all(data_dir.join(KEYWORD_NAMESPACE_SNAPSHOTS)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
+pub async fn cleanup_snapshots<F: Fs>(fs: &F, data_dir: &Path) -> roble::Result<()> {
+    remove_all(fs, &data_dir.join(KEYWORD_NAMESPACE_SNAPSHOTS)).await
 }
 
 // Written out rather than derived: a meter provider has nothing worth printing
@@ -1456,18 +1455,29 @@ fn is_file_name(name: &str) -> bool {
     }
 }
 
-/// Removes the files in `dir`, as Go's `RemoveAll` does with the directory:
-/// roble's filesystem removes no directory, and a store has none inside.
-async fn remove_all<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
-    let entries = match fs.list(dir).await {
-        Ok(entries) => entries,
-        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    for entry in entries.iter().filter(|entry| !entry.is_dir) {
-        fs.remove(&dir.join(&entry.name)).await?;
-    }
-    Ok(())
+/// Removes the files in `dir` and in the directories under it, as Go's
+/// `RemoveAll` does with the directory: roble's filesystem removes no
+/// directory, and those left are empty.
+fn remove_all<'a, F: Fs>(
+    fs: &'a F,
+    dir: &'a Path,
+) -> Pin<Box<dyn Future<Output = roble::Result<()>> + 'a>> {
+    Box::pin(async move {
+        let entries = match fs.list(dir).await {
+            Ok(entries) => entries,
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let path = dir.join(&entry.name);
+            if entry.is_dir {
+                remove_all(fs, &path).await?;
+            } else {
+                fs.remove(&path).await?;
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

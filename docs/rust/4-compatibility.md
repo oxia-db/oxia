@@ -202,7 +202,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. | §2.1. |
-| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The whole of `snapshots` is removed at start. |
+| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -368,8 +368,10 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Taken** by flushing the store and checkpointing it into
   `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
   Closing it removes its files. The Rust server leaves the directory behind, empty, as
-  roble's filesystem removes no directory: the next start removes `snapshots`, as the
-  Go server's does.
+  roble's filesystem removes no directory. The next start removes the files under
+  `snapshots`, where the Go server's removes the directory whole: the empty
+  directories stay, and a snapshot of the same name takes its directory as long as
+  it holds no file.
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
@@ -396,7 +398,7 @@ of these operations, on the simulated disk
 ([implementation plan](implementation-plan.md) §3), and check that the shard opens
 with the old store or the new one.
 
-It uses no name the Go server doesn't know: either server removes `snapshots` when it
+It uses no name the Go server doesn't know: either server clears `snapshots` when it
 starts, and either, when it opens a shard, puts a backup back if the store is missing
 and removes it if the store is there, which the Go server already does for an
 interrupted conversion (`checkConvertDB`). So after a crash at any point, whichever
