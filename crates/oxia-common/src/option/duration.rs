@@ -41,6 +41,12 @@ impl Duration {
     pub const fn from_secs(secs: i64) -> Self {
         Duration(secs * SECOND as i64)
     }
+
+    /// The duration as a [`std::time::Duration`], as Go's `ToDuration`: a
+    /// negative one is zero.
+    pub fn to_duration(self) -> std::time::Duration {
+        std::time::Duration::from_nanos(u64::try_from(self.0).unwrap_or(0))
+    }
 }
 
 impl FromStr for Duration {

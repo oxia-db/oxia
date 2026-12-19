@@ -16,10 +16,6 @@
 //! the Go packages.
 
 pub mod assignment;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the server doesn't run the scheduler yet")
-)]
 mod checksum_scheduler;
 pub mod controller;
 pub mod db;
