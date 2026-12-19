@@ -447,10 +447,10 @@ fn test_output_writes_the_seq_of_an_append() {
 }
 
 #[derive(Debug, Default, Clone)]
-struct Buffer(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Buffer(Arc<Mutex<Vec<u8>>>);
 
 impl Buffer {
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
         text.lines().map(str::to_owned).collect()
     }
@@ -468,7 +468,7 @@ impl io::Write for Buffer {
 }
 
 #[derive(Debug)]
-struct Closed;
+pub(crate) struct Closed;
 
 impl io::Write for Closed {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -480,7 +480,8 @@ impl io::Write for Closed {
     }
 }
 
-fn capture_logs(run: impl FnOnce()) -> String {
+pub(crate) fn capture_logs(run: impl FnOnce()) -> String {
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Buffer::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
