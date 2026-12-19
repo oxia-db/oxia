@@ -97,7 +97,9 @@ fn test_connection_invoke_fails_with_deadline_exceeded() {
         let (server, connection) = serve(&runtime).await;
         let timeout = Some(Duration::from_millis(100));
         let invoked = connection.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
-        assert_eq!(invoked.await, Err(deadline_exceeded()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = invoked.await.unwrap_err();
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{status}");
         let fake = server_fake(&server);
         until(&runtime, || {
             fake.events().contains(&"hang ended".to_owned())
@@ -113,7 +115,9 @@ fn test_connection_invoke_fails_with_deadline_exceeded_before_it_opens() {
         let (server, connection) = serve(&runtime).await;
         let timeout = Some(Duration::ZERO);
         let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), timeout);
-        assert_eq!(invoked.await, Err(deadline_exceeded()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = invoked.await.unwrap_err();
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{status}");
         server.close().await;
     });
 }

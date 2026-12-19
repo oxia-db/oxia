@@ -325,10 +325,16 @@ impl Connection {
             if let Some(timeout) = timeout {
                 request.set_timeout(timeout);
             }
+            let cancel = RefCell::new(Some(request.cancellation_handle()));
             let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-            let stream = Box::new(stream.map_err(Status::from_compio)?);
+            let stream = stream.map_err(Status::from_compio)?;
             return Ok(ClientStream {
-                inner: StreamInner::Compio { stream, metrics },
+                inner: StreamInner::Compio(Box::new(CompioStream {
+                    stream,
+                    cancel,
+                    failed: RefCell::default(),
+                    metrics,
+                })),
             });
         }
         let uri = Uri::builder()
@@ -893,21 +899,36 @@ enum StreamInner {
     /// On h2, through a [`Dialer`] of the connection's own.
     H2(Box<H2Stream>),
     /// Through grpc-compio, over TCP.
-    Compio {
-        stream: Box<grpc_compio::client::ClientStream>,
-        /// The counters of the method, but for a unary call, which
-        /// [`Connection::invoke`] counts.
-        metrics: Option<Rc<MethodMetrics>>,
-    },
+    Compio(Box<CompioStream>),
+}
+
+/// A [`ClientStream`] through grpc-compio.
+struct CompioStream {
+    stream: grpc_compio::client::ClientStream,
+    /// Resets the call, once, when Oxia fails it: on a message that doesn't
+    /// decode.
+    cancel: RefCell<Option<grpc_compio::CancellationHandle>>,
+    /// The status that Oxia failed the call with, which every later send and
+    /// receive returns, as grpc-go's `finish`.
+    failed: RefCell<Option<Status>>,
+    /// The counters of the method, but for a unary call, which
+    /// [`Connection::invoke`] counts.
+    metrics: Option<Rc<MethodMetrics>>,
+}
+
+impl CompioStream {
+    fn failed(&self) -> Result<(), Status> {
+        self.failed.borrow().clone().map_or(Ok(()), Err)
+    }
 }
 
 impl fmt::Debug for ClientStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.inner {
             StreamInner::H2(stream) => stream.fmt(f),
-            StreamInner::Compio { stream, .. } => f
+            StreamInner::Compio(compio) => f
                 .debug_struct("ClientStream")
-                .field("deadline", &stream.deadline())
+                .field("deadline", &compio.stream.deadline())
                 .finish_non_exhaustive(),
         }
     }
@@ -926,10 +947,11 @@ impl ClientStream {
     pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
         match &self.inner {
             StreamInner::H2(stream) => stream.send_msg(message).await,
-            StreamInner::Compio { stream, metrics } => {
-                let sent = stream.send_message(message).await;
+            StreamInner::Compio(compio) => {
+                compio.failed()?;
+                let sent = compio.stream.send_message(message).await;
                 sent.map_err(Status::from_compio)?;
-                if let Some(metrics) = metrics {
+                if let Some(metrics) = &compio.metrics {
                     metrics.sent();
                 }
                 Ok(())
@@ -942,7 +964,7 @@ impl ClientStream {
     pub fn close_send(&self) {
         match &self.inner {
             StreamInner::H2(stream) => stream.close_send(),
-            StreamInner::Compio { stream, .. } => stream.close_send(),
+            StreamInner::Compio(compio) => compio.stream.close_send(),
         }
     }
 
@@ -957,9 +979,11 @@ impl ClientStream {
     pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
         match &self.inner {
             StreamInner::H2(stream) => stream.recv_msg().await,
-            StreamInner::Compio { stream, metrics } => {
-                let received = stream.message().await.map_err(Status::from_compio);
-                if let Some(metrics) = metrics {
+            StreamInner::Compio(compio) => {
+                compio.failed()?;
+                let received = compio.stream.message().await;
+                let received = received.map_err(Status::from_compio);
+                if let Some(metrics) = &compio.metrics {
                     match &received {
                         Ok(Some(_)) => metrics.received(),
                         Ok(None) => metrics.handled_with(Code::Ok),
@@ -971,15 +995,22 @@ impl ClientStream {
         }
     }
 
-    /// Ends the call with `status`, and returns it: on h2, it resets the call
-    /// with `CANCEL`.
+    /// Ends the call with `status`, unless it ended before, and returns the
+    /// status it ends with: it resets the call with `CANCEL`, as grpc-go's
+    /// `finish`.
     fn fail(&self, status: Status) -> Status {
         match &self.inner {
             StreamInner::H2(stream) => stream
                 .state
                 .borrow_mut()
                 .finish(status, Some(Reason::CANCEL)),
-            StreamInner::Compio { .. } => status,
+            StreamInner::Compio(compio) => {
+                let failed = compio.failed.borrow_mut().get_or_insert(status).clone();
+                if let Some(cancel) = compio.cancel.take() {
+                    cancel.cancel();
+                }
+                failed
+            }
         }
     }
 
@@ -988,7 +1019,7 @@ impl ClientStream {
     async fn recv_single(&self) -> Result<Bytes, Status> {
         match &self.inner {
             StreamInner::H2(stream) => stream.recv_single().await,
-            StreamInner::Compio { .. } => {
+            StreamInner::Compio(_) => {
                 let Some(message) = self.recv_msg().await? else {
                     let message = "cardinality violation: received no response message from \
                                    non-server-streaming RPC";
