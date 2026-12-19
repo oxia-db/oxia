@@ -647,6 +647,7 @@ impl Status {
     /// The status that grpc-compio ended a call with, its details decoded as
     /// those of a `google.rpc.Status`, as [`decode_details`] does from the
     /// trailers.
+    #[must_use]
     pub fn from_compio(status: grpc_compio::Status) -> Self {
         let code = code_of(status.code() as u32);
         let message = status.message().to_owned();
@@ -665,6 +666,7 @@ impl Status {
 
     /// The status for grpc-compio to end a call with, its details encoded as
     /// a `google.rpc.Status`, as [`encode_details`] does for the trailers.
+    #[must_use]
     pub fn into_compio(self) -> grpc_compio::Status {
         let code = grpc_compio::Code::from_i32(self.code as i32);
         if self.details.is_empty() {

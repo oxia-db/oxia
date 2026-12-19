@@ -1481,6 +1481,7 @@ impl<Req, Res> fmt::Debug for GenericClientStream<Req, Res> {
 
 impl<Req: Message, Res: Message> GenericClientStream<Req, Res> {
     /// The typed messages of `stream`.
+    #[must_use]
     pub fn new(stream: ClientStream) -> Self {
         GenericClientStream {
             stream,
