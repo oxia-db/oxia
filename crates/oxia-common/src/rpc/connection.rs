@@ -54,7 +54,6 @@ use oxia_runtime::{Instant, JoinHandle, Runtime};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
-use crate::rpc::client_pool::ADDRESS_SCHEMA_TLS;
 use crate::rpc::grpc::{
     Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
     code_of, content_subtype, decode_details, decode_message, encode_timeout, is_valid_bin_value,
@@ -67,6 +66,9 @@ use crate::security::ClientTlsConfig;
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
+pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
+
 /// How long the connection waits without reading anything before it pings
 /// the server: Go's `defaultGrpcClientKeepAliveTime`.
 const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME: Duration = Duration::from_secs(10);
@@ -74,6 +76,10 @@ const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME: Duration = Duration::from_secs(10);
 /// How long the connection waits for anything to read after a ping, before
 /// it fails: Go's `defaultGrpcClientKeepAliveTimeout`.
 const DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The longest that a dial takes before it fails: grpc-go's
+/// `minConnectTimeout`.
+const MIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The cadence of the checks of the server's health: Go's
 /// `defaultConnectionHealthInterval`.
@@ -86,10 +92,6 @@ const DEFAULT_CONNECTION_HEALTH_PING_TIMEOUT: Duration = Duration::from_secs(10)
 /// The checks that fail in a row after which the connection is broken: Go's
 /// `connectionHealthFailureThreshold`.
 const CONNECTION_HEALTH_FAILURE_THRESHOLD: u32 = 3;
-
-/// The longest that a dial takes before it fails: grpc-go's
-/// `minConnectTimeout`.
-const MIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The method that checks the server's health.
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";

@@ -385,6 +385,21 @@ fn filtered(
         .collect()
 }
 
+fn range(min: u32, max: u32) -> HashRange {
+    HashRange {
+        min,
+        max,
+        ..HashRange::default()
+    }
+}
+
+fn key_in_range(format: &str, hash_range: &HashRange) -> String {
+    (0..1000)
+        .map(|i| format.replace("{}", &i.to_string()))
+        .find(|key| (hash_range.min..=hash_range.max).contains(&xxh332(key.as_bytes())))
+        .expect("no key in range")
+}
+
 async fn read_notified_keys(db: &Db<SimFs>, start: i64) -> BTreeMap<i64, Vec<String>> {
     let mut reader = db.notifications_reader(start);
     let batches = read_notifications(db, &mut reader).await.unwrap().unwrap();
@@ -437,19 +452,4 @@ fn filter_of(hash_range: &HashRange, parent_term: i64) -> DeferredSplitFilter {
         parent_term,
         cursor: Vec::new(),
     }
-}
-
-fn range(min: u32, max: u32) -> HashRange {
-    HashRange {
-        min,
-        max,
-        ..HashRange::default()
-    }
-}
-
-fn key_in_range(format: &str, hash_range: &HashRange) -> String {
-    (0..1000)
-        .map(|i| format.replace("{}", &i.to_string()))
-        .find(|key| (hash_range.min..=hash_range.max).contains(&xxh332(key.as_bytes())))
-        .expect("no key in range")
 }

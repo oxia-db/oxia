@@ -13,9 +13,10 @@
 // limitations under the License.
 
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
-//! of a port, the interface of the providers that check a token, of which OIDC
-//! is the only one, the cache of the tokens they verified, and the interceptor
-//! that checks the bearer token of each call.
+//! of a port, the interface of the providers that check a token, the cache
+//! of the tokens they verified, the interceptor that checks the bearer token
+//! of each call, and the provider of OIDC, the only one, with the verifier of
+//! the tokens of its issuers.
 //!
 //! A server makes its provider once, and each core takes a copy of its own,
 //! [`OidcProvider`] being `Send` and `Clone`: the copies share nothing, so
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use crate::codec::null_as_default;
 
 mod interceptor;
-mod oidc;
+pub mod oidc;
 mod token_cache;
 
 pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
@@ -116,7 +117,7 @@ pub enum AuthError {
     /// The claims of a token aren't base64.
     #[error(transparent)]
     Base64(#[from] base64::DecodeError),
-    /// The verifier of an issuer refuses the token, as go-oidc's does.
+    /// The verifier of an issuer refuses the token.
     #[error("{0}")]
     Verify(String),
     /// The discovery document of an issuer couldn't be fetched.

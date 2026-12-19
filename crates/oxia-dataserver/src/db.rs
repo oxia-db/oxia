@@ -30,9 +30,9 @@
 //! Each database runs the trimmer of its notifications from its open to its
 //! close (`notifications::trimmer`).
 //!
-//! Not ported yet: the checkpoints, the metrics, and the logs other than those
-//! of the operations that a write applies, of a reader of the notifications
-//! that waits, and of a pass of the trimmer that fails.
+//! Not ported yet: the logs other than those of the operations that a write
+//! applies, of a reader of the notifications that waits, and of a pass of the
+//! trimmer that fails.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -223,8 +223,9 @@ pub struct Db<F: Fs = FileFs> {
     /// which borrows the store, the scratch and the tracker through a pass.
     notifications_trimmer: NotificationsTrimmer,
     /// What the writes work with, kept from one write to the next (D39). The
-    /// write that holds it is the only one that runs: the writes own it, and
-    /// no read takes it.
+    /// write that holds it is the only one that runs: the writes own it, a
+    /// pass of the notifications trimmer takes it as a write does, and no
+    /// read takes it.
     scratch: Rc<Mutex<Scratch>>,
     /// The waiters of the sequences. The database owns them: its writes give
     /// them the keys they commit, and they end when it closes or drops. Each
@@ -238,10 +239,14 @@ pub struct Db<F: Fs = FileFs> {
     /// The filter of a split child, which applies the parent's entries with it.
     split_filter: Cell<Option<SplitFilter>>,
     /// The deferred filter of a split child that still holds records outside
-    /// its hash range: its reads and its own writes skip them. A read takes it
-    /// before it reads the store, and keeps it.
+    /// its hash range: its reads and its own writes skip them. The database
+    /// owns it: [`Db::set_deferred_split_filter`] and the control requests
+    /// that apply its steps replace it, once committed. A read takes it before
+    /// it reads the store, and keeps it.
     deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
-    /// The notification batches that a split child inherited, or none.
+    /// The notification batches that a split child inherited, or none. Owned
+    /// as `deferred_split_filter`, and replaced by the writes that close them;
+    /// the readers of the notifications take a copy.
     inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
     batch_write_latency_histo: LatencyHistogram,
     get_latency_histo: LatencyHistogram,
@@ -273,8 +278,6 @@ struct Scratch {
     sequence_updates: SequenceUpdates,
     /// The sizes of the messages of an entry, as it is encoded.
     sizes: SizeCache,
-    /// The notifications of the records that the deferred split filter drops,
-    /// which it records none of: they are always disabled.
     dropped: Notifications,
 }
 
@@ -398,16 +401,21 @@ impl<F: Fs> Db<F> {
 
     /// The statistics of the shard, as Go's `Stats`: the bytes that the files of
     /// the store take, the reads and the operations of the writes since the
-    /// database opened, and whether a split child still holds records outside
-    /// its hash range.
-    pub async fn stats(&self) -> Result<ShardStats, DbError> {
-        Ok(ShardStats {
-            db_size_bytes: self.kv.disk_usage().await?,
+    /// database opened, and whether a split child still holds records
+    /// outside its hash range. It doesn't fail, as Go's, whose size Pebble
+    /// tracks in memory: a size that the walk of the files can't read is 0.
+    pub async fn stats(&self) -> ShardStats {
+        let db_size_bytes = self.kv.disk_usage().await.unwrap_or_else(|error| {
+            tracing::warn!(shard = self.shard, %error, "Failed to read the size of the database");
+            0
+        });
+        ShardStats {
+            db_size_bytes,
             read_ops_total: self.read_ops_total.get(),
             write_ops_total: self.write_ops_total.get(),
             split_filter_pending: self.deferred_split_filter.borrow().is_some(),
             ..ShardStats::default()
-        })
+        }
     }
 
     /// Closes the store and removes its files, as Go's `Delete`.
@@ -514,8 +522,6 @@ impl<F: Fs> Db<F> {
     ) -> Result<(), DbError> {
         let split_filter = self.deferred_split_filter();
         if split_filter.is_some() {
-            // A write of the child's own terms: the notification batches before
-            // it are its parent's
             self.close_inherited_notifications(commit_offset, timestamp)
                 .await?;
         }
@@ -530,9 +536,6 @@ impl<F: Fs> Db<F> {
         .await
     }
 
-    /// Applies the write of [`Db::process_write`], with the deferred filter of
-    /// a split child, `split_filter`, for the writes of its own terms, which
-    /// don't see the records it doesn't keep.
     async fn write_with_filter(
         &self,
         request: WriteRequestView<'_>,
@@ -746,8 +749,6 @@ impl<F: Fs> Db<F> {
                 .apply_split_filter(&mut batch, step, callback, dropped, timestamp)
                 .await?;
             if split_filter.is_none() {
-                // The step ended the filter: the writes of the child no longer
-                // record where the inherited batches end
                 inherited = self.close_inherited_notifications_with_filter(
                     &mut batch,
                     commit_offset,
@@ -763,8 +764,6 @@ impl<F: Fs> Db<F> {
             self.enable_feature(feature);
         }
         if step.is_some() {
-            // Only once committed: the reads that find no filter must find
-            // none of the records it deleted
             self.deferred_split_filter
                 .replace(split_filter.map(Rc::new));
         }
@@ -774,12 +773,6 @@ impl<F: Fs> Db<F> {
         Ok(self.committed_checksum.get())
     }
 
-    /// Records that the batches that a split child inherited at its last split
-    /// end before the entry at `offset`, of the child's own terms, unless it
-    /// recorded it already, as Go's `closeInheritedNotifications`. In a batch
-    /// of its own, at `timestamp`, before the one of the entry: the batches of
-    /// the entries feed the checksum, while a replica can also get the
-    /// inherited notifications closed already, from a snapshot.
     async fn close_inherited_notifications(
         &self,
         offset: i64,
@@ -797,11 +790,6 @@ impl<F: Fs> Db<F> {
         Ok(())
     }
 
-    /// Adds to `batch`, of the last step of the deferred split filter at
-    /// `offset`, the record that the batches that the child inherited end
-    /// before it, if it hasn't written a batch of its own yet, as Go's
-    /// `closeInheritedNotificationsWithFilter`. It returns the inherited
-    /// notifications to keep once the batch is committed, if any.
     fn close_inherited_notifications_with_filter(
         &self,
         batch: &mut WriteBatch<'_, F>,
@@ -908,8 +896,6 @@ impl<F: Fs> Db<F> {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        // Taken before the iterator, which holds the records of its time: the
-        // filter goes once its last step deleted the records
         let filter = self.deferred_split_filter();
         let it = self
             .kv
@@ -1017,8 +1003,6 @@ impl<F: Fs> Db<F> {
             .notifications_tracker
             .read_next(&self.kv, reader, batches)
             .await?;
-        // Taken after the read: a split child records where the batches it
-        // inherited end before it writes a batch of its own
         let inherited = self.inherited_notifications.borrow().clone();
         split_notifications::filter(&inherited, batches)?;
         Ok(read)
@@ -1327,7 +1311,6 @@ struct Write<'w, 'b, F: Fs, C> {
     /// Whether a range deletion of internal keys deleted notification
     /// batches, which can't stay cached.
     records_deleted: bool,
-    /// The deferred filter of a split child, for the writes of its own terms.
     split_filter: Option<&'w DeferredSplitFilter>,
 }
 
@@ -1386,12 +1369,6 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
         Ok(())
     }
 
-    /// The entry of the record at `key`, `value`, that a write of a split
-    /// child's own terms found, or `None` if the child doesn't keep the
-    /// record, as Go's `filterEntry`: it then drops the record, with its
-    /// secondary index entries and its shadow key, and without a notification,
-    /// as for the write the record doesn't exist. An entry that doesn't decode
-    /// is left to the write, which fails on it.
     async fn filter_entry(
         &mut self,
         key: &[u8],

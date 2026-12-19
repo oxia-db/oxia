@@ -39,9 +39,6 @@ mod tests;
 /// The deadline of a call that has no other: Go's `DefaultRpcTimeout`.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
-pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
-
 /// The connections of a core, by target, as Go's `ClientPool`.
 ///
 /// A connection that the checks of its server's health break leaves the pool,

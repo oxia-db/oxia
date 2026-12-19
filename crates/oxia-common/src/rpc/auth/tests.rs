@@ -15,11 +15,11 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::SystemRandom;
-use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
 
-use super::oidc::verifier::{BASE64_URL, PublicKey};
 use super::*;
 
 #[test]
@@ -65,7 +65,7 @@ fn test_new_authentication_provider_rejects_unsupported_provider() {
 pub(crate) const RSA_1: &str = include_str!("testdata/rsa-1.pem");
 pub(crate) const RSA_2: &str = include_str!("testdata/rsa-2.pem");
 
-/// An RSA key that signs tokens with RS256.
+/// An RSA key that signs tokens.
 pub(crate) struct SigningKey(RsaKeyPair);
 
 impl SigningKey {
@@ -74,23 +74,26 @@ impl SigningKey {
         SigningKey(RsaKeyPair::from_pkcs8(pem.contents()).unwrap())
     }
 
-    /// The token of `claims`, with the header `header`, to which `alg` is
-    /// added.
-    pub(crate) fn sign_with_header(&self, mut header: Value, claims: &Value) -> String {
-        header["alg"] = json!("RS256");
-        let header = BASE64_URL.encode(header.to_string());
-        let claims = BASE64_URL.encode(claims.to_string());
-        let input = format!("{header}.{claims}");
-        let mut signature = vec![0; self.0.public().modulus_len()];
-        let rng = SystemRandom::new();
-        self.0
-            .sign(&RSA_PKCS1_SHA256, &rng, input.as_bytes(), &mut signature)
-            .unwrap();
-        format!("{input}.{}", BASE64_URL.encode(signature))
+    /// The token of `claims`, signed with RS256.
+    pub(crate) fn sign(&self, claims: &Value) -> String {
+        let header = json!({"alg": "RS256", "typ": "JWT"});
+        self.sign_with(&RSA_PKCS1_SHA256, &header, claims.to_string().as_bytes())
     }
 
-    pub(crate) fn sign(&self, claims: &Value) -> String {
-        self.sign_with_header(json!({"typ": "JWT"}), claims)
+    /// The token of `payload`, with the header `header`, signed with
+    /// `encoding`.
+    pub(crate) fn sign_with(
+        &self,
+        encoding: &'static dyn RsaEncoding,
+        header: &Value,
+        payload: &[u8],
+    ) -> String {
+        token(header, payload, |input| {
+            let mut signature = vec![0; self.0.public().modulus_len()];
+            let rng = SystemRandom::new();
+            self.0.sign(encoding, &rng, input, &mut signature).unwrap();
+            signature
+        })
     }
 
     /// The public key, as an `RSAPublicKey` in DER.
@@ -115,11 +118,23 @@ impl SigningKey {
 
     /// The public key as a JWK of `kid`.
     pub(crate) fn jwk(&self, kid: &str) -> Value {
-        let PublicKey::Rsa { n, e } = PublicKey::from_pkcs1(&self.pkcs1()).unwrap() else {
-            unreachable!("an RSA key");
-        };
-        rsa_jwk(kid, &n, &e)
+        let public = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(self.0.public());
+        json!({
+            "kty": "RSA",
+            "alg": "RS256",
+            "use": "sig",
+            "kid": kid,
+            "n": b64(&public.n),
+            "e": b64(&public.e),
+        })
     }
+}
+
+/// The token of `payload`, with the header `header`, signed by `sign`.
+pub(crate) fn token(header: &Value, payload: &[u8], sign: impl Fn(&[u8]) -> Vec<u8>) -> String {
+    let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(payload));
+    let signature = sign(input.as_bytes());
+    format!("{input}.{}", b64(&signature))
 }
 
 /// An RSA key of `kid`, as Go's `rsaJWK`.
@@ -129,8 +144,8 @@ pub(crate) fn rsa_jwk(kid: &str, n: &[u8], e: &[u8]) -> Value {
         "alg": "RS256",
         "use": "sig",
         "kid": kid,
-        "n": BASE64_URL.encode(n),
-        "e": BASE64_URL.encode(e),
+        "n": b64(n),
+        "e": b64(e),
     })
 }
 
@@ -145,6 +160,11 @@ pub(crate) fn der(tag: u8, contents: &[u8]) -> Vec<u8> {
     }
     element.extend_from_slice(contents);
     element
+}
+
+/// `bytes` in base64 of URLs, without padding.
+pub(crate) fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// The seconds since the epoch, `offset` from now.

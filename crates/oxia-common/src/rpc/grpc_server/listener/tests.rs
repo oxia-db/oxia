@@ -24,15 +24,10 @@ use compio_tls::rustls::ClientConnection;
 use compio_tls::rustls::pki_types::ServerName;
 use h2::client::SendRequest;
 use http::{HeaderValue, Request};
-use serde_json::json;
 use socket2::SockRef;
 
 use super::*;
-use crate::rpc::auth::tests::{HOUR, RSA_1, SigningKey, unix};
-use crate::rpc::auth::{
-    AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX,
-    new_authentication_provider,
-};
+use crate::rpc::auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
 use crate::rpc::tcp::TcpIo;
 use crate::security::TlsOptions;
@@ -53,53 +48,32 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
     });
 }
 
-/// A server binds its address as Go's `net.Listen` does: every wildcard binds
-/// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
-/// No other socket shares its port.
-/// The token of each call is checked before the service sees the call, as
-/// Go's interceptors do: a call without a token, or with one that the provider
-/// refuses, ends with `Unauthenticated`.
 #[test]
 fn test_grpc_server_serve_checks_the_token_of_each_call() {
     run(async {
         let runtime = Runtime::compio();
-        let dir = TempDir::new("listener-auth");
-        let key = SigningKey::new(RSA_1);
-        let issuer = "https://issuer.example.com";
-        let key_file = dir.write("key.pem", &key.public_pem());
-        let params =
-            json!({"issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}}});
-        let options = AuthOptions {
-            provider: PROVIDER_OIDC.to_owned(),
-            provider_params: params.to_string(),
-            ..AuthOptions::default()
-        };
-        let provider = new_authentication_provider(&runtime, &options)
-            .await
-            .unwrap();
         let service = Echo::new(&runtime);
+        let provider: Rc<dyn AuthenticationProvider> = Rc::new(TokenProvider);
         let started = GrpcServer::start(
             &runtime,
             "test",
             "127.0.0.1:0",
             service,
             None,
-            Some(Rc::new(provider)),
+            Some(provider),
         );
         let server = started.await.unwrap();
         let requests = connect(&runtime, server.port()).await;
-        let with_token = |audience: &str| {
-            let claims = json!({"iss": issuer, "aud": audience, "sub": "user", "exp": unix(HOUR)});
+        let with_token = |token: &str| {
             let mut request = unary();
-            let token = format!("{TOKEN_PREFIX}{}", key.sign(&claims));
-            let token = HeaderValue::try_from(token).unwrap();
+            let token = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
             request
                 .headers_mut()
                 .insert(METADATA_AUTHORIZATION_KEY, token);
             request
         };
 
-        let answered = call(&requests, with_token("oxia"), b"hello").await;
+        let answered = call(&requests, with_token("good"), b"hello").await;
         assert_eq!(
             answered,
             (vec![Bytes::from_static(b"hello")], OK.to_owned())
@@ -110,14 +84,53 @@ fn test_grpc_server_serve_checks_the_token_of_each_call() {
         let expected = r#"grpc-status="16" grpc-message="unauthenticated: empty token""#;
         assert_eq!(status, expected);
 
-        let (messages, status) = call(&requests, with_token("other"), b"hello").await;
+        let (messages, status) = call(&requests, with_token("bad"), b"hello").await;
         assert!(messages.is_empty());
-        let expected = r#"grpc-status="16" grpc-message="forbidden audience: unauthenticated""#;
+        let expected = r#"grpc-status="16" grpc-message="bad token: unauthenticated""#;
         assert_eq!(status, expected);
         server.close().await;
     });
 }
 
+#[test]
+fn test_grpc_server_start_serves_calls_over_tls() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let stream = TcpStream::connect(address).await.unwrap();
+        let options = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let config = options.try_into_client_tls_conf().unwrap().unwrap().config;
+        let connector = compio_tls::TlsConnector::from(config);
+        let stream = connector.connect("localhost", stream).await.unwrap();
+        assert_eq!(stream.negotiated_alpn().as_deref(), Some(&b"h2"[..]));
+        let (requests, connection) = h2::client::handshake(TlsIo::new(stream)).await.unwrap();
+        runtime
+            .spawn(async move {
+                let _ = connection.await;
+            })
+            .detach();
+
+        let answered = call(&requests, unary(), b"hello").await;
+        assert_eq!(
+            answered,
+            (vec![Bytes::from_static(b"hello")], OK.to_owned())
+        );
+        server.close().await;
+    });
+}
+
+/// A server binds its address as Go's `net.Listen` does: every wildcard binds
+/// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
+/// No other socket shares its port.
 #[test]
 fn test_grpc_server_start_binds_as_go() {
     run(async {
@@ -377,6 +390,33 @@ fn test_grpc_server_close_ends_the_handshakes() {
                 break;
             }
         }
+    });
+}
+
+#[test]
+fn test_grpc_server_ends_a_connection_whose_handshake_fails() {
+    run(async {
+        let runtime = Runtime::compio();
+        let dir = TempDir::new("listener-tls-plain");
+        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
+        let server = started.await.unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let mut client = TcpStream::connect(address).await.unwrap();
+
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec())
+            .await
+            .unwrap();
+
+        loop {
+            let compio::BufResult(read, _) = client.read(Vec::with_capacity(4096)).await;
+            if !matches!(read, Ok(1..)) {
+                break;
+            }
+        }
+        server.close().await;
     });
 }
 
@@ -1096,5 +1136,20 @@ impl Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+struct TokenProvider;
+
+impl AuthenticationProvider for TokenProvider {
+    fn authenticate<'a>(&'a self, _: &'a Runtime, token: &'a str) -> Authenticated<'a> {
+        Box::pin(async move {
+            match token {
+                "good" => Ok("user".to_owned()),
+                _ => Err(AuthError::Unauthenticated(
+                    "bad token: unauthenticated".to_owned(),
+                )),
+            }
+        })
     }
 }

@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::pending;
+use std::io;
 use std::net::TcpListener as StdListener;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 use super::*;
 use crate::constant::ProtocolError;
-use crate::rpc::grpc_server::{Call, GrpcServer, Service};
+use crate::rpc::grpc_server::{Call, GrpcServer, Service, serve_connection};
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
@@ -100,6 +101,17 @@ fn test_connection_invoke_fails_with_deadline_exceeded() {
             fake.events().contains(&"hang ended".to_owned())
         })
         .await;
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_connection_invoke_fails_with_deadline_exceeded_before_it_opens() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let timeout = Some(Duration::ZERO);
+        let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), timeout);
+        assert_eq!(invoked.await, Err(deadline_exceeded()));
         server.close().await;
     });
 }
@@ -203,7 +215,7 @@ fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() 
 }
 
 #[test]
-fn test_connection_new_stream_sends_the_metadata() {
+fn test_connection_invoke_sends_the_metadata() {
     run(|runtime| async move {
         let fake = Fake::new();
         let server = start(&runtime, &fake).await;
@@ -230,13 +242,10 @@ fn test_connection_new_stream_sends_the_metadata() {
 }
 
 #[test]
-fn test_connection_new_stream_refuses_a_malformed_method() {
+fn test_connection_invoke_refuses_a_malformed_method() {
     run(|runtime| async move {
         let connection = connect(&runtime, "127.0.0.1:1");
-        let status = connection
-            .new_stream("no slash", RpcType::Unary, HeaderMap::new(), None)
-            .await
-            .unwrap_err();
+        let status = invoke(&connection, "no slash").await.unwrap_err();
         assert_eq!(status.code(), Code::Internal);
         let supplier: MetadataValueSupplier =
             Rc::new(|| HashMap::from([("bad key".to_owned(), String::new())]));
@@ -301,6 +310,30 @@ fn test_connection_reconnects_to_restarted_server() {
 }
 
 #[test]
+fn test_connection_drop_stops_the_health_checks() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            None,
+            Rc::new(|_| {}),
+            Duration::from_millis(10),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let weak = Rc::downgrade(&connection);
+        drop(connection);
+        runtime.sleep(Duration::from_millis(50)).await;
+        assert!(weak.upgrade().is_none());
+        server.close().await;
+    });
+}
+
+#[test]
 fn test_connection_transport_shares_one_dial() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
@@ -330,32 +363,11 @@ fn test_connection_transport_shares_one_dial() {
     });
 }
 
-#[test]
-fn test_connection_drop_stops_the_health_checks() {
-    run(|runtime| async move {
-        let fake = Fake::new();
-        let server = start(&runtime, &fake).await;
-        let target = format!("127.0.0.1:{}", server.port());
-        let connection = Connection::with_health_config(
-            &runtime,
-            &target,
-            None,
-            None,
-            Rc::new(|_| {}),
-            Duration::from_millis(10),
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        let weak = Rc::downgrade(&connection);
-        drop(connection);
-        runtime.sleep(Duration::from_millis(50)).await;
-        assert!(weak.upgrade().is_none());
-        server.close().await;
-    });
-}
-
 /// A dial that the server never answers fails after grpc-go's 20 s: the
-/// queue of its listener is full, so the system drops the dial's SYN.
+/// queue of its listener is full, so the system drops the dial's SYN. Only on
+/// Linux: macOS keeps accepting dials past a listen backlog of 0, so its queue
+/// never fills and no dial to a local listener times out.
+#[cfg(target_os = "linux")]
 #[test]
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
     run(|runtime| async move {
@@ -365,7 +377,12 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
         listener.bind(&address.into()).unwrap();
         listener.listen(0).unwrap();
         let address = listener.local_addr().unwrap().as_socket().unwrap();
-        let _queued = std::net::TcpStream::connect(address).unwrap();
+        let mut queued = Vec::new();
+        let wait = Duration::from_millis(200);
+        while let Ok(stream) = std::net::TcpStream::connect_timeout(&address, wait) {
+            queued.push(stream);
+            assert!(queued.len() < 100, "the queue of the listener doesn't fill");
+        }
         let connection = connect(&runtime, &address.to_string());
         let started = runtime.now();
         let status = invoke(&connection, UNARY).await.unwrap_err();
@@ -540,6 +557,41 @@ fn test_connection_fails_a_server_of_tls_without_alpn() {
         let expected = "missing selected ALPN property";
         assert!(status.message().contains(expected), "{status:?}");
         accepting.await.unwrap();
+    });
+}
+
+#[test]
+fn test_connection_fails_the_call_when_a_server_of_tls_resets_the_connection() {
+    run(|runtime| async move {
+        let dir = TempDir::new("connection-tls-reset");
+        let tls = dir.key_pair("server").try_into_server_tls_conf();
+        let acceptor = compio_tls::TlsAcceptor::from(tls.unwrap().unwrap());
+        let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = runtime.clone();
+        let accepting = runtime.spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            socket2::SockRef::from(&stream)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            let mut stream = TlsIo::new(acceptor.accept(stream).await.unwrap());
+            let mut request = vec![0; 1 << 16];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            server.sleep(Duration::from_millis(100)).await;
+        });
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let tls = client.try_into_client_tls_conf().unwrap();
+        let target = format!("127.0.0.1:{port}");
+        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
+
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+
+        assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+        accepting.await;
     });
 }
 
@@ -1128,7 +1180,6 @@ fn test_keepalive_fails_a_connection_whose_server_doesnt_answer() {
     simulate(|runtime| async move {
         let (client, mut server) = duplex(1 << 16);
         let http2 = handshake(&runtime, client).await.unwrap();
-        // A server that sends its settings, then nothing
         server
             .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
             .await
@@ -1169,7 +1220,6 @@ fn test_keepalive_waits_while_the_server_sends() {
             let mut buf = vec![0; 1 << 16];
             while read.read(&mut buf).await.unwrap_or(0) > 0 {}
         });
-        // A WINDOW_UPDATE every 2 s, and no answer to a ping
         for _ in 0..30 {
             runtime.sleep(Duration::from_secs(2)).await;
             write
@@ -1464,7 +1514,7 @@ fn server_fake(server: &ServerOf) -> Rc<Fake> {
 }
 
 /// A connection to `target`, whose failure does nothing.
-pub(crate) fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
+fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
     Connection::new(runtime, target, None, None, Rc::new(|_| {})).unwrap()
 }
 
@@ -1597,14 +1647,44 @@ fn server_tls(dir: &TempDir, ca: &Authority, name: &str) -> TlsOptions {
 }
 
 /// Starts a server of `fake` with the TLS of `options`.
-async fn tls_server(runtime: &Runtime, fake: &Rc<Fake>, options: TlsOptions) -> GrpcServer {
-    let tls = options.try_into_server_tls_conf().unwrap();
-    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake), tls, None);
-    started.await.unwrap()
+async fn tls_server(runtime: &Runtime, fake: &Rc<Fake>, options: TlsOptions) -> TlsServer {
+    let tls = options.try_into_server_tls_conf().unwrap().unwrap();
+    let acceptor = compio_tls::TlsAcceptor::from(tls);
+    let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepting = {
+        let (runtime, fake) = (runtime.clone(), Rc::clone(fake));
+        runtime.clone().spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                let io = TlsIo::new(stream);
+                let serving = serve_connection(runtime.clone(), io, Rc::clone(&fake), pending());
+                runtime.spawn(serving).detach();
+            }
+        })
+    };
+    TlsServer {
+        port,
+        _accepting: accepting,
+    }
+}
+
+/// A server of TLS, which serves until dropped.
+struct TlsServer {
+    port: u16,
+    _accepting: JoinHandle<()>,
+}
+
+impl TlsServer {
+    fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 /// A connection to `server` with the TLS of `options`.
-fn connect_tls(runtime: &Runtime, server: &GrpcServer, options: TlsOptions) -> Rc<Connection> {
+fn connect_tls(runtime: &Runtime, server: &TlsServer, options: TlsOptions) -> Rc<Connection> {
     let tls = options.try_into_client_tls_conf().unwrap();
     let target = format!("127.0.0.1:{}", server.port());
     Connection::new(runtime, &target, tls, None, Rc::new(|_| {})).unwrap()

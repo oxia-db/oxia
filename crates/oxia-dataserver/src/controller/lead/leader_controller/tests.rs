@@ -1254,7 +1254,7 @@ fn test_leader_controller_freeze() {
         // The writes are refused while frozen, and the head doesn't advance
         let err = write(&lc, "b").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        assert_eq!(lc.get_status().await.unwrap().head_offset, 0);
+        assert_eq!(lc.get_status().await.head_offset, 0);
 
         // The reads go on
         assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
@@ -1265,7 +1265,7 @@ fn test_leader_controller_freeze() {
         freeze(&lc, 1, false).await.unwrap();
         let response = write(&lc, "b").await.unwrap();
         assert_eq!(response.puts[0].status, Status::OK);
-        assert_eq!(lc.get_status().await.unwrap().head_offset, 1);
+        assert_eq!(lc.get_status().await.head_offset, 1);
 
         // A new term clears the freeze, and the fenced shard can't freeze
         new_term(&lc, 2).await.unwrap();
@@ -1285,7 +1285,7 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        assert_eq!(lc.get_status().await.unwrap().head_offset, INVALID_OFFSET);
+        assert_eq!(lc.get_status().await.head_offset, INVALID_OFFSET);
 
         let response = freeze(&lc, 1, true).await.unwrap();
         assert_eq!(response.head_offset, 0);
@@ -1299,7 +1299,7 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
 fn test_leader_controller_get_status() {
     simulate(async |env| {
         let lc = env.open().await;
-        let status = lc.get_status().await.unwrap();
+        let status = lc.get_status().await;
         assert_eq!(
             (status.head_offset, status.commit_offset),
             (INVALID_OFFSET, INVALID_OFFSET)
@@ -1309,7 +1309,7 @@ fn test_leader_controller_get_status() {
         write(&lc, "a").await.unwrap();
         write(&lc, "b").await.unwrap();
 
-        let status = lc.get_status().await.unwrap();
+        let status = lc.get_status().await;
         assert_eq!(status.term, 2);
         assert_eq!(status.status, ServingStatus::LEADER);
         assert_eq!(status.head_offset, 1);
@@ -1328,7 +1328,7 @@ fn test_leader_controller_get_status_and_delete_shard_once_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
-        let status = lc.get_status().await.unwrap();
+        let status = lc.get_status().await;
         assert!(status.shard_stats.as_option().is_none());
         let request = DeleteShardRequestView {
             namespace: NAMESPACE.as_bytes(),
@@ -1347,14 +1347,14 @@ fn test_leader_controller_get_status_reports_term_features() {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let status = lc.get_status().await.unwrap();
+        let status = lc.get_status().await;
         assert!(status.term_features.as_option().is_some());
         assert!(status.term_features.features.is_empty());
 
         let checksum = [Feature::FEATURE_DB_CHECKSUM];
         new_term_with_features(&lc, 2, &checksum).await;
         become_leader(&lc, 2, 1, &checksum).await.unwrap();
-        let status = lc.get_status().await.unwrap();
+        let status = lc.get_status().await;
         assert_eq!(status.term, 2);
         assert_eq!(
             status.term_features.features,

@@ -28,7 +28,6 @@ use super::kvstore::WriteBatch;
 use super::notifications::NotificationBatches;
 use super::{DbError, put_internal};
 
-/// The key of the record of the inherited notifications of a split child.
 pub(super) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
 
 /// The `last_offset` of the batches that a split child inherits at a split,
@@ -185,8 +184,6 @@ fn filter_notification_batch(
     filtered.push_encoded(offset, &nb.encode_to_vec())
 }
 
-/// Puts the record of the inherited notifications `in_` in `batch`, at
-/// `timestamp`.
 pub(super) fn put_inherited_notifications<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     in_: &[InheritedNotificationsSplit],

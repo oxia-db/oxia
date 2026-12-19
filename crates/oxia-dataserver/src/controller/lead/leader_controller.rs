@@ -1447,15 +1447,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
     /// The status of the shard, as Go's `GetStatus`, with the statistics of
     /// its database while it has one.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Db::stats`].
-    pub async fn get_status(&self) -> Result<GetStatusResponse, LeaderError> {
+    pub async fn get_status(&self) -> GetStatusResponse {
         let _role = self.role.read().await;
         let db = self.db.borrow().clone();
         let shard_stats = match db {
-            Some(db) => Some(db.stats().await?),
+            Some(db) => Some(db.stats().await),
             None => None,
         };
         let state = self.state.borrow();
@@ -1469,7 +1465,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                         leading.tracker.commit_offset(),
                     )
                 });
-        Ok(GetStatusResponse {
+        GetStatusResponse {
             term: state.term,
             status: state.status.into(),
             head_offset,
@@ -1481,7 +1477,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
             .into(),
             ..GetStatusResponse::default()
-        })
+        }
     }
 
     /// Applies to the database the entries of the log after `commit_offset`,

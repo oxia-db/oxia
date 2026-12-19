@@ -22,8 +22,8 @@ use oxia_runtime::Simulation;
 
 use super::*;
 use crate::metric::{
-    METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter,
-    new_gauge, new_latency_histogram, new_sync_gauge, new_up_down_counter,
+    METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram,
+    new_latency_histogram,
 };
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
@@ -33,32 +33,40 @@ use crate::security::tests::{Authority, TempDir};
 #[test]
 fn test_gather_matches_go() {
     let shard = labels_for_shard("default", 3);
+    let meter = meter_provider().meter(METER_NAME);
+    let counter = |name: &'static str, description: &'static str, unit: Unit| {
+        meter
+            .u64_counter(name)
+            .with_description(description)
+            .with_unit(unit.0)
+            .build()
+    };
+    counter("oxia_server_wal_append", "bytes appended", Unit::BYTES).add(10, &shard);
+    counter("oxia_server_wal_trim", "trims", Unit("count")).add(1, &shard);
+    counter("oxia_server_db_puts", "puts", Unit("count")).add(1, &shard);
+    meter
+        .i64_up_down_counter("oxia_server_leaders_count")
+        .with_description("leaders")
+        .with_unit("count")
+        .build()
+        .add(1, &[]);
+    let _entries = meter
+        .i64_observable_gauge("oxia_server_wal_entries")
+        .with_description("entries")
+        .with_unit("count")
+        .with_callback({
+            let shard = shard.clone();
+            move |observer| observer.observe(7, &shard)
+        })
+        .build();
+    meter
+        .i64_gauge("oxia_dataserver_db_checksum")
+        .with_description("checksum")
+        .with_unit("count")
+        .build()
+        .record(123, &shard);
     let sim = Simulation::new(1);
     let runtime = sim.runtime();
-    new_counter(
-        "oxia_server_wal_append",
-        "bytes appended",
-        Unit::BYTES,
-        &shard,
-    )
-    .add(10);
-    new_counter("oxia_server_wal_trim", "trims", Unit("count"), &shard).inc();
-    new_counter("oxia_server_db_puts", "puts", Unit("count"), &shard).inc();
-    new_up_down_counter("oxia_server_leaders_count", "leaders", Unit("count"), &[]).inc();
-    let _entries = new_gauge(
-        "oxia_server_wal_entries",
-        "entries",
-        Unit("count"),
-        &shard,
-        || 7,
-    );
-    let checksum = new_sync_gauge(
-        "oxia_dataserver_db_checksum",
-        "checksum",
-        Unit("count"),
-        &shard,
-    );
-    checksum.record(123);
     new_latency_histogram("oxia_server_wal_append_latency", "lat", &shard)
         .timer(&runtime)
         .done();
@@ -69,13 +77,11 @@ fn test_gather_matches_go() {
         KeyValue::new("go_version", "go1.27.0"),
         KeyValue::new("version", "1.2.3"),
     ];
-    let _build = new_gauge(
-        "oxia_build_info",
-        "The build of the running oxia binary",
-        Unit(""),
-        &build,
-        || 1,
-    );
+    let _build = meter
+        .i64_observable_gauge("oxia_build_info")
+        .with_description("The build of the running oxia binary")
+        .with_callback(move |observer| observer.observe(1, &build))
+        .build();
 
     let text = gather();
 
@@ -271,80 +277,6 @@ fn test_compare_labels() {
     assert_eq!(compare_labels(&[label("a", "2")], &long), Ordering::Greater);
     assert_eq!(compare_labels(&long, &long), Ordering::Equal);
 }
-
-#[test]
-fn test_prometheus_metrics() {
-    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
-    let port = metrics.port();
-
-    let response = get(port, "/metrics");
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    assert!(response.contains("content-type: text/plain; version=0.0.4; charset=utf-8\r\n"));
-    let body = response.split_once("\r\n\r\n").unwrap().1;
-    assert_eq!(&body[..7], "# HELP ");
-    let response = get(port, "/other");
-    assert!(
-        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
-        "{response}"
-    );
-    assert!(response.ends_with("404 page not found\n"), "{response}");
-
-    metrics.close();
-
-    let refused = TcpStream::connect(("127.0.0.1", port)).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
-}
-
-#[test]
-fn test_start_serves_metrics_over_tls() {
-    let dir = TempDir::new("metrics-tls");
-    let authority = Authority::new("ca");
-    let (cert, key) = authority.issue("localhost", &["localhost"]);
-    let options = TlsOptions {
-        cert_file: dir.write("cert.pem", &cert),
-        key_file: dir.write("key.pem", &key),
-        ..TlsOptions::default()
-    };
-    let tls = options.try_into_server_tls_conf().unwrap();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
-    let client = TlsOptions {
-        enabled: Some(true),
-        trusted_ca_file: dir.write("ca.pem", &authority.pem),
-        server_name: "localhost".to_owned(),
-        ..TlsOptions::default()
-    };
-    let client = client.try_into_client_tls_conf().unwrap().unwrap();
-    let mut config = (*client.config).clone();
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-
-    let connection =
-        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
-            .unwrap();
-    let tcp = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
-    let mut stream = StreamOwned::new(connection, tcp);
-    let response = exchange(&mut stream, "/metrics");
-
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    metrics.close();
-}
-
-#[test]
-fn test_start_returns_listen_error() {
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
-
-    let error = PrometheusMetrics::start(&address, None).unwrap_err();
-
-    assert_eq!(error.bind_address, address);
-    assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
-    assert!(
-        error.to_string().starts_with(&format!(
-            "failed to start the metrics server on {address}: "
-        )),
-        "{error}"
-    );
-}
-
 /// The units of UCUM that Go's exporter names with a word.
 #[test]
 fn test_unit_suffix() {
@@ -422,68 +354,6 @@ fn test_shared_reader() {
     provider.shutdown().unwrap();
 }
 
-/// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
-/// and the port serves the next ones.
-#[test]
-fn test_start_closes_connections_in_error() {
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
-    let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
-    stream.write_all(b"garbage\r\n\r\n").unwrap();
-    let mut response = Vec::new();
-    let _ = stream.read_to_end(&mut response);
-    assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
-    metrics.close();
-
-    let dir = TempDir::new("metrics-tls-errors");
-    let authority = Authority::new("ca");
-    let (cert, key) = authority.issue("localhost", &["localhost"]);
-    let options = TlsOptions {
-        cert_file: dir.write("cert.pem", &cert),
-        key_file: dir.write("key.pem", &key),
-        ..TlsOptions::default()
-    };
-    let tls = options.try_into_server_tls_conf().unwrap();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
-    // Not TLS
-    let response = get(metrics.port(), "/metrics");
-    assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
-    // TLS, but not HTTP
-    let client = TlsOptions {
-        enabled: Some(true),
-        trusted_ca_file: dir.write("ca.pem", &authority.pem),
-        server_name: "localhost".to_owned(),
-        ..TlsOptions::default()
-    };
-    let client = client.try_into_client_tls_conf().unwrap().unwrap();
-    let mut config = (*client.config).clone();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let connection =
-        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
-            .unwrap();
-    let tcp = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
-    let mut stream = StreamOwned::new(connection, tcp);
-    stream.write_all(b"garbage\r\n\r\n").unwrap();
-    let mut response = Vec::new();
-    let _ = stream.read_to_end(&mut response);
-    metrics.close();
-}
-
-/// The response of a GET of `path`, on a connection of its own.
-fn get(port: u16, path: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    exchange(&mut stream, path)
-}
-
-fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut response = Vec::new();
-    // A TLS stream that the server closes without a close_notify ends with an
-    // error, after the response
-    let _ = stream.read_to_end(&mut response);
-    String::from_utf8(response).unwrap()
-}
-
 /// An exponential histogram, which Oxia doesn't record, is left out.
 #[test]
 fn test_add_metric_leaves_out_an_exponential_histogram() {
@@ -501,6 +371,102 @@ fn test_add_metric_leaves_out_an_exponential_histogram() {
     let mut families = BTreeMap::new();
     add_metric(&mut families, &metric, &[]);
     assert!(families.is_empty());
+}
+
+#[test]
+fn test_prometheus_metrics() {
+    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
+    let port = metrics.port();
+
+    let response = get(port, "/metrics");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(response.contains("content-type: text/plain; version=0.0.4; charset=utf-8\r\n"));
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(&body[..7], "# HELP ");
+    let response = get(port, "/other");
+    assert!(
+        response.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{response}"
+    );
+    assert!(response.ends_with("404 page not found\n"), "{response}");
+    let mut kept = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let response = exchange_kept_alive(&mut kept, "/metrics");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+
+    metrics.close();
+
+    assert_closed(&mut kept);
+}
+
+#[test]
+fn test_start_serves_metrics_over_tls() {
+    let dir = TempDir::new("metrics-tls");
+    let authority = Authority::new("ca");
+    let tls = server_tls(&dir, &authority);
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+
+    let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"h2", b"http/1.1"]);
+    let response = exchange(&mut stream, "/metrics");
+
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    metrics.close();
+}
+
+#[test]
+fn test_start_returns_listen_error() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+
+    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+
+    assert_eq!(error.bind_address, address);
+    assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
+    assert!(
+        error.to_string().starts_with(&format!(
+            "failed to start the metrics server on {address}: "
+        )),
+        "{error}"
+    );
+}
+
+/// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
+/// and the port serves the next ones: in a process of its own, whose logs the
+/// test reads, to wait for the server to be done with each connection.
+#[test]
+fn test_start_closes_connections_in_error() {
+    if run_alone("test_start_closes_connections_in_error") {
+        return;
+    }
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    stream.write_all(b"garbage\r\n\r\n").unwrap();
+    logs.wait_for_failure(stream.local_addr().unwrap());
+    assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
+    metrics.close();
+
+    let dir = TempDir::new("metrics-tls-errors");
+    let authority = Authority::new("ca");
+    let tls = server_tls(&dir, &authority);
+    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+    let response = exchange(&mut stream, "/metrics");
+    assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    logs.wait_for_failure(stream.local_addr().unwrap());
+    let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"http/1.1"]);
+    stream.write_all(b"garbage\r\n\r\n").unwrap();
+    stream.flush().unwrap();
+    logs.wait_for_failure(stream.sock.local_addr().unwrap());
+    metrics.close();
 }
 
 /// An accept that fails for good stops the serving, which logs it: here on a
@@ -533,19 +499,7 @@ fn test_start_and_accept_when_the_files_run_out() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use socket2::{Domain, Socket, Type};
 
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let (_, module) = module_path!().split_once("::").unwrap();
-        let name = format!("{module}::test_start_and_accept_when_the_files_run_out");
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name.as_str(), "--exact"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}{stderr}");
-        assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    if run_alone("test_start_and_accept_when_the_files_run_out") {
         return;
     }
     let limit = getrlimit(Resource::Nofile);
@@ -575,4 +529,132 @@ fn test_start_and_accept_when_the_files_run_out() {
     let response = exchange(&mut TcpStream::from(stream), "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     metrics.close();
+}
+
+fn server_tls(dir: &TempDir, authority: &Authority) -> Option<Arc<ServerConfig>> {
+    let (cert, key) = authority.issue("localhost", &["localhost"]);
+    let options = TlsOptions {
+        cert_file: dir.write("cert.pem", &cert),
+        key_file: dir.write("key.pem", &key),
+        ..TlsOptions::default()
+    };
+    options.try_into_server_tls_conf().unwrap()
+}
+
+fn connect_tls(
+    dir: &TempDir,
+    authority: &Authority,
+    port: u16,
+    alpn: &[&[u8]],
+) -> StreamOwned<ClientConnection, TcpStream> {
+    let client = TlsOptions {
+        enabled: Some(true),
+        trusted_ca_file: dir.write("ca.pem", &authority.pem),
+        server_name: "localhost".to_owned(),
+        ..TlsOptions::default()
+    };
+    let client = client.try_into_client_tls_conf().unwrap().unwrap();
+    let mut config = (*client.config).clone();
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+    let connection =
+        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    StreamOwned::new(connection, tcp)
+}
+
+fn get(port: u16, path: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    exchange(&mut stream, path)
+}
+
+fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8(response).unwrap()
+}
+
+fn exchange_kept_alive(stream: &mut TcpStream, path: &str) -> String {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    let mut byte = [0; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        response.push(byte[0]);
+    }
+    let head = String::from_utf8(response.clone()).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    response.extend(body);
+    String::from_utf8(response).unwrap()
+}
+
+fn assert_closed(stream: &mut TcpStream) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut rest = Vec::new();
+    match stream.read_to_end(&mut rest) {
+        Ok(_) => {}
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionReset),
+    }
+}
+
+/// Runs `test` in a process of its own, and checks that it passes: true in
+/// this process, false in the child, which runs the test.
+fn run_alone(test: &str) -> bool {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    true
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn wait_for_failure(&self, peer: SocketAddr) {
+        let failure = format!("Failed to serve a connection of the metrics peer={peer} ");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let logs = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            if logs.contains(&failure) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{logs}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }

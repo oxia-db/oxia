@@ -24,13 +24,13 @@ use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use roble::sim::SimFs;
 
 use super::*;
+use crate::db::NoOpCallback;
 use crate::db::split_filter::is_hash_in_range;
 use crate::db::split_filter::tests::{index_entry_key, key_in_range, split_ranges};
 use crate::db::tests::{
     FAILURE_KEY, FakeCallback, entry_of, get, index, key_exists, list, put, put_raw, range_scan,
     simulate, simulate_with_wal, text,
 };
-use crate::db::{NoOpCallback, SplitFilter};
 
 #[test]
 fn test_deferred_split_filter_reads() {
@@ -129,7 +129,6 @@ fn test_deferred_split_filter_list_seek() {
             );
             if let Some(lower) = lower {
                 assert_eq!(text(it.key()), lower);
-                // Back to the kept record before it
                 let before = expected_get(&db, &kept, &lower, KeyComparisonType::LOWER);
                 assert_eq!(it.prev().await.unwrap(), before.is_some());
                 if let Some(before) = before {
@@ -172,18 +171,35 @@ fn test_deferred_split_filter_internal_keys() {
 }
 
 #[test]
+fn test_deferred_split_filter_child_write_keeps_internal_keys() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let key = "__oxia/internal";
+        put_raw(&db, key.as_bytes(), &entry_of("v")).await;
+        db.set_deferred_split_filter(filter_excluding(key), None, 0)
+            .await
+            .unwrap();
+        let request = WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: key.into(),
+                ..DeleteRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        let response = write(&db, &request, 1).await.unwrap();
+        assert_eq!(response.deletes[0].status.as_known(), Some(Status::OK));
+        assert!(!key_exists(&db, key.as_bytes()).await);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_deferred_split_filter_recovery() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
         assert!(db.deferred_split_filter().is_none());
 
-        // The snapshot of a parent that is itself the child of an earlier split
-        let split_filter = SplitFilter {
-            min_hash: 0,
-            max_hash: 100,
-            parent_term: 2,
-        };
-        db.set_split_filter(split_filter, 0).await.unwrap();
+        put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
         let filter = DeferredSplitFilter {
             min_hash: 10,
             max_hash: 20,
@@ -194,19 +210,14 @@ fn test_deferred_split_filter_recovery() {
             .await
             .unwrap();
         assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
-        assert_eq!(db.split_filter(), None);
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
-        assert_eq!(db.split_filter(), None);
         db.close().await.unwrap();
     });
 }
 
-/// A child that holds all the records of its parent applies the writes of the
-/// parent as the parent does, with the records of the other child, and
-/// assigns the same version ids.
 #[test]
 fn test_deferred_split_filter_parent_writes() {
     simulate(async |stores| {
@@ -285,9 +296,6 @@ fn test_deferred_split_filter_parent_writes() {
     });
 }
 
-/// The writes of the child's own terms don't see the records it doesn't
-/// keep: a record written at the key of one is created, and a deletion
-/// doesn't find it.
 #[test]
 fn test_deferred_split_filter_child_writes() {
     simulate(async |stores| {
@@ -337,9 +345,6 @@ fn test_deferred_split_filter_child_writes() {
     });
 }
 
-/// Each step goes through the next records, from where the previous one
-/// stopped, after a restart too, and deletes those the child doesn't keep,
-/// until a step reaches the last record.
 #[test]
 fn test_deferred_split_filter_steps() {
     const STEP_RECORDS: u32 = 5;
@@ -351,7 +356,7 @@ fn test_deferred_split_filter_steps() {
         let mut all: Vec<String> = records.iter().map(|record| record.key.clone()).collect();
         sort_keys(&db, &mut all);
         let kept = kept_keys(&db, &records);
-        assert!(db.stats().await.unwrap().split_filter_pending);
+        assert!(db.stats().await.split_filter_pending);
 
         let mut offset = 100;
         let mut step = 1;
@@ -379,10 +384,9 @@ fn test_deferred_split_filter_steps() {
             step += 1;
         }
         assert_eq!(held_keys(&db).await, kept);
-        assert!(!db.stats().await.unwrap().split_filter_pending);
+        assert!(!db.stats().await.split_filter_pending);
         assert_eq!(db.read_commit_offset().await.unwrap(), offset - 1);
 
-        // A step applied once the filter ended has no effect
         apply_split_filter_step(&db, offset, STEP_RECORDS, 0).await;
         assert!(db.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
@@ -395,8 +399,6 @@ fn test_deferred_split_filter_steps() {
     });
 }
 
-/// A step stops after the record whose entry takes the entries it went
-/// through to its bytes.
 #[test]
 fn test_deferred_split_filter_step_bytes() {
     simulate(async |stores| {
@@ -427,9 +429,6 @@ fn test_deferred_split_filter_step_bytes() {
     });
 }
 
-/// A step goes on from the key where the previous one stopped as the store
-/// holds it: with the hierarchical key sorting, a key with a raw 0xff byte
-/// doesn't keep its position once decoded.
 #[test]
 fn test_deferred_split_filter_steps_hierarchical_keys() {
     simulate(async |stores| {
@@ -470,8 +469,6 @@ fn test_deferred_split_filter_steps_hierarchical_keys() {
     });
 }
 
-/// A step doesn't delete the record that a write of the child put at the key
-/// of a record that the child didn't keep.
 #[test]
 fn test_deferred_split_filter_step_keeps_child_records() {
     simulate(async |stores| {
@@ -500,8 +497,6 @@ fn test_deferred_split_filter_step_keeps_child_records() {
     });
 }
 
-/// A record whose entry can't be read is placed by its key, and a step drops
-/// it if the child doesn't keep it.
 #[test]
 fn test_deferred_split_filter_unreadable_record() {
     simulate(async |stores| {
@@ -510,7 +505,6 @@ fn test_deferred_split_filter_unreadable_record() {
         let kept_key = key_in_range("kept-{}", &left);
         let other_key = key_in_range("other-{}", &right);
         for key in [&kept_key, &other_key] {
-            // A truncated tag
             put_raw(&db, key.as_bytes(), &[0xff, 0xff]).await;
         }
         set_left_child_filter(&db).await;
@@ -526,8 +520,6 @@ fn test_deferred_split_filter_unreadable_record() {
     });
 }
 
-/// A write of the child leaves a record whose entry can't be read to the
-/// write, which fails on it.
 #[test]
 fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
     simulate(async |stores| {
@@ -548,8 +540,6 @@ fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
     });
 }
 
-/// A range scan that starts before the last step skips the records that the
-/// step deletes, which its iterator still holds.
 #[test]
 fn test_deferred_split_filter_range_scan_racing_last_step() {
     simulate(async |stores| {
@@ -583,7 +573,6 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
 
 #[test]
 fn test_entry_partition_key_rejects_malformed_entry() {
-    // A partition key of 5 bytes with one, then a varint without its end
     let truncated_partition_key = [(PARTITION_KEY_FIELD << 3 | 2) as u8, 5, b'a'];
     let truncated_other_field = [((PARTITION_KEY_FIELD + 1) << 3) as u8, 0xff];
     for entry in [&truncated_partition_key[..], &truncated_other_field[..]] {
@@ -599,8 +588,6 @@ fn test_entry_partition_key_rejects_malformed_entry() {
     );
 }
 
-/// A write of the child's own terms drops the record it finds that the child
-/// doesn't keep: it fails when the callback fails, and leaves the record.
 #[test]
 fn test_deferred_split_filter_child_write_fails_when_drop_callback_fails() {
     simulate(async |stores| {
@@ -693,6 +680,11 @@ fn test_prefix_iterator_keeps_index_entry() {
                 "{name}"
             );
         }
+        assert!(
+            !it.keeps_index_entry(&filter_excluding("a"), &index_entry_key("idx", b"x", "a"))
+                .await
+                .unwrap()
+        );
         drop(it);
         db.close().await.unwrap();
     });
@@ -753,20 +745,12 @@ fn test_kept_records_iterator_error() {
     });
 }
 
-/// A deferred filter that fails to be recorded isn't the database's, which
-/// keeps its split filter.
 #[test]
 fn test_db_set_deferred_split_filter_fails_when_write_fails() {
     let mut failed = 0;
     for n in 1..=20 {
         failed += simulate_with_wal(async |stores| {
             let db = stores.open(Encoder::Natural).await;
-            let split_filter = SplitFilter {
-                max_hash: u32::MAX / 2,
-                parent_term: 1,
-                ..SplitFilter::default()
-            };
-            db.set_split_filter(split_filter, 0).await.unwrap();
             let filter = DeferredSplitFilter {
                 max_hash: u32::MAX / 2,
                 parent_term: 1,
@@ -777,7 +761,6 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
             stores.fs.stop_failing();
             if result.is_err() {
                 assert!(db.deferred_split_filter().is_none());
-                assert_eq!(db.split_filter(), Some(split_filter));
             }
             let _ = db.close().await;
             usize::from(result.is_err())
@@ -786,7 +769,6 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
     assert!(failed > 0, "no write failed");
 }
 
-/// A record of the parent of a split, which the left child keeps or not.
 struct DeferredSplitRecord {
     key: String,
     partition_key: Option<String>,
@@ -818,14 +800,10 @@ const COMPARISONS: [KeyComparisonType; 5] = [
     KeyComparisonType::HIGHER,
 ];
 
-/// A partition key whose hash is in `hash_range`.
 pub(crate) fn partition_key_in(hash_range: &HashRange) -> String {
     key_in_range("pk-{}", hash_range)
 }
 
-/// The records of the keys that `format` gives, with its `{}` or `{:03}`
-/// replaced by a number, half of which the left child keeps: one in three
-/// has a partition key on the other side of its key, which places it.
 fn deferred_split_records(format: &str) -> Vec<DeferredSplitRecord> {
     let (left, right) = split_ranges();
     (0..24)
@@ -859,8 +837,6 @@ async fn put_deferred_split_records(db: &Db<SimFs>, records: &[DeferredSplitReco
     write(db, &request, 0).await.unwrap();
 }
 
-/// The keys of the records that the left child keeps, in the order of the
-/// shard.
 fn kept_keys(db: &Db<SimFs>, records: &[DeferredSplitRecord]) -> Vec<String> {
     let mut keys: Vec<String> = records
         .iter()
@@ -892,8 +868,6 @@ pub(crate) async fn set_left_child_filter(db: &Db<SimFs>) {
     db.set_deferred_split_filter(filter, None, 0).await.unwrap();
 }
 
-/// The key that a get of `probe` with `comparison` finds among the sorted
-/// `keys`, if any.
 fn expected_get(
     db: &Db<SimFs>,
     keys: &[String],
@@ -924,8 +898,6 @@ fn get_request(key: &str, comparison: KeyComparisonType) -> GetRequest {
     }
 }
 
-/// The keys of the records that the database holds, whether it keeps them or
-/// not, in the order of the shard.
 async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     let mut it = db
         .raw_kv()
@@ -976,7 +948,6 @@ async fn write_with_callback(
     .unwrap();
 }
 
-/// The control request of a step of the deferred filter.
 pub(crate) fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
     ControlRequest {
         value: SplitFilterRequest {
@@ -1000,8 +971,6 @@ pub(crate) async fn control(
     db.process_control_request(view, offset, 0, callback).await
 }
 
-/// Applies at `offset` a step of the deferred filter that goes through up to
-/// `max_records` records, or `max_bytes` if not 0.
 pub(crate) async fn apply_split_filter_step(
     db: &Db<SimFs>,
     offset: i64,
@@ -1018,8 +987,6 @@ pub(crate) async fn apply_split_filter_step(
     .unwrap();
 }
 
-/// The deferred filter of the child of a split that doesn't keep the record
-/// at `key`.
 fn filter_excluding(key: &str) -> DeferredSplitFilter {
     let (left, right) = split_ranges();
     let other = if is_hash_in_range(xxh332(key.as_bytes()), &left) {

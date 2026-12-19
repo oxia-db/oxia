@@ -29,6 +29,7 @@ const EMPTY_CALL: &str = "/grpc.testing.TestService/EmptyCall";
 const UNARY_CALL: &str = "/grpc.testing.TestService/UnaryCall";
 const STREAMING_OUTPUT_CALL: &str = "/grpc.testing.TestService/StreamingOutputCall";
 const FULL_DUPLEX_CALL: &str = "/grpc.testing.TestService/FullDuplexCall";
+const COUNTED_CALL: &str = "/grpc.testing.TestService/CountedCall";
 
 #[test]
 fn test_unary() {
@@ -116,6 +117,25 @@ fn test_bidi_stream() {
 }
 
 #[test]
+fn test_method_metrics_count_a_call() {
+    for client in [false, true] {
+        let metrics = method_metrics(client, RpcType::BidiStream, COUNTED_CALL);
+        metrics.started();
+        for _ in 0..2 {
+            metrics.received();
+        }
+        for _ in 0..3 {
+            metrics.sent();
+        }
+        metrics.handled_with(Code::Aborted);
+    }
+
+    let expected = Expected::new(1, 2, 3, Code::Aborted);
+    assert_metrics("server", RpcType::BidiStream, "CountedCall", expected);
+    assert_metrics("client", RpcType::BidiStream, "CountedCall", expected);
+}
+
+#[test]
 fn test_register_pre_initializes_series() {
     let service = "grpc.testing.RegisteredService";
     let methods = [
@@ -164,7 +184,6 @@ fn test_register_pre_initializes_series() {
         "# HELP grpc_server_handled_total {}\n",
         SERVER_NAMES.handled_help
     )));
-    // Client series only appear once a call is made
     assert!(of_service("grpc_client_started_total").is_empty());
 }
 
@@ -177,7 +196,6 @@ fn test_split_method_name_without_service() {
     );
 }
 
-/// The counters of a method show its labels.
 #[test]
 fn test_method_metrics_debug() {
     let metrics = method_metrics(true, RpcType::Unary, EMPTY_CALL);
@@ -194,8 +212,6 @@ fn test_rpc_type_of() {
     assert_eq!(RpcType::of(true, true), RpcType::BidiStream);
 }
 
-/// Counting the messages and the end of a call allocates nothing, once the
-/// thread has the counters of its method and code (D39).
 #[test]
 fn test_method_metrics_count_without_allocating() {
     let method = "/grpc.testing.AllocationService/EmptyCall";

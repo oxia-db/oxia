@@ -15,13 +15,16 @@
 //! The provider of OIDC, as Go's `oidc.go`: it verifies a token, a JWT, with
 //! the keys of its issuer, and takes it when one of its audiences is allowed.
 //!
-//! The keys of an issuer are static, from a file, or those that the issuer
-//! publishes, which its discovery document names, as go-oidc fetches them
-//! (`verifier`).
+//! The keys of an issuer are static, from a file (`public_key`), or those that
+//! the issuer publishes, which its discovery document names, as go-oidc
+//! fetches them (`discovery`). The verifier of a token checks its signature
+//! with them, its issuer, its audience and its expiry (`verifier`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use base64::Engine;
+use base64::alphabet::URL_SAFE;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use oxia_runtime::Runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,12 +32,26 @@ use serde_json::Value;
 use super::token_cache::TokenCache;
 use super::{AuthError, Authenticated, AuthenticationProvider};
 
-pub(super) mod verifier;
+mod discovery;
+mod public_key;
+pub mod verifier;
 
 #[cfg(test)]
 mod tests;
 
-use verifier::{BASE64_URL, IdTokenVerifier, Provider, PublicKey};
+use discovery::{Provider, RemoteKeySet};
+use public_key::PublicKey;
+use verifier::{IdToken, IdTokenVerifier};
+
+/// Go's `base64.RawURLEncoding`: the URL's alphabet, without padding, and
+/// lenient on the bits after the last byte.
+const BASE64_URL: GeneralPurpose = GeneralPurpose::new(
+    &URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+        .with_decode_allow_trailing_bits(true),
+);
 
 /// The claim that names the user when the options name none: Go's
 /// `DefaultUserNameCalm`.
@@ -116,11 +133,28 @@ impl OidcOptions {
     }
 }
 
+/// The keys that verify the tokens of an issuer, as go-oidc's `KeySet`.
+#[derive(Debug, Clone)]
+enum KeySet {
+    /// Keys of a file, as go-oidc's `StaticKeySet`.
+    Static(IdTokenVerifier),
+    /// Keys that the issuer publishes, as go-oidc's `RemoteKeySet`.
+    Remote(RemoteKeySet),
+}
+
+impl KeySet {
+    async fn verify(&self, runtime: &Runtime, raw: &str) -> Result<IdToken, AuthError> {
+        match self {
+            KeySet::Static(verifier) => verifier.verify(raw),
+            KeySet::Remote(key_set) => key_set.verify(runtime, raw).await,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ProviderWithVerifier {
-    verifier: IdTokenVerifier,
+    verifier: KeySet,
     user_name_claim: String,
-    allowed_audiences: HashSet<String>,
 }
 
 /// The provider of OIDC, as Go's `OIDCProvider`.
@@ -130,7 +164,6 @@ struct ProviderWithVerifier {
 #[derive(Debug, Clone)]
 pub struct OidcProvider {
     user_name_claim: String,
-    allowed_audiences: HashSet<String>,
     providers: HashMap<String, ProviderWithVerifier>,
     verified_tokens: TokenCache,
 }
@@ -151,7 +184,6 @@ impl OidcProvider {
         oidc_params.validate()?;
         let mut oidc_provider = OidcProvider {
             user_name_claim: String::new(),
-            allowed_audiences: HashSet::new(),
             providers: HashMap::new(),
             verified_tokens: TokenCache::default(),
         };
@@ -198,18 +230,6 @@ impl OidcProvider {
             return Err(AuthError::unauthenticated("username not found"));
         };
         let user_name = string_claim(raw_message)?;
-
-        let allowed_audiences = match oidc_provider.allowed_audiences.is_empty() {
-            true => &self.allowed_audiences,
-            false => &oidc_provider.allowed_audiences,
-        };
-        let audience_allowed = id_token
-            .audience
-            .iter()
-            .any(|audience| allowed_audiences.contains(audience));
-        if !audience_allowed {
-            return Err(AuthError::unauthenticated("forbidden audience"));
-        }
         self.verified_tokens
             .put(token, &user_name, id_token.expiry, now);
         Ok(user_name)
@@ -253,7 +273,7 @@ fn load_public_keys_from_file(file_path: &str) -> Result<Vec<PublicKey>, AuthErr
     Ok(public_keys)
 }
 
-fn parse_allowed_audiences(audiences: &str) -> HashSet<String> {
+fn parse_allowed_audiences(audiences: &str) -> Vec<String> {
     audiences
         .split(',')
         .map(|audience| audience.trim().to_owned())
@@ -262,20 +282,24 @@ fn parse_allowed_audiences(audiences: &str) -> HashSet<String> {
 
 fn create_static_key_verifier(
     issuer_url: &str,
+    audiences: &[String],
     key_file: &str,
-) -> Result<IdTokenVerifier, AuthError> {
+) -> Result<KeySet, AuthError> {
     let public_keys =
         load_public_keys_from_file(key_file).map_err(|source| AuthError::StaticKeyFile {
             issuer: issuer_url.to_owned(),
             source: Box::new(source),
         })?;
-    Ok(IdTokenVerifier::with_static_keys(issuer_url, public_keys))
+    let keys = public_keys.iter().filter_map(PublicKey::decoding_key);
+    let verifier = IdTokenVerifier::with_keys(issuer_url, audiences, keys.collect());
+    Ok(KeySet::Static(verifier))
 }
 
 async fn create_remote_verifier(
     runtime: &Runtime,
     issuer_url: &str,
-) -> Result<IdTokenVerifier, AuthError> {
+    audiences: &[String],
+) -> Result<KeySet, AuthError> {
     let provider =
         Provider::new(runtime, issuer_url)
             .await
@@ -283,7 +307,7 @@ async fn create_remote_verifier(
                 issuer: issuer_url.to_owned(),
                 reason,
             })?;
-    Ok(provider.verifier())
+    Ok(KeySet::Remote(provider.key_set(audiences)))
 }
 
 async fn setup_per_issuer_providers(
@@ -299,13 +323,16 @@ async fn setup_per_issuer_providers(
             false => issuer_config.user_name_claim.clone(),
         };
         let verifier = match issuer_config.static_key_file.is_empty() {
-            false => create_static_key_verifier(issuer_url, &issuer_config.static_key_file)?,
-            true => create_remote_verifier(runtime, issuer_url).await?,
+            false => create_static_key_verifier(
+                issuer_url,
+                &allowed_audiences,
+                &issuer_config.static_key_file,
+            )?,
+            true => create_remote_verifier(runtime, issuer_url, &allowed_audiences).await?,
         };
         let provider = ProviderWithVerifier {
             verifier,
             user_name_claim,
-            allowed_audiences,
         };
         oidc_provider
             .providers
@@ -320,14 +347,13 @@ async fn setup_legacy_providers(
     oidc_params: &OidcOptions,
 ) -> Result<(), AuthError> {
     oidc_provider.user_name_claim = oidc_params.user_name_claim.clone();
-    oidc_provider.allowed_audiences = parse_allowed_audiences(&oidc_params.allowed_audiences);
+    let allowed_audiences = parse_allowed_audiences(&oidc_params.allowed_audiences);
     for issue_url in oidc_params.allowed_issue_urls.split(',') {
         let issue_url = issue_url.trim();
-        let verifier = create_remote_verifier(runtime, issue_url).await?;
+        let verifier = create_remote_verifier(runtime, issue_url, &allowed_audiences).await?;
         let provider = ProviderWithVerifier {
             verifier,
             user_name_claim: String::new(),
-            allowed_audiences: HashSet::new(),
         };
         oidc_provider
             .providers

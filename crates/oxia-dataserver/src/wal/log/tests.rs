@@ -1613,9 +1613,6 @@ fn test_wal_debug() {
     });
 }
 
-/// The log records Go's metrics of a shard's log: the appends, the syncs, the
-/// reads, the trims and the write errors, and the entries that it holds until
-/// it closes.
 #[test]
 fn test_wal_records_its_metrics() {
     simulate(async |fs, runtime| {
@@ -1998,8 +1995,6 @@ fn test_wal_golden_on_file_fs() {
     });
 }
 
-/// The value of the metric `name` of the log of the shard 1 of `namespace`, as
-/// the endpoint of the metrics gives it.
 fn wal_metric(name: &str, namespace: &str) -> Option<f64> {
     let namespace = format!("oxia_namespace=\"{namespace}\"");
     metric::gather().lines().find_map(|line| {

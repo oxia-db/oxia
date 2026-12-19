@@ -16,9 +16,10 @@
 //! `oxiad/common/rpc` are in Go.
 //!
 //! Only the authority of a request, the check of the instance id of the
-//! internal port, the authentication of the calls, gRPC's wire format, both
-//! sides of a connection, over TCP or TLS, which grpc-go gives the Go code, and
-//! the pool of the clients' connections are ported yet.
+//! internal port, the authentication of the calls, gRPC's wire format, the
+//! server's side of a connection, and the client's, over TCP or TLS, with its
+//! unary and streaming calls, which grpc-go gives the Go code, the metrics of
+//! the calls, and the pool of the clients' connections are ported yet.
 
 pub mod auth;
 pub mod authority;

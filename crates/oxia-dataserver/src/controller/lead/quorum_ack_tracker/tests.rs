@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use oxia_alloc_counter::allocations;
+use oxia_common::metric::{KeyValue, Unit, gather, new_sync_gauge};
 
 use super::*;
 use crate::db::INVALID_OFFSET;
@@ -678,4 +679,57 @@ fn test_quorum_ack_tracker_allocations() {
 fn counting_waker() -> (Arc<WakeCounter>, Waker) {
     let wakes = Arc::new(WakeCounter::default());
     (Arc::clone(&wakes), Waker::from(wakes))
+}
+
+#[test]
+fn test_quorum_ack_tracker_report_offsets() {
+    let gauge = |name| new_sync_gauge(name, "", Unit("count"), &[KeyValue::new("shard", 1_i64)]);
+    let series = |name: &str| {
+        format!(
+            "{name}_count{{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",shard=\"1\"}}"
+        )
+    };
+    let head = series("test_tracker_head_offset");
+    let commit = series("test_tracker_commit_offset");
+
+    let tracker = QuorumAckTracker::new(3, 4, 2);
+    tracker.report_offsets(
+        gauge("test_tracker_head_offset"),
+        gauge("test_tracker_commit_offset"),
+    );
+    let text = gather();
+    assert!(text.contains(&format!("{head} 4\n")));
+    assert!(text.contains(&format!("{commit} 2\n")));
+
+    tracker.advance_head_offset(6);
+    let mut c1 = tracker.new_cursor_acker(2).unwrap();
+    c1.ack(5);
+    let text = gather();
+    assert!(text.contains(&format!("{head} 6\n")));
+    assert!(text.contains(&format!("{commit} 5\n")));
+
+    tracker.close();
+    let text = gather();
+    assert!(!text.contains(&head));
+    assert!(!text.contains(&commit));
+}
+
+#[test]
+fn test_quorum_ack_tracker_report_offsets_no_follower() {
+    let gauge = |name| new_sync_gauge(name, "", Unit("count"), &[KeyValue::new("shard", 2_i64)]);
+    let series = |name: &str| {
+        format!(
+            "{name}_count{{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",shard=\"2\"}}"
+        )
+    };
+
+    let tracker = QuorumAckTracker::new(1, 1, INVALID_OFFSET);
+    tracker.report_offsets(
+        gauge("test_tracker_head_offset"),
+        gauge("test_tracker_commit_offset"),
+    );
+    tracker.advance_head_offset(3);
+    let text = gather();
+    assert!(text.contains(&format!("{} 3\n", series("test_tracker_head_offset"))));
+    assert!(text.contains(&format!("{} 3\n", series("test_tracker_commit_offset"))));
 }

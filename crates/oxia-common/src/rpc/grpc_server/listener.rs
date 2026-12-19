@@ -34,10 +34,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
-
-use std::sync::Arc;
 
 use compio::net::{TcpListener, TcpStream, ToSocketAddrsAsync};
 use compio_tls::TlsAcceptor;

@@ -39,10 +39,8 @@ use super::split_notifications::{
 use super::{Db, DbError, UpdateCallback, decode_entry, put_internal, set_found, set_not_found};
 use crate::controller::lead::index_key;
 
-/// The key of the record of the [`DeferredSplitFilter`] of a split child.
 pub(super) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
 
-/// The field number of the partition key of a storage entry.
 const PARTITION_KEY_FIELD: u32 = 8;
 
 /// The filter of a split child seeded with all the data of its parent, in the
@@ -106,9 +104,6 @@ impl DeferredSplitFilter {
         hash >= self.min_hash && hash <= self.max_hash
     }
 
-    /// Whether the child keeps the record at `key`, whose entry is `value`,
-    /// which it reads the partition key of without decoding it, as Go's
-    /// `keepsValue`. A record whose entry can't be read is placed by its key.
     pub(super) fn keeps_value(&self, key: &[u8], value: &[u8]) -> bool {
         if key.starts_with(INTERNAL_KEY_PREFIX) {
             return true;
@@ -126,9 +121,6 @@ impl DeferredSplitFilter {
     }
 }
 
-/// The partition key of the encoded storage entry `entry`, read without
-/// decoding the entry, as Go's `entryPartitionKey`: `None` if it has none, or
-/// if it can't be read. The last one wins, as when the entry is decoded.
 pub(super) fn entry_partition_key(mut entry: &[u8]) -> Option<&[u8]> {
     let mut partition_key = None;
     while !entry.is_empty() {
@@ -155,8 +147,8 @@ impl<F: Fs> Db<F> {
     /// flushes the database, which runs without the store's log: once the
     /// child acknowledges the snapshot, the parent doesn't send it again. A
     /// parent that is itself the child of an earlier split, seeded with a
-    /// filtered snapshot, has the [`super::SplitFilter`] of that split, which
-    /// the child drops: it gets no entry of the terms that it covers.
+    /// filtered snapshot, has the filter of that split, which the child drops:
+    /// it gets no entry of the terms that it covers.
     ///
     /// The child also records the notifications that it delivers of the
     /// batches it inherits, with the range of the parent, `parent_hash_range`,
@@ -204,13 +196,6 @@ impl<F: Fs> Db<F> {
             .await
     }
 
-    /// Applies a step of the deferred filter, as Go's `applySplitFilter`: it
-    /// goes through the records from the cursor of the filter on, up to the
-    /// bounds of `step`, and drops into `batch` those that the child doesn't
-    /// keep. Every replica applies the step to the same records, and drops the
-    /// same. It returns the filter as the step leaves it, with the cursor after
-    /// the last record it went through, or `None` once it went through the
-    /// last one, which ends the filter, or once the filter had ended.
     pub(super) async fn apply_split_filter(
         &self,
         batch: &mut WriteBatch<'_, F>,
@@ -239,7 +224,6 @@ impl<F: Fs> Db<F> {
             .await?;
         let features = self.features.get();
         for (key, value) in &drop {
-            // A record whose entry can't be read goes without internal keys
             if let Ok(entry) = StorageEntryView::decode_view(value) {
                 callback
                     .on_delete(batch, dropped, key, &entry, features)
@@ -259,9 +243,6 @@ impl<F: Fs> Db<F> {
         Ok(Some(updated))
     }
 
-    /// The get of `request` on a split child that holds records it doesn't
-    /// keep, as Go's `getKept`: the record closest to the key of the request,
-    /// by its comparison, among those the child keeps.
     pub(super) async fn get_kept(
         &self,
         request: &GetRequestView<'_>,
@@ -308,7 +289,6 @@ impl<F: Fs> Db<F> {
     }
 }
 
-/// Puts the record of `filter` in `batch`, at `timestamp`.
 fn put_deferred_split_filter<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     filter: &DeferredSplitFilter,
@@ -335,7 +315,6 @@ pub struct KeptRecordsIter<F: Fs> {
 }
 
 impl<F: Fs> KeptRecordsIter<F> {
-    /// The records of `it`, positioned on the first that the child keeps.
     pub(super) async fn new(
         it: KeyIter<F>,
         filter: Option<Rc<DeferredSplitFilter>>,
@@ -345,8 +324,6 @@ impl<F: Fs> KeptRecordsIter<F> {
         Ok(kept)
     }
 
-    /// Moves forward, or backward, until a record that the child keeps, or an
-    /// internal key, and returns whether it is on one.
     async fn skip(&mut self, forward: bool) -> Result<bool, DbError> {
         let Some(filter) = &self.filter else {
             return Ok(self.it.is_valid());
@@ -404,13 +381,6 @@ impl<F: Fs> KeptRecordsIter<F> {
     }
 }
 
-/// Whether a split child with `filter` keeps the entry of a secondary index at
-/// `index_key_bytes`, of the record at `primary_key`, whose entry is `value`,
-/// if it has one, at the point in time of the entries, as Go's
-/// `KeepsIndexEntry`: it keeps the record, and the record has the entry. The
-/// reads of an index skip the other entries, until the child deletes them with
-/// their records. An entry of a record whose entry can't be read is kept if the
-/// record is: the reads of the index handle it, as on any other shard.
 pub(super) fn keeps_index_entry(
     filter: &DeferredSplitFilter,
     index_key_bytes: &[u8],
@@ -432,7 +402,6 @@ pub(super) fn keeps_index_entry(
     })
 }
 
-/// The deferred filter that the database recorded, if any.
 pub(super) async fn read_deferred_split_filter<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
@@ -454,7 +423,6 @@ pub(super) async fn read_deferred_split_filter<F: Fs>(
         .map_err(DbError::InvalidDeferredSplitFilter)
 }
 
-/// The notifications that a split child recorded as inherited, if any.
 pub(super) async fn read_inherited_notifications<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
@@ -471,7 +439,6 @@ pub(super) async fn read_inherited_notifications<F: Fs>(
         return Ok(Vec::new());
     }
     let entry = decode_entry(INHERITED_NOTIFICATIONS_KEY, buf.value())?;
-    // Go records no inherited notifications as null
     serde_json::from_slice::<Option<_>>(entry.value)
         .map(Option::unwrap_or_default)
         .map_err(DbError::InvalidInheritedNotifications)

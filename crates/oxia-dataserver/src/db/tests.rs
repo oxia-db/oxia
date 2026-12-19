@@ -41,7 +41,7 @@ use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
 use roble::{DefaultEnv, Options};
 
-use super::kvstore::tests::kv_metric;
+use super::kvstore::tests::{Op, kv_metric, on_disk};
 use super::kvstore::{FactoryOptions, StoreEnv};
 use super::notifications::notification_key;
 use super::sequences::waiters::tests::{receive_now, received, sequences};
@@ -3764,7 +3764,6 @@ fn test_db_stats() {
             ..Default::default()
         };
         write(&db, &request, 0).await.unwrap();
-        db.flush().await.unwrap();
 
         get(&db, &get_value("a")).await.unwrap();
         list(&db, &ListRequest::default()).await;
@@ -3776,10 +3775,33 @@ fn test_db_stats() {
             .unwrap();
         db.list_prefix(b"p/", b"").unwrap();
 
-        let stats = db.stats().await.unwrap();
+        let stats = db.stats().await;
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.read_ops_total, 5);
         assert_eq!(stats.write_ops_total, 4);
+        assert!(!stats.split_filter_pending);
+        db.close().await.unwrap();
+    });
+}
+
+/// The statistics don't fail, as Go's: a size that the walk of the files
+/// can't read is 0.
+#[test]
+fn test_db_stats_without_the_size_of_the_files() {
+    on_disk("db-stats", async |factory, fs| {
+        let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        let request = WriteRequest {
+            puts: vec![put("a", "0")],
+            ..Default::default()
+        };
+        write(&db, &request, 0).await.unwrap();
+        fs.fail_when(|op, _| op == Op::DiskUsage);
+        let stats = db.stats().await;
+        assert_eq!(stats.db_size_bytes, 0);
+        assert_eq!(stats.write_ops_total, 1);
+        fs.heal();
         db.close().await.unwrap();
     });
 }
@@ -4040,8 +4062,8 @@ pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -
 
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,
 /// and returns its response.
-pub(crate) async fn write_with(
-    db: &Db<SimFs>,
+pub(crate) async fn write_with<F: Fs + 'static>(
+    db: &Db<F>,
     request: &WriteRequest,
     offset: i64,
     timestamp: u64,
@@ -4056,8 +4078,8 @@ pub(crate) async fn write_with(
 }
 
 /// Applies `request` at `offset`, at the time 0, with the no-op callback.
-pub(crate) async fn write(
-    db: &Db<SimFs>,
+pub(crate) async fn write<F: Fs + 'static>(
+    db: &Db<F>,
     request: &WriteRequest,
     offset: i64,
 ) -> Result<WriteResponse, DbError> {

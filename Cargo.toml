@@ -63,11 +63,16 @@ compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 futures-io = "0.3"
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
-# The HTTP/1 client of the OIDC provider, which fetches the discovery document
-# and the keys of an issuer, as go-oidc does with Go's client, on the
-# transport's TCP and TLS.
+# The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
+# as Go's net/http does, and the client of the OIDC provider, which fetches
+# the discovery document and the keys of an issuer, as go-oidc does with Go's
+# client, on the transport's TCP and TLS, and the body of their messages.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
+# The JWS of the tokens that the OIDC provider verifies, their signatures and
+# their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
+# RustCrypto, as the crate has no ring backend, and without its PEM keys.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 # The requests and responses that h2 takes and returns.
 http = "1"
 # The numbers of the errors of an accept that grpc-go retries.
@@ -121,8 +126,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 # The PEM blocks of the files of keys and certificates, as Go's encoding/pem
 # reads them, whatever their label.
 pem = "3"
-# The signatures of the tokens that the OIDC provider verifies, as go-jose
-# checks them, with the crypto of rustls's provider.
+# The signatures of the tokens of the tests of OIDC, with the crypto of
+# rustls's provider.
 ring = "0.17"
 # The certificates of the system, which Go's TLS trusts when no authority is
 # configured, for rustls.

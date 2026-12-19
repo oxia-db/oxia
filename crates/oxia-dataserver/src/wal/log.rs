@@ -69,8 +69,6 @@ pub struct Wal<F: Fs> {
     read_errors: Counter,
     write_errors: Counter,
     sync_latency: LatencyHistogram,
-    /// The entries between the first and the last synced, which the log sets
-    /// as they move, until it closes.
     active_entries: RefCell<Option<SyncGauge>>,
 }
 
@@ -837,8 +835,6 @@ impl<F: Fs> Wal<F> {
         )
         .await
     }
-
-    /// Sets the gauge of the entries to what Go's callback reads: from the first
     /// to the last synced.
     fn record_entries(&self) {
         let state = self.state.borrow();
