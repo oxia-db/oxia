@@ -542,7 +542,7 @@ fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
         assert_eq!(server.port(), 6649);
         let (client, served) = tokio::io::duplex(1 << 16);
         let peer = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 40000));
-        connections.send((served, peer)).unwrap();
+        connections.send(Ok((served, peer))).unwrap();
         let (requests, connection) = h2::client::handshake(client).await.unwrap();
         runtime
             .spawn(async move {
@@ -555,6 +555,99 @@ fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
         server.close().await;
         assert!(closed.get());
     });
+}
+
+/// A server whose socket fails for good, as one shut down does on Linux,
+/// stops serving and says why, as Go's `Serve` returns the error.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_grpc_server_serve_stops_when_its_socket_fails() {
+    let lines = logging(|logs| {
+        run(async {
+            let runtime = Runtime::compio();
+            let socket = StdListener::bind("127.0.0.1:0").unwrap();
+            let clone = socket.try_clone().unwrap();
+            let server =
+                GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime), None, None);
+            SockRef::from(&clone)
+                .shutdown(std::net::Shutdown::Read)
+                .unwrap();
+            let failed = || {
+                logs.lines()
+                    .iter()
+                    .any(|line| line.contains("Grpc server failed"))
+            };
+            until(&runtime, failed).await;
+            server.close().await;
+        });
+        logs.lines()
+    });
+    let failed: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("failed"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{lines:?}");
+    assert!(failed[0].starts_with("WARN "), "{lines:?}");
+    assert!(failed[0].contains("grpc_server=test"), "{lines:?}");
+}
+
+/// On a listener of its own, an accept that fails for a while is retried
+/// after a backoff, as grpc-go's `Serve` does, and a close during the backoff
+/// stops it at once; any other error stops the server, which closes its
+/// listener.
+#[test]
+fn test_grpc_server_serve_on_retries_temporary_errors_only() {
+    let module = "oxia_common::rpc::grpc_server::listener";
+    let server = "grpc_server=test bind_address=10.0.0.1:6649";
+    let temporary = || Err(io::Error::from_raw_os_error(libc::EMFILE));
+    let retried = logging(|logs| {
+        let simulation = oxia_runtime::Simulation::new(1);
+        let runtime = simulation.runtime();
+        simulation.block_on(async {
+            let (listener, connections) = MemoryListener::new();
+            let closed = Rc::clone(&listener.closed);
+            let served = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
+            // Retried after 5 ms, then 10 ms, as the errors go on
+            connections.send(temporary()).unwrap();
+            connections.send(temporary()).unwrap();
+            runtime.sleep(Duration::from_millis(6)).await;
+            // Closed in the 10 ms of the second backoff: it doesn't wait for them
+            let closing = runtime.now();
+            served.close().await;
+            assert_eq!(runtime.now(), closing);
+            assert!(closed.get());
+        });
+        logs.lines()
+    });
+    assert_eq!(retried.len(), 4, "{retried:?}");
+    let error = io::Error::from_raw_os_error(libc::EMFILE);
+    for (line, delay) in [(1, "5ms"), (2, "10ms")] {
+        assert_eq!(
+            retried[line],
+            format!("DEBUG {module}: Accept failed, retrying {server} error={error} delay={delay}")
+        );
+    }
+
+    let failed = logging(|logs| {
+        let simulation = oxia_runtime::Simulation::new(1);
+        let runtime = simulation.runtime();
+        simulation.block_on(async {
+            let (listener, connections) = MemoryListener::new();
+            let closed = Rc::clone(&listener.closed);
+            let served = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
+            connections.send(Err(io::Error::other("broken"))).unwrap();
+            runtime.sleep(Duration::from_millis(1)).await;
+            // Stopped serving, on its own
+            assert!(closed.get());
+            served.close().await;
+        });
+        logs.lines()
+    });
+    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert_eq!(
+        failed[1],
+        format!("ERROR {module}: Failed to serve {server} error=broken")
+    );
 }
 
 /// A server logs its start and its stop at the info level, as Go's does, and
@@ -1128,15 +1221,18 @@ impl AuthenticationProvider for TokenProvider {
     }
 }
 
+/// What an accept of a [`MemoryListener`] gives.
+type Accepted = io::Result<(DuplexStream, SocketAddr)>;
+
 /// A listener of connections in memory, which the test hands over through
-/// its sender, on port 6649 of 10.0.0.1.
+/// its sender, with the errors of its accepts, on port 6649 of 10.0.0.1.
 struct MemoryListener {
-    connections: RefCell<UnboundedReceiver<(DuplexStream, SocketAddr)>>,
+    connections: RefCell<UnboundedReceiver<Accepted>>,
     closed: Rc<Cell<bool>>,
 }
 
 impl MemoryListener {
-    fn new() -> (MemoryListener, UnboundedSender<(DuplexStream, SocketAddr)>) {
+    fn new() -> (MemoryListener, UnboundedSender<Accepted>) {
         let (sender, connections) = unbounded_channel();
         let listener = MemoryListener {
             connections: RefCell::new(connections),
@@ -1155,7 +1251,7 @@ impl Listener for MemoryListener {
 
     async fn accept(&self) -> io::Result<(DuplexStream, SocketAddr)> {
         let next = poll_fn(|cx| self.connections.borrow_mut().poll_recv(cx)).await;
-        next.ok_or_else(|| io::Error::other("no more connections"))
+        next.unwrap_or_else(|| Err(io::Error::other("no more connections")))
     }
 
     async fn close(self) {

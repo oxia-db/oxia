@@ -181,3 +181,6 @@ impl<I: AsyncWrite + Unpin> hyper::rt::Write for HyperIo<I> {
         Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;
