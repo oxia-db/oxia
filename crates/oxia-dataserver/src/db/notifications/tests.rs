@@ -516,15 +516,24 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
 /// those that it read, and the reader reads them again. Go fails the making
 /// of the iterator, and the read of the value of the first batch: the
 /// simulated filesystem fails each of the operations of the read in turn,
-/// from a cache that is empty, with the batches in blocks of their own, in a
-/// table that the open doesn't read. The read of each of them fails.
+/// from a cache that is empty. The close leaves two tables in L0, which the
+/// next open compacts into one, as Pebble does: the open reads the ends of
+/// that table, and the read of the batches between them takes four reads of
+/// its blocks, each of which fails.
 #[test]
 fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        // A key longer than a block of a table, of 16 KiB
-        let key = vec![b'a'; 20 * 1024];
-        for offset in 0..3 {
+        let mut x: u32 = 0x9e37_79b9;
+        let key: Vec<u8> = (0..40 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                b'a' + (x % 26) as u8
+            })
+            .collect();
+        for offset in 0..12 {
             let created = NotificationType::KEY_CREATED;
             let adds: [Add; 1] = [(created, &key, Some(offset), None)];
             let mut notifications = notifications(1, offset, 0, &adds);
@@ -532,8 +541,11 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
             put_raw(&db, &batch_key(offset), &batch).await;
         }
         db.kv.flush().await.unwrap();
-        // The last batch, in a table of its own, which the open reads
-        write_notification(&db, 3).await;
+        write_notification(&db, 12).await;
+        db.close().await.unwrap();
+        let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+            .await
+            .unwrap();
         db.close().await.unwrap();
 
         let mut failures = 0;
@@ -562,15 +574,13 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
                 }
             }
             let offsets: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
-            assert_eq!(offsets, [0, 1, 2, 3], "{n}");
+            assert_eq!(offsets, (0..=12).collect::<Vec<_>>(), "{n}");
             db.close().await.unwrap();
             if !failed {
                 break;
             }
         }
-        // The open of the table and its five reads, then the reads of the
-        // blocks of the three batches
-        assert_eq!(failures, 9);
+        assert_eq!(failures, 4);
     });
 }
 
