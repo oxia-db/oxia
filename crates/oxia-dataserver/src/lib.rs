@@ -26,6 +26,7 @@ mod public_rpc_server;
 pub mod router;
 pub mod rpc;
 pub mod server;
+pub mod standalone;
 pub mod wal;
 
 #[cfg(test)]

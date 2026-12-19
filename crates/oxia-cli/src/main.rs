@@ -23,6 +23,7 @@
 mod common;
 mod completion;
 mod server;
+mod standalone;
 mod version;
 
 use std::io::{self, Write};
@@ -68,6 +69,7 @@ struct Cli {
 enum Command {
     Version(version::Cmd),
     Server(server::Cmd),
+    Standalone(standalone::Cmd),
     Completion(completion::Cmd),
 }
 
@@ -92,11 +94,12 @@ fn main() -> ExitCode {
 }
 
 /// Runs the command of `cli`, which prints to the output that `out` opens.
-/// The data server prints nothing: it logs from all its threads, and stdout
-/// stays unlocked.
+/// The data server and the standalone one print nothing: they log from all
+/// their threads, and stdout stays unlocked.
 fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
         Some(Command::Server(cmd)) => cmd.exec(),
+        Some(Command::Standalone(cmd)) => cmd.exec(),
         _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
         Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
         Some(Command::Completion(cmd)) => print(out, |out| {
