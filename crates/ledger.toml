@@ -338,8 +338,18 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-# Owed: TestShardsDirectorCheckpointFailsWhenClosed, TestShardsDirectorCommitOffsetFailsWhenClosed, TestShardsDirectorWithDatabaseFailsWhenClosed, for the director's lookups of the backup, which come with it.
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+# Owed: TestShardsDirectorCheckpointFailsWhenClosed, TestShardsDirectorWithDatabaseFailsWhenClosed, for the director's checkpoint and with_database, which come with those of the controllers.
+# Owed: TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController, for the routing of the checkpoint and of with_database, which come with those of the controllers. oxia_dataserver::controller::shards_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller checks the routing of the commit offset.
+# Owed: TestShardsDirectorGetOrCreateLeaderFollowerCloseError, TestShardsDirectorGetOrCreateFollowerLeaderCloseError, for a controller that fails to close, which needs a fake of it: the director serves the controllers themselves. oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader_error and test_shards_director_delete_shard_follower_error check that a controller that fails stays in place.
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }
@@ -577,6 +587,7 @@ TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver
 TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf1" }
 TestLeaderController_Write = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write" }
 TestLeaderController_RejectedWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_rejected_write" }
+TestLeaderController_GetSequenceUpdates = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates" }
 TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write_larger_than_wal_segment" }
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
