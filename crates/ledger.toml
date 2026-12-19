@@ -1625,3 +1625,34 @@ TestMaelstromReplicationRpcProviderTruncateReturnsFollowerError = { ported = "ox
 TestMaelstromReplicationRpcProviderSendSnapshotIsNotImplemented = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented" }
 TestMaelstromReplicateClientSendFailsOnUnserializableAppend = { not_applicable = "An Append always serializes to JSON." }
 TestMaelstromReplicateClientSendFailsOnClosedStdout = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replicate_client_send_fails_on_closed_stdout" }
+TestLogLevelErrorError = { not_applicable = "The Rust node takes no flags: it logs at the info level on stderr. Go's flags of the log level belong to a cobra command that its main doesn't run." }
+TestConfigureLogLevelAppliesLevel = { not_applicable = "The Rust node takes no flags, so there is no level to apply." }
+TestConfigureLogLevelRejectsUnknownLevel = { not_applicable = "The Rust node takes no flags, so there is no level to reject." }
+TestConfigureLoggerWritesJSON = { not_applicable = "The Rust node logs with tracing's text format, on stderr, as tests/maelstrom_node.rs::test_oxia_maelstrom_rs_fails_on_a_malformed_message checks: Maelstrom reads only stdout." }
+TestHandleInitSkipsMessagesBeforeInit = { ported = "oxia_testing::maelstrom::node::tests::test_handle_init_skips_messages_before_init" }
+TestRunCoordinatorRejectsTooFewDataServers = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestRunCoordinatorRejectsDuplicateDataServers = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestRunCoordinatorFailsOnUnknownMetadataProvider = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestCoordinatorStartFailsOnMetadataError = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestRunFailsWithoutInit = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_without_init" }
+TestRunServesDataServerUntilInputEnds = { ported = "oxia_testing::maelstrom::node::tests::test_run_serves_data_server_until_input_ends" }
+TestRunServesCoordinatorUntilInputEnds = { ported = "oxia_testing::maelstrom::node::tests::test_run_serves_coordinator_until_input_ends" }
+TestRunFailsWhenCoordinatorCantStart = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_when_coordinator_cant_start" }
+TestRunFailsWhenDataServerCantStart = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_when_data_server_cant_start" }
+TestRunFailsWhenDataServerWalDirIsDataDir = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_when_data_server_wal_dir_is_data_dir" }
+TestRunFailsOnMalformedMessage = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_on_malformed_message" }
+TestRunFailsOnInvalidResponseId = { ported = "oxia_testing::maelstrom::node::tests::test_run_fails_on_invalid_response_id" }
+TestMaelstromShardAssignmentClientSendResendsUntilAcked = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromShardAssignmentClientSendFailsOnUnserializableAssignments = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromShardAssignmentClientSendClosesStreamOnWriteFailure = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromHealthCheckClientCheckClosesAssignmentStreamsAtFailureThreshold = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromHealthCheckClientCheckClosesAssignmentStreamsOfRestartedDataServer = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromCoordinatorRpcProviderDeleteShard = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromCoordinatorRpcProviderForwardsRequestsToDataServer = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromCoordinatorRpcProviderRequestsFailWhenCancelled = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromCoordinatorRpcProviderAnswersLocalRequests = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromShardAssignmentClientRecvMsgBlocksUntilClosed = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestBaseStreamPanicsOnUnsupportedCalls = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromHealthCheckClientWatchStreamsServingUntilClosed = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromHealthCheckClientListAnswersWhenServing = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+TestMaelstromHealthCheckClientFailsWhenCancelled = { not_applicable = "The coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }

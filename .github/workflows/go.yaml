@@ -321,3 +321,62 @@ jobs:
         with:
           name: maelstrom-result
           path: maelstrom/store
+
+  # The workload and the faults of Maelstrom, with the data servers of the
+  # Rust node (crates/oxia-testing): its n1 runs Go's node, the coordinator,
+  # which it finds beside its binary. Not a required check.
+  maelstrom-rust:
+    name: Maelstrom (rust)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.outputs.go != 'false' || needs.changes.outputs.rust != 'false') }}
+    runs-on: cncf-ubuntu-16-64-x86
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.work'
+          cache: 'true'
+          cache-dependency-path: "go.work.sum"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Gnuplot
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gnuplot-nox
+
+      - run: make maelstrom
+
+      - name: Build the Rust node
+        run: |
+          cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs
+          cp target/release/oxia-maelstrom-rs bin/
+
+      - name: Download Maelstrom
+        run: |
+          curl -O -L https://github.com/jepsen-io/maelstrom/releases/download/v${MAELSTROM_VERSION}/maelstrom.tar.bz2
+          tar xf maelstrom.tar.bz2
+
+      - name: Run Maelstrom test
+        run: |
+          cd maelstrom
+          ./maelstrom test -w lin-kv  --bin ../bin/oxia-maelstrom-rs \
+                --time-limit 60  --concurrency 2n  --latency 10 --latency-dist uniform --nemesis partition
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: maelstrom-rust-result
+          path: maelstrom/store

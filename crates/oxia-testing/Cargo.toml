@@ -22,6 +22,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The node that Maelstrom runs, as Go's oxia-maelstrom
+[[bin]]
+name = "oxia-maelstrom-rs"
+path = "src/main.rs"
+
 [dependencies]
 # The messages in protobuf's JSON mapping, as Go's protojson writes them
 buffa = { workspace = true, features = ["json"] }
@@ -38,15 +43,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+# The logs of the node, which it writes to stderr: stdout is Maelstrom's
+tracing-subscriber.workspace = true
 
 [build-dependencies]
 buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
-roble.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
