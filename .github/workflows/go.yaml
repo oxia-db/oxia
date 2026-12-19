@@ -39,8 +39,9 @@ jobs:
 
   # The jobs below skip a pull request that changes only the Rust workspace. A
   # job skipped by its condition satisfies a required check. If this job fails,
-  # its output is empty and they run; on a push to main, it doesn't run, and
-  # neither does its output skip them.
+  # its outputs are empty and they run; on a push to main, it doesn't run, and
+  # neither do its outputs skip them. The Rust leg of Chaos Mesh runs for the
+  # Rust workspace, the image and the chaos test themselves.
   changes:
     name: Changes
     if: github.event_name == 'pull_request'
@@ -50,12 +51,13 @@ jobs:
       contents: read
     outputs:
       go: ${{ steps.diff.outputs.go }}
+      rust: ${{ steps.diff.outputs.rust }}
     steps:
       - uses: actions/checkout@v6
         with:
           # The PR's merge commit and its first parent, the base branch
           fetch-depth: 2
-      - name: Check for changes outside the Rust workspace
+      - name: Check for changes of the Go code and of the Rust data server
         id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD)
@@ -64,6 +66,12 @@ jobs:
           else
             echo "Only the Rust workspace changed: skipping the Go jobs"
             echo "go=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|Dockerfile$|deploy/chaos-mesh/|\.github/workflows/go\.yaml$)' <<< "$files"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The Rust data server didn't change: skipping its chaos test"
+            echo "rust=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Apart from Build & Test, so that it runs beside the tests, not before them
@@ -175,11 +183,20 @@ jobs:
       - name: Check coverage
         run: make check-coverage
 
+  # The data servers of the go leg are Go's, those of the rust leg oxia-rs,
+  # under the Go coordinator. The rust leg isn't a required check.
   chaos-mesh:
-    name: Chaos Mesh
+    name: Chaos Mesh (${{ matrix.impl }})
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.go != 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.outputs.go != 'false' || needs.changes.outputs.rust != 'false') }}
     runs-on: cncf-ubuntu-16-64-x86
+    strategy:
+      fail-fast: false
+      matrix:
+        impl: [go, rust]
+        exclude:
+          - impl: ${{ needs.changes.outputs.go == 'false' && 'go' || 'none' }}
+          - impl: ${{ needs.changes.outputs.rust == 'false' && 'rust' || 'none' }}
     permissions:
       contents: read
     steps:
@@ -192,6 +209,11 @@ jobs:
         env:
           DOCKER_BUILDKIT: "1"
         run: docker build -t oxia:latest .
+      - name: Build docker of the Rust data server
+        if: matrix.impl == 'rust'
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -t oxia:latest deploy/chaos-mesh/rust
 
       - uses: helm/kind-action@v1.14.0
         with:
@@ -211,6 +233,13 @@ jobs:
           kubectl -n oxia run perf \
             --image=oxia:latest --image-pull-policy=Never \
             --command -- oxia perf -a oxia:6648
+      - name: Check that the data servers are oxia-rs
+        if: matrix.impl == 'rust'
+        run: |
+          kubectl -n oxia wait pod -l app.kubernetes.io/component=server --for=condition=Ready --timeout=5m
+          for pod in $(kubectl -n oxia get pods -l app.kubernetes.io/component=server -o name); do
+            kubectl -n oxia logs "$pod" -c server | grep "oxia_rs::server: Started the data server"
+          done
       - name: Encode chaos-mesh config
         run: echo "CFG_BASE64=$(base64 -w0 deploy/chaos-mesh/chaos-mesh.yaml)" >> $GITHUB_ENV
       - name: Run chaos-mesh

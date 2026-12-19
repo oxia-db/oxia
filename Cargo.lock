@@ -390,6 +390,7 @@ dependencies = [
  "compio-macros",
  "compio-net",
  "compio-runtime",
+ "compio-signal",
 ]
 
 [[package]]
@@ -551,6 +552,19 @@ checksum = "fa4a63ae089032966c7eb5411267dd14524fb249e6833818b2d6d9d9548bf504"
 dependencies = [
  "cfg-if",
  "loom",
+]
+
+[[package]]
+name = "compio-signal"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd55e0727d2782a9b74c26e7aabd79bdcfe9ff68e69d401e7e9ba45996e1d5a2"
+dependencies = [
+ "nix",
+ "once_cell",
+ "slab",
+ "synchrony",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1555,6 +1569,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1689,9 +1715,13 @@ version = "0.0.0-dev"
 dependencies = [
  "clap",
  "clap_complete",
+ "compio",
+ "libc",
  "oxia-common",
+ "oxia-dataserver",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 

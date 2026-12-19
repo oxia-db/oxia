@@ -36,7 +36,7 @@ TestNewInfoReadsVCSSettings = { not_applicable = "Go reads the commit from the s
 TestNewInfoMarksModifiedCommit = { not_applicable = "The build script runs again only when git's HEAD or refs move, not when a file is edited, so a -dirty mark would go stale: the commit has none." }
 TestNewInfoWithoutBuildInfo = { not_applicable = "Go has no build information in a binary built without modules. The build script writes unknown for what git doesn't give, which test_get_reports_version_and_runtime sees as set." }
 TestInfoString = { ported = "oxia_rs::common::version::tests::test_info_string" }
-# Owed: TestRegisterMetricExportsBuildInfo, for the oxia_build_info gauge, which comes with the metrics.
+TestRegisterMetricExportsBuildInfo = { ported = "oxia_rs::common::version::tests::test_register_metric_exports_build_info" }
 
 ["cmd/server"]
 TestServer_ConfigurationLoading = { ported = "oxia_dataserver::option::tests::test_options_read" }
@@ -45,6 +45,11 @@ TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests:
 TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
 TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
 TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
+TestExecReturnsConfigFileReadError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
+TestExecReturnsConfigFileParseError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
+TestExecReloadsChangedConfigFile = { ported = "oxia-cli tests/oxia_rs.rs::test_server_with_sconfig" }
+TestExecReturnsValidationError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 
 ["cmd/version"]
 TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }

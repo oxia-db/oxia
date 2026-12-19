@@ -22,6 +22,7 @@
 
 mod common;
 mod completion;
+mod server;
 mod version;
 
 use std::io::{self, Write};
@@ -66,6 +67,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Version(version::Cmd),
+    Server(server::Cmd),
     Completion(completion::Cmd),
 }
 
@@ -80,8 +82,7 @@ fn parse_log_level(level: &str) -> Result<Level, String> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     configure_logger(cli.log_level, cli.log_json);
-    let mut out = io::stdout().lock();
-    match run(cli, &mut out).and_then(|()| out.flush()) {
+    match run(cli, || io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -90,16 +91,31 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli, out: &mut impl Write) -> io::Result<()> {
+/// Runs the command of `cli`, which prints to the output that `out` opens.
+/// The data server prints nothing: it logs from all its threads, and stdout
+/// stays unlocked.
+fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
-        _ if cli.version => write!(out, "{}", Info::current()),
-        Some(Command::Version(cmd)) => cmd.exec(out),
-        Some(Command::Completion(cmd)) => {
+        Some(Command::Server(cmd)) => cmd.exec(),
+        _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
+        Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
+        Some(Command::Completion(cmd)) => print(out, |out| {
             cmd.exec(&mut Cli::command(), out);
             Ok(())
-        }
-        None => writeln!(out, "{}", Cli::command().render_long_help()),
+        }),
+        None => print(out, |out| {
+            writeln!(out, "{}", Cli::command().render_long_help())
+        }),
     }
+}
+
+fn print<W: Write>(
+    out: impl FnOnce() -> W,
+    write: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut out = out();
+    write(&mut out)?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -114,7 +130,7 @@ mod tests {
 
     fn run_args(args: &[&str]) -> String {
         let mut out = Vec::new();
-        run(parse(args).unwrap(), &mut out).unwrap();
+        run(parse(args).unwrap(), || &mut out).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -174,7 +190,7 @@ mod tests {
     #[test]
     fn test_root_rejects_unknown_command() {
         assert_eq!(
-            parse(&["server"]).unwrap_err().kind(),
+            parse(&["coordinator"]).unwrap_err().kind(),
             ErrorKind::InvalidSubcommand
         );
     }
@@ -183,5 +199,14 @@ mod tests {
     fn test_root_runs_the_commands() {
         assert_eq!(run_args(&["version"]), Info::current().to_string());
         assert!(run_args(&["completion", "bash"]).contains("oxia-rs"));
+    }
+
+    /// The data server runs through `run` too: here it fails, as its
+    /// configuration file is missing.
+    #[test]
+    fn test_root_runs_the_server_without_the_output() {
+        let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
+        let error = run(cli, Vec::new).unwrap_err();
+        assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
     }
 }
