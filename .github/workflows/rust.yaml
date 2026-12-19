@@ -84,6 +84,12 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The interop tests of gRPC build grpc-go's side
+      # (crates/oxia-grpc-interop/grpcinterop)
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
+          cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       - run: cargo test --workspace --locked
 
   coverage:
@@ -109,6 +115,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
+          cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       # A module's unit tests are in its tests.rs, which is test code and
       # isn't counted.
       - name: Run the tests under cargo-llvm-cov

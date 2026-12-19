@@ -1758,6 +1758,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-grpc-interop"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "buffa",
+ "buffa-build",
+ "bytes",
+ "http",
+ "oxia-common",
+ "oxia-runtime",
+ "protox",
+ "tokio",
+]
+
+[[package]]
 name = "oxia-proto"
 version = "0.0.0-dev"
 dependencies = [
