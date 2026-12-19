@@ -14,7 +14,7 @@
 
 //! The leader of a shard, as `leader_controller.go` is in Go: here its life,
 //! from opening the shard to leading it, with its followers, and closing it,
-//! and its writes and reads.
+//! and its writes, reads and notifications.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -32,8 +32,8 @@ use oxia_common::metric::labels_for_shard;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
-    DeleteRequest, GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView,
-    WriteRequest, WriteResponse,
+    DeleteRequest, GetResponse, ListRequestView, NotificationBatch, NotificationsRequestView,
+    RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::__buffa::view::EntryIdView;
@@ -55,7 +55,7 @@ use super::session_manager::{SessionError, Sessions, read_sessions};
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
-use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::db::{Db, DbError, INVALID_TERM, NotificationBatches, TermOptions, kvstore};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -1076,6 +1076,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     async fn shut_down(&self, delete: bool) -> Result<(), LeaderError> {
         self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
         self.stop_leading().await;
+        self.reads.close();
         self.reads.wait_idle().await;
         let Some(db) = self.db.borrow_mut().take() else {
             return Ok(());
@@ -1186,9 +1187,30 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 struct Reads {
     count: Cell<usize>,
     idle: Notify,
+    closed: Notify,
 }
 
 impl Reads {
+    fn close(&self) {
+        self.closed.notify_waiters();
+    }
+
+    /// Runs `read` until the shard closes, as Go's streams end with the
+    /// context of the leader: it then fails with [`LeaderError::Closed`].
+    async fn until_closed<T>(
+        &self,
+        read: impl Future<Output = Result<T, LeaderError>>,
+    ) -> Result<T, LeaderError> {
+        let mut closed = pin!(self.closed.notified());
+        closed.as_mut().enable();
+        let mut read = pin!(read);
+        poll_fn(|cx| match read.as_mut().poll(cx) {
+            Poll::Ready(result) => Poll::Ready(result),
+            Poll::Pending => closed.as_mut().poll(cx).map(|()| Err(LeaderError::Closed)),
+        })
+        .await
+    }
+
     async fn wait_idle(&self) {
         loop {
             let idle = pin!(self.idle.notified());
@@ -1248,6 +1270,84 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
         drop(response);
         Ok(())
+    }
+
+    /// Sends the notification batches of the shard to `on_next`, encoded, as
+    /// Go's `GetNotifications`: first an empty batch at the offset that the
+    /// subscription starts after, then each batch after it, as the writes
+    /// commit them, with its offset. The subscription starts after the
+    /// request's offset, or after the batches that the retention deleted
+    /// after it, or after the commit offset when the request has none.
+    ///
+    /// It goes on across the terms, until the shard closes, or `on_next`
+    /// fails.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::NotificationsNotEnabled`]: the term has no
+    ///   notifications.
+    /// - [`LeaderError::Closed`]: the shard closed.
+    /// - Those of the database, as when a term disables the notifications,
+    ///   and those of `on_next`.
+    pub async fn get_notifications(
+        &self,
+        request: &NotificationsRequestView<'_>,
+        mut on_next: impl AsyncFnMut(i64, &[u8]) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let (_read, db, offset) = {
+            let _role = self.role.read().await;
+            let read = self.start_read()?;
+            let state = self.state.borrow();
+            if !state.term_options.notifications_enabled {
+                return Err(LeaderError::NotificationsNotEnabled);
+            }
+            let db = self.db()?;
+            let offset = match request.start_offset_exclusive {
+                Some(offset) => {
+                    let trimmed = db.trimmed_notifications_offset();
+                    if trimmed >= 0 && trimmed > offset {
+                        trimmed
+                    } else {
+                        offset
+                    }
+                }
+                None => state
+                    .leading
+                    .as_ref()
+                    .map_or(INVALID_OFFSET, |leading| leading.tracker.commit_offset()),
+            };
+            (read, db, offset)
+        };
+        let dispatch = async {
+            tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                offset,
+                "Sending first dummy notification"
+            );
+            let confirmation = NotificationBatch {
+                shard: self.shard,
+                offset,
+                ..NotificationBatch::default()
+            };
+            on_next(offset, &confirmation.encode_to_vec()).await?;
+            let mut reader = db.notifications_reader(offset.wrapping_add(1));
+            let mut batches = NotificationBatches::default();
+            loop {
+                reader.wait().await?;
+                if !db
+                    .read_next_notifications(&mut reader, &mut batches)
+                    .await?
+                {
+                    continue;
+                }
+                for (offset, batch) in batches.iter() {
+                    on_next(offset, batch).await?;
+                }
+            }
+        };
+        self.reads.until_closed(dispatch).await
     }
 
     /// Lists the keys of `request`, in their order, as Go's `List`: each goes
@@ -1676,6 +1776,9 @@ pub enum LeaderError {
     /// The shard is closed, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
+    /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
+    #[error("{}", ProtocolError::NotificationsNotEnabled)]
+    NotificationsNotEnabled,
     /// A call to the sessions failed.
     #[error("{0}")]
     Session(#[from] SessionError),
@@ -1696,9 +1799,12 @@ impl From<LeaderError> for Status {
             | LeaderError::MissingFeatures { .. }
             | LeaderError::FollowerMissingFeatures { .. } => ProtocolError::UnsupportedFeatures,
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
-            LeaderError::NotApplied { .. } | LeaderError::Closed => {
+            LeaderError::NotApplied { .. }
+            | LeaderError::Closed
+            | LeaderError::Db(DbError::NotificationsTrimmed { .. }) => {
                 ProtocolError::ResourceUnavailable
             }
+            LeaderError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
             LeaderError::Session(error) => return error.into(),
             LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
             LeaderError::Rpc(status) => return status,
