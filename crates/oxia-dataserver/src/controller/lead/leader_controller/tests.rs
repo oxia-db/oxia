@@ -16,6 +16,7 @@ use buffa::Message;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+    MIN_SESSION_TIMEOUT,
 };
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_common::url::path_escape;
@@ -31,9 +32,10 @@ use oxia_proto::replication::{
     FreezeShardRequest, NewTermOptions, NewTermRequest, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
-use roble::Disk;
 use roble::sim::SimFs;
+use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::future::{pending, ready};
+use std::path::Path;
 use std::time::Duration;
 
 use super::*;
@@ -49,6 +51,7 @@ use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, index, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::wal::codec::Codec;
 
 const NAMESPACE: &str = "default";
 pub(crate) const SHARD: i64 = 1;
@@ -800,6 +803,50 @@ fn test_leader_controller_failed_apply_until_new_term() {
             matches!(err, LeaderError::NotApplied { offset: 0 }),
             "{err}"
         );
+    });
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let value = "v".repeat(1024);
+        for i in 0..200 {
+            lc.write(puts(vec![put(format!("k{i:03}"), &value)]))
+                .await
+                .unwrap();
+        }
+        lc.close().await.unwrap();
+        let env = env.cold();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        let (b, mut b_failure) = oneshot::channel();
+        let (c, mut c_failure) = oneshot::channel();
+        let value = write_entry_value(puts(vec![put("k100", "b")]));
+        lc.propose(|_| value, Some(b)).await.unwrap();
+        let value = write_entry_value(puts(vec![put("c", "c")]));
+        lc.propose(|_| value, Some(c)).await.unwrap();
+        lc.sync().await.unwrap();
+        let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset.get());
+        env.fs.fail_at(1);
+        env.runtime.sleep(Duration::from_millis(10)).await;
+        env.fs.stop_failing();
+        assert!(env.fs.ops() > ops);
+        assert!(b_failure.try_recv().is_err());
+        assert!(c_failure.try_recv().is_err());
+        assert_eq!(lc.applied_offset.get(), applied_offset);
+
+        new_term(&lc, 3).await.unwrap();
+        let err = b_failure.await.unwrap().unwrap_err();
+        assert!(matches!(err, LeaderError::NotApplied { .. }), "{err}");
+        let err = c_failure.await.unwrap().unwrap_err();
+        assert!(matches!(err, LeaderError::NotApplied { .. }), "{err}");
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
+        assert_eq!(read_value(&lc, "k100").await, Some(b"b".to_vec()));
+        assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
+        assert_eq!(lc.commit_offset(), lc.wal.last_offset());
+        assert_eq!(
+            lc.db().unwrap().read_commit_offset().await.unwrap(),
+            lc.wal.last_offset()
+        );
+        lc.close().await.unwrap();
     });
 }
 
@@ -3654,6 +3701,587 @@ fn test_leader_controller_checkpoint_returns_snapshot_error() {
     });
 }
 
+#[test]
+fn test_leader_controller_closed() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        assert_eq!(lc.term(), INVALID_TERM);
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        lc.close().await.unwrap();
+
+        let err = new_term(&lc, 2).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = become_leader(&lc, 2, 1, &[]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
+    let (mut db_errors, mut wal_errors) = (0, 0);
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            lc.close().await.unwrap();
+
+            let (opened, failed) = env.failing_at(n, async || env.try_open().await).await;
+            match opened {
+                Ok(lc) => lc.close().await.unwrap(),
+                Err(LeaderError::Db(_)) => db_errors += 1,
+                Err(LeaderError::Wal(_)) => wal_errors += 1,
+                Err(err) => panic!("{err}"),
+            }
+            let lc = env.open().await;
+            assert_eq!(lc.term(), 1);
+            lc.close().await.unwrap();
+            failed
+        })
+    });
+    assert!(db_errors > 0);
+    assert!(wal_errors > 0);
+}
+
+#[test]
+fn test_leader_controller_is_feature_enabled_after_close() {
+    simulate(async |env| {
+        let lc = env
+            .leader_with(Encoder::Hierarchical, &[Feature::FEATURE_DB_CHECKSUM])
+            .await;
+        env.eventually(|| lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM))
+            .await;
+        lc.close().await.unwrap();
+        assert!(!lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
+    });
+}
+
+#[test]
+fn test_leader_controller_new_term_waits_for_pending_syncs() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let (answer, answered) = oneshot::channel();
+        let value = write_entry_value(puts(vec![put("b", "b")]));
+        lc.propose(|_| value, Some(answer)).await.unwrap();
+        assert_eq!(lc.wal.last_offset(), 0);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 1));
+        let err = answered.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, LeaderError::NotApplied { offset: 1 }),
+            "{err}"
+        );
+
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "c").await.unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
+    let mut not_stored = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
+            if fenced.is_err() && lc.term() == 1 {
+                not_stored += 1;
+                assert_eq!(lc.status(), ServingStatus::LEADER);
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(not_stored > 0);
+}
+
+#[test]
+fn test_leader_controller_new_term_fails_when_the_wal_sync_fails() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            let value = write_entry_value(puts(vec![put("a", "a")]));
+            lc.propose(|_| value, None).await.unwrap();
+
+            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
+            if let Err(err) = fenced
+                && lc.term() == 2
+            {
+                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+                errors += 1;
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_leader_controller_new_term_fails_when_the_head_entry_cant_be_read() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            lc.close().await.unwrap();
+            let lc = env.open().await;
+
+            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
+            if let Err(LeaderError::Wal(_)) = fenced
+                && lc.term() == 2
+            {
+                errors += 1;
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_get_log_state_fails_when_the_commit_offset_cant_be_read() {
+    let (mut db_errors, mut wal_errors) = (0, 0);
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            lc.close().await.unwrap();
+            let db = env.cold().open_db().await;
+            db.update_term(2, &TermOptions::default(), 0).await.unwrap();
+            let wal = env.wal.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+
+            let (state, failed) = env
+                .failing_at(n, async || get_log_state::<_, LeaderError>(&wal, &db).await)
+                .await;
+            match state {
+                Ok((head, commit_offset)) => assert_eq!((head.offset, commit_offset), (0, 0)),
+                Err(LeaderError::Db(_)) => db_errors += 1,
+                Err(LeaderError::Wal(_)) => wal_errors += 1,
+                Err(err) => panic!("{err}"),
+            }
+            wal.close().await.unwrap();
+            db.close().await.unwrap();
+            failed
+        })
+    });
+    assert!(db_errors > 0);
+    assert!(wal_errors > 0);
+}
+
+#[test]
+fn test_leader_controller_crash_after_wal_trim() {
+    simulate(async |env| {
+        let env = Env {
+            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), trimmed_wal_options()),
+            ..env
+        };
+        let lc = env.leader(1).await;
+        let value = "v".repeat(500);
+        for i in 0..20 {
+            lc.write(puts(vec![put(format!("key-{i:02}"), &value)]))
+                .await
+                .unwrap();
+        }
+        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
+        env.eventually(|| lc.wal.first_offset() == 19).await;
+
+        env.fs.crash();
+        std::mem::forget(lc);
+        let env = env.cold();
+        let env = Env {
+            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), trimmed_wal_options()),
+            ..env
+        };
+        let lc = env.open().await;
+        assert!(lc.wal.first_offset() > 0);
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for i in 0..20 {
+            let key = format!("key-{i:02}");
+            assert_eq!(
+                read_value(&lc, &key).await,
+                Some(value.as_bytes().to_vec()),
+                "{key}"
+            );
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_wal_recovery_with_corrupted_entry() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for i in 0..3 {
+            write(&lc, &format!("key-{i}")).await.unwrap();
+        }
+        let entry = LogEntry {
+            term: 1,
+            offset: 3,
+            value: b"value".to_vec(),
+            ..LogEntry::default()
+        };
+        lc.wal.append(&entry).await.unwrap();
+        lc.close().await.unwrap();
+
+        env.corrupt_wal_entry(3).await;
+        let lc = env.open().await;
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 2));
+        lc.close().await.unwrap();
+
+        env.corrupt_wal_entry(1).await;
+        let Err(err) = env.try_open().await else {
+            panic!("the open succeeded");
+        };
+        assert!(
+            matches!(err, LeaderError::Wal(WalError::Recovery { .. })),
+            "{err}"
+        );
+        env.open_db().await.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_be_read() {
+    let (mut wal_errors, mut db_errors) = (0, 0);
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            for _ in 0..300 {
+                create_session(&lc, 60_000).await.unwrap();
+            }
+            new_term(&lc, 2).await.unwrap();
+            lc.close().await.unwrap();
+            let env = env.cold();
+            let lc = env.open().await;
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            match led {
+                Ok(()) => assert_eq!(lc.status(), ServingStatus::LEADER),
+                Err(LeaderError::Wal(_)) => wal_errors += 1,
+                Err(LeaderError::Db(_)) => db_errors += 1,
+                Err(err) => panic!("{err}"),
+            }
+            if lc.status() != ServingStatus::LEADER {
+                assert_released(&lc);
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(wal_errors > 0);
+    assert!(db_errors > 0);
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_read() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            env.append_writes(0..3).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            if let Err(err) = led {
+                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+                assert_released(&lc);
+                errors += 1;
+            } else {
+                assert_eq!(read_value(&lc, "key-2").await, Some(b"v".to_vec()));
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_feature_enable_fails_to_append() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+
+            let checksum = [Feature::FEATURE_DB_CHECKSUM];
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 1, 1, &checksum).await)
+                .await;
+            if let Err(err) = led {
+                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+                assert_released(&lc);
+                assert!(!lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
+                errors += 1;
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_term_entry_cant_be_appended() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            env.append_writes(0..1).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            let entries_before = lc.wal.last_offset();
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            if let Err(err) = led {
+                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+                assert_eq!(lc.status(), ServingStatus::FENCED);
+                if lc.wal.last_offset() == entries_before {
+                    errors += 1;
+                }
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let request =
+            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
+        let err = lc
+            .become_leader(
+                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
+                ready(()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_released(&lc);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their_delete_fails() {
+    let mut kept = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.open_with(Encoder::Natural).await;
+            new_term(&lc, 1).await.unwrap();
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let session = create_session(&lc, 60_000).await.unwrap();
+            let ephemeral = PutRequest {
+                session_id: Some(session),
+                ..put("a", "a")
+            };
+            lc.write(puts(vec![ephemeral])).await.unwrap();
+            close_session(&lc, session).await.unwrap();
+            assert!(lc.value_of(b"a").await.is_some());
+            new_term(&lc, 2).await.unwrap();
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            if led.is_ok() {
+                env.runtime.sleep(Duration::from_secs(1)).await;
+                if lc.value_of(b"a").await.is_some() {
+                    kept += 1;
+                    assert_eq!(lc.status(), ServingStatus::LEADER);
+                    new_term(&lc, 3).await.unwrap();
+                    become_leader(&lc, 3, 1, &[]).await.unwrap();
+                    env.runtime.sleep(Duration::from_secs(1)).await;
+                    assert!(lc.value_of(b"a").await.is_none());
+                }
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(kept > 0);
+}
+
+#[test]
+fn test_leader_controller_add_follower_fails_when_the_wal_cant_be_read() {
+    let mut errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader_with_term_history().await;
+            lc.close().await.unwrap();
+            let lc = env.open().await;
+            new_term(&lc, 3).await.unwrap();
+            become_leader(&lc, 3, 2, &[]).await.unwrap();
+
+            let (added, failed) = env
+                .failing_at(n, async || add_follower(&lc, 3, "f1", (1, 1), None).await)
+                .await;
+            if let Err(err) = added {
+                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+                assert!(env.rpc.truncates.borrow().is_empty());
+                assert!(lc.state.borrow().followers.is_empty());
+                errors += 1;
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(errors > 0);
+}
+
+#[test]
+fn test_leader_controller_concurrent_proposals_and_state_changes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let done = Rc::new(Cell::new(false));
+        let acked = Rc::new(RefCell::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for writer in 0..8 {
+            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            let runtime = env.runtime.clone();
+            tasks.push(env.runtime.spawn(async move {
+                for i in 0.. {
+                    if done.get() {
+                        break;
+                    }
+                    runtime.sleep(Duration::from_millis(1)).await;
+                    let key = format!("{writer}-{i:07}");
+                    match lc.write(puts(vec![put(&key, &key)])).await {
+                        Ok(response) => {
+                            assert_eq!(response.puts[0].status, Status::OK);
+                            acked.borrow_mut().push(key);
+                        }
+                        Err(err) => assert_proposal_error(&err),
+                    }
+                }
+            }));
+        }
+        tasks.push(env.runtime.spawn({
+            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
+            async move {
+                while !done.get() {
+                    runtime.sleep(Duration::from_millis(1)).await;
+                    let timeout = MIN_SESSION_TIMEOUT.as_millis() as u32;
+                    match create_session(&lc, timeout).await {
+                        Ok(session) => {
+                            if let Err(err) = close_session(&lc, session).await
+                                && !matches!(
+                                    err,
+                                    LeaderError::Session(SessionError::SessionNotFound)
+                                )
+                            {
+                                assert_proposal_error(&err);
+                            }
+                        }
+                        Err(err) => assert_proposal_error(&err),
+                    }
+                }
+            }
+        }));
+        for reader in 0..4 {
+            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            let runtime = env.runtime.clone();
+            tasks.push(env.runtime.spawn(async move {
+                for i in reader.. {
+                    if done.get() {
+                        break;
+                    }
+                    runtime.sleep(Duration::from_millis(1)).await;
+                    let key = {
+                        let acked = acked.borrow();
+                        if acked.is_empty() {
+                            continue;
+                        }
+                        acked[i * 7919 % acked.len()].clone()
+                    };
+                    let get = GetRequest {
+                        key: key.as_bytes().to_vec(),
+                        include_value: true,
+                        ..GetRequest::default()
+                    };
+                    match read_all(&lc, vec![get]).await {
+                        Ok(results) => {
+                            assert_eq!(results.len(), 1);
+                            assert_eq!(results[0].status, Status::OK, "{key}");
+                            assert_eq!(results[0].value.as_deref(), Some(key.as_bytes()));
+                        }
+                        Err(err) => assert!(matches!(err, LeaderError::NotLeader), "{err}"),
+                    }
+                }
+            }));
+        }
+        tasks.push(env.runtime.spawn({
+            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
+            async move {
+                while !done.get() {
+                    lc.get_status().await;
+                    runtime.sleep(Duration::from_millis(1)).await;
+                }
+            }
+        }));
+
+        let mut heads = Vec::new();
+        let mut term = 1;
+        for round in 0..50 {
+            env.runtime
+                .sleep(Duration::from_millis(round % 7 * 3))
+                .await;
+            if round % 2 == 0 {
+                let frozen = freeze(&lc, term, true).await.unwrap();
+                env.runtime.sleep(Duration::from_millis(1)).await;
+                assert_eq!(lc.get_status().await.head_offset, frozen.head_offset);
+                freeze(&lc, term, false).await.unwrap();
+            }
+            term += 1;
+            let response = new_term(&lc, term).await.unwrap();
+            heads.push((term, head(&response)));
+            become_leader(&lc, term, 1, &[]).await.unwrap();
+        }
+        done.set(true);
+        for task in tasks {
+            task.await;
+        }
+
+        let acked = acked.borrow().clone();
+        assert!(!acked.is_empty());
+        for key in &acked {
+            assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
+        }
+        let entries = entries(&lc).await;
+        for (term, (_, head_offset)) in heads {
+            for entry in entries.iter().filter(|entry| entry.offset > head_offset) {
+                assert!(
+                    entry.term >= term,
+                    "{entry:?} after the head of term {term}"
+                );
+            }
+        }
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
@@ -4512,4 +5140,114 @@ fn sequential(delta: u64) -> PutRequest {
         partition_key: Some("x".into()),
         ..put("a", [0])
     }
+}
+
+impl Env {
+    async fn try_open(&self) -> Result<Rc<Lc>, LeaderError> {
+        LeaderController::open(
+            &self.kv,
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+    }
+
+    fn cold(&self) -> Env {
+        let kv = Factory::new(
+            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        Env {
+            kv: Rc::new(kv),
+            fs: self.fs.clone(),
+            wal: wal::Factory::new(
+                self.fs.clone(),
+                self.runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: "wal".into(),
+                    log: wal::Options {
+                        segment_size: 128 * 1024,
+                        sync_data: true,
+                    },
+                    ..wal::FactoryOptions::default()
+                },
+            ),
+            runtime: self.runtime.clone(),
+            rpc: Rc::clone(&self.rpc),
+        }
+    }
+
+    async fn failing_at<T>(&self, n: u64, call: impl AsyncFnOnce() -> T) -> (T, bool) {
+        let ops = self.fs.ops();
+        self.fs.fail_at(n);
+        let result = call().await;
+        self.fs.stop_failing();
+        (result, self.fs.ops() - ops >= n)
+    }
+
+    async fn corrupt_wal_entry(&self, offset: usize) {
+        let path = Path::new("wal/default/shard-1/0.txnx");
+        let disk = self.fs.open(path, Access::ReadWrite).await.unwrap();
+        let len = disk.len().await.unwrap();
+        let (read, buf) = disk.read(ReadBuf::with_len(len as usize), 0, ()).await;
+        read.unwrap();
+        let codec = Codec::V2;
+        let mut position = 0;
+        for _ in 0..offset {
+            let record = codec.read_record(buf.as_slice(), position).unwrap();
+            position += codec.header_size() + record.payload.len() as u32;
+        }
+        let at = position + codec.header_size();
+        let byte = buf.as_slice()[at as usize] ^ 0xff;
+        let (written, _) = disk
+            .write(WriteBuf::new(vec![byte]), u64::from(at), ())
+            .await;
+        written.unwrap();
+        disk.sync(()).await.unwrap();
+    }
+}
+
+fn for_each_failing_op(mut test: impl FnMut(u64) -> bool) {
+    let mut n = 1;
+    while test(n) {
+        n += 1;
+    }
+}
+
+fn trimmed_wal_options() -> wal::FactoryOptions {
+    wal::FactoryOptions {
+        base_dir: "wal".into(),
+        log: wal::Options {
+            segment_size: 4 * 1024,
+            sync_data: true,
+        },
+        trimmer: wal::TrimmerOptions {
+            retention: Duration::from_secs(3600),
+            check_interval: Duration::from_secs(60),
+        },
+    }
+}
+
+fn assert_released(lc: &Lc) {
+    assert_eq!(lc.status(), ServingStatus::FENCED);
+    let state = lc.state.borrow();
+    assert!(state.leading.is_none());
+    assert!(state.followers.is_empty());
+    assert!(state.observers.is_empty());
+}
+
+fn assert_proposal_error(err: &LeaderError) {
+    assert!(
+        matches!(err, LeaderError::NotLeader | LeaderError::NotApplied { .. }),
+        "{err}"
+    );
 }
