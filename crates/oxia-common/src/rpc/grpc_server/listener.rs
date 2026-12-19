@@ -47,7 +47,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{Call, ConnectionError, HANDSHAKE_TIMEOUT, Service, serve_connection_from};
 use crate::rpc::auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
-use crate::rpc::grpc::Status;
+use crate::rpc::grpc::{MAX_HEADER_LIST_SIZE, Status};
 use crate::rpc::grpcmetrics::RpcType;
 
 #[cfg(test)]
@@ -58,6 +58,15 @@ const FIRST_DELAY: Duration = Duration::from_millis(5);
 
 /// The longest delay after an accept that failed: grpc-go's.
 const MAX_DELAY: Duration = Duration::from_secs(1);
+
+/// The most often that a client may ping the server: Go's
+/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
+/// client that pings more often is sent GOAWAY `too_many_pings`.
+const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
+
+/// Whether a client may ping with no call open: Go's
+/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
+const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 
 /// A server of gRPC on a TCP address, as Go's `defaultGrpcServer`.
 ///
@@ -178,6 +187,11 @@ impl GrpcServer {
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .handshake_timeout(HANDSHAKE_TIMEOUT)
+            // The pings that Go's EnforcementPolicy allows
+            .http2_keepalive_min_time(KEEP_ALIVE_MIN_TIME)
+            .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+            .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
             .tcp_keepalive(Some(crate::rpc::tcp::go_keepalive()))
             // A panic stops the core, as that of any of its tasks does: the
             // shards of the call may be half-updated

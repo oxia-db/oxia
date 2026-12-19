@@ -406,6 +406,13 @@ pub const PREFIX_LEN: usize = 5;
 /// comes near either.
 pub const MAX_SEND_MESSAGE_LEN: usize = i32::MAX as usize - PREFIX_LEN;
 
+/// The most metadata that a call's header block may carry, both ways:
+/// grpc-go's `defaultServerMaxHeaderListSize` and
+/// `defaultClientMaxHeaderListSize`, which Oxia keeps, with no soft limit
+/// below it. grpc-compio's defaults are gRPC C++'s 16 KiB, and 8 KiB from
+/// which it refuses calls at random, which a large bearer token could reach.
+pub(crate) const MAX_HEADER_LIST_SIZE: u32 = 16 << 20;
+
 /// The prefix of a message of `len` bytes, not compressed, or, for a message
 /// longer than [`MAX_SEND_MESSAGE_LEN`], a status with the code that grpc-go
 /// fails the sending with: no message of Oxia's comes near it.
