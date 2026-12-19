@@ -224,6 +224,24 @@ fn test_wal_reopen() {
 }
 
 #[test]
+fn test_wal_reopen_keeps_a_new_segment_across_a_crash() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        wal.close().await.unwrap();
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        append_entries(&wal, 0..5, "v").await;
+        drop(wal);
+        fs.crash();
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        assert_eq!(wal.first_offset(), 0);
+        assert_eq!(wal.last_offset(), 4);
+        assert_eq!(values(&wal, 0..5).await, expected(0..5, "v"));
+    });
+}
+
+#[test]
 fn test_wal_reopen_after_rollovers() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, OPTIONS).await;

@@ -53,6 +53,41 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 }
 
 #[test]
+fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
+    let cluster = Cluster::new(1, 3, NonZeroUsize::new(2).unwrap());
+    cluster.block_on(async {
+        for i in 0..cluster.len() {
+            cluster.start(i).await.unwrap();
+        }
+        let coordinator = Coordinator::new(&cluster);
+        let client = Client::new(&cluster, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 100)));
+        let leader = coordinator.elect().await.unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(client.put(leader, key, b"v").await, Ok(KvStatus::OK));
+        }
+        let follower = (leader + 1) % cluster.len();
+        while coordinator.status(follower).await.unwrap().head_offset < 2 {
+            cluster.runtime().sleep(Duration::from_millis(100)).await;
+        }
+        cluster.crash(follower);
+        cluster.start(follower).await.unwrap();
+        coordinator.add_follower(follower).await.unwrap();
+        let other = (leader + 2) % cluster.len();
+        cluster.crash(other);
+
+        let put = client.put(leader, "d", b"v");
+        let put = cluster
+            .runtime()
+            .timeout(Duration::from_secs(60), put)
+            .await;
+        assert_eq!(put, Ok(Ok(KvStatus::OK)));
+        let status = coordinator.status(follower).await.unwrap();
+        assert_eq!(status.status, ServingStatus::FOLLOWER);
+        assert_eq!(status.head_offset, 3);
+    });
+}
+
+#[test]
 fn test_coordinator_elect_fails_without_a_quorum() {
     let cluster = Cluster::new(1, 3, NonZeroUsize::MIN);
     let coordinator = Coordinator::new(&cluster);

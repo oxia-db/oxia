@@ -439,10 +439,11 @@ fn test_read_write_segment_flush_is_durable() {
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
         assert_eq!(read_text(&rw, 2).await, "entry-2");
-        // A segment whose file was there has no sync of it to do, as in Go
         let ops = fs.ops();
         rw.sync_file_if_needed().await.unwrap();
-        assert_eq!(fs.ops(), ops);
+        assert_eq!(fs.ops(), ops + 2);
+        rw.sync_file_if_needed().await.unwrap();
+        assert_eq!(fs.ops(), ops + 2);
     });
 }
 

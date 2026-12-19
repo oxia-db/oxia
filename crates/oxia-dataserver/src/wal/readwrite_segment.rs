@@ -72,7 +72,8 @@ struct State {
     write_buf: Vec<u8>,
     /// Whether the file may have writes that no sync covers.
     dirty: bool,
-    /// Whether the file was created, or grown, and not synced since.
+    /// Whether the file and its name may not be durable: from the open until
+    /// the first sync.
     pending_file_sync: bool,
     /// Whether a flush, or a truncation, is running.
     flushing: bool,
@@ -91,8 +92,9 @@ impl<F: Fs> ReadWriteSegment<F> {
     /// a segment with no record is `last_crc`, which its first record chains
     /// after.
     ///
-    /// A new file isn't synced here: [`sync_file_if_needed`] does it before
-    /// the first entries are acknowledged.
+    /// The file isn't synced here: [`sync_file_if_needed`] does it before the
+    /// first entries are acknowledged, whether this open created the file or
+    /// an earlier one did, which may have closed it before any sync.
     ///
     /// [`Codec::recover_index`]: super::codec::Codec::recover_index
     /// [`sync_file_if_needed`]: Self::sync_file_if_needed
@@ -157,7 +159,7 @@ impl<F: Fs> ReadWriteSegment<F> {
                 .await
                 .map_err(io_error("failed to extend segment file", path))?;
         }
-        self.state.get_mut().pending_file_sync = extended;
+        self.state.get_mut().pending_file_sync = true;
         let len = len.max(full);
 
         // An index next to a segment reopened for writes is of what the
@@ -458,11 +460,13 @@ impl<F: Fs> ReadWriteSegment<F> {
         state.write_high = to;
     }
 
-    /// Syncs the file once after it was created, in full as the Go segment's
+    /// Syncs the file once after it was opened, in full as the Go segment's
     /// fsync does, and its directory, so that its size and its name are durable
     /// (D22). The log calls it before it acknowledges the first entries of the
     /// segment: creating the segment happens on the path of an append, and
-    /// doesn't wait for the syncs.
+    /// doesn't wait for the syncs. It syncs a segment that it finds whole too,
+    /// where Go's syncs only one it grew: an earlier open may have created it,
+    /// and closed it before any sync, which leaves its name not durable.
     pub async fn sync_file_if_needed(&self) -> Result<(), WalError> {
         if !self.state.borrow().pending_file_sync {
             return Ok(());
