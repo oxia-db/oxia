@@ -69,14 +69,25 @@ const FAMILIES: [(&str, &str, &str); 9] = [
 fn test_add_families_as_go() {
     let text = gather();
 
+    let has_proc = std::path::Path::new("/proc/self/stat").exists();
     let mut values = std::collections::BTreeMap::new();
     for (name, kind, help) in FAMILIES {
         let family = format!("# HELP {name} {help}\n# TYPE {name} {kind}\n{name} ");
-        let at = text
-            .find(&family)
-            .unwrap_or_else(|| panic!("missing {name} in:\n{text}"));
-        let value = text[at + family.len()..].lines().next().unwrap();
-        values.insert(name, value.parse::<f64>().unwrap());
+        let from_limits = matches!(name, "process_max_fds" | "process_virtual_memory_max_bytes");
+        match text.find(&family) {
+            Some(at) => {
+                assert!(has_proc || from_limits, "{name} without /proc in:\n{text}");
+                let value = text[at + family.len()..].lines().next().unwrap();
+                values.insert(name, value.parse::<f64>().unwrap());
+            }
+            None => assert!(!has_proc && !from_limits, "missing {name} in:\n{text}"),
+        }
+    }
+    assert!(values["process_max_fds"] > 0.0);
+    assert!(values["process_virtual_memory_max_bytes"] > 0.0);
+    if !has_proc {
+        assert_eq!(values.len(), 2, "{values:?}");
+        return;
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -87,7 +98,6 @@ fn test_add_families_as_go() {
     assert!(values["process_open_fds"] <= values["process_max_fds"]);
     assert!(values["process_resident_memory_bytes"] > 0.0);
     assert!(values["process_virtual_memory_bytes"] >= values["process_resident_memory_bytes"]);
-    assert!(values["process_virtual_memory_max_bytes"] > 0.0);
     assert!(values["process_network_receive_bytes_total"] >= 0.0);
     assert!(values["process_network_transmit_bytes_total"] >= 0.0);
     let start = values["process_start_time_seconds"];

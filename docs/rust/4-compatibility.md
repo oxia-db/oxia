@@ -527,9 +527,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   (since 0.16.2, whose OpenTelemetry exporter puts `count` in the names, as
   `oxia_server_db_puts_count_total`). So are the nine `process_*` metrics of
   client_golang's process collector, which `oxia-containers` reads: read from `/proc`
-  as Go reads them, under Go's names, help and types, without labels. The text
-  format is the one of OpenTelemetry's Rust exporter, `opentelemetry-prometheus`:
-  the unit and `_total` in the names,
+  as Go reads them, under Go's names, help and types, without labels: without
+  `/proc`, as on macOS, only the two limits, `process_max_fds` and
+  `process_virtual_memory_max_bytes`. The text format is the one of OpenTelemetry's
+  Rust exporter, `opentelemetry-prometheus`: the unit and `_total` in the names,
   `otel_scope_name`, `target_info`, and the series sorted. As Prometheus keeps them,
   the samples are Go's, but for the bounds of the buckets from 1,000,000 up, which are
   written as `le="1000000"` where Go writes `le="1e+06"`: a Prometheus before 3.0
