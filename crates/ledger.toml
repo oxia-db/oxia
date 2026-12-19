@@ -1269,3 +1269,14 @@ TestV2_ReadEmptyIndexFile = { ported = "oxia_dataserver::wal::codec::tests::test
 TestV2_ReadShortIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_short_index" }
 TestV2_ReadWithValidation = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_with_validation" }
 TestV2_RecoveryWithNotEnoughBuf = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recovery_with_not_enough_buf" }
+
+["oxiad/maelstrom"]
+TestShardAssignmentsLeader = { ported = "oxia_testing::maelstrom::assignments::tests::test_shard_assignments_leader" }
+TestMaelstromShardAssignmentClientSendSkipsEmptyAssignments = { not_applicable = "The client of the coordinator's shard assignments: the coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
+# Owed: TestDispatcherSkipsEmptyAssignmentLeaderUpdate, for the dispatcher, which comes with dispatcher.go's port. test_shard_assignments_leader checks that empty assignments name no leader.
+TestSendResponseFailsOnUnserializableMessage = { ported = "oxia_testing::maelstrom::messages::tests::test_send_response_fails_on_unserializable_message" }
+TestSendResponseFailsOnClosedStdout = { ported = "oxia_testing::maelstrom::messages::tests::test_send_response_fails_on_closed_stdout" }
+TestSendErrorRepliesWithGenericCode = { ported = "oxia_testing::maelstrom::messages::tests::test_send_error_replies_with_generic_code" }
+TestSendErrorWithCodeLogsWriteFailure = { ported = "oxia_testing::maelstrom::messages::tests::test_send_error_with_code_logs_write_failure" }
+TestSendStreamErrorLogsWriteFailure = { ported = "oxia_testing::maelstrom::messages::tests::test_send_stream_error_logs_write_failure" }
+TestParseRequestFailsOnMalformedMessage = { ported = "oxia_testing::maelstrom::messages::tests::test_parse_request_fails_on_malformed_message" }
