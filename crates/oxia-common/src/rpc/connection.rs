@@ -43,6 +43,7 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_tls::TlsConnector;
+use grpc_compio::client::GrpcService;
 use h2::client::{ResponseFuture, SendRequest};
 use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
 use http::header::{CONTENT_TYPE, TE, USER_AGENT};
@@ -115,6 +116,9 @@ pub struct Connection {
     authority: Authority,
     metadata: Option<MetadataValueSupplier>,
     on_failure: ConnectionFailureCallback,
+    /// The channel of grpc-compio that the calls go on instead, when the
+    /// dialer gives an endpoint of it: TCP's, without TLS.
+    channel: Option<grpc_compio::client::Channel>,
     health_ping_timeout: Duration,
     /// The HTTP/2 connection that the calls go on, which a call dials when
     /// there is none, or when it broke.
@@ -204,8 +208,15 @@ impl Connection {
             }
             tls
         });
+        let channel = match &tls {
+            None => dialer
+                .grpc_compio_endpoint(address)
+                .map(|endpoint| endpoint.connect_lazy()),
+            Some(_) => None,
+        };
         let connection = Rc::new(Connection {
             runtime: runtime.clone(),
+            channel,
             target: target.to_owned(),
             address: address.to_owned(),
             tls,
@@ -307,6 +318,21 @@ impl Connection {
         if let Some(supplier) = &self.metadata {
             with_outgoing_metadata(&mut metadata, supplier)?;
         }
+        if let Some(channel) = &self.channel {
+            if self.closed.get() {
+                return Err(client_conn_closing());
+            }
+            let mut request = grpc_compio::Request::new(());
+            *request.metadata_mut() = grpc_compio::metadata::MetadataMap::from_headers(metadata);
+            if let Some(timeout) = timeout {
+                request.set_timeout(timeout);
+            }
+            let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
+            let stream = Box::new(stream.map_err(Status::from_compio)?);
+            return Ok(ClientStream {
+                inner: StreamInner::Compio { stream, metrics },
+            });
+        }
         let uri = Uri::builder()
             .scheme(if self.tls.is_some() { "https" } else { "http" })
             .authority(self.authority.clone())
@@ -317,9 +343,10 @@ impl Connection {
             })?;
         let opened = async {
             let http2 = self.transport().await?;
-            http2
-                .open(&self.runtime, uri, metadata, deadline, metrics)
-                .await
+            let stream = http2.open(&self.runtime, uri, metadata, deadline, metrics);
+            Ok(ClientStream {
+                inner: StreamInner::H2(Box::new(stream.await?)),
+            })
         };
         match deadline {
             Some(deadline) => {
@@ -548,6 +575,14 @@ pub trait Dialer {
     /// fails the calls waiting for it with the status it returns, and one that
     /// takes longer than 20 s with `Unavailable`, as grpc-go does.
     fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed;
+
+    /// The endpoint of grpc-compio that reaches `address` without TLS, for the
+    /// calls to go through grpc-compio instead of this dialer: None, by
+    /// default, as only TCP's dialer has one.
+    fn grpc_compio_endpoint(&self, address: &str) -> Option<grpc_compio::client::Endpoint> {
+        let _ = address;
+        None
+    }
 }
 
 /// The dialer of grpc-go: TCP, with the options of Go's sockets, then TLS when
@@ -558,6 +593,21 @@ pub struct TcpDialer;
 impl Dialer for TcpDialer {
     fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
         Box::pin(dial_tcp(address.to_owned(), tls))
+    }
+
+    fn grpc_compio_endpoint(&self, address: &str) -> Option<grpc_compio::client::Endpoint> {
+        let endpoint = grpc_compio::client::Endpoint::from_shared(format!("http://{address}"));
+        let endpoint = endpoint.ok()?;
+        // grpc-go's settings of Oxia's clients, and h2's windows
+        endpoint
+            .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)
+            .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
+            .keep_alive_while_idle(true)
+            .connect_timeout(MIN_CONNECT_TIMEOUT)
+            .initial_stream_window_size(65_535)
+            .initial_connection_window_size(65_535)
+            .user_agent(USER_AGENT_VALUE)
+            .ok()
     }
 }
 
@@ -633,14 +683,14 @@ impl Http2 {
         metadata: HeaderMap,
         deadline: Option<Instant>,
         metrics: Option<Rc<MethodMetrics>>,
-    ) -> Result<ClientStream, Status> {
+    ) -> Result<H2Stream, Status> {
         let head = request_head(uri, metadata, deadline.map(|d| d - runtime.now()));
         let sent = async {
             let mut send_request = self.send_request.clone().ready().await?;
             send_request.send_request(head, false)
         };
         let (response, send) = sent.await.map_err(|error| self.status_of(&error, false))?;
-        Ok(ClientStream::new(
+        Ok(H2Stream::new(
             runtime, self, deadline, response, send, metrics,
         ))
     }
@@ -816,10 +866,138 @@ const USER_AGENT_VALUE: &str = concat!("grpc-rust-oxia/", env!("CARGO_PKG_VERSIO
 /// it ends with.
 ///
 /// One task may send while another receives, through an `Rc`. The deadline
+/// of the call fails both with `DeadlineExceeded`. Dropped before its call has
+/// ended, it resets the call with `CANCEL`, as the cancel of grpc-go's context
+/// does.
+pub struct ClientStream {
+    inner: StreamInner,
+}
+
+enum StreamInner {
+    /// On h2, through a [`Dialer`] of the connection's own.
+    H2(Box<H2Stream>),
+    /// Through grpc-compio, over TCP.
+    Compio {
+        stream: Box<grpc_compio::client::ClientStream>,
+        /// The counters of the method, but for a unary call, which
+        /// [`Connection::invoke`] counts.
+        metrics: Option<Rc<MethodMetrics>>,
+    },
+}
+
+impl fmt::Debug for ClientStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.inner {
+            StreamInner::H2(stream) => stream.fmt(f),
+            StreamInner::Compio { stream, .. } => f
+                .debug_struct("ClientStream")
+                .field("deadline", &stream.deadline())
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl ClientStream {
+    /// Sends `message`, once there is room for it, as grpc-go's `SendMsg`.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with, once it has ended, which may be
+    /// `Ok` when the server ended it first, where grpc-go returns `io.EOF`;
+    /// `Internal` after [`close_send`](Self::close_send); and
+    /// `ResourceExhausted` for a message over
+    /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
+    pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
+        match &self.inner {
+            StreamInner::H2(stream) => stream.send_msg(message).await,
+            StreamInner::Compio { stream, metrics } => {
+                let sent = stream.send_message(message).await;
+                sent.map_err(Status::from_compio)?;
+                if let Some(metrics) = metrics {
+                    metrics.sent();
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Ends the request, as grpc-go's `CloseSend`. It does nothing once the
+    /// request or the call has ended.
+    pub fn close_send(&self) {
+        match &self.inner {
+            StreamInner::H2(stream) => stream.close_send(),
+            StreamInner::Compio { stream, .. } => stream.close_send(),
+        }
+    }
+
+    /// The next message of the response, or None once the call has ended
+    /// with `Ok`, as grpc-go's `RecvMsg`.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with, when it isn't `Ok`: the server's,
+    /// or that of a failure, such as `Unavailable` for a connection that
+    /// broke.
+    pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
+        match &self.inner {
+            StreamInner::H2(stream) => stream.recv_msg().await,
+            StreamInner::Compio { stream, metrics } => {
+                let received = stream.message().await.map_err(Status::from_compio);
+                if let Some(metrics) = metrics {
+                    match &received {
+                        Ok(Some(_)) => metrics.received(),
+                        Ok(None) => metrics.handled_with(Code::Ok),
+                        Err(status) => metrics.handled_with(status.code()),
+                    }
+                }
+                received
+            }
+        }
+    }
+
+    /// Ends the call with `status`, and returns it: on h2, it resets the call
+    /// with `CANCEL`.
+    fn fail(&self, status: Status) -> Status {
+        match &self.inner {
+            StreamInner::H2(stream) => stream
+                .state
+                .borrow_mut()
+                .finish(status, Some(Reason::CANCEL)),
+            StreamInner::Compio { .. } => status,
+        }
+    }
+
+    /// The single message of the response, after which the call ends with
+    /// `Ok`, as grpc-go's unary calls and `CloseAndRecv` take it.
+    async fn recv_single(&self) -> Result<Bytes, Status> {
+        match &self.inner {
+            StreamInner::H2(stream) => stream.recv_single().await,
+            StreamInner::Compio { .. } => {
+                let Some(message) = self.recv_msg().await? else {
+                    let message = "cardinality violation: received no response message from \
+                                   non-server-streaming RPC";
+                    return Err(Status::new(Code::Internal, message));
+                };
+                match self.recv_msg().await? {
+                    None => Ok(message),
+                    Some(_) => {
+                        let message = "cardinality violation: expected <EOF> for non \
+                                       server-streaming RPCs, but received another message";
+                        Err(Status::new(Code::Internal, message))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A [`ClientStream`] on h2.
+///
+/// One task may send while another receives, through an `Rc`. The deadline
 /// of the call fails both with `DeadlineExceeded`, and resets the call with
 /// `CANCEL`, as grpc-go does. Dropped before its call has ended, it resets the
 /// call with `CANCEL`, as the cancel of grpc-go's context does.
-pub struct ClientStream {
+struct H2Stream {
     runtime: Runtime,
     http2: Rc<Http2>,
     deadline: Option<Instant>,
@@ -829,7 +1007,7 @@ pub struct ClientStream {
     metrics: Option<Rc<MethodMetrics>>,
 }
 
-impl fmt::Debug for ClientStream {
+impl fmt::Debug for H2Stream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientStream")
             .field("deadline", &self.deadline)
@@ -837,7 +1015,7 @@ impl fmt::Debug for ClientStream {
     }
 }
 
-impl ClientStream {
+impl H2Stream {
     fn new(
         runtime: &Runtime,
         http2: Rc<Http2>,
@@ -846,7 +1024,7 @@ impl ClientStream {
         send: SendStream<Chunk>,
         metrics: Option<Rc<MethodMetrics>>,
     ) -> Self {
-        ClientStream {
+        H2Stream {
             runtime: runtime.clone(),
             http2,
             deadline,
@@ -874,7 +1052,7 @@ impl ClientStream {
     /// `Internal` after [`close_send`](Self::close_send); and
     /// `ResourceExhausted` for a message over
     /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
-    pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
+    async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
         let mut chunk = Some(Chunk::new(message)?);
         let sent = self
             .with_deadline(|state, cx| state.poll_send(cx, &mut chunk, &self.http2))
@@ -887,7 +1065,7 @@ impl ClientStream {
 
     /// Ends the request, as grpc-go's `CloseSend`. It does nothing once the
     /// request or the call has ended.
-    pub fn close_send(&self) {
+    fn close_send(&self) {
         let mut state = self.state.borrow_mut();
         if !state.send_closed && state.status.is_none() {
             // Fails only when the stream is closed, and then nothing goes out
@@ -905,7 +1083,7 @@ impl ClientStream {
     /// or that of a failure, as grpc-go gives it, such as `Unavailable` for a
     /// connection that broke, or `Internal` for a response that ends in the
     /// middle of a message, or without trailers.
-    pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
+    async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
         let received = self
             .with_deadline(|state, cx| state.poll_recv(cx, &self.http2, self.expired()))
             .await;
@@ -970,7 +1148,7 @@ impl ClientStream {
     }
 }
 
-impl Drop for ClientStream {
+impl Drop for H2Stream {
     fn drop(&mut self) {
         let state = self.state.get_mut();
         if state.status.is_none() {
@@ -1339,12 +1517,7 @@ impl<Req: Message, Res: Message> GenericClientStream<Req, Res> {
     }
 
     fn decode(&self, message: &[u8]) -> Result<Res, Status> {
-        decode(message).map_err(|status| {
-            self.stream
-                .state
-                .borrow_mut()
-                .finish(status, Some(Reason::CANCEL))
-        })
+        decode(message).map_err(|status| self.stream.fail(status))
     }
 }
 

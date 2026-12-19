@@ -1713,7 +1713,9 @@ async fn open(runtime: &Runtime, http2: &Rc<Http2>, timeout: Option<Duration>) -
     let uri = Uri::from_static("http://a:1/test.Fake/Unary");
     let deadline = timeout.map(|timeout| runtime.now() + timeout);
     let opened = Rc::clone(http2).open(runtime, uri, HeaderMap::new(), deadline, None);
-    opened.await.unwrap()
+    ClientStream {
+        inner: StreamInner::H2(Box::new(opened.await.unwrap())),
+    }
 }
 
 /// A response with `fields`.
