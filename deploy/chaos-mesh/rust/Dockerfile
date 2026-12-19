@@ -12,11 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The image of the chaos test's Rust leg: the repository's image, whose
-# `oxia server` starts the Rust data server, oxia-rs, in place of Go's. The
-# helm chart runs `oxia server`; the coordinator, the probes and perf stay Go.
+# The image of the chaos test's rust and mixed legs: the repository's image,
+# whose `oxia server` starts the Rust data server, oxia-rs, in place of Go's:
+# in every pod (DATA_SERVERS=rust), or in the pods of odd ordinal
+# (DATA_SERVERS=mixed). The helm chart runs `oxia server`; the coordinator, the
+# probes and perf stay Go.
 ARG BASE=oxia:latest
 FROM ${BASE}
+
+ARG DATA_SERVERS=rust
+ENV OXIA_DATA_SERVERS=${DATA_SERVERS}
 
 # Before /oxia/bin in the PATH
 COPY --chmod=0755 oxia /usr/local/bin/oxia

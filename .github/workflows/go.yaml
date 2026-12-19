@@ -40,8 +40,9 @@ jobs:
   # The jobs below skip a pull request that changes only the Rust workspace. A
   # job skipped by its condition satisfies a required check. If this job fails,
   # its outputs are empty and they run; on a push to main, it doesn't run, and
-  # neither do its outputs skip them. The Rust leg of Chaos Mesh runs for the
-  # Rust workspace, the image and the chaos test themselves.
+  # neither do its outputs skip them. The rust and mixed legs of Chaos Mesh run
+  # for the Rust workspace, the image and the chaos test themselves; the mixed
+  # leg runs for the Go code too.
   changes:
     name: Changes
     if: github.event_name == 'pull_request'
@@ -184,7 +185,9 @@ jobs:
         run: make check-coverage
 
   # The data servers of the go leg are Go's, those of the rust leg oxia-rs,
-  # under the Go coordinator. The rust leg isn't a required check.
+  # under the Go coordinator. The mixed leg runs both: Go's in the pods of even
+  # ordinal, oxia-rs in the others, so that leaders and followers of each kind
+  # replicate to the other. The rust and mixed legs aren't required checks.
   chaos-mesh:
     name: Chaos Mesh (${{ matrix.impl }})
     needs: changes
@@ -193,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        impl: [go, rust]
+        impl: [go, rust, mixed]
         exclude:
           - impl: ${{ needs.changes.outputs.go == 'false' && 'go' || 'none' }}
           - impl: ${{ needs.changes.outputs.rust == 'false' && 'rust' || 'none' }}
@@ -210,10 +213,10 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: docker build -t oxia:latest .
       - name: Build docker of the Rust data server
-        if: matrix.impl == 'rust'
+        if: matrix.impl != 'go'
         env:
           DOCKER_BUILDKIT: "1"
-        run: docker build -t oxia:latest deploy/chaos-mesh/rust
+        run: docker build -t oxia:latest --build-arg DATA_SERVERS=${{ matrix.impl }} deploy/chaos-mesh/rust
 
       - uses: helm/kind-action@v1.14.0
         with:
@@ -233,13 +236,28 @@ jobs:
           kubectl -n oxia run perf \
             --image=oxia:latest --image-pull-policy=Never \
             --command -- oxia perf -a oxia:6648
-      - name: Check that the data servers are oxia-rs
-        if: matrix.impl == 'rust'
+      - name: Check which data servers are oxia-rs
+        if: matrix.impl != 'go'
         run: |
           kubectl -n oxia wait pod -l app.kubernetes.io/component=server --for=condition=Ready --timeout=5m
+          rust=0
+          go=0
           for pod in $(kubectl -n oxia get pods -l app.kubernetes.io/component=server -o name); do
-            kubectl -n oxia logs "$pod" -c server | grep "oxia_rs::server: Started the data server"
+            logs=$(kubectl -n oxia logs "$pod" -c server)
+            if [ "${{ matrix.impl }}" = rust ] || [ $(( ${pod##*-} % 2 )) -eq 1 ]; then
+              grep "oxia_rs::server: Started the data server" <<< "$logs"
+              rust=$((rust + 1))
+            else
+              grep "Chaos test: the data server is go's" <<< "$logs"
+              if grep "oxia_rs" <<< "$logs"; then exit 1; fi
+              go=$((go + 1))
+            fi
           done
+          echo "$rust data servers are oxia-rs, $go Go's"
+          if [ "${{ matrix.impl }}" = mixed ] && { [ $rust -eq 0 ] || [ $go -eq 0 ]; }; then
+            echo "The mixed leg needs data servers of both kinds"
+            exit 1
+          fi
       - name: Encode chaos-mesh config
         run: echo "CFG_BASE64=$(base64 -w0 deploy/chaos-mesh/chaos-mesh.yaml)" >> $GITHUB_ENV
       - name: Run chaos-mesh
