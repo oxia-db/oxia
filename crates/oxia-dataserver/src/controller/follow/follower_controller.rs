@@ -16,40 +16,56 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use buffa::{DecodeError, EnumValue, Message, MessageView};
 use bytes::Bytes;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
+use oxia_common::crc::Checksum;
 use oxia_common::feature;
-use oxia_common::metric::{LatencyHistogram, labels_for_shard, new_latency_histogram};
+use oxia_common::metric::{
+    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
+};
 use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
-    GetStatusResponse, KeySortingType, NewTermOptionsView, NewTermRequestView, NewTermResponse,
-    ServingStatus, SnapshotChunkView, SnapshotResponse, TruncateRequestView, TruncateResponse,
+    GetStatusResponse, KeySortingType, LogEntry, LogEntryView, NewTermOptionsView,
+    NewTermRequestView, NewTermResponse, ServingStatus, SnapshotChunkView, SnapshotResponse,
+    TruncateRequestView, TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, RwLock, watch};
 
-use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
+use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams, unless_canceled};
+use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::get_log_state;
-use crate::controller::statemachine::StateMachineError;
+use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
+/// How long the state applier first waits to retry an entry that fails, as
+/// Go's `DefaultInitialInterval`; it waits half as long again after each
+/// failure, up to [`MAX_RETRY_INTERVAL`], with a jitter of half of it.
+const INITIAL_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
 /// The follower of a shard, as Go's `followerController`: it appends to its
-/// log what the leader of its term replicates to it, and acknowledges what it
-/// synced. It takes the terms that the coordinator gives it, truncates its log
-/// to the head the leader of the term chose, and installs the snapshots that a
-/// leader sends it in place of the entries it trimmed.
+/// log what the leader of its term replicates to it, acknowledges what it
+/// synced, and applies to its database the entries up to the commit offset
+/// that the leader advertises. It takes the terms that the coordinator gives
+/// it, truncates its log to the head the leader of the term chose, and
+/// installs the snapshots that a leader sends it in place of the entries it
+/// trimmed.
 ///
 /// Its gate, as Go's lock, is the read-write lock that the changes of term,
-/// of log and of database close.
+/// of log and of database close, and the task that applies the entries passes,
+/// one entry at a time.
 pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
@@ -57,6 +73,7 @@ pub struct FollowerController<F: Fs> {
     kv_factory: Rc<kvstore::Factory<F>>,
     rw_mutex: RwLock<()>,
     closed: Cell<bool>,
+    cancel: watch::Sender<bool>,
     status: Rc<Cell<ServingStatus>>,
     term: Cell<i64>,
     /// The commit offset already applied in the database.
@@ -69,7 +86,12 @@ pub struct FollowerController<F: Fs> {
     /// None while a snapshot replaces it, or once closed.
     db: RefCell<Option<Rc<Db<F>>>>,
     log_synchronizer: RefCell<Option<Rc<LogSynchronizer<F>>>>,
+    /// Incremented when a snapshot replaces the log and the database: the
+    /// state applier discards the entries it read before.
+    snapshot_generation: Cell<u64>,
     state_applier_cond: Rc<Notify>,
+    /// Awaited once, by the shut down.
+    state_applier: RefCell<JoinHandle<()>>,
     metrics: Metrics,
 }
 
@@ -86,9 +108,12 @@ impl<F: Fs> fmt::Debug for FollowerController<F> {
     }
 }
 
-/// What a follower records of its appends, as Go's `followerController`.
+/// What a follower records of its appends and of its checksums, as Go's
+/// `followerController`: a replica that diverges shows in the checksums.
 struct Metrics {
     write_latency: Rc<LatencyHistogram>,
+    checksum: SyncGauge,
+    wal_checksum: SyncGauge,
 }
 
 impl Metrics {
@@ -100,6 +125,18 @@ impl Metrics {
                 "Latency for write operations in the follower",
                 &labels,
             )),
+            checksum: new_sync_gauge(
+                "oxia_dataserver_db_checksum_count",
+                "The current DB checksum value",
+                Unit::NONE,
+                &labels,
+            ),
+            wal_checksum: new_sync_gauge(
+                "oxia_dataserver_wal_checksum_count",
+                "The current WAL checksum value",
+                Unit::NONE,
+                &labels,
+            ),
         }
     }
 }
@@ -107,8 +144,9 @@ impl Metrics {
 impl<F: Fs + 'static> FollowerController<F> {
     /// Opens the follower of `shard` of `namespace`, as Go's
     /// `NewFollowerController`: its database, with the key sorting of
-    /// `new_term_options`, or its own without one, then its log. It is fenced
-    /// if its database recorded a term, and else no member of the shard.
+    /// `new_term_options`, or its own without one, then its log, and starts
+    /// the task that applies the committed entries. It is fenced if its
+    /// database recorded a term, and else no member of the shard.
     ///
     /// # Errors
     ///
@@ -147,13 +185,14 @@ impl<F: Fs + 'static> FollowerController<F> {
         } else {
             ServingStatus::NOT_MEMBER
         };
-        let fc = Rc::new(FollowerController {
+        let fc = Rc::new_cyclic(|fc| FollowerController {
             namespace: namespace.to_owned(),
             shard,
-            runtime,
+            runtime: runtime.clone(),
             kv_factory,
             rw_mutex: RwLock::new(()),
             closed: Cell::new(false),
+            cancel: watch::Sender::new(false),
             status: Rc::new(Cell::new(status)),
             term: Cell::new(raw_term),
             commit_offset,
@@ -162,7 +201,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             wal,
             db: RefCell::new(Some(Rc::new(db))),
             log_synchronizer: RefCell::new(None),
+            snapshot_generation: Cell::new(0),
             state_applier_cond: Rc::new(Notify::new()),
+            state_applier: RefCell::new(runtime.spawn(state_applier(Weak::clone(fc)))),
             metrics: Metrics::new(namespace, shard),
         });
         let _ = controller.set(Rc::downgrade(&fc));
@@ -177,8 +218,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         Ok(fc)
     }
 
-    /// Closes the follower, as Go's `Close`: it ends the replication stream,
-    /// and closes the log and the database. Closing it again does nothing.
+    /// Closes the follower, as Go's `Close`: it stops applying entries, ends
+    /// the replication stream, and closes the log and the database. Closing it
+    /// again does nothing.
     ///
     /// # Errors
     ///
@@ -212,6 +254,8 @@ impl<F: Fs + 'static> FollowerController<F> {
     }
 
     async fn shut_down(&self, delete: bool) -> Result<(), FollowerError> {
+        self.cancel.send_replace(true);
+        std::future::poll_fn(|cx| Pin::new(&mut *self.state_applier.borrow_mut()).poll(cx)).await;
         let _lock = self.rw_mutex.write().await;
         let synchronizer = self.log_synchronizer.borrow_mut().take();
         if let Some(synchronizer) = synchronizer {
@@ -340,8 +384,8 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// Fences the follower in the term of `request`, as Go's `NewTerm`: it
     /// ends the replication stream, records the term, with its options, and
     /// returns the head of its log and its commit offset, for the election.
-    /// The commit offset is the highest that the leader advertised, or that of
-    /// its database.
+    /// The commit offset is the highest that the leader advertised, which the
+    /// follower applies, or that of its database.
     ///
     /// # Errors
     ///
@@ -435,6 +479,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             .sync()
             .await
             .map_err(|e| unavailable("wal sync failed", e))?;
+        self.state_applier_cond.notify_one();
         let (head_entry_id, db_commit_offset) =
             match get_log_state::<F, FollowerError>(&self.wal, &db).await {
                 Ok(state) => state,
@@ -654,6 +699,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             });
         }
 
+        self.snapshot_generation
+            .set(self.snapshot_generation.get() + 1);
         self.wal
             .clear()
             .await
@@ -857,6 +904,22 @@ impl<F: Fs + 'static> FollowerController<F> {
         }
     }
 
+    /// Whether the database enabled `feature`, as Go's `IsFeatureEnabled`.
+    pub fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db
+            .borrow()
+            .as_ref()
+            .is_some_and(|db| db.features().contains(feature))
+    }
+
+    /// The checksum of the database, as Go's `Checksum`.
+    pub fn checksum(&self) -> Checksum {
+        self.db
+            .borrow()
+            .as_ref()
+            .map_or(Checksum(0), |db| db.checksum())
+    }
+
     fn log_synchronizer_is_valid(&self) -> bool {
         self.log_synchronizer
             .borrow()
@@ -868,9 +931,219 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.db.borrow().clone().ok_or(DbError::Closed.into())
     }
 
+    async fn apply_committed_entries(
+        &self,
+        max_inclusive: i64,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<(), FollowerError> {
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            min_exclusive = self.commit_offset.get(),
+            max_inclusive,
+            head_offset = self.wal.last_offset(),
+            "Apply committed entries"
+        );
+        if max_inclusive <= self.commit_offset.get() {
+            return Ok(());
+        }
+        let (snapshot_generation, max_inclusive) = {
+            let _lock = self.rw_mutex.read().await;
+            (
+                self.snapshot_generation.get(),
+                max_inclusive.min(self.wal.last_offset()),
+            )
+        };
+        while self.commit_offset.get() < max_inclusive {
+            let first_appended = self
+                .apply_appended_entries(snapshot_generation, max_inclusive, callback)
+                .await?;
+            let commit_offset = self.commit_offset.get();
+            let wal_max_inclusive = max_inclusive.min(first_appended - 1);
+            if wal_max_inclusive <= commit_offset {
+                return Ok(());
+            }
+            self.apply_wal_entries(snapshot_generation, wal_max_inclusive, callback)
+                .await?;
+            if self.commit_offset.get() == commit_offset {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_appended_entries(
+        &self,
+        snapshot_generation: u64,
+        max_inclusive: i64,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<i64, FollowerError> {
+        loop {
+            let _lock = self.rw_mutex.read().await;
+            let synchronizer = self
+                .log_synchronizer
+                .borrow()
+                .clone()
+                .filter(|synchronizer| {
+                    synchronizer.is_valid() && self.snapshot_generation.get() == snapshot_generation
+                });
+            let Some(synchronizer) = synchronizer else {
+                return Ok(i64::MAX);
+            };
+            let offset = self.commit_offset.get() + 1;
+            if offset > max_inclusive {
+                return Ok(i64::MAX);
+            }
+            let (next, first_offset) = synchronizer.appended.borrow_mut().take(offset);
+            let Some(next) = next else {
+                return Ok(first_offset);
+            };
+            self.apply_entry(&next.entry, next.entry_crc, callback)
+                .await?;
+        }
+    }
+
+    async fn apply_wal_entries(
+        &self,
+        snapshot_generation: u64,
+        max_inclusive: i64,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<(), FollowerError> {
+        let (mut reader, mut offset) = {
+            let _lock = self.rw_mutex.read().await;
+            if self.snapshot_generation.get() != snapshot_generation {
+                return Ok(());
+            }
+            let commit_offset = self.commit_offset.get();
+            let reader = self.wal.reader(commit_offset).map_err(|error| {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    %error,
+                    "Error opening reader used for applying committed entries"
+                );
+                error
+            })?;
+            (reader, commit_offset + 1)
+        };
+        let mut buf = Vec::new();
+        while offset <= max_inclusive && reader.has_next() {
+            let record = match reader.read_next(&mut buf).await {
+                Ok(record) => record,
+                Err(error) => {
+                    tracing::error!(
+                        namespace = self.namespace,
+                        shard = self.shard,
+                        %error,
+                        "Error reading committed entry"
+                    );
+                    return Err(error.into());
+                }
+            };
+            let entry = LogEntryView::decode_view(record.payload)
+                .map_err(StateMachineError::InvalidEntry)?;
+            tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                offset = entry.offset,
+                "Reading entry"
+            );
+            let _lock = self.rw_mutex.read().await;
+            if self.snapshot_generation.get() != snapshot_generation {
+                tracing::info!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    offset = entry.offset,
+                    "Discarded the committed entries read before the snapshot install"
+                );
+                return Ok(());
+            }
+            self.apply_entry_view(&entry, record.payload_crc, callback)
+                .await?;
+            offset += 1;
+        }
+        Ok(())
+    }
+
+    async fn apply_entry(
+        &self,
+        entry: &LogEntry,
+        entry_crc: u32,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<(), FollowerError> {
+        let view = LogEntryView {
+            term: entry.term,
+            offset: entry.offset,
+            value: &entry.value,
+            timestamp: entry.timestamp,
+            ..LogEntryView::default()
+        };
+        self.apply_entry_view(&view, entry_crc, callback).await
+    }
+
+    /// Applies the committed entry that follows the commit offset, whose
+    /// record in the log has the CRC `entry_crc`. The caller holds the read
+    /// lock: a snapshot installed after it sets its own commit offset, which
+    /// must not be moved back.
+    async fn apply_entry_view(
+        &self,
+        entry: &LogEntryView<'_>,
+        entry_crc: u32,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<(), FollowerError> {
+        let db = self.db()?;
+        let response = &mut WriteResponse::default();
+        let checksum = apply_log_entry(&db, entry, callback, response).await?;
+        self.commit_offset.set(entry.offset);
+        if let Some(checksum) = checksum {
+            self.metrics.checksum.record(i64::from(checksum.0));
+            self.metrics.wal_checksum.record(i64::from(entry_crc));
+        }
+        Ok(())
+    }
+
     fn now_millis(&self) -> u64 {
         let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+async fn state_applier<F: Fs + 'static>(fc: Weak<FollowerController<F>>) {
+    let mut callback = WrapperUpdateCallback::default();
+    let mut interval = INITIAL_RETRY_INTERVAL;
+    while let Some(controller) = fc.upgrade() {
+        let cancel = controller.cancel.clone();
+        let cond = Rc::clone(&controller.state_applier_cond);
+        let runtime = controller.runtime.clone();
+        let max_inclusive = controller.advertised_commit_offset.get();
+        let applied = controller
+            .apply_committed_entries(max_inclusive, &mut callback)
+            .await;
+        let waited = match applied {
+            Ok(()) => {
+                interval = INITIAL_RETRY_INTERVAL;
+                drop(controller);
+                unless_canceled(&cancel, cond.notified()).await
+            }
+            Err(error) => {
+                let jitter = runtime.random_below(1001) as f64 / 1000.0;
+                let delay = interval.mul_f64(0.5 + jitter);
+                interval = interval.mul_f64(1.5).min(MAX_RETRY_INTERVAL);
+                tracing::error!(
+                    namespace = controller.namespace,
+                    shard = controller.shard,
+                    term = controller.term.get(),
+                    %error,
+                    retry_after = ?delay,
+                    "State applier failed, retrying"
+                );
+                drop(controller);
+                unless_canceled(&cancel, runtime.sleep(delay)).await
+            }
+        };
+        if waited.is_none() {
+            return;
+        }
     }
 }
 
@@ -1055,7 +1328,7 @@ pub enum FollowerError {
     /// The database failed.
     #[error("{0}")]
     Db(#[from] DbError),
-    /// An entry of the log doesn't decode.
+    /// An entry of the log doesn't apply.
     #[error("{0}")]
     Apply(#[from] StateMachineError),
     /// The database failed, and so did opening it again as it was, as Go's

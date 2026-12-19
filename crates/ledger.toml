@@ -379,7 +379,29 @@ TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controll
 TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard_wrong_term" }
 TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_closed" }
-# Owed: TestFollower_GetStatus, for the entries that the leader replicates and commits, which come with the log synchronizer and the state applier. test_follower_get_status checks the status of a follower over a log and a database written before.
+TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_get_status" }
+TestFollower = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower" }
+TestReadingUpToCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_reading_up_to_commit_offset" }
+TestFollower_AdvanceCommitOffsetToHead = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_advance_commit_offset_to_head" }
+TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_duplicate_new_term_in_follower_state" }
+TestFollower_CommitOffsetLastEntry = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_commit_offset_last_entry" }
+TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_rejected_write" }
+# Owed: TestFollower_InstallSnapshotWhileApplyingEntries, for an install that races the state applier, which comes with a seam that pauses the applier at a named point.
+# Owed: TestFollower_InstallSnapshotBelowAppliedEntries, for an install that races the state applier, which comes with a seam that pauses the applier at a named point.
+# Owed: TestFollower_AppliesReceivedEntriesWithoutReadingWal, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollower_ReadsEachCommittedEntryOnce, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollowerStateApplierRetriesFailedApply, for a read of the log that fails once, which comes with a hook of the log. test_follower_controller_state_applier_retries_entries_failing_to_apply checks the retries.
+# Owed: TestFollower_ReadsEntriesPastAppendedBoundFromWal, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollower_AppliesEntriesOnceSynced, for a log whose syncs lag, which comes with a hook of the log.
+# Owed: TestFollower_AppliesEntriesReplacedAfterTruncate, for the truncation of entries that the stream kept, which comes with a port of the scenario.
+# Owed: TestFollower_NewTermWaitsForPendingSyncs, for a sync held while a new term comes, which comes with a hook of the log.
+# Owed: TestFollowerControllerNewTermWakesTheStateApplier, for the syncs held until the stream closed, which come with a hook of the log. test_follower_controller_new_term_wakes_the_state_applier checks that the entries up to the commit offset are applied after the new term.
+# Owed: TestFollowerControllerStateApplierRetriesWalReadFailures, for the reads of the log that fail, which come with a hook of the log.
+TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
+# Owed: TestFollowerControllerStateApplierRetriesEntriesFailingToApply, for an entry that applies once retried, which comes with a hook of the database. test_follower_controller_state_applier_retries_entries_failing_to_apply checks that an entry that fails to apply is retried.
+# Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive, for a reader of the log handed to the loop, which comes with a hook of the log.
+# Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd, for a reader of the log handed to the loop, which comes with a hook of the log.
+TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_state_applier_logs_at_debug_level" }
 TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_new_term_rejects_unsupported_feature" }
 TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_invalid_namespace_does_not_escape_data_dir" }
 TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_closes_database_on_wal_failure" }
