@@ -693,6 +693,20 @@ TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_offset_gauges_while_leading" }
 TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_the_observer_ack_offset_gauge" }
+TestLeaderController_ReadDoesNotWaitForStalledAppend = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_read_does_not_wait_for_stalled_append" }
+TestLeaderController_DeleteShard = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_delete_shard" }
+TestLeaderController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_delete_shard_of_an_earlier_term" }
+TestLeaderController_IsFeatureEnabled = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_is_feature_enabled" }
+TestLeaderController_IsFeatureEnabled_NoFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_is_feature_enabled_no_features" }
+TestLeaderControllerRejectsReadsWhenNotLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_rejects_reads_when_not_leader" }
+# TestLeaderControllerReadStopsOnError, TestLeaderControllerListStopsOnError, TestLeaderControllerRangeScanStopsOnError: their "canceled" cases end a read through its context, which the Rust reads don't have: their caller cancels them by dropping their future.
+TestLeaderControllerReadStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_read_stops_on_error" }
+TestLeaderControllerListStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_list_stops_on_error" }
+TestLeaderControllerRangeScanStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_range_scan_stops_on_error" }
+TestLeaderControllerWriteFailsWhenTheWalAppendFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write_fails_when_the_wal_append_fails" }
+TestLeaderControllerDeleteShardFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_status_and_delete_shard_once_closed" }
+TestLeaderControllerDeleteShardFailsWhenTheWalFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_delete_shard_fails_when_the_wal_fails" }
+TestLeaderControllerLogsRequestsAtDebugLevel = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_logs_requests_at_debug_level" }
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }

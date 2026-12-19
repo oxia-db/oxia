@@ -1014,7 +1014,7 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
 }
 
 /// The deletion of the shard removes its log and its database: a leader opened
-/// again starts from nothing. Not in the Go tests.
+/// again starts from nothing.
 #[test]
 fn test_leader_controller_delete_shard() {
     simulate(async |env| {
@@ -1037,7 +1037,6 @@ fn test_leader_controller_delete_shard() {
 }
 
 /// The deletion of a term before the shard's closes it, and keeps its data.
-/// Not in the Go tests.
 #[test]
 fn test_leader_controller_delete_shard_of_an_earlier_term() {
     simulate(async |env| {
@@ -1085,6 +1084,63 @@ fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
 }
 
 #[test]
+fn test_leader_controller_delete_shard_fails_when_the_wal_fails() {
+    let mut failed = 0;
+    for n in 1..=20 {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            env.fs.fail_at(n);
+            let result = delete_shard(&lc, 1).await;
+            env.fs.stop_failing();
+            assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+            if let Err(LeaderError::Wal(_)) = result {
+                failed += 1;
+            }
+        });
+    }
+    assert!(failed > 0);
+}
+
+#[test]
+fn test_leader_controller_write_fails_when_the_wal_append_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        env.fs.fail_at(1);
+        let err = write(&lc, "a").await.unwrap_err();
+        env.fs.stop_failing();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        let _ = lc.close().await;
+    });
+}
+
+#[test]
+fn test_leader_controller_is_feature_enabled() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        assert!(!lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])
+            .await
+            .unwrap();
+        env.eventually(|| lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM))
+            .await;
+        assert!(!lc.is_feature_enabled(Feature::FEATURE_UNKNOWN));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_is_feature_enabled_no_features() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        assert!(!lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_get_status() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -1111,7 +1167,7 @@ fn test_leader_controller_get_status() {
 }
 
 /// A closed shard reports its status without the statistics of a database,
-/// and refuses its deletion. Not in the Go tests.
+/// and refuses its deletion.
 #[test]
 fn test_leader_controller_get_status_and_delete_shard_once_closed() {
     simulate(async |env| {
@@ -1309,6 +1365,229 @@ fn test_leader_controller_close_waits_for_inflight_read() {
         close.await.unwrap();
         assert_eq!(second.await.unwrap(), 2);
     });
+}
+
+#[test]
+fn test_leader_controller_read_does_not_wait_for_stalled_append() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
+
+        let turn = lc.proposing.lock().await;
+        let stalled = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { lc.write(puts(vec![put("b", "value-b")])).await }
+        });
+        env.runtime.sleep(Duration::from_millis(100)).await;
+        let response = read_one(&lc, get_value("a")).await;
+        assert_eq!(response.value, Some(b"value-a".to_vec()));
+
+        let returned = Rc::new(Cell::new(false));
+        let new_term = env.runtime.spawn({
+            let (lc, returned) = (Rc::clone(&lc), Rc::clone(&returned));
+            async move {
+                let response = new_term(&lc, 2).await;
+                returned.set(true);
+                response
+            }
+        });
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!returned.get());
+
+        drop(turn);
+        let response = new_term.await.unwrap();
+        assert_eq!(head(&response), (1, 1));
+        let _ = stalled.await;
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_rejects_reads_when_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let err = lc.get_sequence_updates(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = lc
+            .list(&ListRequestView::default(), async |_: &[u8]| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = lc
+            .range_scan(&RangeScanRequestView::default(), async |_: &GetResponse| {
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_read_stops_on_error() {
+    fails_at_each_operation(async |lc| {
+        read_all(lc, vec![get_value("k100"), get_value("k150")])
+            .await
+            .map(drop)
+    });
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        let request = ReadRequest {
+            shard: Some(SHARD),
+            gets: vec![get_value("a"), get_value("b")],
+            ..ReadRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+        let mut keys = 0;
+        let err = lc
+            .read(&view, async |_: &GetResponse| {
+                keys += 1;
+                Err(LeaderError::Cancelled)
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(keys, 1);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_list_stops_on_error() {
+    fails_at_each_operation(async |lc| {
+        let request = ListRequestView {
+            start_inclusive: b"k100",
+            end_exclusive: b"k150",
+            ..ListRequestView::default()
+        };
+        lc.list(&request, async |_: &[u8]| Ok(())).await
+    });
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        let request = ListRequestView {
+            start_inclusive: b"a",
+            end_exclusive: b"c",
+            ..ListRequestView::default()
+        };
+        let mut keys = Vec::new();
+        let err = lc
+            .list(&request, async |key: &[u8]| {
+                keys.push(key.to_vec());
+                Err(LeaderError::Cancelled)
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(keys, [b"a"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_range_scan_stops_on_error() {
+    fails_at_each_operation(async |lc| {
+        let request = RangeScanRequestView {
+            start_inclusive: b"k100",
+            end_exclusive: b"k150",
+            ..RangeScanRequestView::default()
+        };
+        lc.range_scan(&request, async |_: &GetResponse| Ok(()))
+            .await
+    });
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        let request = RangeScanRequestView {
+            start_inclusive: b"a",
+            end_exclusive: b"c",
+            ..RangeScanRequestView::default()
+        };
+        let mut keys = Vec::new();
+        let err = lc
+            .range_scan(&request, async |record: &GetResponse| {
+                keys.push(record.key.clone().unwrap());
+                Err(LeaderError::Cancelled)
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(keys, [b"a"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_logs_requests_at_debug_level() {
+    let logs = capture_logs_at(tracing::Level::DEBUG, || {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term_with_features(&lc, 1, &[]).await;
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+            write(&lc, "a").await.unwrap();
+            env.eventually(|| batches.borrow().len() > 1).await;
+            read_all(&lc, vec![get_value("a")]).await.unwrap();
+            list(&lc, "", "z", false).await;
+            range_scan(&lc, "", "z", false).await;
+            drop(subscription);
+            lc.close().await.unwrap();
+        });
+    });
+    for message in [
+        "Appending proposal to WAL",
+        "Got a new list of notification batches",
+        "Received read request",
+        "Received list request",
+        "Received range-scan request",
+    ] {
+        assert!(
+            logs.iter().any(|line| line.contains(message)),
+            "{message}: {logs:#?}"
+        );
+    }
+}
+
+fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), LeaderError>) {
+    let mut failed = 0;
+    for n in 1.. {
+        let reached = simulate(async |env| {
+            let lc = env.cold_leader().await;
+            let ops = env.fs.ops();
+            env.fs.fail_at(n);
+            let result = read(&lc).await;
+            env.fs.stop_failing();
+            let reached = env.fs.ops() - ops >= n;
+            if reached {
+                let err = result.unwrap_err();
+                assert!(matches!(err, LeaderError::Db(_)), "{n}: {err}");
+                failed += 1;
+            } else {
+                result.unwrap();
+            }
+            lc.close().await.unwrap();
+            reached
+        });
+        if !reached {
+            break;
+        }
+    }
+    assert!(failed > 0);
 }
 
 #[test]
@@ -3441,6 +3720,20 @@ impl Env {
         .unwrap()
     }
 
+    async fn cold_leader(&self) -> Rc<Lc> {
+        let lc = self.leader(1).await;
+        let value = "v".repeat(1024);
+        for i in 0..200 {
+            let request = puts(vec![put(format!("k{i:03}"), &value)]);
+            lc.write(request).await.unwrap();
+        }
+        lc.close().await.unwrap();
+        let lc = self.open_cold().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc
+    }
+
     async fn leader(&self, term: i64) -> Rc<Lc> {
         let lc = self.open().await;
         new_term(&lc, term).await.unwrap();
@@ -3665,10 +3958,15 @@ async fn get_with(db: &Db<SimFs>, request: &GetRequest) -> GetResponse {
 }
 
 pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+    capture_logs_at(tracing::Level::INFO, run)
+}
+
+fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<String> {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
+        .with_max_level(level)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()
