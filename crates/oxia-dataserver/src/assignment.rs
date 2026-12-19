@@ -132,9 +132,9 @@ struct ActiveClients(UpDownCounter);
 impl Default for ActiveClients {
     fn default() -> Self {
         ActiveClients(new_up_down_counter(
-            "oxia_server_shards_assignments_active_clients",
+            "oxia_server_shards_assignments_active_clients_count",
             "The number of client currently connected for fetching the shards assignments updates",
-            Unit("count"),
+            Unit::NONE,
             &[],
         ))
     }

@@ -13,22 +13,31 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, KeyComparisonType, Status,
+    CreateSessionRequest, DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView,
+    GetResponse, KeyComparisonType, NotificationBatch, NotificationType, PutRequest, ReadRequest,
+    SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
+use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::{
-    BecomeLeaderRequest, DeleteShardRequest, NewTermOptions, NewTermRequest,
+    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FollowerFeatures, NewTermOptions,
+    NewTermRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use std::future::{pending, ready};
+use std::time::Duration;
 
 use super::*;
+use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, put, puts};
+use crate::db::tests::{Logs, feature_enable, get_value, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 1;
@@ -42,6 +51,8 @@ fn test_leader_controller_not_initialized() {
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         assert_eq!(err.to_string(), "oxia: node is not leader");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.sync().await.unwrap();
         lc.close().await.unwrap();
     });
@@ -88,9 +99,10 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(version.version_id, 0);
         assert_ne!(version.created_timestamp, 0);
         assert_eq!(version.created_timestamp, version.modified_timestamp);
-        let found = get(&lc.db().unwrap(), "a").await;
-        assert_eq!(found.status, Status::OK);
-        assert_eq!(found.value.as_deref(), Some(&b"value-a"[..]));
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
         assert_eq!(lc.commit_offset(), 0);
 
         let response = new_term(&lc, 2).await.unwrap();
@@ -99,38 +111,8 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(lc.status(), ServingStatus::FENCED);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        lc.close().await.unwrap();
-    });
-}
-
-/// A term with followers waits for the follower cursors, which come with a
-/// later change. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_rejects_followers() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        let err = become_leader(&lc, 1, 2, &[]).await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                LeaderError::Replication {
-                    replication_factor: 2
-                }
-            ),
-            "{err}"
-        );
-        assert_eq!(
-            err.to_string(),
-            "the replication to followers is not supported yet: replication factor 2"
-        );
-        let mut request = become_leader_request(1, 1);
-        request
-            .follower_maps
-            .insert("f1".to_owned(), EntryId::default());
-        let err = become_leader_with(&lc, &request).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Replication { .. }), "{err}");
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -343,9 +325,10 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(lc.applied_offset.get(), 3);
         assert_eq!(next_offset(&lc), 4);
         for key in ["key-0", "key-1", "key-2"] {
-            let found = get(&lc.db().unwrap(), key).await;
-            assert_eq!(found.status, Status::OK, "{key}");
-            assert_eq!(found.value.as_deref(), Some(&b"v"[..]));
+            let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].status, Status::OK, "{key}");
+            assert_eq!(results[0].value.as_deref(), Some(&b"v"[..]));
         }
 
         let response = new_term(&lc, 3).await.unwrap();
@@ -415,7 +398,14 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 10);
-        assert_eq!(write(&lc, "b").await.unwrap().puts[0].status, Status::OK);
+        let request = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: 5_000,
+            ..CreateSessionRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
+        assert_eq!(lc.create_session(&view).await.unwrap().session_id, 10);
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
 
         let response = new_term(&lc, 2).await.unwrap();
@@ -447,6 +437,57 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         assert!(lc.state.borrow().leading.is_none());
         lc.close().await.unwrap();
     });
+}
+
+/// A session whose record doesn't decode fails the leader, which stays
+/// fenced.
+#[test]
+fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
+    simulate(async |env| {
+        let db = env.open_db().await;
+        put_raw(&db, b"__oxia/session/0000000000000001", &[0xff]).await;
+        db.close().await.unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::CorruptedRecord { .. })),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The leader proposes the deletion of the ephemeral records of a session
+/// that is gone: when the log fails it, it only logs it.
+#[test]
+fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let mut logs = Vec::new();
+    for n in 1..=30 {
+        logs.extend(capture_logs(|| {
+            simulate(async |env| {
+                let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
+                let db = db.await.unwrap();
+                let entry = StorageEntry {
+                    session_id: Some(1),
+                    ..StorageEntry::default()
+                };
+                put_raw(&db, b"e", &entry.encode_to_vec()).await;
+                put_raw(&db, &shadow_of(1, b"e"), &[]).await;
+                db.close().await.unwrap();
+                let lc = env.open_with(Encoder::Natural).await;
+                new_term(&lc, 1).await.unwrap();
+                env.fs.fail_at(n);
+                let _ = become_leader(&lc, 1, 1, &[]).await;
+                env.fs.stop_failing();
+                let _ = lc.close().await;
+            });
+        }));
+    }
+    let failed = "Failed to delete the ephemeral records of sessions that are gone";
+    assert!(logs.iter().any(|line| line.contains(failed)));
 }
 
 /// A leader that fails to lead, here as the log fails, stops the term it
@@ -491,9 +532,10 @@ fn test_leader_controller_write() {
             assert_eq!(version.created_timestamp, version.modified_timestamp);
         }
         for key in ["a", "b"] {
-            let found = get(&lc.db().unwrap(), key).await;
-            assert_eq!(found.status, Status::OK, "{key}");
-            assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
+            let found = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].status, Status::OK, "{key}");
+            assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
         }
         assert_eq!(lc.applied_offset.get(), 1);
 
@@ -528,17 +570,16 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        let db = lc.db().unwrap();
-        let found = get(&db, "b").await;
-        assert_eq!(found.status, Status::OK);
-        assert_eq!(found.value.as_deref(), Some(&b"b"[..]));
         let higher = GetRequest {
             key: "s-".into(),
             comparison_type: KeyComparisonType::HIGHER.into(),
             ..GetRequest::default()
         };
+        let results = read_all(&lc, vec![get_value("b"), higher]).await.unwrap();
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"b"[..]));
         assert_eq!(
-            get_with(&db, &higher).await.key.as_deref(),
+            results[1].key.as_deref(),
             Some(&b"s-00000000000000000001-00000000000000000001"[..])
         );
 
@@ -550,10 +591,9 @@ fn test_leader_controller_rejected_write() {
             ),
             "{err}"
         );
-        assert_eq!(db.read_commit_offset().await.unwrap(), 4);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
         assert_eq!(lc.applied_offset.get(), 4);
         write(&lc, "c").await.unwrap();
-        drop(db);
         lc.close().await.unwrap();
     });
 }
@@ -579,11 +619,19 @@ fn test_leader_controller_write_larger_than_wal_segment() {
             );
             assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
         }
-        let db = lc.db().unwrap();
-        assert_eq!(get(&db, "large").await.status, Status::KEY_NOT_FOUND);
-        assert_eq!(get(&db, "a").await.value.as_deref(), Some(&b"a"[..]));
-        assert_eq!(get(&db, "b").await.value.as_deref(), Some(&b"b"[..]));
-        drop(db);
+        let gets = vec![
+            GetRequest {
+                key: "large".into(),
+                ..GetRequest::default()
+            },
+            get_value("a"),
+            get_value("b"),
+        ];
+        let results = read_all(&lc, gets).await.unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].status, Status::KEY_NOT_FOUND);
+        assert_eq!(results[1].value.as_deref(), Some(&b"a"[..]));
+        assert_eq!(results[2].value.as_deref(), Some(&b"b"[..]));
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
@@ -666,70 +714,168 @@ fn test_leader_controller_concurrent_write() {
     });
 }
 
-/// A committed entry that fails to apply ends the applies of the term: the
-/// entries after it, and the writes proposed later, fail, and the next leader
-/// applies them from the log. Not in the Go tests, whose leader retries the
-/// entry, which comes with a later change.
+/// A committed entry that keeps failing to apply holds back the next ones until
+/// the end of the term, when they fail: the next leader applies them, from the
+/// log. Closing the leader stops the retries too.
 #[test]
-fn test_leader_controller_failed_apply_ends_the_term_applies() {
+fn test_leader_controller_failed_apply_until_new_term() {
     for value in [
+        // An unsupported feature, which the database refuses
         LogEntryValue {
             value: feature_enable_values(&[EnumValue::from(999)]).into(),
             ..LogEntryValue::default()
         }
         .encode_to_vec(),
+        // No request
         LogEntryValue::default().encode_to_vec(),
+        // Not a value
         vec![0xff],
     ] {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (failed, mut failure) = oneshot::channel();
+            let (next, mut next_failure) = oneshot::channel();
+            lc.propose(|_| value.clone(), Some(failed)).await.unwrap();
+            let request = LogEntryValue {
+                value: WriteRequests {
+                    writes: vec![puts(vec![put("a", "0")])],
+                    ..WriteRequests::default()
+                }
+                .into(),
+                ..LogEntryValue::default()
+            };
+            lc.propose(|_| request.encode_to_vec(), Some(next))
+                .await
+                .unwrap();
+            lc.sync().await.unwrap();
+
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            assert!(failure.try_recv().is_err());
+            assert!(next_failure.try_recv().is_err());
+            assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
+
+            new_term(&lc, 2).await.unwrap();
+            let err = failure.await.unwrap().unwrap_err();
+            assert!(
+                matches!(err, LeaderError::NotApplied { offset: 0 }),
+                "{err}"
+            );
+            let err = next_failure.await.unwrap().unwrap_err();
+            assert!(
+                matches!(err, LeaderError::NotApplied { offset: 1 }),
+                "{err}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "oxia: the term ended before applying the entry 1: oxia: resource unavailable"
+            );
+            assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
+        });
+    }
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let (failed, failure) = oneshot::channel();
+        lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
+        lc.sync().await.unwrap();
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        Rc::into_inner(lc).unwrap().close().await.unwrap();
+        let err = failure.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, LeaderError::NotApplied { offset: 0 }),
+            "{err}"
+        );
+    });
+}
+
+#[test]
+fn test_leader_controller_logs_a_failed_apply() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            become_leader(&lc, 1, 1, &[]).await.unwrap();
+            let (failed, failure) = oneshot::channel();
+            lc.propose(|_| LogEntryValue::default().encode_to_vec(), Some(failed))
+                .await
+                .unwrap();
+            lc.sync().await.unwrap();
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
+            failure.await.unwrap().unwrap_err();
+        });
+    });
+    let retries = logs
+        .iter()
+        .filter(|line| {
+            line.starts_with(
+                "ERROR oxia_dataserver::controller::lead::leader_controller: Failed to apply \
+                 a committed entry, retrying namespace=\"default\" shard=1 term=1 offset=0 \
+                 error=unknown proposal type retry_after=",
+            )
+        })
+        .count();
+    assert!(retries > 1, "{logs:#?}");
+}
+
+/// A committed entry that fails to apply, here as the read of its key fails
+/// once, is applied again from the log: the write succeeds, as Go's
+/// `TestLeaderController_RetriesFailedApply` and
+/// `TestLeaderController_RetriesFailedApplyFromWal`.
+#[test]
+fn test_leader_controller_retries_failed_apply() {
+    let value = "v".repeat(1024);
+    let mut retried = 0;
+    for n in 1.. {
+        let (mut failed, mut written) = (false, false);
         let logs = capture_logs(|| {
-            simulate(async |env| {
+            (failed, written) = simulate(async |env| {
                 let lc = env.open().await;
                 new_term(&lc, 1).await.unwrap();
                 become_leader(&lc, 1, 1, &[]).await.unwrap();
-                let (failed, failure) = oneshot::channel();
-                let (next, next_failure) = oneshot::channel();
-                lc.propose(|_| value.clone(), Some(failed)).await.unwrap();
-                let request = write_entry_value(puts(vec![put("a", "0")]));
-                lc.propose(|_| request, Some(next)).await.unwrap();
-                lc.sync().await.unwrap();
+                for i in 0..200 {
+                    let request = puts(vec![put(format!("k{i:03}"), &value)]);
+                    lc.write(request).await.unwrap();
+                }
+                Rc::into_inner(lc).unwrap().close().await.unwrap();
 
-                let err = failure.await.unwrap().unwrap_err();
-                assert!(
-                    matches!(err, LeaderError::Apply(_) | LeaderError::Db(_)),
-                    "{err}"
-                );
-                let err = next_failure.await.unwrap().unwrap_err();
-                assert!(
-                    matches!(err, LeaderError::NotApplied { offset: 1 }),
-                    "{err}"
-                );
-                assert_eq!(
-                    err.to_string(),
-                    "oxia: the term ended before applying the entry 1: oxia: resource \
-                     unavailable"
-                );
-                let err = write(&lc, "b").await.unwrap_err();
-                assert!(
-                    matches!(err, LeaderError::NotApplied { offset: 2 }),
-                    "{err}"
-                );
-                assert_eq!(lc.applied_offset.get(), INVALID_OFFSET);
-
+                let lc = env.open_cold().await;
                 new_term(&lc, 2).await.unwrap();
-                lc.close().await.unwrap();
-            });
+                become_leader(&lc, 2, 1, &[]).await.unwrap();
+                let ops = env.fs.ops();
+                env.fs.fail_at(n);
+                let written = write(&lc, "k100").await;
+                env.fs.stop_failing();
+                let failed = env.fs.ops() - ops >= n;
+                if written.is_ok() {
+                    assert_eq!(
+                        get(&lc.db().unwrap(), "k100").await.value,
+                        Some(b"k100".to_vec())
+                    );
+                }
+                let _ = Rc::into_inner(lc).unwrap().close().await;
+                (failed, written.is_ok())
+            })
         });
-        assert!(
-            logs.iter().any(|line| line.starts_with(
-                "ERROR oxia_dataserver::controller::lead::leader_controller: Failed to apply a \
-                 committed entry: the term applies no other entry namespace=\"default\" shard=1 \
-                 offset=0 error="
-            )),
-            "{logs:#?}"
-        );
+        if logs
+            .iter()
+            .any(|line| line.contains("Failed to apply a committed entry, retrying"))
+        {
+            assert!(written, "{n}: the write of a retried entry failed");
+            retried += 1;
+        }
+        if !failed {
+            break;
+        }
     }
+    assert!(retried > 0);
 }
 
+/// A write that fails at each operation of the log, as it rolls its segment
 /// The entries that the term ended before applying fail. Not in the Go tests.
 #[test]
 fn test_leader_controller_new_term_fails_the_entries_not_applied() {
@@ -878,6 +1024,75 @@ fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
 }
 
 #[test]
+fn test_leader_controller_get_status() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let status = lc.get_status().await;
+        assert_eq!(
+            (status.head_offset, status.commit_offset),
+            (INVALID_OFFSET, INVALID_OFFSET)
+        );
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(status.status, ServingStatus::LEADER);
+        assert_eq!(status.head_offset, 1);
+        assert_eq!(status.commit_offset, 1);
+        let stats = status.shard_stats.as_option().unwrap();
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.write_ops_total, 2);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A closed shard reports its status without the statistics of a database,
+/// and refuses its deletion. Not in the Go tests.
+#[test]
+fn test_leader_controller_get_status_and_delete_shard_once_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let status = lc.get_status().await;
+        assert!(status.shard_stats.as_option().is_none());
+        let request = DeleteShardRequestView {
+            namespace: NAMESPACE.as_bytes(),
+            shard: SHARD,
+            term: 1,
+            ..DeleteShardRequestView::default()
+        };
+        let err = lc.delete_shard(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_get_status_reports_term_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let status = lc.get_status().await;
+        assert!(status.term_features.as_option().is_some());
+        assert!(status.term_features.features.is_empty());
+
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 2, &checksum).await;
+        become_leader(&lc, 2, 1, &checksum).await.unwrap();
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(
+            status.term_features.features,
+            vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -966,6 +1181,734 @@ fn test_leader_controller_logs() {
 }
 
 #[test]
+fn test_leader_controller_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
+        assert!(list(&lc, "/y", "/z", false).await.is_empty());
+        assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", false).await);
+        assert_eq!(results, ["/a", "/b"]);
+        assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
+        assert_eq!(results, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_close_waits_for_inflight_read() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let (first_started, release_first, first) = blocked_read(&env, &lc);
+        let (second_started, release_second, second) = blocked_read(&env, &lc);
+        first_started.await.unwrap();
+        second_started.await.unwrap();
+        let closed = Rc::new(Cell::new(false));
+        let close = env.runtime.spawn({
+            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
+            async move {
+                let result = lc.close().await;
+                closed.set(true);
+                result
+            }
+        });
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !closed.get(),
+            "close returned while two reads were in flight"
+        );
+
+        release_first.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), 2);
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!closed.get(), "close returned while a read was in flight");
+
+        release_second.send(()).unwrap();
+        close.await.unwrap();
+        assert_eq!(second.await.unwrap(), 2);
+    });
+}
+
+#[test]
+fn test_secondary_indices_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
+        assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = index_list(&lc, "my-idx", "0", "99999").await;
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        let results = index_range_scan(&lc, "my-idx", "1", "3").await;
+        let records: Vec<_> = results
+            .iter()
+            .map(|r| {
+                (
+                    r.key.clone(),
+                    r.value.clone(),
+                    r.secondary_index_key.clone(),
+                )
+            })
+            .collect();
+        let record = |key: &str, value: &str| {
+            let value = Some(value.as_bytes().to_vec());
+            (Some(key.as_bytes().to_vec()), value.clone(), value)
+        };
+        assert_eq!(records, [record("/b", "1"), record("/c", "2")]);
+        assert!(
+            index_range_scan(&lc, "wrong-idx", "/a", "/d")
+                .await
+                .is_empty()
+        );
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_get() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+        let get = GetRequest {
+            key: b"2".to_vec(),
+            include_value: true,
+            secondary_index_name: Some(b"my-idx".to_vec()),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get]).await.unwrap();
+        assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
+        assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_error_status() {
+    let status = GrpcStatus::from(LeaderError::InvalidTerm {
+        term: 1,
+        current: 2,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidTerm)
+    );
+    let status = GrpcStatus::from(LeaderError::UnsupportedFeatures {
+        term: 1,
+        features: vec![EnumValue::from(999)],
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::UnsupportedFeatures)
+    );
+    let status = GrpcStatus::from(LeaderError::NotLeader);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
+    );
+    let status = GrpcStatus::from(LeaderError::InvalidStatus {
+        status: ServingStatus::FENCED,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidStatus)
+    );
+    let status = GrpcStatus::from(LeaderError::Closed);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = GrpcStatus::from(LeaderError::Session(SessionError::SessionNotFound));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::SessionNotFound)
+    );
+    let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
+    assert_eq!(status.code(), Code::Unknown);
+    let status = GrpcStatus::from(LeaderError::Cancelled);
+    assert_eq!(status.code(), Code::Canceled);
+}
+
+#[test]
+fn test_leader_controller_become_leader_rf2() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(1, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lc.term(), 1);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+
+        let response = write(&lc, "a").await.unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(response.puts[0].version.version_id, 0);
+        assert_eq!(env.rpc.sent("f1"), vec![0]);
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"a"[..]));
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term(), 2);
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        let err = add_follower(&lc, 5, "f3", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+        assert_eq!(err.to_string(), "all followers are already attached");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_repeated() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        add_follower(&lc, 5, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap();
+        assert_eq!(lc.state.borrow().followers.len(), 1);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_truncate() {
+    simulate(async |env| {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = 5;
+            env.append(&entry).await;
+        }
+        env.update_term(5).await;
+        let lc = env.open().await;
+        new_term(&lc, 6).await.unwrap();
+        become_leader_with(&lc, &become_leader_request(6, 3, &[("f1", 5, 9)]))
+            .await
+            .unwrap();
+        for _ in 10..20 {
+            let response = write(&lc, "my-key").await.unwrap();
+            assert_eq!(response.puts[0].status, Status::OK);
+        }
+
+        truncate_to(&env.rpc, 5, 9);
+        add_follower(&lc, 6, "f2", (5, 12), None).await.unwrap();
+        let truncates = env.rpc.truncates.borrow().clone();
+        assert_eq!(truncates.len(), 1);
+        let (follower, request) = &truncates[0];
+        assert_eq!(follower, "f2");
+        assert_eq!(request.namespace, NAMESPACE.as_bytes());
+        assert_eq!(request.term, 6);
+        assert_eq!(request.shard, SHARD);
+        assert_eq!(
+            (request.head_entry_id.term, request.head_entry_id.offset),
+            (5, 9)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_check_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        become_leader_with(
+            &lc,
+            &become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+        )
+        .await
+        .unwrap();
+        for term in [4, 6] {
+            let err = add_follower(&lc, term, "f2", (INVALID_TERM, INVALID_OFFSET), None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_unsupported_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 5, &checksum).await;
+        let mut request = become_leader_request(5, 4, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        request.features_supported = vec![Feature::FEATURE_DB_CHECKSUM.into()];
+        become_leader_with(&lc, &request).await.unwrap();
+
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let err = add_follower_with_features(&lc, "f2", invalid, Some(&[]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LeaderError::FollowerMissingFeatures { .. }),
+            "{err}"
+        );
+        assert_eq!(
+            ProtocolError::from_status(&GrpcStatus::from(err)),
+            Some(ProtocolError::UnsupportedFeatures)
+        );
+        add_follower_with_features(&lc, "f2", invalid, None)
+            .await
+            .unwrap();
+        add_follower_with_features(&lc, "f3", invalid, Some(&checksum))
+            .await
+            .unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
+    // The first entry of the leader's log, or -1 for none, the follower's
+    // offset, and the first entry it gets, or -1 for a snapshot
+    for (wal_first_offset, follower_offset, first_append) in [
+        (0, 5, 6),
+        (6, 5, 6),
+        (8, 5, INVALID_OFFSET),
+        (INVALID_OFFSET, 9, 10),
+        (INVALID_OFFSET, 5, INVALID_OFFSET),
+    ] {
+        simulate(async |env| {
+            env.seed(wal_first_offset, 10, 1).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader_with(
+                &lc,
+                &become_leader_request(2, 3, &[("f1", INVALID_TERM, follower_offset)]),
+            )
+            .await
+            .unwrap();
+            let _ = env
+                .runtime
+                .timeout(Duration::from_millis(100), write(&lc, "other-key"))
+                .await;
+
+            assert!(
+                env.rpc.truncates.borrow().is_empty(),
+                "the empty wal of the follower got truncated"
+            );
+            env.check_first_append("f1", first_append).await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries() {
+    for follower_offset in [9, 5, 12] {
+        simulate(async |env| {
+            env.seed(INVALID_OFFSET, 0, 0).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            let result = become_leader_with(
+                &lc,
+                &become_leader_request(2, 3, &[("f1", 0, follower_offset)]),
+            )
+            .await;
+            if follower_offset == 12 {
+                let err = result.unwrap_err();
+                assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+            } else {
+                result.unwrap();
+                assert!(
+                    env.rpc.truncates.borrow().is_empty(),
+                    "the follower got truncated"
+                );
+                env.check_first_append("f1", INVALID_OFFSET).await;
+            }
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader() {
+    struct Case {
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+        follower_offset: i64,
+        follower_commit_offset: Option<i64>,
+        late: bool,
+        truncate_offset: Option<i64>,
+        first_append: i64,
+    }
+    let case = |wal_first_offset,
+                follower_offset,
+                follower_commit_offset,
+                late,
+                truncate_offset,
+                first_append| Case {
+        wal_first_offset,
+        wal_term_two_offset: 0,
+        follower_offset,
+        follower_commit_offset,
+        late,
+        truncate_offset,
+        first_append,
+    };
+    let cases = [
+        case(6, 5, Some(5), false, None, 6),
+        case(6, 5, Some(5), true, None, 6),
+        case(6, 5, Some(7), false, None, 6),
+        case(6, 7, Some(5), false, Some(5), 6),
+        case(6, 7, Some(5), true, Some(5), 6),
+        Case {
+            wal_term_two_offset: 6,
+            ..case(0, 7, Some(3), false, Some(5), 6)
+        },
+        case(8, 5, Some(5), false, None, INVALID_OFFSET),
+        case(0, 5, None, false, Some(INVALID_OFFSET), 0),
+        case(6, 5, None, false, None, INVALID_OFFSET),
+    ];
+    for test in cases {
+        simulate(async |env| {
+            let lc = env
+                .leader_with_wal_after(test.wal_first_offset, test.wal_term_two_offset)
+                .await;
+            truncate_to(&env.rpc, 3, test.truncate_offset.unwrap_or(INVALID_OFFSET));
+            let mut request = become_leader_request(3, 3, &[]);
+            if !test.late {
+                request = become_leader_request(3, 3, &[("f1", 1, test.follower_offset)]);
+                if let Some(commit_offset) = test.follower_commit_offset {
+                    request
+                        .follower_commit_offsets
+                        .insert("f1".to_owned(), commit_offset);
+                }
+            }
+            become_leader_with(&lc, &request).await.unwrap();
+            if test.late {
+                add_follower(
+                    &lc,
+                    3,
+                    "f1",
+                    (1, test.follower_offset),
+                    test.follower_commit_offset,
+                )
+                .await
+                .unwrap();
+            }
+
+            let truncates = env.rpc.truncates.borrow().clone();
+            match test.truncate_offset {
+                Some(offset) => {
+                    assert_eq!(truncates.len(), 1);
+                    assert_eq!(truncates[0].1.head_entry_id.offset, offset);
+                }
+                None => assert!(truncates.is_empty(), "the follower got truncated"),
+            }
+            env.check_first_append("f1", test.first_append).await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have() {
+    for late in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_wal_after(0, 0).await;
+            let err = if late {
+                become_leader_with(&lc, &become_leader_request(3, 3, &[]))
+                    .await
+                    .unwrap();
+                add_follower(&lc, 3, "f1", (2, 12), Some(12))
+                    .await
+                    .unwrap_err()
+            } else {
+                let mut request = become_leader_request(3, 3, &[("f1", 2, 12)]);
+                request.follower_commit_offsets.insert("f1".to_owned(), 12);
+                let err = become_leader_with(&lc, &request).await.unwrap_err();
+                assert_eq!(lc.status(), ServingStatus::FENCED);
+                err
+            };
+            assert!(matches!(err, LeaderError::FollowerAhead { .. }), "{err}");
+            assert_eq!(
+                err.to_string(),
+                "the follower has committed entries the leader doesn't have. follower-commit-offset: 12 - \
+                 leader-head-offset: 9: oxia: resource conflict"
+            );
+            assert_eq!(
+                ProtocolError::from_status(&GrpcStatus::from(err)),
+                Some(ProtocolError::ResourceConflict)
+            );
+            assert!(
+                env.rpc.truncates.borrow().is_empty(),
+                "the follower got truncated"
+            );
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = become_leader_with(&lc, &become_leader_request(1, 2, &[("f1", 0, 0)]))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers()
+ {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+
+        let mut leading = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move {
+                become_leader_with(
+                    &lc,
+                    &become_leader_request(2, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+                )
+                .await
+            }
+        });
+        env.eventually(|| !env.rpc.entries("f1").is_empty()).await;
+        assert_eq!(env.rpc.entries("f1")[0].term, 1);
+        env.rpc.ack("f1", 0);
+
+        env.eventually(|| env.rpc.entries("f1").len() == 2).await;
+        let entry = env.rpc.entries("f1")[1].clone();
+        assert_eq!((entry.term, entry.offset), (2, 1));
+        assert_eq!(entry.value, NO_OP_VALUE);
+        assert!(
+            env.runtime
+                .timeout(Duration::from_millis(100), &mut leading)
+                .await
+                .is_err(),
+            "BecomeLeader returned before the entry of its term is committed"
+        );
+
+        env.rpc.ack("f1", 1);
+        leading.await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(get(&lc.db().unwrap(), "key-0").await.status, Status::OK);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let request = become_leader_request(
+            1,
+            2,
+            &[("f1", invalid.0, invalid.1), ("f2", invalid.0, invalid.1)],
+        );
+        let err = become_leader_with(&lc, &request).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LeaderError::Tracker(QuorumAckError::TooManyCursors { .. })
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_when_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        add_follower(&lc, 3, "f1", (1, 1), None).await.unwrap();
+        env.check_first_append("f1", 2).await;
+        assert!(env.rpc.truncates.borrow().is_empty());
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        *env.rpc.truncate.borrow_mut() =
+            Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
+        let err = add_follower(&lc, 3, "f1", (0, 0), None).await.unwrap_err();
+        assert!(
+            matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
+            "{err}"
+        );
+        assert_eq!(GrpcStatus::from(err).message(), "injected");
+        let truncates = env.rpc.truncates.borrow().clone();
+        assert_eq!(
+            (
+                truncates[0].1.head_entry_id.term,
+                truncates[0].1.head_entry_id.offset
+            ),
+            (INVALID_TERM, INVALID_OFFSET)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_rejects_observers() {
+    simulate(async |env| {
+        let lc = env.leader_with_term_history().await;
+        let request = AddFollowerRequest {
+            shard: SHARD,
+            term: 3,
+            follower_name: b"f1".to_vec(),
+            observer: true,
+            ..AddFollowerRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let err = lc
+            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::ObserversNotSupported), "{err}");
+        assert_eq!(err.to_string(), "the observers are not supported yet");
+        assert_eq!(GrpcStatus::from(err).code(), Code::Unknown);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let request =
+            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
+        let err = lc
+            .become_leader(
+                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
+                ready(()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(err.to_string(), "context canceled");
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        assert_eq!(env.rpc.open.get(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_db_provider() {
     simulate(async |env| {
         let db = Rc::new(env.open_db().await);
@@ -980,21 +1923,330 @@ fn test_db_provider() {
     });
 }
 
-type Lc = LeaderController<SimFs>;
+#[test]
+fn test_leader_controller_notifications() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        let confirmation = batches.borrow()[0].clone();
+        assert_eq!(confirmation.offset, INVALID_OFFSET);
+        assert!(confirmation.notifications.is_empty());
 
-struct Env {
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batch = batches.borrow()[1].clone();
+        assert_eq!(batch.offset, 0);
+        assert_eq!(batch.notifications.len(), 1);
+        assert_eq!(batch.notifications[0].key.as_deref(), Some(&b"a"[..]));
+        let notification = batch.notifications[0].value.as_option().unwrap();
+        assert_eq!(notification.r#type, NotificationType::KEY_CREATED);
+        assert_eq!(notification.version_id, Some(0));
+
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!subscription.is_finished());
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A read ends while a subscription goes on, which the next write notifies.
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_read_ends_while_a_subscription_goes_on() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+
+        let get = GetRequest {
+            key: "a".into(),
+            ..GetRequest::default()
+        };
+        assert_eq!(read_all(&lc, vec![get]).await.unwrap().len(), 1);
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(batches.borrow()[1].offset, 0);
+
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_resume_echoes_requested_offset() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for key in ["a", "b", "c"] {
+            write(&lc, key).await.unwrap();
+        }
+        let (_subscription, batches) = env.subscribe(&lc, Some(1));
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[0].offset, 1);
+        assert!(batches[0].notifications.is_empty());
+        assert_eq!(batches[1].offset, 2);
+        assert_eq!(batches[1].notifications.len(), 1);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"c"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_resume_before_the_first_batch() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(-5));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        assert_eq!(batches.borrow()[0].offset, -5);
+        assert!(batches.borrow()[0].notifications.is_empty());
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(batches.borrow().len(), 1);
+
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[1].offset, 0);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"a"[..]));
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A subscription after the last offset wraps to the first one, as Go's
+/// int64 addition: it gets every batch.
+#[test]
+fn test_leader_controller_notifications_after_the_last_offset_wrap() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let (subscription, batches) = env.subscribe(&lc, Some(i64::MAX));
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[0].offset, i64::MAX);
+        assert_eq!(batches[1].offset, 0);
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_resume_after_trimmed() {
+    simulate(async |env| {
+        let kv = Factory::new(
+            StoreEnv::new(env.fs.clone(), env.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        )
+        .notifications_retention(Duration::from_millis(300));
+        let env = Env {
+            kv: Rc::new(kv),
+            ..env
+        };
+        let lc = env.leader(1).await;
+        for key in ["a", "b", "c"] {
+            write(&lc, key).await.unwrap();
+        }
+        env.eventually(|| lc.db().unwrap().trimmed_notifications_offset() == 2)
+            .await;
+
+        let (subscription, batches) = env.subscribe(&lc, Some(0));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        assert_eq!(batches.borrow()[0].offset, 2);
+        assert!(batches.borrow()[0].notifications.is_empty());
+
+        // Dispatch then resumes after the deleted batches
+        write(&lc, "d").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batches = batches.borrow().clone();
+        assert_eq!(batches[1].offset, 3);
+        assert_eq!(batches[1].notifications[0].key.as_deref(), Some(&b"d"[..]));
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_close_leader() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(batches.borrow().len(), 1);
+        assert!(!subscription.is_finished());
+
+        lc.close().await.unwrap();
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        assert_eq!(
+            ProtocolError::from_status(&GrpcStatus::from(err)),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_new_term() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!subscription.is_finished());
+
+        write(&lc, "a").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(
+            batches.borrow()[1].notifications[0].key.as_deref(),
+            Some(&b"a"[..])
+        );
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_when_not_ready() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_disabled() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let request = NewTermRequest {
+            shard: SHARD,
+            term: 1,
+            options: NewTermOptions::default().into(),
+            ..NewTermRequest::default()
+        };
+        new_term_with(&lc, &request).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        let err = subscription.join(&env).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotificationsNotEnabled), "{err}");
+        let status = GrpcStatus::from(err);
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NotificationsNotEnabled)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_notifications_starts_at_the_commit_offset() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for key in ["a", "b"] {
+            write(&lc, key).await.unwrap();
+        }
+        let (_subscription, batches) = env.subscribe(&lc, None);
+        env.eventually(|| !batches.borrow().is_empty()).await;
+        assert_eq!(batches.borrow()[0].offset, 1);
+        write(&lc, "c").await.unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        assert_eq!(batches.borrow()[1].offset, 2);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let request = NotificationsRequestView {
+            shard: SHARD,
+            ..NotificationsRequestView::default()
+        };
+        let err = lc
+            .get_notifications(&request, async |_, _: &[u8]| {
+                Err(LeaderError::Db(DbError::UnsupportedControlRequest))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::UnsupportedControlRequest)),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
+
+pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
-    fs: SimFs,
+    pub(crate) fs: SimFs,
     wal: wal::Factory<SimFs>,
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
+    rpc: Rc<FakeReplicationRpc>,
 }
 
 impl Env {
-    async fn open(&self) -> Rc<Lc> {
+    pub(crate) async fn open(&self) -> Rc<Lc> {
+        self.open_with(Encoder::Hierarchical).await
+    }
+
+    /// A leader of the shard of `namespace`, whose metrics no other test's
+    /// share.
+    pub(crate) async fn open_in(&self, namespace: &str) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
             &self.wal,
             self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            namespace,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap()
+    }
+
+    pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
+        LeaderController::open(
+            &self.kv,
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            NAMESPACE,
+            SHARD,
+            Some(key_sorting),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn open_cold(&self) -> Rc<Lc> {
+        let kv = Factory::new(
+            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        LeaderController::open(
+            &Rc::new(kv),
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
             NAMESPACE,
             SHARD,
             Some(Encoder::Hierarchical),
@@ -1010,10 +2262,20 @@ impl Env {
         lc
     }
 
-    async fn open_db(&self) -> Db<SimFs> {
+    pub(crate) async fn open_db(&self) -> Db<SimFs> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
+    }
+
+    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            self.runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
     }
 
     async fn update_term(&self, term: i64) {
@@ -1064,7 +2326,7 @@ impl CommitOffsetProvider for NoProvider {
     }
 }
 
-fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let runtime = simulation.runtime();
@@ -1095,11 +2357,12 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
             fs,
             wal,
             runtime,
+            rpc: Rc::default(),
         }))
     })
 }
 
-async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
+pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
     let request = NewTermRequest {
         shard: SHARD,
         term,
@@ -1114,16 +2377,31 @@ async fn new_term_with(lc: &Lc, request: &NewTermRequest) -> Result<NewTermRespo
         .await
 }
 
-fn become_leader_request(term: i64, replication_factor: u32) -> BecomeLeaderRequest {
+fn become_leader_request(
+    term: i64,
+    replication_factor: u32,
+    followers: &[(&str, i64, i64)],
+) -> BecomeLeaderRequest {
     BecomeLeaderRequest {
         shard: SHARD,
         term,
         replication_factor,
+        follower_maps: followers
+            .iter()
+            .map(|(name, term, offset)| {
+                let head = EntryId {
+                    term: *term,
+                    offset: *offset,
+                    ..EntryId::default()
+                };
+                ((*name).to_owned(), head)
+            })
+            .collect(),
         ..BecomeLeaderRequest::default()
     }
 }
 
-async fn become_leader(
+pub(crate) async fn become_leader(
     lc: &Lc,
     term: i64,
     replication_factor: u32,
@@ -1131,15 +2409,18 @@ async fn become_leader(
 ) -> Result<(), LeaderError> {
     let request = BecomeLeaderRequest {
         features_supported: features.iter().map(|f| (*f).into()).collect(),
-        ..become_leader_request(term, replication_factor)
+        ..become_leader_request(term, replication_factor, &[])
     };
     become_leader_with(lc, &request).await
 }
 
 async fn become_leader_with(lc: &Lc, request: &BecomeLeaderRequest) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
-    lc.become_leader(&BecomeLeaderRequestView::decode_view(&bytes).unwrap())
-        .await
+    lc.become_leader(
+        &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
+        pending(),
+    )
+    .await
 }
 
 async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
@@ -1188,7 +2469,7 @@ async fn get_with(db: &Db<SimFs>, request: &GetRequest) -> GetResponse {
     response
 }
 
-fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
@@ -1210,6 +2491,165 @@ async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
 }
 
+async fn read_all(lc: &Lc, gets: Vec<GetRequest>) -> Result<Vec<GetResponse>, LeaderError> {
+    let request = ReadRequest {
+        shard: Some(SHARD),
+        gets,
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut results = Vec::new();
+    lc.read(&view, async |response: &GetResponse| {
+        results.push(response.clone());
+        Ok(())
+    })
+    .await?;
+    Ok(results)
+}
+
+type BlockedRead = (
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    JoinHandle<Result<usize, LeaderError>>,
+);
+
+fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
+    let (started, read_started) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let read = env.runtime.spawn({
+        let lc = Rc::clone(lc);
+        async move {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: vec![get_value("a"), get_value("a")],
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let (mut started, mut released) = (Some(started), Some(released));
+            let mut count = 0;
+            lc.read(&view, async |_: &GetResponse| {
+                count += 1;
+                if let Some(started) = started.take() {
+                    started.send(()).unwrap();
+                    released.take().unwrap().await.unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .map(|()| count)
+        }
+    });
+    (read_started, release, read)
+}
+
+async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn range_scan(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn index_list(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn index_range_scan(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+async fn range_scan_with(lc: &Lc, request: &RangeScanRequestView<'_>) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.range_scan(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
+}
+
+fn indexed_puts() -> WriteRequest {
+    let indexed = ["/a", "/b", "/c", "/d", "/e"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| PutRequest {
+            secondary_indexes: vec![SecondaryIndex {
+                index_name: b"my-idx".to_vec(),
+                secondary_key: i.to_string().into_bytes(),
+                ..SecondaryIndex::default()
+            }],
+            ..put(key, i.to_string())
+        })
+        .collect();
+    puts(indexed)
+}
+
+fn delete(key: &str) -> WriteRequest {
+    WriteRequest {
+        deletes: vec![DeleteRequest {
+            key: key.as_bytes().to_vec(),
+            ..DeleteRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+fn delete_range(start: &str, end: &str) -> WriteRequest {
+    WriteRequest {
+        delete_ranges: vec![DeleteRangeRequest {
+            start_inclusive: start.as_bytes().to_vec(),
+            end_exclusive: end.as_bytes().to_vec(),
+            ..DeleteRangeRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
 async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
     let mut buf = Vec::new();
@@ -1229,5 +2669,237 @@ fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
         }
         .into(),
         ..ControlRequest::default()
+    }
+}
+
+impl Env {
+    /// Seeds the shard with the writes 0 to 9 in its database, of term
+    /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
+    /// before `wal_term_two_offset` of term 1, the others of term 2.
+    async fn seed(&self, wal_first_offset: i64, wal_term_two_offset: i64, db_term: i64) {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = if offset < wal_term_two_offset { 1 } else { 2 };
+            if wal_first_offset != INVALID_OFFSET && offset >= wal_first_offset {
+                self.append(&entry).await;
+            }
+            self.apply(&entry).await;
+        }
+        self.update_term(db_term).await;
+    }
+
+    async fn leader_with_wal_after(
+        &self,
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+    ) -> Rc<Lc> {
+        self.seed(wal_first_offset, wal_term_two_offset, 2).await;
+        let lc = self.open().await;
+        new_term(&lc, 3).await.unwrap();
+        lc
+    }
+
+    /// The leader of term 3, of replication factor 2 and without followers,
+    /// whose log holds the entries 0 and 1 of term 1 and the entry 2 of term
+    /// 2, all committed.
+    async fn leader_with_term_history(&self) -> Rc<Lc> {
+        let lc = self.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "c").await.unwrap();
+        new_term(&lc, 3).await.unwrap();
+        become_leader(&lc, 3, 2, &[]).await.unwrap();
+        lc
+    }
+
+    /// Checks the first entry that `follower` gets, or that it gets none for
+    /// -1, as it needs a snapshot.
+    async fn check_first_append(&self, follower: &str, first_append: i64) {
+        if first_append == INVALID_OFFSET {
+            self.runtime.sleep(Duration::from_secs(1)).await;
+            assert!(
+                self.rpc.entries(follower).is_empty(),
+                "the follower got entries"
+            );
+            assert!(
+                self.rpc
+                    .snapshots
+                    .borrow()
+                    .iter()
+                    .any(|call| call.follower == follower),
+                "the follower got no snapshot"
+            );
+            return;
+        }
+        self.eventually(|| !self.rpc.entries(follower).is_empty())
+            .await;
+        assert_eq!(self.rpc.entries(follower)[0].offset, first_append);
+    }
+}
+
+async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
+    let request = NewTermRequest {
+        shard: SHARD,
+        term,
+        options: NewTermOptions {
+            enable_notifications: true,
+            features: features.iter().map(|f| (*f).into()).collect(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..NewTermRequest::default()
+    };
+    new_term_with(lc, &request).await.unwrap();
+}
+
+async fn add_follower(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        follower_commit_offset: commit_offset,
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn add_follower_with_features(
+    lc: &Lc,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    features: Option<&[Feature]>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term: lc.term(),
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        follower_features: features
+            .map(|features| FollowerFeatures {
+                supported: features.iter().map(|f| (*f).into()).collect(),
+                ..FollowerFeatures::default()
+            })
+            .into(),
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+/// Makes the followers answer a truncation with the head `(term, offset)`.
+fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
+    *rpc.truncate.borrow_mut() = Box::new(move |_, _| {
+        let head = EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        Ok(TruncateResponse {
+            head_entry_id: head.into(),
+            ..TruncateResponse::default()
+        })
+    });
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
+    /// The sessions of the term that the shard leads.
+    pub(in crate::controller::lead) fn leading_sessions(&self) -> Rc<Sessions> {
+        Rc::clone(&self.state.borrow().leading.as_ref().unwrap().sessions)
+    }
+
+    /// The value of the record at `key`, or `None` if there is none.
+    pub(crate) async fn value_of(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let request = GetRequest {
+            key: key.to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = GetRequestView::decode_view(&bytes).unwrap();
+        let mut response = GetResponse::default();
+        self.db()
+            .unwrap()
+            .get(&view, &mut GetBuf::new(), &mut response)
+            .await
+            .unwrap();
+        (response.status == Status::OK).then(|| response.value.unwrap_or_default())
+    }
+
+    pub(crate) fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db().unwrap().features().contains(feature)
+    }
+}
+
+/// A subscription to the notifications of a leader: its task, which dropping
+/// cancels, and how it ended, once it did.
+struct Subscription {
+    _task: JoinHandle<()>,
+    ended: Rc<RefCell<Option<Result<(), LeaderError>>>>,
+}
+
+impl Subscription {
+    fn is_finished(&self) -> bool {
+        self.ended.borrow().is_some()
+    }
+
+    async fn join(self, env: &Env) -> Result<(), LeaderError> {
+        env.eventually(|| self.is_finished()).await;
+        self.ended.borrow_mut().take().unwrap()
+    }
+}
+
+impl Env {
+    /// Subscribes to the notifications of `lc` after `start`.
+    fn subscribe(
+        &self,
+        lc: &Rc<Lc>,
+        start: Option<i64>,
+    ) -> (Subscription, Rc<RefCell<Vec<NotificationBatch>>>) {
+        let batches = Rc::new(RefCell::new(Vec::new()));
+        let ended = Rc::new(RefCell::new(None));
+        let task = self.runtime.spawn({
+            let (lc, batches, ended) = (Rc::clone(lc), Rc::clone(&batches), Rc::clone(&ended));
+            async move {
+                let request = NotificationsRequestView {
+                    shard: SHARD,
+                    start_offset_exclusive: start,
+                    ..NotificationsRequestView::default()
+                };
+                let result = lc
+                    .get_notifications(&request, async |offset, bytes: &[u8]| {
+                        let batch = NotificationBatch::decode(&mut &bytes[..]).unwrap();
+                        assert_eq!(batch.offset, offset);
+                        batches.borrow_mut().push(batch);
+                        Ok(())
+                    })
+                    .await;
+                *ended.borrow_mut() = Some(result);
+            }
+        });
+        (Subscription { _task: task, ended }, batches)
     }
 }

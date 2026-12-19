@@ -49,7 +49,7 @@ pub fn new_count_histogram(
     description: &'static str,
     labels: &[KeyValue],
 ) -> Histogram {
-    new_histogram(name, Unit::DIMENSIONLESS, description, labels)
+    new_histogram(name, Unit::NONE, description, labels)
 }
 
 /// A histogram of sizes in bytes named `name`, of the series of `labels`, as

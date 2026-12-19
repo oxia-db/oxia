@@ -19,32 +19,42 @@
 //! the session's metadata, and the deletion of that key, when the session
 //! ends, deletes the session's ephemeral records.
 //!
-//! Not ported yet: the writes of the manager, which come with the leader
-//! controller: the put of the key of a new session, whose id is the offset of
-//! its entry, the deletion of the key of a session that ends, and the
-//! deletion of the ephemeral records that [`SessionManager::initialize`]
-//! returns. Nor are its metrics.
+//! `Sessions` are the manager of a term, with its writes, through the
+//! leader: the put of the key of a new session, whose id is the offset of its
+//! entry, and the deletion of the key of a session that ends.
+//!
+//! The manager records Go's metrics of the sessions: those created, closed
+//! and expired, and those live.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use buffa::MessageView;
+use buffa::{Message, MessageView};
 use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT, ProtocolError};
 use oxia_common::feature::Features;
+use oxia_common::metric::{
+    Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter,
+};
 use oxia_common::rpc::grpc;
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequestView, GetResponse, ListRequestView, PutRequestView, Status,
+    CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
+    DeleteRequest, GetRequestView, GetResponse, ListRequestView, PutRequest, PutRequestView,
+    Status, WriteRequest,
 };
-use oxia_proto::proto::{SessionMetadataView, StorageEntryView};
+use oxia_proto::proto::{SessionMetadata, SessionMetadataView, StorageEntryView};
 use oxia_proto::replication::Feature;
-use oxia_runtime::Instant;
+use oxia_runtime::{Instant, Runtime};
 use roble::Fs;
+use tokio::sync::Notify;
 
 use crate::db::kvstore::{GetBuf, WriteBatch};
 use crate::db::{self, Db, Notifications, decode_entry, decode_record, push_hex16};
+use crate::rpc::rpc_provider::ReplicationRpc;
 
+use super::leader_controller::{LeaderController, LeaderError};
 use super::secondary_indexes::delete_entries;
 use super::session::Session;
 
@@ -161,7 +171,7 @@ pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), SessionError> {
 /// for the task that expires them. The leader owns it, on the core of the
 /// shard, and stops it when the term ends. It reads no clock: the times are
 /// those that the caller passes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionManager {
     /// The live sessions, by id.
     pub(super) sessions: HashMap<i64, Rc<Session>>,
@@ -171,12 +181,59 @@ pub struct SessionManager {
     pub(super) queue: BTreeSet<(Instant, i64)>,
     /// Whether the term ended, or the shard closed.
     pub(super) stopped: bool,
+    pub(super) metrics: SessionMetrics,
+}
+
+/// What the manager records of the sessions, as Go's `sessionManager`.
+#[derive(Debug)]
+pub(super) struct SessionMetrics {
+    pub(super) created: Counter,
+    pub(super) closed: Counter,
+    pub(super) expired: Counter,
+    pub(super) active: UpDownCounter,
+}
+
+impl SessionMetrics {
+    fn new(labels: &[KeyValue]) -> Self {
+        SessionMetrics {
+            created: new_counter(
+                "oxia_server_sessions_created_count",
+                "The total number of sessions created",
+                Unit::NONE,
+                labels,
+            ),
+            closed: new_counter(
+                "oxia_server_sessions_closed_count",
+                "The total number of sessions closed",
+                Unit::NONE,
+                labels,
+            ),
+            expired: new_counter(
+                "oxia_server_sessions_expired_count",
+                "The total number of sessions expired",
+                Unit::NONE,
+                labels,
+            ),
+            active: new_up_down_counter(
+                "oxia_server_session_active_count",
+                "The number of sessions currently active",
+                Unit::NONE,
+                labels,
+            ),
+        }
+    }
 }
 
 impl SessionManager {
-    /// A manager without sessions.
-    pub fn new() -> Self {
-        Self::default()
+    /// A manager without sessions, whose metrics have `labels`: those of
+    /// its shard.
+    pub fn new(labels: &[KeyValue]) -> Self {
+        SessionManager {
+            sessions: HashMap::new(),
+            queue: BTreeSet::new(),
+            stopped: false,
+            metrics: SessionMetrics::new(labels),
+        }
     }
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
@@ -205,6 +262,7 @@ impl SessionManager {
     pub fn remove_session(&mut self, id: i64) {
         if let Some(session) = self.sessions.remove(&id) {
             self.unqueue(&session);
+            self.metrics.active.dec();
         }
     }
 
@@ -214,6 +272,7 @@ impl SessionManager {
     /// [`SessionError::NodeIsNotLeader`].
     pub fn stop(&mut self) {
         self.stopped = true;
+        self.metrics.active.sub(self.sessions.len() as i64);
         self.sessions.clear();
         self.queue.clear();
     }
@@ -237,6 +296,137 @@ impl SessionManager {
             tracing::warn!(session_id = id, "Session not found");
             SessionError::SessionNotFound
         })
+    }
+}
+
+/// The session manager of a term, as Go's `sessionManager` is to its leader:
+/// the [`SessionManager`], with the clock of its deadlines and the nudge of
+/// its expiry task, and its writes, through the leader. The leader owns it
+/// while it leads the term, and stops it when the term ends; its calls and its
+/// expiry task hold it until they end.
+#[derive(Debug)]
+pub(super) struct Sessions {
+    pub(super) manager: RefCell<SessionManager>,
+    /// Wakes the expiry task, when a session is queued ahead of every other,
+    /// or the manager stops.
+    pub(super) wake: Notify,
+    pub(super) runtime: Runtime,
+}
+
+impl Sessions {
+    pub(super) fn new(runtime: Runtime, labels: &[KeyValue]) -> Self {
+        Self {
+            manager: RefCell::new(SessionManager::new(labels)),
+            wake: Notify::new(),
+            runtime,
+        }
+    }
+
+    /// Starts the sessions that a new leader read, as Go's `Initialize`, and
+    /// returns the keys of the ephemeral records whose session is gone.
+    pub(super) fn initialize(&self, stored: StoredSessions) -> Vec<Vec<u8>> {
+        let now = self.runtime.now();
+        self.manager.borrow_mut().initialize(stored, now)
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.manager.borrow().stopped
+    }
+
+    /// Stops the manager, as Go's `stop`, and wakes its expiry task, which
+    /// then ends.
+    pub(super) fn stop(&self) {
+        self.manager.borrow_mut().stop();
+        self.wake.notify_one();
+    }
+
+    pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        &self,
+        leader: &LeaderController<F, R>,
+        request: &CreateSessionRequestView<'_>,
+    ) -> Result<CreateSessionResponse, LeaderError> {
+        let timeout_ms = request.session_timeout_ms;
+        validate_session_timeout(timeout_ms)?;
+        let metadata = SessionMetadata {
+            timeout_ms,
+            identity: request.client_identity.into(),
+            ..SessionMetadata::default()
+        }
+        .encode_to_vec();
+        let mut session_id = 0;
+        leader
+            .write_block(self, |offset| {
+                session_id = offset;
+                let mut key = Vec::new();
+                session_key(offset, &mut key);
+                WriteRequest {
+                    puts: vec![PutRequest {
+                        key,
+                        value: metadata,
+                        ..PutRequest::default()
+                    }],
+                    ..WriteRequest::default()
+                }
+            })
+            .await?;
+        let identity: &[u8] = request.client_identity;
+        let now = self.runtime.now();
+        let mut manager = self.manager.borrow_mut();
+        if manager.start_session(session_id, timeout_ms, identity, now) {
+            self.wake.notify_one();
+        }
+        manager.metrics.created.inc();
+        Ok(CreateSessionResponse {
+            session_id,
+            ..CreateSessionResponse::default()
+        })
+    }
+
+    pub(super) fn keep_alive(&self, session_id: i64) -> Result<(), SessionError> {
+        self.manager
+            .borrow()
+            .keep_alive(session_id, self.runtime.now())
+    }
+
+    pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        &self,
+        leader: &LeaderController<F, R>,
+        request: &CloseSessionRequestView<'_>,
+    ) -> Result<CloseSessionResponse, LeaderError> {
+        self.manager
+            .borrow_mut()
+            .close_session(request.session_id)?;
+        self.delete_sessions(leader, &[request.session_id]).await?;
+        self.manager.borrow().metrics.closed.inc();
+        Ok(CloseSessionResponse::default())
+    }
+
+    /// Deletes the keys of the sessions `ids`, as Go's `deleteSessions`, which
+    /// deletes their ephemeral records. The key of a session already deleted
+    /// is deleted again: the expiry and the close of a session can both do it.
+    pub(super) async fn delete_sessions<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        &self,
+        leader: &LeaderController<F, R>,
+        ids: &[i64],
+    ) -> Result<(), LeaderError> {
+        let deletes = ids
+            .iter()
+            .map(|&id| {
+                let mut key = Vec::new();
+                session_key(id, &mut key);
+                DeleteRequest {
+                    key,
+                    ..DeleteRequest::default()
+                }
+            })
+            .collect();
+        leader
+            .write_block(self, |_| WriteRequest {
+                deletes,
+                ..WriteRequest::default()
+            })
+            .await?;
+        Ok(())
     }
 }
 

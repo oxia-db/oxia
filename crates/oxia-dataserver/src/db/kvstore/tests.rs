@@ -2622,7 +2622,7 @@ pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) ->
         sync_data: false,
     };
     let factory = Factory::new(StoreEnv::new(fs.clone(), simulation.runtime()), options);
-    simulation.block_on(test(factory, fs))
+    crate::tests::logged(|| simulation.block_on(test(factory, fs)))
 }
 
 /// The store of shard 1, with `encoder`.

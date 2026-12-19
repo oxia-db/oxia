@@ -311,7 +311,8 @@ shard with no followers: a leader with followers is refused for now, and a faile
 ends the applies of its term, until the retry of Go's `applyFromWal` is ported. So are
 the follower's life (a new term, truncation, its status, close and delete), and its
 replication stream, which appends the leader's entries to its log, syncs them and
-acknowledges them, but doesn't apply them to the database yet. So is the cursor that
+acknowledges them, but doesn't apply them to the database yet, and its install of the
+snapshot that a leader sends, in place of its log and its database. So is the cursor that
 streams the leader's log to a follower, which doesn't yet send a snapshot to a follower
 behind the log. None of them runs in a server yet.
 

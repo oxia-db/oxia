@@ -14,12 +14,18 @@
 
 use std::time::Duration;
 
+use std::path::Path;
+
+use oxia_common::compare::Encoder;
+use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_runtime::Simulation;
+use roble::Disk;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::db::tests::Logs;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::db::kvstore::{self, StoreEnv};
+use crate::db::tests::{Logs, put, puts, write};
+use crate::rpc::rpc_provider::tests::{FakeReplicationRpc, SnapshotEvent};
 use crate::wal::{self, CommitOffsetProvider};
 
 const NAMESPACE: &str = "default";
@@ -113,29 +119,6 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
 }
 
 #[test]
-fn test_follower_cursor_retries_a_follower_behind_the_wal() {
-    simulate(async |env| {
-        let n = 10;
-        let entry = LogEntry {
-            term: 1,
-            offset: n,
-            value: b"v".to_vec(),
-            ..LogEntry::default()
-        };
-        env.wal.append_async(&entry, Some(1)).await.unwrap();
-        env.wal.sync().await.unwrap();
-        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
-
-        let fc = env.cursor(&tracker, n - 5, false);
-        env.eventually(|| env.provider.streams.borrow().len() >= 2)
-            .await;
-        assert!(env.provider.appends("f1").is_empty());
-        assert_eq!(fc.ack_offset(), n - 5);
-        fc.close().await;
-    });
-}
-
-#[test]
 fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it() {
     for advertise in [true, false] {
         simulate(async |mut env| {
@@ -194,6 +177,7 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
             Rc::clone(&env.provider),
             &tracker,
             Rc::clone(&env.wal),
+            Rc::clone(&env.db),
             INVALID_OFFSET,
             false,
         )
@@ -205,6 +189,132 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
             }
         );
     });
+}
+
+#[test]
+fn test_follower_cursor_send_snapshot() {
+    simulate(async |mut env| {
+        let n = 10;
+        for offset in 0..n {
+            let key = format!("key-{offset}");
+            let value = format!("value-{offset}");
+            write(&env.db, &puts(vec![put(&key, &value)]), offset)
+                .await
+                .unwrap();
+        }
+        let entry = LogEntry {
+            term: 1,
+            offset: n,
+            value: b"post-snapshot".to_vec(),
+            timestamp: n as u64,
+            ..LogEntry::default()
+        };
+        env.wal.append_async(&entry, Some(7)).await.unwrap();
+        env.wal.sync().await.unwrap();
+        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
+
+        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        let chunks = env.next_snapshot().await;
+        assert!(chunks.iter().all(|chunk| chunk.term == 1));
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.name == b"oxia-key-encoding-format")
+        );
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: n - 1,
+            ..SnapshotResponse::default()
+        }));
+
+        let first = env.next_append().await;
+        assert_eq!(first.previous_entry_crc, Some(7));
+        assert_eq!(first.entry.offset, n);
+        assert_eq!(fc.ack_offset(), n - 1);
+        fc.close().await;
+        assert!(env.snapshot_files().await.is_empty());
+    });
+}
+
+#[test]
+fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
+    simulate(async |env| {
+        write(&env.db, &puts(vec![put("key", "value")]), 0)
+            .await
+            .unwrap();
+        env.provider.block_snapshot.set(true);
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+
+        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        env.eventually(|| env.provider.snapshot_sends.get() == 1)
+            .await;
+        assert!(!env.snapshot_files().await.is_empty());
+        fc.close().await;
+        assert!(env.snapshot_files().await.is_empty());
+        assert_eq!(env.provider.open.get(), 0);
+    });
+}
+
+#[test]
+fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
+    simulate(async |mut env| {
+        let n = 10;
+        let entry = LogEntry {
+            term: 1,
+            offset: n,
+            value: b"v".to_vec(),
+            ..LogEntry::default()
+        };
+        env.wal.append_async(&entry, Some(1)).await.unwrap();
+        env.wal.sync().await.unwrap();
+        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
+
+        let fc = env.cursor(&tracker, n - 5, false);
+        let chunks = env.next_snapshot().await;
+        assert_eq!(chunks[0].term, 1);
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: n - 1,
+            ..SnapshotResponse::default()
+        }));
+        assert_eq!(env.next_append().await.entry.offset, n);
+        fc.close().await;
+    });
+}
+
+#[test]
+fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
+    for fail_read in [false, true] {
+        simulate(async |env| {
+            write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
+            env.db.flush().await.unwrap();
+            if fail_read {
+                let before = env.fs.ops();
+                let snapshot = env.db.snapshot().await.unwrap();
+                let ops = env.fs.ops() - before;
+                snapshot.close().await.unwrap();
+                env.fs.fail_at(ops + 1);
+            } else {
+                for n in 1..=3 {
+                    let path = format!("data/snapshots/shard-{SHARD}/snapshot-{n}/a");
+                    env.fs
+                        .create(Path::new(&path))
+                        .await
+                        .unwrap()
+                        .close()
+                        .await
+                        .unwrap();
+                }
+            }
+            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+
+            let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+            env.eventually(|| env.provider.snapshots.borrow().len() >= 2)
+                .await;
+            assert_eq!(fc.ack_offset(), INVALID_OFFSET);
+            fc.close().await;
+            let first = env.provider.try_snapshot_event();
+            assert!(fail_read || first.is_none(), "a chunk was sent: {first:?}");
+        });
+    }
 }
 
 #[test]
@@ -384,7 +494,9 @@ fn test_follower_cursor_close_cancels_the_stream() {
 
 struct Env {
     runtime: Runtime,
+    fs: SimFs,
     wal: Rc<Wal<SimFs>>,
+    db: Rc<Db<SimFs>>,
     provider: Rc<FakeReplicationRpc>,
     appended: usize,
 }
@@ -405,10 +517,37 @@ impl Env {
             Rc::clone(&self.provider),
             tracker,
             Rc::clone(&self.wal),
+            Rc::clone(&self.db),
             ack_offset,
             advertise,
         )
         .unwrap()
+    }
+
+    async fn next_snapshot(&mut self) -> Vec<SnapshotChunk> {
+        let mut chunks = Vec::new();
+        loop {
+            let event = self
+                .runtime
+                .timeout(Duration::from_secs(10), self.provider.snapshot_event())
+                .await
+                .expect("the follower got no snapshot");
+            match event {
+                SnapshotEvent::Chunk(chunk) => chunks.push(chunk),
+                SnapshotEvent::End => return chunks,
+            }
+        }
+    }
+
+    async fn snapshot_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        for n in 1..10 {
+            let dir = format!("data/snapshots/shard-{SHARD}/snapshot-{n}");
+            for entry in self.fs.list(Path::new(&dir)).await.unwrap() {
+                files.push(format!("{dir}/{}", entry.name.display()));
+            }
+        }
+        files
     }
 
     async fn append_entries(&self, count: i64) {
@@ -475,7 +614,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
     let runtime = simulation.runtime();
     let fs = SimFs::new();
     let factory = wal::Factory::new(
-        fs,
+        fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: "wal".into(),
@@ -486,19 +625,36 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             ..wal::FactoryOptions::default()
         },
     );
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(fs.clone(), runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: "data".into(),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    );
     crate::tests::logged(|| {
         simulation.block_on(async {
             let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+            let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
+                .await
+                .unwrap();
+            let db = Rc::new(db);
             let provider = Rc::new(FakeReplicationRpc::default());
             provider.manual_acks.set(true);
+            *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
             test(Env {
                 runtime: runtime.clone(),
+                fs,
                 wal: Rc::clone(&wal),
+                db: Rc::clone(&db),
                 provider,
                 appended: 0,
             })
             .await;
             wal.close().await.unwrap();
+            Rc::into_inner(db).unwrap().close().await.unwrap();
         })
     });
 }

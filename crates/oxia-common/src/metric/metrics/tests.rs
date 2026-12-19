@@ -14,9 +14,11 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
 use compio_tls::rustls::{ClientConnection, StreamOwned};
+use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
 use super::*;
@@ -25,7 +27,12 @@ use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
 /// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
-/// same metrics recorded the same way: testdata/go-metrics.txt.
+/// same metrics recorded the same way: testdata/go-metrics.txt, with Go's unit
+/// `count`, which the official exporter leaves out, in the name. The samples
+/// are the same as Prometheus keeps them: the text differs only in the labels
+/// with an empty value, the scope's version and schema, which Prometheus drops,
+/// the order of the labels, and the bounds of the buckets, written as Rust
+/// writes a float, `1000000` where Go writes `1e+06`.
 #[test]
 fn test_gather_matches_go() {
     let shard = labels_for_shard("default", 3);
@@ -38,27 +45,24 @@ fn test_gather_matches_go() {
             .build()
     };
     counter("oxia_server_wal_append", "bytes appended", Unit::BYTES).add(10, &shard);
-    counter("oxia_server_wal_trim", "trims", Unit("count")).add(1, &shard);
-    counter("oxia_server_db_puts", "puts", Unit("count")).add(1, &shard);
+    counter("oxia_server_wal_trim_count", "trims", Unit::NONE).add(1, &shard);
+    counter("oxia_server_db_puts_count", "puts", Unit::NONE).add(1, &shard);
     meter
         .i64_up_down_counter("oxia_server_leaders_count")
         .with_description("leaders")
-        .with_unit("count")
         .build()
         .add(1, &[]);
     let _entries = meter
-        .i64_observable_gauge("oxia_server_wal_entries")
+        .i64_observable_gauge("oxia_server_wal_entries_count")
         .with_description("entries")
-        .with_unit("count")
         .with_callback({
             let shard = shard.clone();
             move |observer| observer.observe(7, &shard)
         })
         .build();
     meter
-        .i64_gauge("oxia_dataserver_db_checksum")
+        .i64_gauge("oxia_dataserver_db_checksum_count")
         .with_description("checksum")
-        .with_unit("count")
         .build()
         .record(123, &shard);
     // A latency as Go records it, in milliseconds, which Oxia's aren't (D47):
@@ -88,16 +92,9 @@ fn test_gather_matches_go() {
 
     let text = gather();
 
-    let expected = include_str!("testdata/go-metrics.txt");
-    let mut lines = expected.lines().peekable();
-    while let Some(line) = lines.next() {
-        let family: Vec<&str> = std::iter::once(line)
-            .chain(std::iter::from_fn(|| {
-                lines.next_if(|line| !line.starts_with("# HELP"))
-            }))
-            .collect();
-        let family = family.join("\n") + "\n";
-        assert!(text.contains(&family), "missing:\n{family}\nin:\n{text}");
+    let actual = samples(&text);
+    for sample in samples(include_str!("testdata/go-metrics.txt")) {
+        assert!(actual.contains(&sample), "missing {sample:?} in:\n{text}");
     }
     let target = text
         .lines()
@@ -128,10 +125,10 @@ fn test_gather_orders_the_series_of_a_family() {
     let text = gather();
 
     let first = text
-        .find("oxia_namespace=\"default\",shard=\"1\"} 1")
+        .find("oxia_test_ordered_total{oxia_namespace=\"default\",shard=\"1\",")
         .unwrap();
     let second = text
-        .find("oxia_namespace=\"default\",shard=\"2\"} 1")
+        .find("oxia_test_ordered_total{oxia_namespace=\"default\",shard=\"2\",")
         .unwrap();
     assert!(first < second, "{text}");
 }
@@ -178,202 +175,6 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
-}
-
-#[test]
-fn test_name_of() {
-    let cases = [
-        (
-            "grpc_server_started_total",
-            "1",
-            "counter",
-            false,
-            "grpc_server_started_total",
-        ),
-        (
-            "oxia_server_db_puts",
-            "count",
-            "counter",
-            false,
-            "oxia_server_db_puts_count_total",
-        ),
-        (
-            "oxia_server_leaders_count",
-            "count",
-            "gauge",
-            false,
-            "oxia_server_leaders_count",
-        ),
-        (
-            "oxia_server_wal_append",
-            "By",
-            "counter",
-            false,
-            "oxia_server_wal_append_bytes_total",
-        ),
-        ("latency", "ms", "histogram", false, "latency_milliseconds"),
-        ("latency", "s", "histogram", false, "latency_seconds"),
-        ("gauge", "1", "gauge", true, "gauge_ratio"),
-        ("active", "1", "gauge", false, "active"),
-        ("entries", "{entry}", "counter", false, "entries_total"),
-        (
-            "rate",
-            "By/s",
-            "counter",
-            false,
-            "rate_bytes_per_second_total",
-        ),
-        ("build_info", "", "gauge", true, "build_info"),
-        ("dot.x", "", "counter", false, "dot_x_total"),
-        ("1st", "", "gauge", true, "_1st"),
-    ];
-    for (name, unit, kind, gauge, expected) in cases {
-        assert_eq!(
-            name_of(name, unit, kind, gauge),
-            expected,
-            "{name} {unit} {kind}"
-        );
-    }
-}
-
-#[test]
-fn test_format_float() {
-    let cases = [
-        (0.0, "0"),
-        (1.0, "1"),
-        (-3.0, "-3"),
-        (0.1, "0.1"),
-        (1.5, "1.5"),
-        (100_000.0, "100000"),
-        (1_000_000.0, "1e+06"),
-        (1_048_576.0, "1.048576e+06"),
-        (0.0001, "0.0001"),
-        (0.00001, "1e-05"),
-        (1e21, "1e+21"),
-        (f64::INFINITY, "+Inf"),
-        (f64::NEG_INFINITY, "-Inf"),
-        (f64::NAN, "NaN"),
-    ];
-    for (value, expected) in cases {
-        assert_eq!(format_float(value), expected, "{value}");
-    }
-}
-
-#[test]
-fn test_write_labels_escapes_values() {
-    let mut text = String::new();
-    let labels = [("a".to_owned(), "x\"y\\z\nw".to_owned())];
-
-    write_labels(&mut text, &labels, Some("+Inf"));
-
-    assert_eq!(text, "{a=\"x\\\"y\\\\z\\nw\",le=\"+Inf\"}");
-}
-
-#[test]
-fn test_compare_labels() {
-    let label = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-    let short = [label("b", "1")];
-    let long = [label("a", "1"), label("c", "0")];
-
-    assert_eq!(compare_labels(&short, &long), Ordering::Less);
-    assert_eq!(compare_labels(&long, &short), Ordering::Greater);
-    assert_eq!(compare_labels(&[label("a", "2")], &long), Ordering::Greater);
-    assert_eq!(compare_labels(&long, &long), Ordering::Equal);
-}
-/// The units of UCUM that Go's exporter names with a word.
-#[test]
-fn test_unit_suffix() {
-    let cases = [
-        ("d", "days"),
-        ("h", "hours"),
-        ("min", "minutes"),
-        ("us", "microseconds"),
-        ("ns", "nanoseconds"),
-        ("KiBy", "kibibytes"),
-        ("MiBy", "mebibytes"),
-        ("GiBy", "gibibytes"),
-        ("TiBy", "tibibytes"),
-        ("KBy", "kilobytes"),
-        ("MBy", "megabytes"),
-        ("GBy", "gigabytes"),
-        ("TBy", "terabytes"),
-        ("m", "meters"),
-        ("V", "volts"),
-        ("A", "amperes"),
-        ("J", "joules"),
-        ("W", "watts"),
-        ("g", "grams"),
-        ("Cel", "celsius"),
-        ("Hz", "hertz"),
-        ("%", "percent"),
-        ("m/m", "meters_per_minute"),
-        ("By/h", "bytes_per_hour"),
-        ("By/d", "bytes_per_day"),
-        ("By/w", "bytes_per_week"),
-        ("By/mo", "bytes_per_month"),
-        ("By/y", "bytes_per_year"),
-        ("By/op", "bytes_per_op"),
-        ("_/s", "per_second"),
-        ("By/{request}", "bytes"),
-    ];
-    for (unit, expected) in cases {
-        assert_eq!(unit_suffix(unit, false), expected, "{unit}");
-    }
-}
-
-#[test]
-fn test_sanitize_label() {
-    assert_eq!(sanitize_label("shard.id"), "shard_id");
-    assert_eq!(sanitize_label("1st"), "key_1st");
-}
-
-#[test]
-fn test_write_labels_without_labels() {
-    let mut text = String::new();
-    write_labels(&mut text, &[], None);
-    assert_eq!(text, "");
-}
-
-/// The reader of the provider passes its calls to the one that [`gather`]
-/// collects through.
-#[test]
-fn test_shared_reader() {
-    let reader = SharedReader(Arc::new(ManualReader::builder().build()));
-    let provider = SdkMeterProvider::builder()
-        .with_reader(SharedReader(Arc::clone(&reader.0)))
-        .build();
-    provider
-        .meter("test")
-        .u64_counter("counter")
-        .build()
-        .add(1, &[]);
-    let mut metrics = ResourceMetrics::default();
-    reader.collect(&mut metrics).unwrap();
-    assert_eq!(metrics.scope_metrics().count(), 1);
-    reader.force_flush().unwrap();
-    reader
-        .shutdown_with_timeout(Duration::from_secs(1))
-        .unwrap();
-    provider.shutdown().unwrap();
-}
-
-/// An exponential histogram, which Oxia doesn't record, is left out.
-#[test]
-fn test_add_metric_leaves_out_an_exponential_histogram() {
-    use opentelemetry_sdk::metrics::Temporality;
-    use opentelemetry_sdk::metrics::data::ExponentialHistogram;
-
-    let now = std::time::SystemTime::now();
-    let data = ExponentialHistogram::<f64>::new(Vec::new(), now, now, Temporality::Cumulative);
-    let metric = Metric::new(
-        "exponential".to_owned(),
-        String::new(),
-        String::new(),
-        AggregatedMetrics::F64(MetricData::ExponentialHistogram(data)),
-    );
-    let mut families = BTreeMap::new();
-    add_metric(&mut families, &metric, &[]);
-    assert!(families.is_empty());
 }
 
 #[test]
@@ -532,6 +333,37 @@ fn test_start_and_accept_when_the_files_run_out() {
     let response = exchange(&mut TcpStream::from(stream), "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     metrics.close();
+}
+
+/// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.
+type Sample = (String, Vec<(String, String)>, f64);
+
+/// The lines of `text` as Prometheus keeps them: a sample as its name, its
+/// labels sorted and without those with an empty value, the bound of a bucket
+/// and the value as floats; a `# HELP` or `# TYPE` as it is.
+fn samples(text: &str) -> Vec<Sample> {
+    text.lines()
+        .map(|line| {
+            if line.starts_with('#') {
+                return (line.to_owned(), Vec::new(), 0.0);
+            }
+            let (series, value) = line.rsplit_once(' ').unwrap();
+            let (name, labels) = series.split_once('{').unwrap_or((series, "}"));
+            let mut labels: Vec<_> = labels
+                .trim_end_matches('}')
+                .split("\",")
+                .filter_map(|label| label.split_once("=\""))
+                .map(|(name, value)| (name, value.trim_end_matches('"')))
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(name, value)| match name {
+                    "le" => (name.to_owned(), value.parse::<f64>().unwrap().to_string()),
+                    _ => (name.to_owned(), value.to_owned()),
+                })
+                .collect();
+            labels.sort();
+            (name.to_owned(), labels, value.parse().unwrap())
+        })
+        .collect()
 }
 
 fn server_tls(dir: &TempDir, authority: &Authority) -> Option<Arc<ServerConfig>> {

@@ -25,20 +25,10 @@ use crate::metric::{gather, labels_for_shard};
 fn test_counter_exported_data() {
     let shard1 = labels_for_shard("default", 1);
     let shard2 = labels_for_shard("default", 2);
-    let ops = new_counter("test_counter_ops", "ops", Unit::DIMENSIONLESS, &shard1);
-    let ops2 = new_counter("test_counter_ops", "ops", Unit::DIMENSIONLESS, &shard2);
-    let active = new_up_down_counter(
-        "test_counter_active",
-        "active",
-        Unit::DIMENSIONLESS,
-        &shard1,
-    );
-    new_counter(
-        "test_counter_untouched",
-        "untouched",
-        Unit::DIMENSIONLESS,
-        &shard1,
-    );
+    let ops = new_counter("test_counter_ops", "ops", Unit::NONE, &shard1);
+    let ops2 = new_counter("test_counter_ops", "ops", Unit::NONE, &shard2);
+    let active = new_up_down_counter("test_counter_active", "active", Unit::NONE, &shard1);
+    new_counter("test_counter_untouched", "untouched", Unit::NONE, &shard1);
     let text = gather();
     assert_eq!(sample(&text, "test_counter_ops_total", &shard1), Some(0.0));
     assert_eq!(
@@ -48,19 +38,13 @@ fn test_counter_exported_data() {
 
     ops.inc();
     ops.add(5);
-    new_counter("test_counter_ops", "ops", Unit::DIMENSIONLESS, &shard1).add(2);
-    new_counter("test_counter_global", "global", Unit::DIMENSIONLESS, &[]).inc();
+    new_counter("test_counter_ops", "ops", Unit::NONE, &shard1).add(2);
+    new_counter("test_counter_global", "global", Unit::NONE, &[]).inc();
     active.inc();
     active.inc();
     active.dec();
     active.sub(1);
-    new_up_down_counter(
-        "test_counter_active",
-        "active",
-        Unit::DIMENSIONLESS,
-        &shard2,
-    )
-    .sub(3);
+    new_up_down_counter("test_counter_active", "active", Unit::NONE, &shard2).sub(3);
     let text = gather();
     assert_eq!(sample(&text, "test_counter_ops_total", &shard1), Some(8.0));
     assert_eq!(sample(&text, "test_counter_ops_total", &shard2), Some(0.0));
@@ -76,12 +60,12 @@ fn test_counter_exported_data() {
     assert_eq!(sample(&text, "test_counter_ops_total", &shard1), Some(18.0));
 }
 
-/// The unit goes in the name, as Go's exporter puts it.
+/// A unit that the exporter knows goes in the name, as Go's exporter puts it.
 #[test]
 fn test_counter_unit_in_name() {
     let labels = [KeyValue::new("test", "unit")];
     new_counter("test_counter_appended", "", Unit::BYTES, &labels).add(3);
-    new_counter("test_counter_trims", "", Unit("count"), &labels).inc();
+    new_counter("test_counter_trims_count", "", Unit::NONE, &labels).inc();
 
     let text = gather();
 
@@ -98,13 +82,8 @@ fn test_counter_unit_in_name() {
 /// Adding allocates nothing (D39).
 #[test]
 fn test_counter_add_allocates_nothing() {
-    let counter = new_counter("test_counter_allocations", "", Unit::DIMENSIONLESS, &[]);
-    let up_down = new_up_down_counter(
-        "test_counter_allocations_up_down",
-        "",
-        Unit::DIMENSIONLESS,
-        &[],
-    );
+    let counter = new_counter("test_counter_allocations", "", Unit::NONE, &[]);
+    let up_down = new_up_down_counter("test_counter_allocations_up_down", "", Unit::NONE, &[]);
 
     let (n, ()) = allocations(|| {
         counter.inc();

@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// The unit of a metric, as Go's `Unit`: the exporter adds it to the name, as
-/// `_bytes` for [`BYTES`](Self::BYTES), or as it is, as `_count` for `count`.
+/// The unit of a metric, as Go's `Unit`: the exporter adds the units of UCUM
+/// that it knows to the name, as `_bytes` for [`BYTES`](Self::BYTES), and
+/// nothing for another one, such as `count`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Unit(pub &'static str);
 
 impl Unit {
-    /// No unit, for a count: the exporter adds nothing to the name.
-    pub const DIMENSIONLESS: Unit = Unit("1");
+    /// No unit, for a count: the exporter adds nothing to the name, where it
+    /// adds `_ratio` for Go's `Dimensionless`, `1`.
+    pub const NONE: Unit = Unit("");
     /// Bytes.
     pub const BYTES: Unit = Unit("By");
 }

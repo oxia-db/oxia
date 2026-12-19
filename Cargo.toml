@@ -19,6 +19,7 @@ members = [
     "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
+    "crates/oxia-grpc-interop",
     "crates/oxia-proto",
     "crates/oxia-runtime",
 ]
@@ -91,6 +92,9 @@ num_cpus = "1.17"
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
 # logs.
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics"] }
+# The exporter that gives the metrics in the text format of Prometheus, through
+# a registry of `prometheus`, at the version of the SDK.
+opentelemetry-prometheus = "=0.33.1"
 # The SDK, whose manual reader the tests collect the metrics with, and which
 # takes nanometer's producer: the features add both to the metrics. Its default
 # features add traces and logs.
@@ -102,6 +106,9 @@ oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
+# The registry and the text encoder that the exporter fills. Its default
+# features add protobuf, which the text format doesn't need.
+prometheus = { version = "0.14", default-features = false }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
 # The output of `oxia-rs version -o json`, the options of a shard's term,

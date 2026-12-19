@@ -38,15 +38,15 @@ fn test_histogram_exported_data() {
     latencies.record(Duration::from_micros(1_500));
 
     let text = gather();
-    let prefix = "{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",test=\"exported\"";
+    let prefix = "{test=\"exported\",otel_scope_name=\"oxia\"";
     let expected_counts = [
         "# HELP test_histogram_counts counts",
         "# TYPE test_histogram_counts histogram",
         &format!("test_histogram_counts_bucket{prefix},le=\"1\"}} 0"),
         &format!("test_histogram_counts_bucket{prefix},le=\"5\"}} 1"),
-        &format!("test_histogram_counts_bucket{prefix},le=\"1e+06\"}} 1"),
+        &format!("test_histogram_counts_bucket{prefix},le=\"1000000\"}} 1"),
         &format!("test_histogram_counts_bucket{prefix},le=\"+Inf\"}} 2"),
-        &format!("test_histogram_counts_sum{prefix}}} 1.000004e+06"),
+        &format!("test_histogram_counts_sum{prefix}}} 1000004"),
         &format!("test_histogram_counts_count{prefix}}} 2"),
     ];
     for line in expected_counts {
@@ -56,7 +56,7 @@ fn test_histogram_exported_data() {
         "# TYPE test_histogram_sizes_bytes histogram",
         &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"16\"}} 0"),
         &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"128\"}} 1"),
-        &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"8.388608e+06\"}} 1"),
+        &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"8388608\"}} 1"),
         &format!("test_histogram_sizes_bytes_sum{prefix}}} 100"),
     ];
     for line in expected_sizes {
@@ -65,9 +65,9 @@ fn test_histogram_exported_data() {
     let expected_latencies = [
         "# HELP test_histogram_latencies_seconds latencies",
         "# TYPE test_histogram_latencies_seconds histogram",
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"1e-05\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"2e-05\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"5e-05\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00001\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00002\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00005\"}} 1"),
         &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0001\"}} 1"),
         &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.001\"}} 1"),
         &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.002\"}} 2"),
@@ -94,7 +94,7 @@ fn test_timer_records_elapsed_time() {
     let labels = [KeyValue::new("test", "timer")];
     let latencies = new_latency_histogram("test_timer_latencies", "", &labels);
     let prefix = "test_timer_latencies_seconds";
-    let labels = "otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",test=\"timer\"";
+    let labels = "test=\"timer\",otel_scope_name=\"oxia\"";
 
     let timer = latencies.timer();
     thread::sleep(Duration::from_millis(2));
