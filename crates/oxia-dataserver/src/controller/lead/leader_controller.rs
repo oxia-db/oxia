@@ -27,8 +27,12 @@ use std::time::UNIX_EPOCH;
 use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
+use oxia_common::crc::Checksum;
 use oxia_common::feature;
-use oxia_common::metric::labels_for_shard;
+use oxia_common::metric::{
+    KeyValue, LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram,
+    new_sync_gauge,
+};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
@@ -46,7 +50,7 @@ use oxia_proto::replication::{
     NewTermRequestView, NewTermResponse, RemoveObserverRequestView, RemoveObserverResponse,
     ServingStatus, TermFeatures, TruncateRequest,
 };
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_runtime::{Instant, JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, Notify, RwLock, oneshot};
 
@@ -102,7 +106,7 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// leads (`split_deferred_filter`).
 ///
 /// Not ported yet: the notifications and the sequences, the rest of the splits,
-/// the checkpoints, the record of the checksums, and the metrics.
+/// the checkpoints, and the proposals that record the checksums.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions and the
@@ -129,8 +133,49 @@ pub struct LeaderController<F: Fs, R> {
     /// What the changes of term and of role change. No borrow of it is held
     /// across a wait.
     state: RefCell<State>,
+    metrics: Rc<Metrics>,
 }
 
+/// What a leader records of its writes and of its checksums, as Go's
+/// `leaderController`: a replica that diverges shows in the checksums.
+#[derive(Debug)]
+struct Metrics {
+    write_latency: LatencyHistogram,
+    checksum: SyncGauge,
+    wal_checksum: SyncGauge,
+}
+
+impl Metrics {
+    fn new(namespace: &str, shard: i64) -> Self {
+        let labels = labels_for_shard(namespace, shard);
+        Metrics {
+            write_latency: new_latency_histogram(
+                "oxia_server_leader_write_latency",
+                "Latency for write operations in the leader",
+                &labels,
+            ),
+            checksum: new_sync_gauge(
+                "oxia_dataserver_db_checksum_count",
+                "The current DB checksum value",
+                Unit::NONE,
+                &labels,
+            ),
+            wal_checksum: new_sync_gauge(
+                "oxia_dataserver_wal_checksum_count",
+                "The current WAL checksum value",
+                Unit::NONE,
+                &labels,
+            ),
+        }
+    }
+
+    /// Records the checksum of the database once it applied a control
+    /// request, and the CRC of the request's record in the log.
+    fn record_checksums(&self, checksum: Checksum, entry_crc: u32) {
+        self.checksum.record(i64::from(checksum.0));
+        self.wal_checksum.record(i64::from(entry_crc));
+    }
+}
 #[derive(Debug)]
 struct State {
     status: ServingStatus,
@@ -231,6 +276,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 leading: None,
                 frozen: false,
             }),
+            metrics: Rc::new(Metrics::new(namespace, shard)),
         }))
     }
 
@@ -422,6 +468,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             head_offset,
             db_commit_offset,
         ));
+        let labels = labels_for_shard(&self.namespace, self.shard);
+        tracker.report_offsets(
+            new_sync_gauge(
+                "oxia_server_leader_head_offset",
+                "The current head offset",
+                Unit::NONE,
+                &labels,
+            ),
+            new_sync_gauge(
+                "oxia_server_leader_commit_offset",
+                "The current commit offset",
+                Unit::NONE,
+                &labels,
+            ),
+        );
         let mut waiter = tracker.waiter();
         for (follower, head_entry_id) in request.follower_maps.iter_unique() {
             let commit_offset = request.follower_commit_offsets.get(follower).copied();
@@ -493,6 +554,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             proposals: Rc::clone(&proposals),
             waiter: tracker.waiter(),
             applied_offset: Rc::clone(&self.applied_offset),
+            metrics: Rc::clone(&self.metrics),
         }));
         let labels = labels_for_shard(&self.namespace, self.shard);
         let sessions = Rc::new(Sessions::new(self.runtime.clone(), &labels));
@@ -677,6 +739,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         answer: Option<Answer>,
     ) -> Result<i64, LeaderError> {
         let _turn = self.proposing.lock().await;
+        let proposed_at = self.runtime.now();
         let (entry, tracker, proposals) = {
             let state = self.state.borrow();
             let leading = state
@@ -707,10 +770,23 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if size > max {
             return Err(LeaderError::EntryTooLarge { size, max });
         }
-        self.wal.append_async(&entry, None).await?;
+        let record_latency = || {
+            let latency = self.runtime.now() - proposed_at;
+            self.metrics.write_latency.record(latency);
+        };
+        let crc = self
+            .wal
+            .append_async(&entry, None)
+            .await
+            .inspect_err(|_| record_latency())?;
         // Only once appended: an entry that fails to append takes no offset
         let offset = tracker.next_offset();
-        proposals.push(Proposal { entry, answer });
+        proposals.push(Proposal {
+            entry,
+            crc,
+            proposed_at,
+            answer,
+        });
         Ok(offset)
     }
 
@@ -901,6 +977,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             head_offset = self.wal.last_offset(),
             "Added follower"
         );
+        cursor.report_ack_offset(
+            self.ack_offset_gauge("oxia_server_follower_ack_offset_count", follower.to_owned()),
+        );
         state.followers.insert(follower.to_owned(), cursor);
         Ok(())
     }
@@ -997,6 +1076,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             "Added observer follower"
         );
+        cursor.report_ack_offset(self.ack_offset_gauge(
+            "oxia_server_observer_ack_offset_count",
+            observer_key.clone(),
+        ));
         self.state
             .borrow_mut()
             .observers
@@ -1293,8 +1376,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             let entry = LogEntryView::decode_view(record.payload)
                 .map_err(StateMachineError::InvalidEntry)?;
             response.clear();
-            apply_log_entry(&*self.db()?, &entry, &mut callback, &mut response).await?;
+            let checksum =
+                apply_log_entry(&*self.db()?, &entry, &mut callback, &mut response).await?;
             self.applied_offset.set(entry.offset);
+            if let Some(checksum) = checksum {
+                self.metrics.record_checksums(checksum, record.payload_crc);
+            }
         }
         Ok(())
     }
@@ -1468,6 +1555,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// The database, until the shard closes.
     fn db(&self) -> Result<Rc<Db<F>>, LeaderError> {
         self.db.borrow().clone().ok_or(LeaderError::NotLeader)
+    }
+
+    fn ack_offset_gauge(&self, name: &'static str, follower: String) -> SyncGauge {
+        let labels = [
+            KeyValue::new("shard", self.shard),
+            KeyValue::new("follower", follower),
+        ];
+        new_sync_gauge(name, "", Unit::NONE, &labels)
     }
 
     fn now_millis(&self) -> u64 {
@@ -1757,6 +1852,10 @@ type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 #[derive(Debug)]
 struct Proposal {
     entry: LogEntry,
+    /// The CRC of the record of the entry in the log.
+    crc: u32,
+    /// When the entry was proposed, which its write latency runs from.
+    proposed_at: Instant,
     answer: Option<Answer>,
 }
 
@@ -1820,6 +1919,7 @@ struct Applying<F: Fs> {
     proposals: Rc<Proposals>,
     waiter: ProgressWaiter,
     applied_offset: Rc<Cell<i64>>,
+    metrics: Rc<Metrics>,
 }
 
 /// Applies the committed entries of the term, one at a time and in the order
@@ -1848,6 +1948,13 @@ async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             }
             if is_applied(&result) {
                 applying.applied_offset.set(offset);
+                if let Ok(ApplyResponse {
+                    checksum: Some(checksum),
+                    ..
+                }) = result
+                {
+                    applying.metrics.record_checksums(checksum, proposal.crc);
+                }
             } else {
                 ended = true;
             }
@@ -1856,6 +1963,8 @@ async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
         if ended {
             applying.proposals.close();
         }
+        let latency = applying.runtime.now() - proposal.proposed_at;
+        applying.metrics.write_latency.record(latency);
         if let Some(answer) = proposal.answer {
             let _ = answer.send(result);
         }
