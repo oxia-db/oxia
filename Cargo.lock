@@ -1863,6 +1863,7 @@ dependencies = [
  "oxia-proto",
  "oxia-runtime",
  "protox",
+ "roble",
  "serde",
  "serde_json",
  "thiserror",

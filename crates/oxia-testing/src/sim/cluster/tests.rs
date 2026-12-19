@@ -1,0 +1,112 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::Duration;
+
+use buffa::Message;
+use bytes::Bytes;
+use http::HeaderMap;
+use oxia_common::rpc::client_pool::ClientPool;
+use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::grpc::health::v1::HealthCheckResponse;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+
+use super::*;
+
+#[test]
+fn test_cluster_starts_its_servers_on_the_network() {
+    let cluster = Cluster::new(1, 3, NonZeroUsize::new(2).unwrap());
+    assert_eq!(cluster.len(), 3);
+    assert!(!cluster.is_empty());
+    cluster.block_on(async {
+        for i in 0..cluster.len() {
+            cluster.start(i).await.unwrap();
+        }
+        for i in 0..cluster.len() {
+            assert_eq!(health(&cluster, &cluster.internal_address(i)).await, Ok(()));
+            assert_eq!(health(&cluster, &cluster.public_address(i)).await, Ok(()));
+        }
+    });
+    assert_eq!(cluster.internal_address(2), "10.0.0.3:6649");
+    assert_eq!(cluster.public_address(0), "10.0.0.1:6648");
+    assert_eq!(
+        format!("{cluster:?}"),
+        "Cluster { now: Instant(0ns), running: [true, true, true], .. }"
+    );
+}
+
+#[test]
+fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
+    let cluster = Cluster::new(1, 1, NonZeroUsize::MIN);
+    cluster.block_on(async {
+        cluster.start(0).await.unwrap();
+        cluster.crash(0);
+        assert!(!cluster.is_running(0));
+        let status = health(&cluster, &cluster.internal_address(0)).await;
+        assert_eq!(status.unwrap_err().code(), Code::Unavailable);
+        let manifest = PathBuf::from("/oxia/db/MANIFEST");
+        assert!(cluster.fs(0).durable(&manifest).is_some());
+
+        cluster.start(0).await.unwrap();
+        assert_eq!(health(&cluster, &cluster.internal_address(0)).await, Ok(()));
+        cluster.close(0).await;
+        assert!(!cluster.is_running(0));
+        cluster.close(0).await;
+        cluster.crash(0);
+    });
+}
+
+#[test]
+fn test_cluster_start_fails_as_the_server() {
+    let cluster = Cluster::new(1, 2, NonZeroUsize::MIN);
+    cluster.block_on(async {
+        cluster.fs(0).fail_at(1);
+        let error = cluster.start(0).await.unwrap_err();
+        assert!(matches!(error, StartError::Snapshots(_)), "{error}");
+        assert!(!cluster.is_running(0));
+
+        let taken = cluster.internal_address(1).parse().unwrap();
+        let _taken = cluster.network().bind(taken, NonZeroUsize::MIN).unwrap();
+        let error = cluster.start(1).await.unwrap_err();
+        assert!(matches!(error, StartError::Bind(_)), "{error}");
+    });
+}
+
+#[test]
+#[should_panic(expected = "server 0 runs already")]
+fn test_cluster_start_refuses_a_server_that_runs() {
+    let cluster = Cluster::new(1, 1, NonZeroUsize::MIN);
+    cluster.block_on(async {
+        cluster.start(0).await.unwrap();
+        let _ = cluster.start(0).await;
+    });
+}
+
+async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
+    let dialer = cluster
+        .network()
+        .dialer(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 200)));
+    let pool = ClientPool::new(cluster.runtime(), None, None).with_dialer(dialer);
+    let connection = pool.get_health_rpc(address)?;
+    let timeout = Some(Duration::from_secs(30));
+    let response = connection
+        .invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout)
+        .await?;
+    pool.close();
+    let response = HealthCheckResponse::decode_from_slice(&response).unwrap();
+    assert_eq!(response.status, ServingStatus::SERVING);
+    Ok(())
+}
+
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";

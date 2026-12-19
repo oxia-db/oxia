@@ -19,6 +19,12 @@
 //! real gRPC frames and which a test can delay, partition and cut
 //! (docs/rust/5-testing.md §5).
 
+mod client;
+mod cluster;
+mod coordinator;
 mod network;
 
+pub use client::Client;
+pub use cluster::Cluster;
+pub use coordinator::{Coordinator, SHARD};
 pub use network::{Network, SimListener, SimStream};
