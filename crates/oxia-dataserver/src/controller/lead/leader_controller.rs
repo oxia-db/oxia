@@ -42,7 +42,9 @@ use oxia_proto::io::oxia::proto::v1::{
     NotificationBatch, NotificationsRequestView, RangeScanRequestView, ReadRequestView,
     WriteRequest, WriteResponse,
 };
-use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
+use oxia_proto::proto::{
+    ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
+};
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
     AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
@@ -106,7 +108,7 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// leads (`split_deferred_filter`).
 ///
 /// Not ported yet: the notifications and the sequences, the rest of the splits,
-/// the checkpoints, and the proposals that record the checksums.
+/// and the checkpoints.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions and the
@@ -728,6 +730,51 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
+    }
+
+    /// Proposes a `RecordChecksumRequest`, as Go's `ProposeRecordChecksum`:
+    /// each replica that applies it has the checksum of its database at the
+    /// same offset. It logs whether the entry was applied, and fails no
+    /// caller.
+    pub async fn propose_record_checksum(&self) {
+        let term = self.term();
+        match self.record_checksum().await {
+            Ok(()) => tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                "Recorded checksum"
+            ),
+            Err(error) => tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                %error,
+                "Failed to record checksum"
+            ),
+        }
+    }
+
+    async fn record_checksum(&self) -> Result<(), LeaderError> {
+        let value = LogEntryValue {
+            value: ControlRequest {
+                value: RecordChecksumRequest::default().into(),
+                ..ControlRequest::default()
+            }
+            .into(),
+            ..LogEntryValue::default()
+        };
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            self.propose(|_| value.encode_to_vec(), Some(answer))
+                .await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+            .map(drop)
     }
 
     /// Appends the entry of the value that `value` gives for its offset to
