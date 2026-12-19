@@ -25,6 +25,8 @@
 //!   all their tasks on the current thread, in virtual time. Among the tasks that
 //!   can run, it polls the one that its seed picks, and when none can, it moves time
 //!   to the next timer. A run replays exactly from its seed.
+//!   The cores of one machine come from one [`Node`], which crashes them
+//!   together, as a test of a cluster crashes one of its servers.
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
 //! process: [`Runtime::block_on_compio`] and [`Simulation::block_on`] panic with
@@ -37,5 +39,5 @@ mod sim;
 mod time;
 
 pub use runtime::{JoinHandle, Runtime, panic_message};
-pub use sim::Simulation;
+pub use sim::{Node, Simulation};
 pub use time::{Elapsed, Instant};

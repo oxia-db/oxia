@@ -42,10 +42,13 @@ pub struct Simulation {
 
 /// What the runtimes of a simulation share.
 #[derive(Clone)]
-pub(crate) struct Handle(Rc<Shared>);
+pub(crate) struct Handle(Rc<Shared>, NodeId);
 
 struct Shared {
     now: Cell<Instant>,
+    /// Whether each node has crashed, by its id. The runtimes of the simulation
+    /// itself are node 0, which never crashes.
+    crashed: RefCell<Vec<bool>>,
     /// Picks the next task to poll, and seeds each runtime's random numbers.
     rng: RefCell<Rng>,
     tasks: RefCell<Tasks>,
@@ -65,22 +68,35 @@ impl Simulation {
     /// A simulation whose every choice follows from `seed`.
     pub fn new(seed: u64) -> Self {
         Simulation {
-            sim: Handle(Rc::new(Shared {
-                now: Cell::default(),
-                rng: RefCell::new(Rng::new(seed)),
-                tasks: RefCell::default(),
-                timers: RefCell::default(),
-                woken: Arc::default(),
-                blocks: Cell::default(),
-                blocking: Cell::default(),
-            })),
+            sim: Handle(
+                Rc::new(Shared {
+                    now: Cell::default(),
+                    crashed: RefCell::new(vec![false]),
+                    rng: RefCell::new(Rng::new(seed)),
+                    tasks: RefCell::default(),
+                    timers: RefCell::default(),
+                    woken: Arc::default(),
+                    blocks: Cell::default(),
+                    blocking: Cell::default(),
+                }),
+                NodeId(0),
+            ),
         }
     }
 
     /// The runtime of one more core, with random numbers of its own.
     pub fn runtime(&self) -> Runtime {
-        let seed = self.sim.0.rng.borrow_mut().next_u64();
-        Runtime::simulated(self.sim.clone(), Rng::new(seed))
+        self.sim.runtime()
+    }
+
+    /// A node: a machine whose cores' runtimes come from [`Node::runtime`], and
+    /// whose tasks [`Node::crash`] ends together.
+    pub fn node(&self) -> Node {
+        let mut crashed = self.sim.0.crashed.borrow_mut();
+        crashed.push(false);
+        Node {
+            sim: Handle(Rc::clone(&self.sim.0), NodeId(crashed.len() - 1)),
+        }
     }
 
     /// The simulated time.
@@ -149,6 +165,56 @@ impl Drop for Simulation {
     }
 }
 
+/// A machine of a [`Simulation`], whose cores' runtimes crash together.
+///
+/// A crash ends every task that a runtime of the node spawned, detached or not,
+/// and the tasks that those spawned, as the death of the process would: none of
+/// them runs again, and nothing it spawns afterwards runs. What the machine kept
+/// is what its disk kept, for another node to start from.
+pub struct Node {
+    sim: Handle,
+}
+
+impl Node {
+    /// The runtime of one more core of the node, with random numbers of its own.
+    pub fn runtime(&self) -> Runtime {
+        self.sim.runtime()
+    }
+
+    /// Ends the node's tasks, at once: each is dropped where it last paused. A task
+    /// of the node that calls it ends at its next pause.
+    pub fn crash(&self) {
+        let shared = &self.sim.0;
+        shared.crashed.borrow_mut()[self.sim.1.0] = true;
+        let ids: Vec<_> = {
+            let tasks = shared.tasks.borrow();
+            let slots = tasks.slots.iter().enumerate();
+            slots
+                .filter(|(_, slot)| slot.node == self.sim.1 && !matches!(slot.state, State::Free))
+                .map(|(index, slot)| TaskId {
+                    index,
+                    generation: slot.generation,
+                })
+                .collect()
+        };
+        for id in ids {
+            self.sim.cancel(id);
+        }
+    }
+}
+
+impl fmt::Debug for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Node")
+            .field("id", &self.sim.1.0)
+            .field("crashed", &self.sim.0.crashed.borrow()[self.sim.1.0])
+            .finish()
+    }
+}
+
+/// The id of a node, by the order of their creation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NodeId(usize);
 /// Clears `blocking` when `block_on` returns or unwinds, so that a test that catches
 /// its panic can run the simulation again.
 struct Blocking<'a>(&'a Cell<bool>);
@@ -203,8 +269,20 @@ impl Handle {
         }
     }
 
-    /// Adds a task, ready to run.
+    fn runtime(&self) -> Runtime {
+        let seed = self.0.rng.borrow_mut().next_u64();
+        Runtime::simulated(self.clone(), Rng::new(seed))
+    }
+
+    /// Adds a task, ready to run, unless its node has crashed: then the task is
+    /// dropped, and its id is of no task.
     fn insert(&self, future: Pin<Box<dyn Future<Output = ()>>>) -> TaskId {
+        if self.0.crashed.borrow()[self.1.0] {
+            return TaskId {
+                index: MAIN,
+                generation: 0,
+            };
+        }
         let mut tasks = self.0.tasks.borrow_mut();
         let index = match tasks.free.pop() {
             Some(index) => index,
@@ -215,6 +293,7 @@ impl Handle {
         };
         let slot = &mut tasks.slots[index];
         slot.generation += 1;
+        slot.node = self.1;
         let id = TaskId {
             index,
             generation: slot.generation,
@@ -336,6 +415,8 @@ struct Tasks {
 struct Slot {
     /// Counts the tasks that have had the slot, so that a stale id finds none.
     generation: u64,
+    /// The node of the runtime that spawned the task.
+    node: NodeId,
     state: State,
 }
 
