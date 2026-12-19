@@ -18,7 +18,9 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetRequestView, GetResponse, KeyComparisonType, WriteResponse,
+};
 use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
     NewTermRequest, TruncateRequest,
@@ -30,7 +32,8 @@ use super::*;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::NoOpCallback;
-use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
+use crate::db::kvstore::tests::{FaultFs, Op, TempDir};
+use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use crate::db::tests::{put, puts};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
@@ -297,7 +300,7 @@ fn test_follower_new_term_rejects_unsupported_feature() {
 fn test_follower_invalid_namespace_does_not_escape_data_dir() {
     simulate(async |env| {
         let err = FollowerController::new(
-            &env.kv,
+            Rc::clone(&env.kv),
             &env.wal,
             env.runtime.clone(),
             "../escaped-ns",
@@ -330,7 +333,7 @@ fn test_follower_closes_database_on_wal_failure() {
                 }
                 env.fs.fail_at(n);
                 let opened = FollowerController::new(
-                    &env.kv,
+                    Rc::clone(&env.kv),
                     &env.wal,
                     env.runtime.clone(),
                     NAMESPACE,
@@ -363,7 +366,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             let bytes = options.encode_to_vec();
             let view = NewTermOptionsView::decode_view(&bytes).unwrap();
             let fc = FollowerController::new(
-                &env.kv,
+                Rc::clone(&env.kv),
                 &env.wal,
                 env.runtime.clone(),
                 NAMESPACE,
@@ -379,6 +382,128 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
 }
 
 #[test]
+fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
+    on_disk("follower-converts", async |env| {
+        let fc = env.open().await;
+        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+
+        new_term_with(&fc, &natural_term(1)).await.unwrap();
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+
+        env.fs.fail_when(|op, _| op == Op::Lock);
+        new_term(&fc, 2).await.unwrap();
+        new_term_with(&fc, &natural_term(3)).await.unwrap();
+        env.fs.heal();
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        assert_eq!(fc.term(), 3);
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_term_converts_database_with_records() {
+    on_disk("follower-converts-records", async |env| {
+        let fc = env.follower_with_records().await;
+
+        new_term_with(&fc, &natural_term(2)).await.unwrap();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.commit_offset(), 1);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+
+        truncate(&fc, 2, 1, 1).await.unwrap();
+        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_term_recovers_from_failed_conversion() {
+    for case in ["flush", "open"] {
+        on_disk("follower-failed-conversion", async |env| {
+            let dir = env.kv.database_dir(NAMESPACE, SHARD);
+            let fc = env.open().await;
+            if case == "flush" {
+                apply(&fc.db().unwrap(), &entry(1, 0)).await;
+                env.fs.fail_when(move |op, path| {
+                    op == Op::Create
+                        && path.parent() == Some(&dir)
+                        && path.extension().is_some_and(|ext| ext == "sst")
+                });
+            } else {
+                env.fs
+                    .fail_when(move |op, path| op == Op::Lock && path.parent() != Some(&dir));
+            }
+
+            let err = new_term_with(&fc, &natural_term(2)).await.unwrap_err();
+            assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+            assert!(
+                err.to_string().starts_with("database conversion failed: ")
+                    && err.to_string().contains("injected"),
+                "{case}: {err}"
+            );
+            assert_eq!(fc.status(), ServingStatus::NOT_MEMBER, "{case}");
+            assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+
+            env.fs.heal();
+            new_term_with(&fc, &natural_term(2)).await.unwrap();
+            assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+            fc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_follower_controller_new_term_fails_to_recover_database() {
+    for delete_shard in [false, true] {
+        on_disk("follower-no-recovery", async |env| {
+            let fc = env.open().await;
+
+            env.fs.fail_when(|op, _| op == Op::Lock);
+            let err = new_term_with(&fc, &natural_term(1)).await.unwrap_err();
+            assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+            assert!(err.to_string().contains("injected (Lock)"), "{err}");
+            assert!(fc.db.borrow().is_none());
+
+            env.fs.heal();
+            if delete_shard {
+                delete(&fc, 1).await.unwrap();
+            } else {
+                fc.close().await.unwrap();
+            }
+        });
+    }
+}
+
+#[test]
+fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
+    on_disk("follower-interrupted-conversion", async |env| {
+        let fc = env.follower_with_records().await;
+        let mut tmp = env.kv.database_dir(NAMESPACE, SHARD).into_os_string();
+        tmp.push("-tmp-natural");
+        env.fs
+            .fail_when(move |op, path| op == Op::Rename && path == tmp);
+
+        new_term_with(&fc, &natural_term(2)).await.unwrap_err();
+        env.fs.heal();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Hierarchical);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        new_term_with(&fc, &natural_term(2)).await.unwrap();
+        assert_eq!(fc.db().unwrap().encoder(), Encoder::Natural);
+        assert_eq!(fc.commit_offset(), 1);
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
     for key in [&b"__oxia/term"[..], b"__oxia/commit-offset"] {
         simulate(async |env| {
@@ -389,7 +514,7 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
             kv.close().await.unwrap();
 
             let err = FollowerController::new(
-                &env.kv,
+                Rc::clone(&env.kv),
                 &env.wal,
                 env.runtime.clone(),
                 NAMESPACE,
@@ -1070,31 +1195,31 @@ fn test_follower_controller_error_statuses() {
     );
 }
 
-struct Env {
-    kv: Factory<SimFs>,
-    wal: wal::Factory<SimFs>,
+struct Env<F: Fs = SimFs> {
+    kv: Rc<Factory<F>>,
+    wal: wal::Factory<F>,
     runtime: Runtime,
-    fs: SimFs,
+    fs: F,
     streams: Rc<Streams>,
     _inbox: Inbox<ToCore>,
 }
 
-impl Env {
-    fn new(fs: SimFs, runtime: Runtime) -> Self {
-        let kv = Factory::new(
+impl<F: Fs + 'static> Env<F> {
+    fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
+        let kv = Rc::new(Factory::new(
             StoreEnv::new(fs.clone(), runtime.clone()),
             FactoryOptions {
-                data_dir: "data".into(),
+                data_dir: base_dir.join("data"),
                 cache_size_mb: 1,
                 use_wal: false,
                 sync_data: false,
             },
-        );
+        ));
         let wal = wal::Factory::new(
             fs.clone(),
             runtime.clone(),
             wal::FactoryOptions {
-                base_dir: "wal".into(),
+                base_dir: base_dir.join("wal"),
                 log: wal::Options {
                     segment_size: 128 * 1024,
                     sync_data: true,
@@ -1114,9 +1239,9 @@ impl Env {
         }
     }
 
-    async fn open(&self) -> Rc<FollowerController<SimFs>> {
+    async fn open(&self) -> Rc<FollowerController<F>> {
         FollowerController::new(
-            &self.kv,
+            Rc::clone(&self.kv),
             &self.wal,
             self.runtime.clone(),
             NAMESPACE,
@@ -1127,7 +1252,7 @@ impl Env {
         .unwrap()
     }
 
-    async fn open_db(&self) -> Db<SimFs> {
+    async fn open_db(&self) -> Db<F> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
@@ -1144,14 +1269,14 @@ impl Env {
         db.close().await.unwrap();
     }
 
-    async fn replicating_follower(&self) -> Rc<FollowerController<SimFs>> {
+    async fn replicating_follower(&self) -> Rc<FollowerController<F>> {
         let fc = self.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, 1, INVALID_OFFSET).await.unwrap();
         fc
     }
 
-    async fn follower_with_records(&self) -> Rc<FollowerController<SimFs>> {
+    async fn follower_with_records(&self) -> Rc<FollowerController<F>> {
         self.write_db(1, 0..2).await;
         let fc = self.open().await;
         append(&fc, 1, 0..2).await;
@@ -1236,8 +1361,18 @@ impl ReplicateStream {
 
 fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
-    let env = Env::new(SimFs::new(), simulation.runtime());
+    let env = Env::new(SimFs::new(), simulation.runtime(), Path::new(""));
     crate::tests::logged(|| simulation.block_on(test(env)))
+}
+
+fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
+    let dir = TempDir::new(name);
+    crate::tests::logged(|| {
+        Runtime::block_on_compio(async |runtime| {
+            test(Env::new(FaultFs::default(), runtime, &dir.0)).await
+        })
+        .unwrap()
+    })
 }
 
 fn entry(term: i64, offset: i64) -> LogEntry {
@@ -1266,7 +1401,11 @@ fn advertisement(commit_offset: i64) -> Append {
     }
 }
 
-async fn append(fc: &FollowerController<SimFs>, term: i64, offsets: std::ops::Range<i64>) {
+async fn append<F: Fs + 'static>(
+    fc: &FollowerController<F>,
+    term: i64,
+    offsets: std::ops::Range<i64>,
+) {
     for offset in offsets {
         fc.wal
             .append_async(&entry(term, offset), None)
@@ -1355,4 +1494,36 @@ async fn delete<F: Fs + 'static>(
 
 fn head(response: &NewTermResponse) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
+}
+
+async fn read_value<F: Fs + 'static>(fc: &FollowerController<F>, key: &str) -> Option<String> {
+    let request = GetRequest {
+        key: key.into(),
+        include_value: true,
+        comparison_type: KeyComparisonType::EQUAL.into(),
+        ..GetRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = GetRequestView::decode_view(&bytes).unwrap();
+    let mut response = GetResponse::default();
+    let db = fc.db().unwrap();
+    db.get(&view, &mut GetBuf::new(), &mut response)
+        .await
+        .unwrap();
+    response
+        .value
+        .map(|value| String::from_utf8(value).unwrap())
+}
+
+fn natural_term(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        shard: SHARD,
+        term,
+        options: NewTermOptions {
+            key_sorting: KeySortingType::NATURAL.into(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..NewTermRequest::default()
+    }
 }

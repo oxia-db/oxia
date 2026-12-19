@@ -52,6 +52,7 @@ pub struct FollowerController<F: Fs> {
     namespace: String,
     shard: i64,
     runtime: Runtime,
+    kv_factory: Rc<kvstore::Factory<F>>,
     rw_mutex: RwLock<()>,
     closed: Cell<bool>,
     status: Rc<Cell<ServingStatus>>,
@@ -113,7 +114,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///   database's commit offset.
     /// - Those of [`wal::Factory::new_wal`].
     pub async fn new(
-        kv_factory: &kvstore::Factory<F>,
+        kv_factory: Rc<kvstore::Factory<F>>,
         wal_factory: &wal::Factory<F>,
         runtime: Runtime,
         namespace: &str,
@@ -121,7 +122,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         new_term_options: Option<&NewTermOptionsView<'_>>,
     ) -> Result<Rc<Self>, FollowerError> {
         let (raw_term, raw_commit_offset, db) =
-            init_database(kv_factory, namespace, shard, new_term_options).await?;
+            init_database(&kv_factory, namespace, shard, new_term_options).await?;
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
         let controller = Rc::new(OnceCell::new());
         let provider = DbProvider {
@@ -148,6 +149,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             namespace: namespace.to_owned(),
             shard,
             runtime,
+            kv_factory,
             rw_mutex: RwLock::new(()),
             closed: Cell::new(false),
             status: Rc::new(Cell::new(status)),
@@ -213,14 +215,16 @@ impl<F: Fs + 'static> FollowerController<F> {
         if let Some(synchronizer) = synchronizer {
             synchronizer.close().await;
         }
-        let db =
-            self.db.borrow_mut().take().and_then(Rc::into_inner).expect(
-                "the follower shuts down once, and holds its database alone under the lock",
-            );
+        let db = self.db.borrow_mut().take();
         let (wal, db) = if delete {
-            (self.wal.delete().await, db.delete().await)
+            let wal = self.wal.delete().await;
+            let db = match db.and_then(Rc::into_inner) {
+                Some(db) => db.delete().await,
+                None => Ok(()),
+            };
+            (wal, db)
         } else {
-            (self.wal.close().await, db.close().await)
+            (self.wal.close().await, close_db(db).await)
         };
         wal?;
         db?;
@@ -343,7 +347,10 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// - [`FollowerError::InvalidTerm`]: the term is before the follower's.
     /// - [`FollowerError::UnsupportedFeatures`]: the term pins features that
     ///   this binary doesn't support.
-    /// - [`FollowerError::Unavailable`]: the database or the log failed.
+    /// - [`FollowerError::Unavailable`]: the conversion of the database to the
+    ///   key sorting of the term failed, which leaves it as it was, or without
+    ///   a database if it can't be opened again, or the database or the log
+    ///   failed.
     pub async fn new_term(
         &self,
         req: &NewTermRequestView<'_>,
@@ -401,6 +408,18 @@ impl<F: Fs + 'static> FollowerController<F> {
             synchronizer.close().await;
         }
 
+        // The database takes the key sorting of the term, as a leader opens its
+        // database with it: a database created without a term, e.g. for a
+        // stream of the leader that reached the node first, sorts
+        // hierarchically
+        let key_sorting = new_term_options.and_then(|options| encoder_of(options.key_sorting));
+        let encoder = self.db()?.encoder();
+        if key_sorting.is_some_and(|wanted| wanted != encoder) {
+            self.convert_database(new_term_options)
+                .await
+                .map_err(|e| unavailable("database conversion failed", e))?;
+        }
+
         let db = self.db()?;
         let db_option = TermOptions::of_new_term(new_term_options);
         db.enable_notifications(db_option.notifications_enabled);
@@ -444,6 +463,61 @@ impl<F: Fs + 'static> FollowerController<F> {
             commit_offset: Some(commit_offset),
             ..NewTermResponse::default()
         })
+    }
+
+    /// Opens the database again with the key sorting of a new term, which
+    /// converts it. If it can't, it opens the database as it is, for the next
+    /// new term to convert. Must be called while holding the lock.
+    async fn convert_database(
+        &self,
+        new_term_options: Option<&NewTermOptionsView<'_>>,
+    ) -> Result<(), FollowerError> {
+        // The follower keeps its commit offset: flush the entries it applied,
+        // which a close that fails could lose
+        self.db()?.flush().await?;
+        // The store is closed even when its close reports an error, so a
+        // failed close is recovered by opening it again as well
+        let old_db = self.db.borrow_mut().take();
+        let converted = async {
+            close_db(old_db).await?;
+            let (_, _, db) = init_database(
+                &self.kv_factory,
+                &self.namespace,
+                self.shard,
+                new_term_options,
+            )
+            .await?;
+            *self.db.borrow_mut() = Some(Rc::new(db));
+            Ok::<_, FollowerError>(())
+        }
+        .await;
+        let Err(error) = converted else {
+            return Ok(());
+        };
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            %error,
+            "Recovering database after failed conversion"
+        );
+        match init_database(&self.kv_factory, &self.namespace, self.shard, None).await {
+            Ok((_, _, db)) => {
+                *self.db.borrow_mut() = Some(Rc::new(db));
+                Err(error)
+            }
+            Err(init_error) => {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    error = %init_error,
+                    "Failed to recover database, follower is in a broken state"
+                );
+                Err(FollowerError::FailedRecovery {
+                    error: Box::new(error),
+                    recovery: Box::new(init_error),
+                })
+            }
+        }
     }
 
     /// Truncates the log after the head entry of `req`, which the leader of
@@ -627,6 +701,14 @@ async fn init_database<F: Fs>(
     }
 }
 
+/// Closes the database of the follower, if it has one that nothing else holds.
+async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError> {
+    match db.and_then(Rc::into_inner) {
+        Some(db) => db.close().await,
+        None => Ok(()),
+    }
+}
+
 fn encoder_of(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
     match key_sorting.as_known() {
         Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
@@ -757,6 +839,15 @@ pub enum FollowerError {
     /// An entry of the log doesn't decode.
     #[error("{0}")]
     Apply(#[from] StateMachineError),
+    /// The database failed, and so did opening it again as it was, as Go's
+    /// combined errors: the follower is left without a database.
+    #[error("{error}; {recovery}")]
+    FailedRecovery {
+        /// Why the database failed.
+        error: Box<FollowerError>,
+        /// Why it couldn't be opened again.
+        recovery: Box<FollowerError>,
+    },
 }
 
 impl FollowerError {
@@ -778,7 +869,8 @@ impl FollowerError {
             | FollowerError::Canceled
             | FollowerError::Wal(_)
             | FollowerError::Db(_)
-            | FollowerError::Apply(_) => {
+            | FollowerError::Apply(_)
+            | FollowerError::FailedRecovery { .. } => {
                 return Status::new(Code::Unknown, self.to_string());
             }
         };
