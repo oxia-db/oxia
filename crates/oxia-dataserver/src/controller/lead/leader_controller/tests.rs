@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_alloc_counter::allocations;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
@@ -46,7 +47,7 @@ use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, get_value, index, put, put_raw, puts};
+use crate::db::tests::{Logs, feature_enable, get_value, index, poll_now, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
@@ -1297,6 +1298,53 @@ fn test_leader_controller_logs() {
     );
 }
 
+/// Once the response of a read has grown, at its first get, the later gets
+/// allocate nothing more (D39): the read allocates as many times as the same
+/// gets of the database into one working space and a response that has grown,
+/// and the buffer of the value of the first get. Not in the Go tests.
+#[test]
+fn test_leader_controller_read_allocations() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+        let gets: Vec<_> = keys.iter().map(|key| get_value(key)).collect();
+        assert_eq!(read_all(&lc, gets.clone()).await.unwrap().len(), 4);
+        let bytes = ReadRequest {
+            shard: Some(SHARD),
+            gets,
+            ..ReadRequest::default()
+        }
+        .encode_to_vec();
+        let view = ReadRequestView::decode_view(&bytes).unwrap();
+
+        let mut found = 0;
+        let (read_n, read) = allocations(|| {
+            poll_now(lc.read(&view, async |response: &GetResponse| {
+                assert_eq!(response.value.as_deref(), Some(&b"0"[..]));
+                found += 1;
+                Ok(())
+            }))
+        });
+        assert!(matches!(read, Poll::Ready(Ok(()))));
+        assert_eq!(found, keys.len());
+        let db = lc.db().unwrap();
+        let mut response = get(&db, "/a").await;
+        let (gets_n, ()) = allocations(|| {
+            let mut buf = GetBuf::new();
+            for request in view.gets.iter() {
+                let got = poll_now(db.get(request, &mut buf, &mut response));
+                assert!(matches!(got, Poll::Ready(Ok(()))));
+            }
+        });
+        assert_eq!(read_n, gets_n + 1);
+        drop(db);
+        lc.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_leader_controller_list() {
     simulate(async |env| {
@@ -1327,6 +1375,52 @@ fn test_leader_controller_range_scan() {
         assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
         let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
         assert_eq!(results, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+/// Once the response of a scan of the keys has grown, at its first record, the
+/// later records allocate nothing more (D39): the scan allocates as many times
+/// as the moves of the same scan of the database, which can allocate, and the
+/// buffers of the key and the value of the first record. Not in the Go tests.
+#[test]
+fn test_leader_controller_range_scan_allocations() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+        let request = RangeScanRequestView {
+            start_inclusive: b"/a",
+            end_exclusive: b"/e",
+            ..RangeScanRequestView::default()
+        };
+        assert_eq!(range_scan_with(&lc, &request).await.len(), 4);
+
+        let mut scanned = 0;
+        let (scan_n, scan) = allocations(|| {
+            poll_now(lc.range_scan(&request, async |record: &GetResponse| {
+                assert_eq!(record.value.as_deref(), Some(&b"0"[..]));
+                scanned += 1;
+                Ok(())
+            }))
+        });
+        assert!(matches!(scan, Poll::Ready(Ok(()))));
+        assert_eq!(scanned, keys.len());
+        let db = lc.db().unwrap();
+        let (moves_n, moved) = allocations(|| {
+            poll_now(async {
+                let mut it = db.range_scan(&request).await?;
+                while it.is_valid() {
+                    it.next().await?;
+                }
+                Ok::<_, DbError>(())
+            })
+        });
+        assert!(matches!(moved, Poll::Ready(Ok(()))));
+        assert_eq!(scan_n, moves_n + 2);
+        drop(db);
         lc.close().await.unwrap();
     });
 }
