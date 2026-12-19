@@ -18,4 +18,5 @@
 
 pub mod follow;
 pub mod lead;
+pub mod shards_director;
 pub mod statemachine;
