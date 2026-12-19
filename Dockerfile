@@ -16,8 +16,9 @@
 # statically, as alpine needs.
 FROM rust:1.100-alpine AS oxia-rs
 
-# git, for the version that `oxia-rs version` prints (crates/oxia-cli/build.rs)
-RUN apk add --no-cache musl-dev git
+# git, for the version that `oxia-rs version` prints (crates/oxia-cli/build.rs),
+# and make, which builds jemalloc, the allocator of oxia-rs
+RUN apk add --no-cache musl-dev git make
 
 WORKDIR /src/oxia
 
