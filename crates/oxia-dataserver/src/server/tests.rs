@@ -55,8 +55,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::{
     AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
     Feature, FreezeShardRequest, FreezeShardResponse, GetStatusRequest, GetStatusResponse,
-    LogEntryView, NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest,
-    RemoveObserverResponse,
+    HandshakeResponse, HandshakeStatus, LogEntryView, NewTermOptions, NewTermRequest,
+    NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
 use oxia_runtime::{Node, Simulation};
 use roble::sim::SimFs;
@@ -1529,6 +1529,60 @@ fn test_server_new_rejects_invalid_replication_tls() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn test_server_new_fails_without_the_replication_ca() {
+    let dir = DataDir::new("replication-ca");
+    let mut options = options(1, &dir);
+    options.replication.tls = TlsOptions {
+        enabled: Some(true),
+        trusted_ca_file: dir.0.join("missing-ca.pem").display().to_string(),
+        ..TlsOptions::default()
+    };
+
+    let error = Server::new(options).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            StartError::Tls(TlsError::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
+    let dir = DataDir::new("database-under-file");
+    fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("file");
+    fs::write(&file, b"").unwrap();
+    let mut options = options(1, &dir);
+    options.storage.database.dir = file.join("db");
+
+    let error = Server::new(options).unwrap_err();
+
+    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
+}
+
+#[test]
+fn test_server_start_does_not_authenticate_internal_requests_by_default() {
+    let _ports = ports();
+    let dir = DataDir::new("internal-auth");
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    let port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, port).await;
+        let (call, _send) = start(&client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
+        let (messages, (code, ..)) = answer(call).await;
+        assert_eq!(code, "0");
+        let response = HandshakeResponse::decode_from_slice(&messages[0]).unwrap();
+        assert_eq!(response.status, HandshakeStatus::HANDSHAKE_STATUS_BOUND);
+    })
+    .unwrap();
+    server.close().unwrap();
 }
 
 /// As Go's, but from the level `error`, and back to it: the logger is the
