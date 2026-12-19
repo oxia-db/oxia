@@ -510,6 +510,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   a replication factor of one. Its assignments name as leader the authority the client
   connected to. It enables ten of the thirteen features: not the checksum, the deferred
   split filter or the commit advertisement. It has no internal port and no `MANIFEST`.
+- **Containers.** The Go server runs under the default seccomp profile of Docker and
+  Kubernetes (`RuntimeDefault`), which refuses io_uring. So does the Rust server: there
+  its I/O polls with epoll, and the file system's operations run on compio's pool of
+  threads.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
   trimmer runs every 10 minutes. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.

@@ -64,6 +64,11 @@ A data server runs one compio runtime per core, and one more for control. State 
   reports why. A thread waits for the others in its main future, not in a task:
   compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of
   another thread.
+- **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
+  and polls with epoll where it doesn't, such as under the default seccomp profile of
+  Docker or of Kubernetes: the file system's operations then run on compio's pool of
+  threads. The driver is chosen as each runtime starts. macOS always polls, with
+  kqueue.
 - **Nothing blocks a core.** File I/O and syncs go through compio. roble compacts in
   slices and hands the thread back between them. A scan, a snapshot or a replay of the
   log yields as it goes. What takes long takes long for its own stream, not for the

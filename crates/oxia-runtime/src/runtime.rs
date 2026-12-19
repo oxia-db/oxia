@@ -23,9 +23,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
-use compio::driver::ProactorBuilder;
-use compio::driver::op::OpCodeFlag;
-use compio::runtime::{ResumeUnwind, RuntimeBuilder};
+use compio::runtime::ResumeUnwind;
 
 use crate::rng::Rng;
 use crate::sim;
@@ -67,8 +65,7 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// If compio can't start, such as when the process may open no more files,
-    /// or io_uring lacks one of the basic operations.
+    /// If compio can't start, such as when the process may open no more files.
     ///
     /// # Panics
     ///
@@ -76,7 +73,7 @@ impl Runtime {
     /// that panics, as [`Simulation::block_on`](crate::Simulation::block_on) does.
     /// Only then do the tasks of `main` and `main` itself end, unfinished.
     pub fn block_on_compio<F: Future>(main: impl FnOnce(Runtime) -> F) -> io::Result<F::Output> {
-        let compio = start_compio()?;
+        let compio = compio::runtime::Runtime::new()?;
         let panics = Rc::<Panics>::default();
         let runtime = Self::compio_with(Rc::clone(&panics));
         let output = compio.block_on(async {
@@ -210,22 +207,6 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
         })
     })
     .await
-}
-
-// compio probes the operations of io_uring on a ring of its own, at the first
-// operation unless its driver probes as it starts. A probe that fails, as when
-// no file is left, sends every later operation to a thread, where compio owns
-// the socket of an accept twice and closes it twice: the driver probes as it
-// starts, and compio doesn't start if the probe fails. compio's error then says
-// that an operation is missing; a runtime started without the probe says why.
-fn start_compio() -> io::Result<compio::runtime::Runtime> {
-    let mut proactor = ProactorBuilder::new();
-    proactor.detect_opcode_support(OpCodeFlag::basic());
-    let mut builder = RuntimeBuilder::new();
-    builder.with_proactor(proactor);
-    builder
-        .build()
-        .map_err(|error| compio::runtime::Runtime::new().err().unwrap_or(error))
 }
 
 /// The first panic of the tasks of a runtime of compio's, which its executor
