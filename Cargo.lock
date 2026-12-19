@@ -1728,6 +1728,7 @@ dependencies = [
 name = "oxia-dataserver"
 version = "0.0.0-dev"
 dependencies = [
+ "backon",
  "base64 0.22.1",
  "buffa",
  "bytes",

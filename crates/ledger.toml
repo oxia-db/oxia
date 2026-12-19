@@ -377,6 +377,19 @@ TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dat
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
 
 ["oxiad/dataserver/controller/lead"]
+TestFollowerCursor = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor" }
+TestFollowerCursor_StreamToFollowerRightBeforeWalStart = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_stream_to_follower_right_before_wal_start" }
+TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_stream_to_empty_follower_when_wal_complete" }
+TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
+TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_new_follower_cursor_fails_without_room_in_the_tracker" }
+TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_restarts_when_the_follower_is_not_a_member" }
+# Owed: TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed, for its cases of the reader that fails to open and to read, which need the failpoints of the log. oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed checks the sends that fail, and those cancelled.
+TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
+TestFollowerCursorKeepsStreamingWhenTheAcksEnd = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_keeps_streaming_when_the_acks_end" }
+TestFollowerCursorLogsTheEntriesAtDebugLevel = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_logs_the_entries_at_debug_level" }
+# Owed: TestFollowerCursor_SendSnapshot, TestFollowerCursor_CloseWaitsForInFlightSnapshot, TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal, TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead, for the snapshot that the cursor sends to a follower that is empty or behind the log, which comes with it. oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_a_follower_behind_the_wal checks that the cursor retries such a follower meanwhile.
+# Owed: TestFollowerCursor_SplitMetadata, TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead, TestObserverFollowerCursor_SeedsChildWithAnEntry, for the cursors of the observers, which come with them.
+# Owed: TestFollowerCursorHoldsBackTheCommitAdvertisement, TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry, for the failpoint that holds back the advertisement of the commit offset, which comes with the failpoints.
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
 TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_no_follower" }
