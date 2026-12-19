@@ -4185,6 +4185,20 @@ fn test_leader_controller_add_follower_fails_when_the_wal_cant_be_read() {
 }
 
 #[test]
+fn test_no_op_value_is_a_write_without_operations() {
+    let value = LogEntryValue::decode_from_slice(NO_OP_VALUE).unwrap();
+    let expected = LogEntryValue {
+        value: WriteRequests {
+            writes: vec![WriteRequest::default()],
+            ..WriteRequests::default()
+        }
+        .into(),
+        ..LogEntryValue::default()
+    };
+    assert_eq!(value, expected);
+}
+
+#[test]
 fn test_leader_controller_concurrent_proposals_and_state_changes() {
     simulate(async |env| {
         let lc = env.leader(1).await;

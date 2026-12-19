@@ -339,12 +339,50 @@ TestJitter = { ported = "oxia_common::time::jitter::tests::test_jitter" }
 TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
 TestIsSequenceValue = { ported = "oxia_common::validation::tests::test_is_sequence_value" }
 
+["oxiad/common/async"]
+TestMailboxPostCoalesces = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's shard controller and election post to a Mailbox; the data server never uses oxiad/common/async." }
+
+["oxiad/common/cache"]
+TestCacheGetLoadsWhenEmpty = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheGetRejectsNilValue = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheGetFailsAfterClose = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheReloadsOnWatchSignal = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheReload = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheReloadRetriesUntilSuccess = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheReadsDuringFailingReload = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheCompute = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheComputeFailureEmptiesCache = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheComputeAfterFailureLoadsFirst = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheGetDuringCompute = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheReloadWaitsForCompute = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheRestartsClosedWatchAndReloads = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheRetriesFailedWatch = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheSubscription = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+TestCacheClose = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the cache holds what the coordinator's metadata providers and reconciler load; the data server never uses oxiad/common/cache." }
+
+["oxiad/common/collection"]
+TestSet = { not_applicable = "No Go code imports oxiad/common/collection: the Rust code uses the sets of std." }
+
 ["oxiad/common/crc"]
 TestChecksum_Update = { ported = "oxia_common::crc::tests::test_checksum_update" }
 TestChecksum_Value = { ported = "oxia_common::crc::tests::test_checksum_value" }
 TestChecksum_InitialValue = { ported = "oxia_common::crc::tests::test_checksum_initial_value" }
 TestChecksum_EmptyData = { ported = "oxia_common::crc::tests::test_checksum_empty_data" }
 TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_large_data" }
+
+["oxiad/common/dataserver"]
+TestMatchDataServerMatchesByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestAddDataServerSkipsTheSameDataServer = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestGetShardDataServersYieldsEveryReference = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestGetShardDataServersSkipsMissingReferences = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestIsRemoved = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestGetStatusDataServersIncludesAllShardMembers = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestGetStatusDataServersIncludesStoredDataServers = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+TestIsDrained = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }
+
+["oxiad/common/entry"]
+TestCompareOrdersByTermThenOffset = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election compares the head entries of the candidates; the data server never calls Compare." }
+TestNoOpValueIsAWriteWithoutOperations = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_no_op_value_is_a_write_without_operations" }
 
 ["oxiad/common/feature"]
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
@@ -365,11 +403,53 @@ TestNegotiateSecondaryIndexValidationRequiresFullUpgrade = { not_applicable = "C
 TestNoOpSupplierReturnsNoFeatures = { not_applicable = "Coordinator-side, phase 5: NoOpSupplier is the default supplier of the data servers' features to the coordinator's split and election controllers; the data server never calls it." }
 TestEnabledErrorMatchesFeaturesChanged = { not_applicable = "Coordinator-side, phase 5: only the coordinator's election returns EnabledError, when a shard enabled features that its term did not pin; the data server reports the missing features with LeaderError instead." }
 
+["oxiad/common/file"]
+TestWatchFileSignalsWriteAndClosesOnCancel = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileReturnsErrorForMissingDirectory = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileReturnsWatcherCreationError = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileClosesWhenTheWatchFails = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileClosesWhenTheWatcherFails = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileClosesWhenTheWatcherFailsToClose = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+
+["oxiad/common/k8s"]
+TestWatchConfigMapSignalsChanges = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+TestWatchConfigMapIgnoresBookmark = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+TestWatchConfigMapClosesOnErrorEvent = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+TestWatchConfigMapClosesWhenWatchEnds = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+TestWatchConfigMapClosesOnCancel = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+TestWatchConfigMapReturnsWatchError = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }
+
 ["oxiad/common/logging"]
 TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
 TestReconfigureLogger_NoChangeReturnsFalse = { ported = "oxia_common::logging::tests::test_reconfigure_logger_no_change_returns_false" }
 TestConfigureLoggerWithoutJSONAppliesLevel = { ported = "oxia_common::logging::tests::test_configure_logger_without_json_applies_level" }
-# Owed: TestConfigureLoggerWritesDurationsWithTheirUnit, for zerolog's format of the durations, which comes with Go's format of the logs.
+TestConfigureLoggerWritesDurationsWithTheirUnit = { ported = "oxia_common::logging::tests::test_configure_logger_writes_durations_with_their_unit" }
+
+["oxiad/common/metadata"]
+TestNextVersion = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's file and memory metadata providers number the versions of the metadata; the data server never calls NextVersion." }
+TestNextVersionOfInvalidVersionIsEmpty = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's file and memory metadata providers number the versions of the metadata; the data server never calls NextVersion." }
+
+["oxiad/common/metadata/codec"]
+TestDecodeYAMLCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeJSONCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterConfigurationJSONIgnoresUnknownFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterConfigurationYAMLIgnoresUnknownFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeYAMLOmittedKeySortingCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestValidateAllowsEmptyConfig = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestEncodeYAMLRoundTrip = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterStatusJSONCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterStatusJSONIgnoresUnknownFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterStatusYAMLIgnoresUnknownFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterStatusYAMLCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestDecodeClusterStatusYAMLV0163Compatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestEncodeClusterStatusYAMLRoundTrip = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestEncodeClusterStatusYAMLOmitsUnsetFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestEncodeClusterStatusYAMLOmitsZeroTopLevelFields = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestEncodeClusterStatusJSONCompatibility = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestConfigCodecUnmarshalYAMLRejectsInvalidYAML = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestConfigCodecUnmarshalJSONRejectsInvalidJSON = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestStatusCodecUnmarshalYAMLRejectsInvalidYAML = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
+TestStatusCodecUnmarshalJSONRejectsInvalidJSON = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the codec reads and writes the cluster configuration and status for the coordinator's metadata providers; the data server never uses oxiad/common/metadata/codec." }
 
 ["oxiad/common/metric"]
 TestMustNewMeterProviderPanicsOnRegisterFailure = { not_applicable = "Go registers its exporter in the registry of client_golang, which may refuse it. The Rust exporter collects through a reader of its own, with no registry." }
@@ -378,15 +458,19 @@ TestStartServesMetricsOverTLS = { ported = "oxia_common::metric::metrics::tests:
 TestStartRejectsTLSConfigWithoutCertificates = { not_applicable = "Go's tls.Config may have no certificate. A rustls ServerConfig always has its certificate's resolver, which try_into_server_tls_conf builds from the files." }
 TestStartReturnsListenError = { ported = "oxia_common::metric::metrics::tests::test_start_returns_listen_error" }
 TestPrometheusMetricsServeLogsFailure = { not_applicable = "Go's Serve fails when its listener is closed under it. The Rust server's listener is its thread's own, which nothing else closes: close ends the accepts." }
-# Owed: TestNoCardinalityLimit, for more than 2000 series of a metric: Go turns the SDK's limit off, where the Rust SDK sizes each instrument's table to its limit up front. test_gather_matches_go checks the series of a shard.
+# Owed: TestNoCardinalityLimit, for more than 2000 series of a metric, which comes with a way to lift the SDK's limit: Go turns it off, where the Rust SDK keeps 2000 series of an instrument, puts the rest in otel_metric_overflow, and sizes each instrument's table to its limit up front. A data server with more than 2000 shards loses series. test_gather_matches_go checks the series of a shard.
 
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }
 TestDurationUnmarshalYAMLRejectsNonScalar = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_non_scalar" }
 TestDurationUnmarshalYAMLRejectsInvalidDuration = { ported = "oxia_common::option::duration::tests::test_duration_deserialize_rejects_invalid_duration" }
+TestDurationMarshalYAMLWritesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: the data server only reads its durations, and no Go code of it writes one back; Go's writers serve the tools of cmd/config." }
+TestDurationMarshalJSONWritesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: the data server only reads its durations, and no Go code of it writes one back; Go's writers serve the tools of cmd/config." }
+TestDurationJSONSchemaDescribesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: only oxia config createschema describes the schema of the options; the data server doesn't." }
 
 ["oxiad/common/quorum"]
 TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_common::quorum::tests::test_majority_overlaps_any_other_majority" }
+TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_common::rpc::authority::tests::test_get_authority" }
@@ -435,6 +519,17 @@ TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_common::rpc:
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
+TestCandidatesLogValueGroupsByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
+TestCandidatesMoveMovesCandidate = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
+
+["oxiad/common/vfs"]
+TestRemoveFileIfExists = { ported = "oxia_dataserver::wal::segment_config::tests::test_remove_file_if_exists" }
+TestOSFSMapRejectsFileNotOpenedByIt = { not_applicable = "The Rust log reads and writes its files through roble's Fs, without mmap: there is no Map, to give a file that another filesystem opened." }
+
+["oxiad/common/watch"]
+TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::new_with_options_watch takes the options as they change." }
+TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is created with its value, so it always holds one: only a Go Watch not built by New has none." }
+TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::new_with_options_watch takes the options as they change." }
 
 ["oxiad/dataserver"]
 TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::health::tests::test_internal_health_check_remains_open_while_uninitialized" }
@@ -456,7 +551,7 @@ TestInternalGetStatusDirectorError = { ported = "oxia_dataserver::internal_rpc_s
 TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_remove_observer" }
 TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
-# Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
+TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_sessions_not_leader" }
 TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_client_close" }
 TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_rejects_key_that_is_not_valid_utf8" }
 TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_stream_rejects_key_that_is_not_valid_utf8" }
@@ -470,7 +565,8 @@ TestPublicRpcServerGetNotifications = { ported = "oxia_dataserver::public_rpc_se
 TestPublicRpcServerGetNotificationsLeaderClosed = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_notifications_leader_closed" }
 TestPublicRpcServerGetSequenceUpdates = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates" }
 TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done" }
-# Owed: TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesError, for a waiter or a stream that fails, which needs a fake leader: the public server serves the leader controller itself. oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done checks the end of the stream with its client, and oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates_not_leader the refusal.
+TestPublicRpcServerGetSequenceUpdatesSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_public_rpc_server_get_sequence_updates_stream_done checks it, and the waiter is dropped with the handler." }
+TestPublicRpcServerGetSequenceUpdatesError = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_error" }
 TestPublicRpcServerCloseSessionError = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_close_session_error" }
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_get_info_accepts_matching_instance_id" }

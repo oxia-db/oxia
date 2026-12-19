@@ -14,6 +14,7 @@
 
 use std::process::Command;
 use std::thread;
+use std::time::Duration;
 
 use super::*;
 
@@ -87,6 +88,24 @@ fn test_configure_logger_again_sets_only_the_level() {
     assert!(!tracing::enabled!(Level::INFO));
     assert!(tracing::enabled!(Level::WARN));
     tracing::warn!("a warning");
+}
+
+#[test]
+fn test_configure_logger_writes_durations_with_their_unit() {
+    if let Some(stdout) = run_alone("test_configure_logger_writes_durations_with_their_unit") {
+        assert!(
+            stdout.contains(r#""retry-after":"2.414989107s""#),
+            "{stdout}"
+        );
+        assert!(stdout.contains(r#""attempt":3"#), "{stdout}");
+        return;
+    }
+    configure_logger(Level::INFO, true);
+    tracing::info!(
+        "retry-after" = ?Duration::from_nanos(2_414_989_107),
+        attempt = 3,
+        "retrying"
+    );
 }
 
 /// Not in the Go tests.

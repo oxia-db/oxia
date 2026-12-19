@@ -660,6 +660,71 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
 }
 
 #[test]
+fn test_public_rpc_server_get_sequence_updates_error() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        led.get_leader().unwrap().close().await.unwrap();
+        let calls = Calls::new();
+        let request = GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"a".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        };
+        let (responses, status) = calls.call(&led, "GetSequenceUpdates", &request).await;
+        assert!(responses.is_empty());
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_sessions_not_leader() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let led = lead(&env, &[]).await;
+            led.get_leader().unwrap().close().await.unwrap();
+            let calls = Calls::new();
+            let create = CreateSessionRequest {
+                shard: SHARD,
+                ..CreateSessionRequest::default()
+            };
+            let (_, status) = calls.call(&led, "CreateSession", &create).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            let heartbeat = SessionHeartbeat {
+                shard: SHARD,
+                session_id: 5,
+                ..SessionHeartbeat::default()
+            };
+            let (_, status) = calls.call(&led, "KeepAlive", &heartbeat).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            let close = CloseSessionRequest {
+                shard: SHARD,
+                ..CloseSessionRequest::default()
+            };
+            let (_, status) = calls.call(&led, "CloseSession", &close).await;
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::NodeIsNotLeader)
+            );
+            Shard::close(led).await;
+        })
+    });
+    assert!(
+        logs.iter().any(|line| line.contains("Session keep alive")),
+        "{logs:?}"
+    );
+}
+
+#[test]
 fn test_public_rpc_server_sessions() {
     let logs = capture_logs(|| {
         simulate(async |env| {
