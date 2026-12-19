@@ -145,6 +145,10 @@ rustls-native-certs = "0.8"
 # The streams of a core, by ids that are never used again, so that a frame that
 # comes late for a stream finds none.
 slotmap = "1.1.1"
+# SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
+# pipe, which is safe in a signal handler, and it is installed before it
+# returns.
+signal-hook = "0.4.6"
 # The socket of a server, which it binds as Go's `net.Listen` does, and the
 # options of the connections it accepts, where compio sets neither. compio's
 # version, with the features that compio turns on: `all` adds the count of the
