@@ -123,17 +123,35 @@ depend on it, and what the database writes must not depend on which node applied
 | 5. The coordinator and the rest | The coordinator, the command-line tools, the embedding API (D3). | Their tests ported and passing; a cluster with no Go process. |
 | 6. Production and the first release | Security, operations, packaging: `oxia` becomes the Rust binary (D14, D18). | A soak with failures, on a real cluster upgraded from the last Go release and downgraded back. The Go server code is removed. |
 
-**Where it stands.** The spikes of phase 0 are answered (§5). The parts of phases 1 to
-3 are on `main`, each with its ported tests: the `wal` and `db` modules, the `rpc`
-module with TLS, OIDC authentication, the client pool and the metrics endpoint, the
-leader and follower controllers, the shards director, the public and internal RPC
-servers, and the checksum scheduler. In progress, in this order:
+**Where it stands.** Phase 0 is done: its spikes are answered (§5). The data server of
+phases 1 to 3 runs, but none of their checkpoints is met yet. On `main`, each with its
+ported tests, are the `wal` and `db` modules, the `rpc` module with TLS, OIDC
+authentication, the client pool and the metrics endpoint, the leader and follower
+controllers with snapshots and splits, the shards director, the public and internal RPC
+servers, the checksum scheduler, and `Server::new`, as Go's `server.go`, which serves
+both ports with TLS and authentication (PR #2093, PR #2099). The `oxia-rs server`
+command runs it under the Go coordinator (PR #2098). A test runs a split end to end
+(PR #2100). CI's chaos test has a Rust leg, not a required check: every data server is
+`oxia-rs`, and the coordinator, the probes and the load are Go's.
 
-- The server that runs them: `Server::new`, as Go's `server.go`, which gives each core
-  its shards director, its replication provider and its checksum scheduler, and serves
-  TLS on the ports (PR #2093). Until then `Server::start` refuses the options that ask
-  for TLS or authentication.
-- The `oxia-rs server` command, which runs that data server under the Go coordinator.
+What each checkpoint still needs:
+
+- **Phase 1.** There is no `oxia-rs standalone`, and the way for the clients' suites and
+  the testcontainers providers to know that a server is ready, other than a line of its
+  log (D32), isn't there yet. The suites of the Go, Java and Rust clients don't run
+  against a Rust server, the directories aren't swapped between Go and Rust servers,
+  and no suite of `tests/` is converted.
+- **Phase 2.** There is no `oxia-testing` crate: no simulation of a cluster, and no
+  Maelstrom node; Maelstrom runs Go nodes only. No cluster in CI mixes Go and Rust data
+  servers.
+- **Phase 3.** 280 Go tests of the ledger's baseline are still owed, with no entry in
+  `crates/ledger.toml`: 123 in `oxiad/dataserver` and its packages, and 157 in the
+  packages of `common` and `oxiad/common` that the data server uses. 51 of them have a
+  comment there that says what they still wait for. A Rust data server advertises every
+  feature of `main`, but the negotiation of `oxiad/common/feature` isn't ported. No
+  rolling upgrade or downgrade between Go and Rust has run.
+
+Work on several of these is in progress.
 
 Every milestone that adds code, once done:
 

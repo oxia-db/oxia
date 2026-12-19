@@ -106,7 +106,7 @@ does what the Go code does:
 | Swapping directories | A Go server writes, stops, and a Rust server opens its directories and goes on, and the reverse, several times over. | Phase 1 |
 | Mixed clusters | The converted cluster tests with Go and Rust data servers in one ensemble, each as leader in turn. | Phase 2 |
 | Maelstrom | The `lin-kv` workload of CI, with Rust nodes, and with both in one run. | Phase 2 |
-| The chaos job | The image and chart of CI's chaos-mesh job, with the Rust binary. | Phase 6 |
+| The chaos job | The image and chart of CI's chaos-mesh job, with the Rust binary. A leg with `oxia-rs` data servers under the Go coordinator runs already. | Phase 6 |
 
 **The end-to-end suites of `tests/` are converted like every other test** (D28): Rust
 tests that run the Rust client and the servers in one process, as the Go tests run the
