@@ -148,22 +148,35 @@ three checkpoints are met. What is met, and what isn't:
   `oxia-rs`, and `mixed` (PR #2107), with Go's data servers in the pods of even ordinal
   and `oxia-rs` in the others, so that a leader of each kind replicates to followers of
   the other. The coordinator, the probes and the load are Go's. Maelstrom's `lin-kv`
-  workload passes with partitions on Rust data servers under Go's coordinator node
-  (`Maelstrom (rust)`, PR #2129, with the fix of terms of PR #2131), not yet with Go and
-  Rust data servers in one run. `oxia-testing` simulates a cluster of Rust data
+  workload passes in CI with partitions on Rust data servers under Go's coordinator
+  node (`Maelstrom (rust)`, PR #2129, with the fix of terms of PR #2131), not yet with
+  Go and Rust data servers in one run. `oxia-testing` simulates a cluster of Rust data
   servers on one thread, over a simulated network, driven as Go's coordinator does
   (PR #2108, PR #2112, PR #2115, PR #2126, PR #2127, PR #2128). The checks of the
-  properties of `tlaplus/OxiaReplication.tla` on that simulation are not on `main` yet.
+  properties of `tlaplus/OxiaReplication.tla` on that simulation, and its scenario of
+  random faults, are not on `main`: that work is paused, to be resumed. Run from a
+  branch, the scenario found that a log opened again on a full-size segment never
+  synced the segment's name, so a machine crash could drop entries a follower had
+  acknowledged; PR #2137 syncs the file and its directory after every open.
 - **Phase 3.** Snapshots, splits (a test runs one end to end, PR #2100), deletion,
-  freezing and feature negotiation (PR #2104) are ported. Of the Go tests of the
-  ledger's baseline in `oxiad/dataserver`, `common` and `oxiad/common`, 17 have no
-  entry in `crates/ledger.toml`: two of the leader's, for the retries of a failed
-  apply, which PR #2135 ports and which is open, 14 of the public and internal RPC
-  servers and of `server.go` in `oxiad/dataserver`, and `TestMust` of `common`. A
-  rolling upgrade and downgrade ran in a local chaos scenario on kind, not in CI: six
-  data servers, half Go and half Rust, each switched to the other implementation on its
-  own disk, one at a time under load, and back, and it passed on `main`. CI's mixed leg
-  runs Go and Rust side by side, but no node there changes implementation.
+  freezing and feature negotiation (PR #2104) are ported. The ledger is closed: the
+  ledger's baseline has 1,401 Go tests in `oxiad/dataserver`, `oxiad/common` and
+  `common` (top-level `func Test…`, `TestMain` left out, counted by package and name),
+  and each has an entry in `crates/ledger.toml`, 1,081 `ported` and 320
+  `not_applicable`, with no `# Owed` comment left. Over every package, the ledger has
+  1,164 `ported` entries and 359 `not_applicable`. PR #2121, PR #2122, PR #2123,
+  PR #2135 and PR #2138 closed the last of it. The ported tests found bugs, each fixed
+  with its test: the leader didn't log requests at debug level (PR #2105), the
+  follower cursor lacked Go's failpoint that holds back the commit (PR #2110), and a
+  write stream at its limit of pending writes didn't end when its client cancelled,
+  and failures were logged at the wrong levels (PR #2138). A rolling upgrade and
+  downgrade ran in a local chaos scenario on kind, not in CI: six data servers, half
+  Go and half Rust, each switched to the other implementation on its own disk, one at
+  a time under load, and back, and it passed on `main`. CI's mixed leg runs Go and Rust
+  side by side, but no node there changes implementation.
+
+Still open from these phases: a rolling upgrade and downgrade in CI; the clients'
+suites in CI; and the suites of `tests/`, none of them converted.
 
 Next are phase 4, the performance, phase 5, the coordinator and the rest, and phase 6,
 the first release.
