@@ -31,17 +31,20 @@ use oxia_common::feature;
 use oxia_common::metric::labels_for_shard;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::time::backoff::new_back_off;
+use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
-    DeleteRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView, NotificationBatch,
-    NotificationsRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
+    DeleteRequest, GetResponse, GetSequenceUpdatesRequestView, Int32HashRange, ListRequestView,
+    NotificationBatch, NotificationsRequestView, RangeScanRequestView, ReadRequestView,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
     AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
-    GetStatusResponse, LogEntry, LogEntryView, NewTermRequestView, NewTermResponse, ServingStatus,
-    TermFeatures, TruncateRequest,
+    FreezeShardRequestView, FreezeShardResponse, GetStatusResponse, LogEntry, LogEntryView,
+    NewTermRequestView, NewTermResponse, RemoveObserverRequestView, RemoveObserverResponse,
+    ServingStatus, TermFeatures, TruncateRequest,
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
@@ -98,9 +101,8 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// A split child that holds records outside its hash range deletes them once it
 /// leads (`split_deferred_filter`).
 ///
-/// Not ported yet: the observers, the notifications and the sequences, the
-/// freeze and the rest of the splits, the checkpoints, the record of the
-/// checksums, and the metrics.
+/// Not ported yet: the notifications and the sequences, the rest of the splits,
+/// the checkpoints, the record of the checksums, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions and the
@@ -140,8 +142,15 @@ struct State {
     leader_election_head_entry_id: EntryId,
     /// The cursors of the followers of the term, by name.
     followers: HashMap<String, FollowerCursor>,
+    /// The cursors of the observers of the term, such as the members of a
+    /// split child, by the name of the observer and its shard, as Go's
+    /// `observers`.
+    observers: HashMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     leading: Option<Leading>,
+    /// Whether the leader refuses the new proposals, for a split, until a
+    /// new term or an unfreeze, as Go's `frozen`.
+    frozen: bool,
 }
 
 #[derive(Debug)]
@@ -218,7 +227,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 replication_factor: 0,
                 leader_election_head_entry_id: invalid_entry_id(),
                 followers: HashMap::new(),
+                observers: HashMap::new(),
                 leading: None,
+                frozen: false,
             }),
         }))
     }
@@ -304,6 +315,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.term_options = term_options;
             state.status = ServingStatus::FENCED;
             state.replication_factor = 0;
+            // A leader of a new term doesn't keep the freeze of an aborted split
+            state.frozen = false;
         }
 
         // The head is the last entry synced: wait for the syncs in progress,
@@ -594,16 +607,34 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   applies it.
     /// - Those of the log.
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
+        self.propose_write(request).await?.await
+    }
+
+    /// Appends `request` to the log, as [`write`](Self::write) does, and
+    /// returns what waits for it to be applied: the writes proposed one after
+    /// the other are applied, and answered, in that order, as Go's write
+    /// stream answers them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](Self::write), when it appends, and then when it
+    /// waits.
+    pub async fn propose_write(
+        &self,
+        request: WriteRequest,
+    ) -> Result<impl Future<Output = Result<WriteResponse, LeaderError>> + '_, LeaderError> {
         let value = write_entry_value(request);
         let (answer, answered) = oneshot::channel();
         let offset = {
             let _role = self.role.read().await;
             self.propose(|_| value, Some(answer)).await?
         };
-        self.sync().await?;
-        answered
-            .await
-            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        Ok(async move {
+            self.sync().await?;
+            answered
+                .await
+                .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        })
     }
 
     /// Writes the request that `request` gives for the offset of its entry,
@@ -653,6 +684,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .as_ref()
                 .filter(|_| state.status == ServingStatus::LEADER)
                 .ok_or(LeaderError::NotLeader)?;
+            if state.frozen {
+                // The clients route their writes again, to the split children
+                // once the split completes
+                return Err(LeaderError::NotLeader);
+            }
             let offset = leading.tracker.peek_next_offset();
             let entry = LogEntry {
                 term: state.term,
@@ -704,6 +740,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         for (_, cursor) in followers {
             cursor.close().await;
         }
+        let observers = std::mem::take(&mut self.state.borrow_mut().observers);
+        for (_, cursor) in observers {
+            cursor.close().await;
+        }
     }
 
     /// Attaches a follower to the shard that leads its term, as Go's
@@ -718,7 +758,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
     /// - [`LeaderError::FollowerMissingFeatures`]: the follower doesn't
     ///   support the features that the shard requires.
-    /// - [`LeaderError::ObserversNotSupported`]: the follower is an observer.
     /// - [`LeaderError::AllFollowersAttached`]: the replication factor has no
     ///   room for another follower.
     /// - [`LeaderError::FollowerAhead`]: the follower committed entries that
@@ -771,17 +810,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                     });
                 }
             }
-            if request.observer {
-                return Err(LeaderError::ObserversNotSupported);
+            let tracker = Rc::clone(&leading.tracker);
+            if !request.observer {
+                if state.followers.contains_key(&*follower) {
+                    return Ok(());
+                }
+                if state.followers.len() == state.replication_factor as usize - 1 {
+                    return Err(LeaderError::AllFollowersAttached);
+                }
             }
-            if state.followers.contains_key(&*follower) {
-                return Ok(());
-            }
-            if state.followers.len() == state.replication_factor as usize - 1 {
-                return Err(LeaderError::AllFollowersAttached);
-            }
-            Rc::clone(&leading.tracker)
+            tracker
         };
+        if request.observer {
+            return self
+                .add_observer_follower(request, &follower, &tracker)
+                .await;
+        }
         let head = entry_id_of(request.follower_head_entry_id.as_option());
         self.add_follower_cursor(&tracker, &follower, head, request.follower_commit_offset)
             .await
@@ -858,6 +902,105 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             "Added follower"
         );
         state.followers.insert(follower.to_owned(), cursor);
+        Ok(())
+    }
+
+    /// Attaches an observer, as Go's `addObserverFollower`: the member of the
+    /// shard of the request's target, such as a split child, or of this shard
+    /// without one. A node can observe for several shards, each with a cursor.
+    /// An observer already attached is left as it is.
+    async fn add_observer_follower(
+        &self,
+        request: &AddFollowerRequestView<'_>,
+        follower: &str,
+        tracker: &Rc<QuorumAckTracker>,
+    ) -> Result<(), LeaderError> {
+        let target_shard = request.target_shard.unwrap_or(self.shard);
+        let observer_key = format!("{follower}:{target_shard}");
+        if self.state.borrow().observers.contains_key(&observer_key) {
+            return Ok(());
+        }
+        let head = entry_id_of(request.follower_head_entry_id.as_option());
+        self.add_observer(
+            tracker,
+            observer_key,
+            follower,
+            head,
+            target_shard,
+            request.split_hash_range.as_option(),
+            request.split_parent_hash_range.as_option(),
+        )
+        .await
+    }
+
+    /// Attaches the cursor of the observer `follower` of `target_shard`, whose
+    /// log ends at `head`, once it is truncated where it diverges from the
+    /// leader's, as Go's `addObserver`. The cursor streams in the leader's
+    /// term, which the coordinator fences the child with.
+    #[allow(clippy::too_many_arguments)]
+    async fn add_observer(
+        &self,
+        tracker: &Rc<QuorumAckTracker>,
+        observer_key: String,
+        follower: &str,
+        head: EntryId,
+        target_shard: i64,
+        split_hash_range: Option<&Int32HashRangeView<'_>>,
+        split_parent_hash_range: Option<&Int32HashRangeView<'_>>,
+    ) -> Result<(), LeaderError> {
+        let term = self.term();
+        // The commit offset of an observer is of the shard it observes for,
+        // not of the leader's
+        let head = self
+            .truncate_follower_if_needed(tracker, follower, target_shard, &head, None)
+            .await
+            .inspect_err(|error| {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    follower,
+                    follower_head_term = head.term,
+                    follower_head_offset = head.offset,
+                    term,
+                    %error,
+                    "Failed to truncate observer follower"
+                );
+            })?;
+        let range = |view: &Int32HashRangeView<'_>| Int32HashRange {
+            min_hash_inclusive: view.min_hash_inclusive,
+            max_hash_inclusive: view.max_hash_inclusive,
+            ..Int32HashRange::default()
+        };
+        let split_hash_range = split_hash_range.map(range);
+        let split_parent_hash_range = split_parent_hash_range.map(range);
+        let cursor = FollowerCursor::new_observer(
+            &self.runtime,
+            follower,
+            term,
+            &self.namespace,
+            target_shard,
+            Rc::clone(&self.rpc),
+            tracker,
+            Rc::clone(&self.wal),
+            self.db()?,
+            head.offset,
+            split_hash_range.as_ref(),
+            split_parent_hash_range.as_ref(),
+        );
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            follower,
+            follower_head_term = head.term,
+            follower_head_offset = head.offset,
+            head_offset = self.wal.last_offset(),
+            term,
+            "Added observer follower"
+        );
+        self.state
+            .borrow_mut()
+            .observers
+            .insert(observer_key, cursor);
         Ok(())
     }
 
@@ -1001,6 +1144,106 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             return offset == commit_offset;
         }
         offset + 1 >= wal_first_offset
+    }
+
+    /// Detaches the observer `follower_name` of `target_shard`, as Go's
+    /// `RemoveObserver`: its cursor closes. One not attached is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaderError::InvalidTerm`]: the term isn't the shard's.
+    pub async fn remove_observer(
+        &self,
+        request: &RemoveObserverRequestView<'_>,
+    ) -> Result<RemoveObserverResponse, LeaderError> {
+        let _role = self.role.write().await;
+        let term = self.term();
+        if request.term != term {
+            return Err(LeaderError::InvalidTerm {
+                term: request.term,
+                current: term,
+            });
+        }
+        let follower = String::from_utf8_lossy(request.follower_name);
+        let observer_key = format!("{follower}:{}", request.target_shard);
+        let observer = self.state.borrow_mut().observers.remove(&observer_key);
+        let Some(observer) = observer else {
+            return Ok(RemoveObserverResponse::default());
+        };
+        observer.close().await;
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            observer_key,
+            term,
+            "Removed observer follower"
+        );
+        Ok(RemoveObserverResponse::default())
+    }
+
+    /// Sets the write-freeze of the shard, as Go's `Freeze`. A frozen leader
+    /// refuses the new proposals, with [`LeaderError::NotLeader`] so that the
+    /// clients route their writes again, without fencing itself: the cursors
+    /// of its followers and observers keep streaming its log, while its head
+    /// stops advancing. A split freezes its parent so that the children reach
+    /// its last entry before it is fenced. A new term clears it.
+    ///
+    /// It returns the head offset, which while frozen is the last offset that
+    /// the children must reach: a freeze returns once the writes accepted
+    /// before it are synced.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`LeaderError::InvalidStatus`]: the shard doesn't lead.
+    /// - Those of the sync of the log.
+    pub async fn freeze(
+        &self,
+        request: &FreezeShardRequestView<'_>,
+    ) -> Result<FreezeShardResponse, LeaderError> {
+        let _role = self.role.write().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if request.term != state.term {
+                return Err(LeaderError::InvalidTerm {
+                    term: request.term,
+                    current: state.term,
+                });
+            }
+            if state.status != ServingStatus::LEADER {
+                return Err(LeaderError::InvalidStatus {
+                    status: state.status,
+                });
+            }
+            state.frozen = request.frozen;
+        }
+        // The writes accepted before the freeze are in the log, but the head
+        // offset covers them only once they are synced
+        if request.frozen {
+            self.sync().await?;
+        }
+        let head_offset = self
+            .state
+            .borrow()
+            .leading
+            .as_ref()
+            .map_or(INVALID_OFFSET, |leading| leading.tracker.head_offset());
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            frozen = request.frozen,
+            term = request.term,
+            head_offset,
+            "Set shard write-freeze"
+        );
+        Ok(FreezeShardResponse {
+            head_offset,
+            ..FreezeShardResponse::default()
+        })
     }
 
     /// The status of the shard, as Go's `GetStatus`, with the statistics of
@@ -1900,9 +2143,6 @@ pub enum LeaderError {
     /// The replication factor has no room for another follower.
     #[error("all followers are already attached")]
     AllFollowersAttached,
-    /// An observer, such as a split child, which is not ported yet.
-    #[error("the observers are not supported yet")]
-    ObserversNotSupported,
     /// A call to a follower failed.
     #[error("{0}")]
     Rpc(#[from] Status),
@@ -1956,7 +2196,6 @@ impl From<LeaderError> for Status {
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
-            | LeaderError::ObserversNotSupported
             | LeaderError::Wal(_)
             | LeaderError::Db(_)
             | LeaderError::Apply(_)

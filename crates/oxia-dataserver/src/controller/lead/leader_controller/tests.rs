@@ -13,6 +13,10 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_common::constant::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView,
@@ -22,8 +26,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FollowerFeatures, NewTermOptions,
-    NewTermRequest, TruncateResponse,
+    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FollowerFeatures,
+    FreezeShardRequest, NewTermOptions, NewTermRequest, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
@@ -1838,48 +1842,244 @@ fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
 
 #[test]
 fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
+    for observer in [false, true] {
+        simulate(async |env| {
+            let lc = env.leader_with_term_history().await;
+            *env.rpc.truncate.borrow_mut() =
+                Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
+            let err = if observer {
+                add_observer(&lc, 3, "f1", (0, 0), None).await
+            } else {
+                add_follower(&lc, 3, "f1", (0, 0), None).await
+            }
+            .unwrap_err();
+            assert!(
+                matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
+                "{err}"
+            );
+            assert_eq!(GrpcStatus::from(err).message(), "injected");
+            let truncates = env.rpc.truncates.borrow().clone();
+            assert_eq!(
+                (
+                    truncates[0].1.head_entry_id.term,
+                    truncates[0].1.head_entry_id.offset
+                ),
+                (INVALID_TERM, INVALID_OFFSET)
+            );
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_leader_controller_add_observer_follower() {
     simulate(async |env| {
-        let lc = env.leader_with_term_history().await;
-        *env.rpc.truncate.borrow_mut() =
-            Box::new(|_, _| Err(GrpcStatus::new(Code::Unknown, "injected")));
-        let err = add_follower(&lc, 3, "f1", (0, 0), None).await.unwrap_err();
-        assert!(
-            matches!(&err, LeaderError::Rpc(status) if status.message() == "injected"),
-            "{err}"
-        );
-        assert_eq!(GrpcStatus::from(err).message(), "injected");
-        let truncates = env.rpc.truncates.borrow().clone();
-        assert_eq!(
-            (
-                truncates[0].1.head_entry_id.term,
-                truncates[0].1.head_entry_id.offset
-            ),
-            (INVALID_TERM, INVALID_OFFSET)
-        );
+        let lc = env.open().await;
+        new_term(&lc, 5).await.unwrap();
+        let request = become_leader_request(5, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        become_leader_with(&lc, &request).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+
+        add_follower(&lc, 5, "f2", invalid, None).await.unwrap();
+        // The replication factor has no room for another regular follower
+        let err = add_follower(&lc, 5, "f3", invalid, None).await.unwrap_err();
+        assert!(matches!(err, LeaderError::AllFollowersAttached), "{err}");
+
+        // But it has for an observer, once
+        add_observer(&lc, 5, "observer-1", invalid, None)
+            .await
+            .unwrap();
+        add_observer(&lc, 5, "observer-1", invalid, None)
+            .await
+            .unwrap();
+        add_observer(&lc, 5, "observer-2", invalid, None)
+            .await
+            .unwrap();
+        assert_eq!(lc.state.borrow().observers.len(), 2);
+
         lc.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_leader_controller_add_follower_rejects_observers() {
+fn test_leader_controller_add_observer_follower_of_a_split_child() {
     simulate(async |env| {
-        let lc = env.leader_with_term_history().await;
+        let lc = env.leader(5).await;
+        write(&lc, "a").await.unwrap();
+        let range = |min, max| {
+            oxia_proto::io::oxia::proto::v1::Int32HashRange {
+                min_hash_inclusive: min,
+                max_hash_inclusive: max,
+                ..Default::default()
+            }
+            .into()
+        };
         let request = AddFollowerRequest {
             shard: SHARD,
-            term: 3,
-            follower_name: b"f1".to_vec(),
+            term: 5,
+            follower_name: b"child-1".to_vec(),
+            follower_head_entry_id: EntryId {
+                term: INVALID_TERM,
+                offset: INVALID_OFFSET,
+                ..EntryId::default()
+            }
+            .into(),
             observer: true,
+            target_shard: Some(10),
+            split_hash_range: range(0, 100),
+            split_parent_hash_range: range(0, 200),
             ..AddFollowerRequest::default()
         };
         let bytes = request.encode_to_vec();
-        let err = lc
-            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.contains_key("child-1:10"));
+
+        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
+            .await;
+        let call = env.rpc.snapshots.borrow()[0].clone();
+        assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
+        assert_eq!(
+            call.metadata,
+            vec![
+                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "200".to_owned()),
+            ]
+        );
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_observer_closed_on_new_term() {
+    simulate(async |env| {
+        let lc = env.leader(5).await;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 5, "observer-1", invalid, None)
+            .await
+            .unwrap();
+
+        new_term(&lc, 6).await.unwrap();
+        assert_eq!(lc.term(), 6);
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().observers.is_empty());
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_freeze() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.term(), 1);
+
+        // The writes are refused while frozen, and the head doesn't advance
+        let err = write(&lc, "b").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert_eq!(lc.get_status().await.head_offset, 0);
+
+        // The reads go on
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+
+        let err = freeze(&lc, 99, false).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        freeze(&lc, 1, false).await.unwrap();
+        let response = write(&lc, "b").await.unwrap();
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(lc.get_status().await.head_offset, 1);
+
+        // A new term clears the freeze, and the fenced shard can't freeze
+        new_term(&lc, 2).await.unwrap();
+        assert!(!lc.state.borrow().frozen);
+        let err = freeze(&lc, 2, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidStatus { .. }), "{err}");
+
+        lc.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
+/// appended, and not synced, when the freeze comes, whose head offset covers
+/// it.
+#[test]
+fn test_leader_controller_freeze_covers_accepted_writes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        assert_eq!(lc.get_status().await.head_offset, INVALID_OFFSET);
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        written.await.unwrap();
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_remove_observer() {
+    simulate(async |env| {
+        let lc = env.leader(5).await;
+        let target_shard = 10;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 5, "observer-1", invalid, Some(target_shard))
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.contains_key("observer-1:10"));
+
+        remove_observer(&lc, 5, "observer-1", target_shard)
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.is_empty());
+        // Idempotent
+        remove_observer(&lc, 5, "observer-1", target_shard)
+            .await
+            .unwrap();
+
+        let err = remove_observer(&lc, 4, "observer-1", target_shard)
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::ObserversNotSupported), "{err}");
-        assert_eq!(err.to_string(), "the observers are not supported yet");
-        assert_eq!(GrpcStatus::from(err).code(), Code::Unknown);
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
         lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_freeze_fails_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+/// A freeze returns once the writes accepted before it are synced: it fails
+/// when the sync fails.
+#[test]
+fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        let fs = roble::Env::fs(env.kv.env()).clone();
+        fs.fail_at(1);
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        fs.stop_failing();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        drop(written);
+        let _ = lc.close().await;
     });
 }
 
@@ -2822,6 +3022,86 @@ async fn add_follower(
     let bytes = request.encode_to_vec();
     lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
         .await
+}
+
+async fn add_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    target_shard: Option<i64>,
+) -> Result<(), LeaderError> {
+    let request = AddFollowerRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        follower_head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        }
+        .into(),
+        observer: true,
+        target_shard,
+        ..AddFollowerRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<FreezeShardResponse, LeaderError> {
+    let request = FreezeShardRequest {
+        shard: SHARD,
+        term,
+        frozen,
+        ..FreezeShardRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.freeze(&FreezeShardRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+async fn remove_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    target_shard: i64,
+) -> Result<RemoveObserverResponse, LeaderError> {
+    let request = RemoveObserverRequest {
+        shard: SHARD,
+        term,
+        follower_name: follower.as_bytes().to_vec(),
+        target_shard,
+        ..RemoveObserverRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.remove_observer(&RemoveObserverRequestView::decode_view(&bytes).unwrap())
+        .await
+}
+
+/// The value of the record at `key` that a read of the leader returns.
+async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
+    let request = ReadRequest {
+        gets: vec![GetRequest {
+            key: key.as_bytes().to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        }],
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let value = RefCell::new(None);
+    lc.read(
+        &ReadRequestView::decode_view(&bytes).unwrap(),
+        async |response| {
+            *value.borrow_mut() = response.value.clone();
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    value.into_inner()
 }
 
 async fn add_follower_with_features(
