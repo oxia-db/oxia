@@ -56,6 +56,7 @@ the Go code is gone:
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+| `oxia-grpc-interop` | gRPC's interop tests, run between the `rpc` module and grpc-go both ways, over TCP and TLS, with the Go side in a module of its own beside the crate. | No |
 | `oxia-alloc-counter` | The allocator of the tests, which counts the allocations of each thread, for the tests of the data path (D39). A crate of its own, which the others take as a dev-dependency, so that nothing that ships links it. | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
@@ -121,6 +122,18 @@ depend on it, and what the database writes must not depend on which node applied
 | 4. Performance | A tuned hop, caches and data path. | The benchmark run again: higher throughput and lower latency than the Go server (D13). |
 | 5. The coordinator and the rest | The coordinator, the command-line tools, the embedding API (D3). | Their tests ported and passing; a cluster with no Go process. |
 | 6. Production and the first release | Security, operations, packaging: `oxia` becomes the Rust binary (D14, D18). | A soak with failures, on a real cluster upgraded from the last Go release and downgraded back. The Go server code is removed. |
+
+**Where it stands.** The spikes of phase 0 are answered (§5). The parts of phases 1 to
+3 are on `main`, each with its ported tests: the `wal` and `db` modules, the `rpc`
+module with TLS, OIDC authentication, the client pool and the metrics endpoint, the
+leader and follower controllers, the shards director, the public and internal RPC
+servers, and the checksum scheduler. In progress, in this order:
+
+- The server that runs them: `Server::new`, as Go's `server.go`, which gives each core
+  its shards director, its replication provider and its checksum scheduler, and serves
+  TLS on the ports (PR #2093). Until then `Server::start` refuses the options that ask
+  for TLS or authentication.
+- The `oxia-rs server` command, which runs that data server under the Go coordinator.
 
 Every milestone that adds code, once done:
 
@@ -303,18 +316,22 @@ leader are ported too, and the filters of a split child's data and notifications
 the database's side of the deferred split filter: its record, its steps, and the reads
 and writes that skip the records it hasn't deleted yet. The database records Go's
 `oxia_server_db_*` and `oxia_server_notifications_read*` metrics, and gives the shard's
-statistics. Left for later are the leader's side of a split, and the non-deferred
-filter, whose store is refused ([compatibility](4-compatibility.md) §2.1).
+statistics. So is the filter of a child seeded with a snapshot of its parent, which
+deletes the records outside its hash range and filters the writes of the parent's
+entries ([compatibility](4-compatibility.md) §2.1).
 
-**The controllers, in pieces.** The leader's life and its writes are ported for a
-shard with no followers: a leader with followers is refused for now, and a failed apply
-ends the applies of its term, until the retry of Go's `applyFromWal` is ported. So are
-the follower's life (a new term, truncation, its status, close and delete), and its
-replication stream, which appends the leader's entries to its log, syncs them and
-acknowledges them, but doesn't apply them to the database yet, and its install of the
-snapshot that a leader sends, in place of its log and its database. So is the cursor that
-streams the leader's log to a follower, which doesn't yet send a snapshot to a follower
-behind the log. None of them runs in a server yet.
+**The controllers.** The leader is ported: its life, with followers and observers, its
+writes, reads, sessions, notifications and sequence updates, the retry of an entry that
+fails to apply, its status, the freeze and the removal of observers of a split, and the
+deletion of a split child's records outside its hash range. Its cursors stream the log
+to each follower, and a snapshot to one behind the log. So is the follower: its life,
+its replication stream, which appends, syncs, acknowledges and applies the leader's
+entries, the install of a leader's snapshot, the conversion of its database to a new
+term's key sorting, and its checkpoints for backups. The shards director switches a
+shard between the two, on the core that runs it, and the public and internal RPC
+servers serve a shard's calls through it, but for the freeze and the removal of an
+observer, which the internal one doesn't route yet. Each core runs a checksum scheduler
+over its leaders. None of them runs in a server yet (§4, where it stands).
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through

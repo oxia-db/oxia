@@ -77,6 +77,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a turn of its own for each shard (§3.4). |
 | One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
 
