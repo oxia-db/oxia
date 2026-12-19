@@ -53,7 +53,7 @@ use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::wal::codec::Codec;
 
-const NAMESPACE: &str = "default";
+pub(crate) const NAMESPACE: &str = "default";
 pub(crate) const SHARD: i64 = 1;
 
 #[test]
@@ -880,44 +880,77 @@ fn test_leader_controller_logs_a_failed_apply() {
     assert!(retries > 1, "{logs:#?}");
 }
 
-/// A committed entry that fails to apply, here as the read of its key fails
-/// once, is applied again from the log: the write succeeds, as Go's
-/// `TestLeaderController_RetriesFailedApply` and
-/// `TestLeaderController_RetriesFailedApplyFromWal`.
 #[test]
 fn test_leader_controller_retries_failed_apply() {
-    let value = "v".repeat(1024);
+    let checksum = [Feature::FEATURE_DB_CHECKSUM];
+    retries_each_failure(async |env, n| {
+        let lc = env.open().await;
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        let lc = env.reopen_cold(lc).await;
+        new_term_with_features(&lc, 2, &checksum).await;
+        let request = BecomeLeaderRequest {
+            features_supported: checksum.iter().map(|f| (*f).into()).collect(),
+            ..become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)])
+        };
+        become_leader_with(&lc, &request).await.unwrap();
+
+        let ops = env.fs.ops();
+        env.fs.fail_at(n);
+        let written = write(&lc, "k100").await;
+        env.fs.stop_failing();
+        let failed = env.fs.ops() - ops >= n;
+        if written.is_ok() {
+            write(&lc, "k101").await.unwrap();
+            let follower = env.follower_db(&lc, "f1").await;
+            env.assert_same_as(&lc, &follower).await;
+            new_term_with_features(&lc, 3, &checksum).await;
+            become_leader(&lc, 3, 1, &checksum).await.unwrap();
+            env.assert_same_as(&lc, &follower).await;
+            follower.close().await.unwrap();
+        }
+        let _ = Rc::into_inner(lc).unwrap().close().await;
+        (failed, written.is_ok())
+    });
+}
+
+#[test]
+fn test_leader_controller_retries_failed_apply_from_wal() {
+    retries_each_failure(async |env, n| {
+        let lc = env.leader(1).await;
+        let session = create_session(&lc, 60_000).await.unwrap();
+        let lc = env.reopen_cold(lc).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+
+        let ops = env.fs.ops();
+        env.fs.fail_at(n);
+        let request = PutRequest {
+            sequence_key_delta: vec![1],
+            partition_key: Some("x".into()),
+            session_id: Some(session),
+            ..put("k100", "s")
+        };
+        let written = lc.write(puts(vec![request])).await;
+        env.fs.stop_failing();
+        let failed = env.fs.ops() - ops >= n;
+        if let Ok(response) = &written {
+            assert_eq!(
+                response.puts[0].key.as_deref(),
+                Some(format!("k100-{:020}", 1).as_bytes())
+            );
+        }
+        let _ = Rc::into_inner(lc).unwrap().close().await;
+        (failed, written.is_ok())
+    });
+}
+
+fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
     let mut retried = 0;
     for n in 1.. {
         let (mut failed, mut written) = (false, false);
         let logs = capture_logs(|| {
-            (failed, written) = simulate(async |env| {
-                let lc = env.open().await;
-                new_term(&lc, 1).await.unwrap();
-                become_leader(&lc, 1, 1, &[]).await.unwrap();
-                for i in 0..200 {
-                    let request = puts(vec![put(format!("k{i:03}"), &value)]);
-                    lc.write(request).await.unwrap();
-                }
-                Rc::into_inner(lc).unwrap().close().await.unwrap();
-
-                let lc = env.open_cold().await;
-                new_term(&lc, 2).await.unwrap();
-                become_leader(&lc, 2, 1, &[]).await.unwrap();
-                let ops = env.fs.ops();
-                env.fs.fail_at(n);
-                let written = write(&lc, "k100").await;
-                env.fs.stop_failing();
-                let failed = env.fs.ops() - ops >= n;
-                if written.is_ok() {
-                    assert_eq!(
-                        get(&lc.db().unwrap(), "k100").await.value,
-                        Some(b"k100".to_vec())
-                    );
-                }
-                let _ = Rc::into_inner(lc).unwrap().close().await;
-                (failed, written.is_ok())
-            })
+            (failed, written) = simulate(async |env| test(&env, n).await);
         });
         if logs
             .iter()
@@ -4283,11 +4316,11 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
 }
 
 pub(crate) struct Env {
-    kv: Rc<Factory<SimFs>>,
+    pub(crate) kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
-    rpc: Rc<FakeReplicationRpc>,
+    pub(crate) rpc: Rc<FakeReplicationRpc>,
 }
 
 impl Env {
@@ -4349,17 +4382,52 @@ impl Env {
     }
 
     async fn cold_leader(&self) -> Rc<Lc> {
-        let lc = self.leader(1).await;
+        let lc = self.reopen_cold(self.leader(1).await).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc
+    }
+
+    async fn reopen_cold(&self, lc: Rc<Lc>) -> Rc<Lc> {
         let value = "v".repeat(1024);
         for i in 0..200 {
             let request = puts(vec![put(format!("k{i:03}"), &value)]);
             lc.write(request).await.unwrap();
         }
-        lc.close().await.unwrap();
-        let lc = self.open_cold().await;
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        lc
+        Rc::into_inner(lc).unwrap().close().await.unwrap();
+        self.open_cold().await
+    }
+
+    async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
+        let last = lc.wal.last_offset();
+        self.eventually(|| self.rpc.sent(follower).contains(&last))
+            .await;
+        let db = Db::open(&self.kv, follower, SHARD, Some(Encoder::Hierarchical))
+            .await
+            .unwrap();
+        let mut callback = WrapperUpdateCallback::default();
+        let mut applied = INVALID_OFFSET;
+        for entry in self.rpc.entries(follower) {
+            if entry.offset <= applied {
+                continue;
+            }
+            assert_eq!(entry.offset, applied + 1);
+            let bytes = entry.encode_to_vec();
+            let view = LogEntryView::decode_view(&bytes).unwrap();
+            apply_log_entry(&db, &view, &mut callback, &mut WriteResponse::default())
+                .await
+                .unwrap();
+            applied = entry.offset;
+        }
+        db
+    }
+
+    async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
+        let db = lc.db().unwrap();
+        for key in ["k000", "k100", "k101", "k199"] {
+            assert_eq!(get(&db, key).await, get(follower, key).await, "{key}");
+        }
+        assert_eq!(db.checksum(), follower.checksum());
     }
 
     async fn leader(&self, term: i64) -> Rc<Lc> {
@@ -4580,7 +4648,7 @@ fn next_offset(lc: &Lc) -> i64 {
         .peek_next_offset()
 }
 
-async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
+pub(crate) async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
     let request = GetRequest {
         key: key.into(),
         include_value: true,
@@ -4887,7 +4955,7 @@ impl Env {
     }
 }
 
-async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
+pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
     let request = NewTermRequest {
         shard: SHARD,
         term,

@@ -30,16 +30,21 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, Lc, SHARD, add_follower, become_leader, capture_logs, freeze, new_term, read_all, simulate,
+    Env, Lc, NAMESPACE, SHARD, add_follower, become_leader, capture_logs, freeze,
+    get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
+use crate::controller::statemachine::apply_log_entry;
+use crate::db::DbError;
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use crate::db::split_deferred_filter::tests::{control, step_request};
-use crate::db::tests::{notification_batch, poll_now, text};
+use crate::db::tests::{notification_batch, poll_now, read_notifications, text};
 use crate::db::{Db, DeferredSplitFilter as Filter};
+use crate::rpc::rpc_provider::tests::SnapshotEvent;
+use oxia_proto::replication::{LogEntryView, SnapshotResponse};
 
 #[test]
 fn test_leader_controller_deferred_split_filter() {
@@ -690,6 +695,147 @@ fn test_kept_index_entries_iterator_fails_when_entry_check_fails() {
     });
 }
 
+#[test]
+fn test_leader_controller_split_child_copies_parent() {
+    simulate(async |env| {
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        let lc = env.open().await;
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        let (left, right) = split_keys_with("key-{}", 5);
+        let put = |key: &str, expected_version_id: Option<i64>| PutRequest {
+            key: key.as_bytes().to_vec(),
+            value: format!("value-{key}").into_bytes(),
+            expected_version_id,
+            ..PutRequest::default()
+        };
+        let write = async |puts: Vec<PutRequest>| {
+            let request = WriteRequest {
+                puts,
+                ..WriteRequest::default()
+            };
+            lc.write(request).await.unwrap()
+        };
+
+        let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
+        *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        add_split_observer(&lc, &child_observer_request())
+            .await
+            .unwrap();
+        let (child, snapshot_offset) = install_split_snapshot(&env).await;
+
+        write(vec![put(&right[1], None), put(&left[1], None)]).await;
+        write(vec![put(&right[2], None)]).await;
+        let version = seeded.puts[1].version.version_id;
+        let response = write(vec![put(&right[0], Some(version))]).await;
+        assert_eq!(response.puts[0].status, Status::OK);
+        let response = write(vec![put(&right[1], Some(1000))]).await;
+        assert_eq!(response.puts[0].status, Status::UNEXPECTED_VERSION_ID);
+        let rejected = PutRequest {
+            partition_key: Some(left[0].clone().into()),
+            sequence_key_delta: vec![0],
+            ..put("seq", None)
+        };
+        let request = WriteRequest {
+            puts: vec![rejected],
+            ..WriteRequest::default()
+        };
+        let err = lc.write(request).await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::WriteRejected(_))),
+            "{err}"
+        );
+        let get = GetRequest {
+            key: left[1].as_bytes().to_vec(),
+            ..GetRequest::default()
+        };
+        let current = read_all(&lc, vec![get]).await.unwrap();
+        let version = current[0].version.version_id;
+        let response = write(vec![put(&left[1], Some(version))]).await;
+        assert_eq!(response.puts[0].status, Status::OK);
+        write(vec![
+            put(&left[2], None),
+            put(&right[3], None),
+            put(&left[3], None),
+        ])
+        .await;
+
+        let head = lc.get_status().await.head_offset;
+        apply_observer_entries(&env, &child, snapshot_offset, head).await;
+        let parent = lc.db().unwrap();
+        for key in &left[..4] {
+            assert_eq!(
+                get_record(&parent, key).await,
+                get_record(&child, key).await
+            );
+        }
+        for key in &right[..4] {
+            assert_eq!(get_record(&child, key).await.status, Status::KEY_NOT_FOUND);
+        }
+
+        let mut recorded = 0;
+        for offset in snapshot_offset + 1..=head {
+            let expected = notification_batch(&parent, offset).await;
+            let actual = notification_batch(&child, offset).await;
+            assert_eq!(expected.is_some(), actual.is_some(), "{offset}");
+            if let (Some(expected), Some(mut actual)) = (expected, actual) {
+                assert_eq!(actual.shard, CHILD_SHARD);
+                actual.shard = expected.shard;
+                assert_eq!(expected, actual, "{offset}");
+                recorded += 1;
+            }
+        }
+        assert!(recorded > 0);
+
+        let mut reader = child.notifications_reader(snapshot_offset + 1);
+        let mut delivered = 0;
+        while let Some(batches) = read_notifications(&child, &mut reader).await.unwrap() {
+            for batch in batches {
+                let parent_batch = notification_batch(&parent, batch.offset).await.unwrap();
+                let expected: Vec<_> = parent_batch
+                    .notifications
+                    .iter()
+                    .filter_map(|n| n.key.clone())
+                    .filter(|key| in_child(key))
+                    .collect();
+                let actual: Vec<_> = batch
+                    .notifications
+                    .iter()
+                    .filter_map(|n| n.key.clone())
+                    .collect();
+                assert_eq!(expected, actual, "{}", batch.offset);
+                delivered += 1;
+            }
+        }
+        assert_eq!(delivered, recorded);
+
+        let next = WriteRequest {
+            puts: vec![put(&left[4], None)],
+            ..WriteRequest::default()
+        };
+        let bytes = next.encode_to_vec();
+        let mut versions = Vec::new();
+        for db in [&parent, &child] {
+            let mut response = WriteResponse::default();
+            db.process_write(
+                WriteRequestView::decode_view(&bytes).unwrap(),
+                head + 1,
+                0,
+                &mut WrapperUpdateCallback::default(),
+                &mut response,
+            )
+            .await
+            .unwrap();
+            versions.push(response.puts[0].version.version_id);
+        }
+        assert_eq!(versions[0], versions[1]);
+
+        child.close().await.unwrap();
+        drop(parent);
+        lc.close().await.unwrap();
+    });
+}
+
 fn child_range() -> HashRange {
     HashRange {
         min: 0,
@@ -970,4 +1116,85 @@ fn with_separators(mut write: WriteRequest) -> WriteRequest {
         });
     }
     write
+}
+
+const CHILD_SHARD: i64 = 2;
+
+fn child_observer_request() -> oxia_proto::replication::AddFollowerRequest {
+    let range = child_range();
+    oxia_proto::replication::AddFollowerRequest {
+        shard: SHARD,
+        term: 1,
+        follower_name: b"child-leader".to_vec(),
+        follower_head_entry_id: oxia_proto::replication::EntryId {
+            term: -1,
+            offset: -1,
+            ..Default::default()
+        }
+        .into(),
+        observer: true,
+        target_shard: Some(CHILD_SHARD),
+        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
+            min_hash_inclusive: range.min,
+            max_hash_inclusive: range.max,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+async fn install_split_snapshot(env: &Env) -> (Db<SimFs>, i64) {
+    let mut loader = env
+        .kv
+        .new_snapshot_loader(NAMESPACE, CHILD_SHARD)
+        .await
+        .unwrap();
+    while let SnapshotEvent::Chunk(chunk) = env.rpc.snapshot_event().await {
+        let name = std::str::from_utf8(&chunk.name).unwrap();
+        loader
+            .add_chunk(name, chunk.chunk_index, chunk.chunk_count, &chunk.content)
+            .await
+            .unwrap();
+    }
+    loader.complete().await.unwrap();
+    loader.close().await.unwrap();
+    let child = Db::open(&env.kv, NAMESPACE, CHILD_SHARD, None)
+        .await
+        .unwrap();
+    let (parent_term, _) = child.read_term().await.unwrap();
+    let filter = Filter {
+        parent_term,
+        ..child_filter()
+    };
+    child
+        .set_deferred_split_filter(filter, None, 0)
+        .await
+        .unwrap();
+    let offset = child.read_commit_offset().await.unwrap();
+    env.rpc.respond_snapshot(Ok(SnapshotResponse {
+        ack_offset: offset,
+        ..SnapshotResponse::default()
+    }));
+    (child, offset)
+}
+
+async fn apply_observer_entries(env: &Env, child: &Db<SimFs>, after: i64, last: i64) {
+    env.eventually(|| env.rpc.sent("child-leader").contains(&last))
+        .await;
+    let mut callback = WrapperUpdateCallback::default();
+    let mut applied = after;
+    for entry in env.rpc.entries("child-leader") {
+        if entry.offset <= applied {
+            continue;
+        }
+        assert_eq!(entry.offset, applied + 1);
+        let bytes = entry.encode_to_vec();
+        let view = LogEntryView::decode_view(&bytes).unwrap();
+        apply_log_entry(child, &view, &mut callback, &mut WriteResponse::default())
+            .await
+            .unwrap();
+        applied = entry.offset;
+    }
+    assert_eq!(applied, last);
 }
