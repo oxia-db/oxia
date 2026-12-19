@@ -38,17 +38,25 @@ use std::future::poll_fn;
 use std::net::TcpListener;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::{io, iter, mem};
 
+use oxia_common::logging::reconfigure_logger;
+use oxia_common::metric::{self, PrometheusMetrics};
+use oxia_common::option::MetricOptions;
 use oxia_common::rpc::grpc_server::{self, GrpcServer};
+use oxia_common::security::TlsError;
+use oxia_common::security::rustls::ServerConfig;
 use oxia_runtime::{Runtime, panic_message};
 use roble::FileFs;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::assignment::ShardAssignmentsDispatcher;
+use crate::checksum_scheduler::ChecksumScheduler;
+use crate::controller::shards_director::ShardsDirector;
+use crate::db::kvstore::{self, StoreEnv};
 use crate::manifest::{Manifest, ManifestError};
 use crate::option::{Options, OptionsError, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
@@ -57,6 +65,8 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::{ShardTable, ToControl};
+use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::wal::{self, TrimmerOptions};
 
 #[cfg(test)]
 mod tests;
@@ -70,41 +80,139 @@ pub struct Server {
     internal_port: u16,
     /// Closes the server once dropped.
     close: oneshot::Sender<Infallible>,
-    /// The control thread, then each core.
+    /// Ends the thread that handles the changes of the options, if it has one,
+    /// once dropped.
+    options_close: Option<oneshot::Sender<Infallible>>,
+    /// The control thread, then each core, then the thread of the changes of
+    /// the options.
     threads: Vec<JoinHandle<io::Result<()>>>,
+    /// The server of the metrics, when the options enable it.
+    metrics: Option<PrometheusMetrics>,
 }
 
 impl Server {
     /// Starts a server with `options`, as Go's `New`, and returns once every
     /// core serves. As Go, it fills the defaults of the options, and checks
-    /// them before it writes anything. Each core calls `new_shards` once, on
+    /// them before it writes anything. Each core calls `new_shards` once, with its runtime, on
     /// its thread, for what makes the shards that the table places on it, each
     /// with the entry that it leaves by.
     ///
     /// # Errors
     ///
-    /// If the options are refused, or ask for TLS or for the authentication of
-    /// the calls, which aren't supported yet; if the `MANIFEST` can't be
-    /// opened, if a port can't be bound, or if a thread stops as it starts:
+    /// If the options are refused, or ask for the authentication of the
+    /// calls, which isn't supported yet; if the `MANIFEST` can't be opened, if the
+    /// TLS of a port can't be configured, if a port can't be bound, or if a thread stops as it starts:
     /// compio can't start on it, or it panics. What the server started has
     /// then ended, and its ports are free.
     pub fn start<S, N>(
-        mut options: Options,
-        new_shards: impl Fn() -> N + Clone + Send + 'static,
+        options: Options,
+        new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
     ) -> Result<Server, StartError>
     where
         S: Shard,
         N: Fn(i64, Entry<S>) -> S + 'static,
     {
+        start_cores(
+            options,
+            move |runtime: &Runtime, _: &InstanceId, _: &Assignments| (new_shards(runtime), None),
+        )
+    }
+
+    /// Starts a data server with `options`, as Go's `New`: each core runs the
+    /// shards that the coordinator assigns to it, with their databases in
+    /// the options' database directory and their logs in its log directory.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`start`](Self::start).
+    pub fn new(mut options: Options) -> Result<Server, StartError> {
         options.fill_defaults();
         options.validate()?;
         check_supported(&options)?;
-        // The threads are then generic over the shard alone
-        let factories = (0..options.server.cores().get()).map(|_| {
-            let new_shards = new_shards.clone();
-            Box::new(move || Box::new(new_shards()) as NewShard<S>) as Factory<S>
-        });
-        start_threads(options, factories.collect())
+        kvstore::cleanup_snapshots(&options.storage.database.dir).map_err(StartError::Snapshots)?;
+        let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
+        let storage = options.storage.clone();
+        let checksum_interval = options.scheduler.checksum.interval.to_duration();
+        let notifications_retention = storage.notification.retention.to_duration();
+        let cores = options.server.cores().get();
+        start_cores(
+            options,
+            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
+                let cache_size_mb =
+                    usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+                let kv_factory = kvstore::Factory::new(
+                    StoreEnv::new(FileFs, runtime.clone()),
+                    kvstore::FactoryOptions {
+                        data_dir: storage.database.dir.clone(),
+                        cache_size_mb: (cache_size_mb / cores).max(1),
+                        // The log of the shard holds the writes
+                        use_wal: false,
+                        sync_data: false,
+                    },
+                )
+                .notifications_retention(notifications_retention)
+                .meter_provider(Arc::new(metric::meter_provider().clone()));
+                let wal_factory = wal::Factory::new(
+                    FileFs,
+                    runtime.clone(),
+                    wal::FactoryOptions {
+                        base_dir: storage.wal.dir.clone(),
+                        log: wal::Options {
+                            sync_data: storage.wal.is_sync_enabled(),
+                            ..wal::Options::default()
+                        },
+                        trimmer: TrimmerOptions {
+                            retention: storage.wal.retention.to_duration(),
+                            ..TrimmerOptions::default()
+                        },
+                    },
+                );
+                let instance_id = Rc::clone(instance_id);
+                let rpc = ReplicationRpcProvider::new(
+                    runtime.clone(),
+                    replication_tls.clone(),
+                    move || instance_id.get().cloned().unwrap_or_default(),
+                );
+                let director = ShardsDirector::new(
+                    runtime.clone(),
+                    Rc::new(kv_factory),
+                    wal_factory,
+                    Rc::clone(&rpc),
+                    Rc::clone(assignments),
+                );
+                if !checksum_interval.is_zero() {
+                    let scheduler =
+                        ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
+                    runtime.spawn(scheduler.run()).detach();
+                }
+                let close: CloseShared =
+                    Box::new(move || Box::pin(async move { rpc.close().await }));
+                (
+                    move |shard, entry| director.new_shard(shard, entry),
+                    Some(close),
+                )
+            },
+        )
+    }
+
+    /// Starts a data server with the options that `options` holds, as Go's
+    /// `NewWithOptionsWatch`, which applies the changes of the options that it
+    /// can while it runs: the level of the logs. The others apply once it
+    /// starts again.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`new`](Self::new).
+    pub fn new_with_options_watch(options: watch::Receiver<Options>) -> Result<Server, StartError> {
+        let mut server = Server::new(options.borrow().clone())?;
+        let (close, closed) = oneshot::channel();
+        server.options_close = Some(close);
+        server
+            .threads
+            .push(spawn("oxia-options".to_owned(), move || {
+                Runtime::block_on_compio(|_| background_handle_conf_change(options, closed))
+            }));
+        Ok(server)
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -125,9 +233,19 @@ impl Server {
     /// the first one, in the order of the threads, the control thread and
     /// then the cores. Every thread has ended.
     pub fn close(self) -> Result<(), ThreadError> {
-        let Server { close, threads, .. } = self;
+        let Server {
+            close,
+            options_close,
+            threads,
+            metrics,
+            ..
+        } = self;
+        // Go closes the handling of the changes of the options first
+        drop(options_close);
         drop(close);
-        join_all(threads)
+        let joined = join_all(threads);
+        drop(metrics);
+        joined
     }
 }
 
@@ -137,6 +255,9 @@ pub enum StartError {
     /// The options are refused.
     #[error(transparent)]
     Options(#[from] OptionsError),
+    /// The TLS of a port, or of the replication, can't be configured.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
     /// The options ask for what the server doesn't support yet.
     #[error("{0} is not supported yet")]
     Unsupported(&'static str),
@@ -146,9 +267,16 @@ pub enum StartError {
     /// A port couldn't be bound.
     #[error(transparent)]
     Bind(#[from] grpc_server::StartError),
+    /// The port of the metrics couldn't be bound.
+    #[error(transparent)]
+    Metrics(#[from] metric::StartError),
     /// A thread stopped as it started.
     #[error(transparent)]
     Thread(#[from] ThreadError),
+    /// The snapshots that a previous run left in the database directory
+    /// couldn't be removed.
+    #[error("failed to delete database snapshots: {0}")]
+    Snapshots(io::Error),
 }
 
 /// Why a thread of a server stopped before the server closed.
@@ -174,26 +302,19 @@ pub enum ThreadError {
 }
 
 /// Refuses the options that ask for what the server doesn't support yet,
-/// rather than serve without it: TLS, and the authentication of the calls.
-/// The metrics, which it doesn't serve yet, need neither.
+/// rather than serve without it: the authentication of the calls.
 fn check_supported(options: &Options) -> Result<(), StartError> {
     let ServerOptions {
         public, internal, ..
     } = &options.server;
     let unsupported = [
-        (public.tls.is_enabled(), "TLS on the public port"),
         (
             public.auth.is_enabled(),
             "authentication on the public port",
         ),
-        (internal.tls.is_enabled(), "TLS on the internal port"),
         (
             internal.auth.is_enabled(),
             "authentication on the internal port",
-        ),
-        (
-            options.replication.tls.is_enabled(),
-            "TLS on the replication",
         ),
     ];
     match unsupported.into_iter().find(|(enabled, _)| *enabled) {
@@ -205,8 +326,51 @@ fn check_supported(options: &Options) -> Result<(), StartError> {
 /// What makes the shards of a core.
 type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 
-/// What a core calls, on its thread, for what makes its shards.
-type Factory<S> = Box<dyn FnOnce() -> NewShard<S> + Send>;
+/// Closes what the shards of a core share, once its ports have closed, as Go's
+/// server closes its `ReplicationRpcProvider` last.
+type CloseShared = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>>>;
+
+/// What a core calls, on its thread, for what makes its shards, and what closes
+/// what they share.
+type Factory<S> = Box<
+    dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> (NewShard<S>, Option<CloseShared>) + Send,
+>;
+
+/// The id of the instance that a core's server is bound to, once it is.
+type InstanceId = Rc<OnceCell<String>>;
+
+/// The core's copy of the assignments.
+type Assignments = Rc<ShardAssignmentsDispatcher>;
+
+/// Starts the server with `options`, as [`Server::start`], each core with what
+/// `new_shards` makes for it, from its runtime and its instance id: what makes
+/// its shards, and what closes what they share once its ports have closed.
+fn start_cores<S, N>(
+    mut options: Options,
+    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> (N, Option<CloseShared>)
+    + Clone
+    + Send
+    + 'static,
+) -> Result<Server, StartError>
+where
+    S: Shard,
+    N: Fn(i64, Entry<S>) -> S + 'static,
+{
+    options.fill_defaults();
+    options.validate()?;
+    check_supported(&options)?;
+    // The threads are then generic over the shard alone
+    let factories = (0..options.server.cores().get()).map(|_| {
+        let new_shards = new_shards.clone();
+        Box::new(
+            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
+                let (new_shard, close) = new_shards(runtime, instance_id, assignments);
+                (Box::new(new_shard) as NewShard<S>, close)
+            },
+        ) as Factory<S>
+    });
+    start_threads(options, factories.collect())
+}
 
 /// Starts the server with `options`, each core with its factory of
 /// `factories`, as [`Server::start`].
@@ -214,6 +378,7 @@ fn start_threads<S: Shard>(
     options: Options,
     factories: Vec<Factory<S>>,
 ) -> Result<Server, StartError> {
+    let metric_options = options.observability.metric.clone();
     let (report, reported) = mpsc::channel();
     let (close, closing) = oneshot::channel();
     let control = spawn("oxia-control".to_owned(), move || {
@@ -224,12 +389,17 @@ fn start_threads<S: Shard>(
         return Err(stopped.into());
     };
     match started {
-        Started::Serving(cores) => Ok(Server {
-            public_port: cores.public_port,
-            internal_port: cores.internal_port,
-            close,
-            threads: iter::once(control).chain(cores.threads).collect(),
-        }),
+        Started::Serving(cores) => start_metrics(
+            Server {
+                public_port: cores.public_port,
+                internal_port: cores.internal_port,
+                close,
+                options_close: None,
+                threads: iter::once(control).chain(cores.threads).collect(),
+                metrics: None,
+            },
+            &metric_options,
+        ),
         Started::Failed(error) => {
             join(control)?;
             Err(error)
@@ -237,6 +407,32 @@ fn start_threads<S: Shard>(
         Started::CoreStopped(cores) => {
             let stopped = join_all(iter::once(control).chain(cores.threads));
             Err(stopped.expect_err("checked: a core stopped").into())
+        }
+    }
+}
+
+/// Starts serving the metrics of `server`, as `options` say, the last step of
+/// Go's `New` that may fail: the server is closed then.
+fn start_metrics(mut server: Server, options: &MetricOptions) -> Result<Server, StartError> {
+    if !options.is_enabled() {
+        return Ok(server);
+    }
+    let started = options
+        .tls
+        .try_into_server_tls_conf()
+        .map_err(StartError::from)
+        .and_then(|tls| {
+            PrometheusMetrics::start(&options.bind_address, tls).map_err(StartError::from)
+        });
+    match started {
+        Ok(metrics) => {
+            server.metrics = Some(metrics);
+            Ok(server)
+        }
+        Err(error) => {
+            // What stopped a thread matters less than why the start failed
+            let _ = server.close();
+            Err(error)
         }
     }
 }
@@ -362,21 +558,23 @@ struct CoreControl {
 }
 
 impl Running {
-    /// Opens the `MANIFEST`, binds the ports, and starts the threads of the
-    /// cores. With the services of the control thread, which end once no
-    /// core, and nothing of the control thread, can send them a letter.
+    /// Opens the `MANIFEST`, configures the TLS of the ports, binds them, and starts the threads of the cores. With the
+    /// services of the control thread, which end once no core, and nothing of
+    /// the control thread, can send them a letter.
     async fn start<S: Shard>(
         options: Options,
         factories: Vec<Factory<S>>,
     ) -> Result<(Running, Cores, impl Future<Output = ()>), StartError> {
         let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
-        // Go binds the internal port first. A port that fails drops the
-        // sockets of the other, which frees it
+        // Go configures and binds the internal port first. A port that fails
+        // drops the sockets of the other, which frees it
         let ServerOptions {
             public, internal, ..
         } = &options.server;
         let count = options.server.cores();
+        let internal_tls = internal.tls.try_into_server_tls_conf()?;
         let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
+        let public_tls = public.tls.try_into_server_tls_conf()?;
         let public = grpc_server::bind("public", &public.bind_address, count).await?;
         let (public_port, internal_port) = (port(&public), port(&internal));
 
@@ -406,7 +604,9 @@ impl Running {
                 authority_validation: options.feature_flags.is_authority_validation_enabled(),
                 new_shards,
                 public,
+                public_tls: public_tls.clone(),
                 internal,
+                internal_tls: internal_tls.clone(),
                 steps: steps_inbox,
                 events: events_sender.clone(),
             };
@@ -530,7 +730,8 @@ enum Step {
     /// calls. The table has closed the copy of each core.
     Shards,
     /// The public port closes, and then the internal one: each waits for its
-    /// calls to end.
+    /// calls to end. Then what the shards shared closes: the connections of
+    /// their leaders to their followers.
     Ports,
 }
 
@@ -549,7 +750,9 @@ struct Core<S> {
     authority_validation: bool,
     new_shards: Factory<S>,
     public: TcpListener,
+    public_tls: Option<Arc<ServerConfig>>,
     internal: TcpListener,
+    internal_tls: Option<Arc<ServerConfig>>,
     steps: Inbox<Step>,
     events: Sender<Event>,
 }
@@ -597,25 +800,48 @@ async fn run_core<S: Shard>(
 /// Serves the ports and the inbox of `core`, and takes each step of the close
 /// that the control thread sends, until it sends no more.
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
+    let instance_id = Rc::new(core.instance_id.map_or_else(OnceCell::new, OnceCell::from));
+    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+    let (new_shard, close_shared) = (core.new_shards)(&runtime, &instance_id, &assignments);
     let state = Rc::new(CoreState {
-        shards: Shards::new(core.id, core.table, (core.new_shards)()),
+        shards: Shards::new(core.id, core.table, new_shard),
         streams: Streams::new(core.id, core.inboxes),
-        assignments: Rc::new(ShardAssignmentsDispatcher::new()),
-        instance_id: core.instance_id.map_or_else(OnceCell::new, OnceCell::from),
+        assignments,
+        instance_id,
     });
     // Go starts the internal server first
     let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));
-    let internal = GrpcServer::serve(&runtime, "internal", core.internal, internal, None, None);
+    let internal = GrpcServer::serve(
+        &runtime,
+        "internal",
+        core.internal,
+        internal,
+        core.internal_tls,
+        None,
+    );
     let public = Rc::new(PublicRouter::new(
         Rc::clone(&state),
         core.authority_validation,
     ));
-    let public = GrpcServer::serve(&runtime, "public", core.public, public, None, None);
+    let public = GrpcServer::serve(
+        &runtime,
+        "public",
+        core.public,
+        public,
+        core.public_tls,
+        None,
+    );
     core.events.send(Event::Done);
     let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
     // Go closes the public server first
     let ports = vec![public, internal];
-    let mut closing = pin!(take_steps(&state, core.steps, ports, &core.events));
+    let mut closing = pin!(take_steps(
+        &state,
+        core.steps,
+        ports,
+        close_shared,
+        &core.events
+    ));
     poll_fn(|cx| {
         if closing.as_mut().poll(cx).is_ready() {
             return Poll::Ready(());
@@ -626,11 +852,13 @@ async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
 }
 
 /// Takes each step of the close that comes in `steps`, and tells the control
-/// thread once it has, until no more come. The `ports` close in their order.
+/// thread once it has, until no more come. The `ports` close in their order, and
+/// then `close_shared`.
 async fn take_steps<S: Shard>(
     state: &CoreState<S>,
     mut steps: Inbox<Step>,
     mut ports: Vec<GrpcServer>,
+    mut close_shared: Option<CloseShared>,
     events: &Sender<Event>,
 ) {
     while let Some(step) = steps.next().await {
@@ -640,6 +868,9 @@ async fn take_steps<S: Shard>(
             Step::Ports => {
                 for port in mem::take(&mut ports) {
                     port.close().await;
+                }
+                if let Some(close) = close_shared.take() {
+                    close().await;
                 }
             }
         }
@@ -659,4 +890,33 @@ async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) 
 fn port(sockets: &[TcpListener]) -> u16 {
     let address = sockets[0].local_addr();
     address.expect("a bound socket has an address").port()
+}
+
+/// Applies the changes of `options` that the server can while it runs, as
+/// Go's `backgroundHandleConfChange`, until `closed`, or until no more can
+/// come.
+async fn background_handle_conf_change(
+    mut options: watch::Receiver<Options>,
+    mut closed: oneshot::Receiver<Infallible>,
+) {
+    loop {
+        let changed = {
+            let mut changed = pin!(options.changed());
+            poll_fn(|cx| {
+                if Pin::new(&mut closed).poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                changed.as_mut().poll(cx).map(|changed| changed.is_ok())
+            })
+            .await
+        };
+        if !changed {
+            return;
+        }
+        let log = options.borrow_and_update().observability.log.clone();
+        tracing::info!("configuration options has changed. processing the dynamic updates.");
+        if reconfigure_logger(&log) {
+            tracing::info!(options = ?log, "reconfigured log options");
+        }
+    }
 }

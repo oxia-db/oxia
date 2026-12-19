@@ -1761,6 +1761,7 @@ dependencies = [
  "oxia-proto",
  "oxia-runtime",
  "protox",
+ "rcgen",
  "roble",
  "rustix",
  "serde",

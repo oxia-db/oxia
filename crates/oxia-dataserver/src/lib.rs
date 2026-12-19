@@ -16,8 +16,10 @@
 //! the Go packages.
 
 pub mod assignment;
+mod checksum_scheduler;
 pub mod controller;
 pub mod db;
+mod internal_rpc_server;
 pub mod manifest;
 pub mod option;
 mod public_rpc_server;

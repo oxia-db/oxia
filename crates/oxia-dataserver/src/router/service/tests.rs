@@ -770,7 +770,7 @@ impl Core {
             shards: Shards::new(core, control, new_shard),
             streams: Streams::new(core, inboxes),
             assignments: Rc::default(),
-            instance_id: OnceCell::new(),
+            instance_id: Rc::default(),
         });
         let task = serve_inbox(inbox, Rc::clone(&state));
         let core = Core {
@@ -808,7 +808,7 @@ impl Core {
                 2,
                 KeySortingType::UNKNOWN,
             )),
-            instance_id: OnceCell::new(),
+            instance_id: Rc::default(),
         };
         Rc::new(PublicRouter::new(Rc::new(state), false))
     }

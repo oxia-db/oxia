@@ -20,24 +20,37 @@ use std::cell::RefCell;
 use std::fs::{self, File};
 use std::future::pending;
 use std::net::{Ipv4Addr, TcpListener as StdListener};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, ready};
 use std::time::Duration;
 
-use buffa::Message;
+use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_io::compat::AsyncStream;
 use futures_io::AsyncBufRead;
 use h2::RecvStream;
 use h2::client::{ResponseFuture, SendRequest};
-use oxia_common::constant::ProtocolError;
+use http::HeaderMap;
+use oxia_common::compare::Encoder;
+use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
-use oxia_common::security::TlsOptions;
+use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::io::oxia::proto::v1::{
+    CreateSessionRequest, GetRequest, GetRequestView, GetResponse, NamespaceShardsAssignment,
+    ShardAssignment, ShardAssignments, ShardAssignmentsRequest, WriteRequest as PbWriteRequest,
+    WriteResponse,
+};
+use oxia_proto::replication::{
+    BecomeLeaderRequest, BecomeLeaderResponse, Feature, GetStatusRequest, GetStatusResponse,
+    LogEntryView, NewTermRequest, NewTermResponse,
+};
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -45,12 +58,18 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
 use super::*;
+use crate::controller::statemachine::apply_log_entry;
+use crate::controller::statemachine::tests::write_entry;
+use crate::db::kvstore::GetBuf;
+use crate::db::tests::{put, puts};
+use crate::db::{Db, NoOpCallback};
 use crate::router::no_shard::tests::ok;
 use crate::router::service::tests::{
     FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
 };
 use crate::router::stream::ShardEnd;
 use crate::tests::{OnDisk, output};
+use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 /// The close goes in Go's order, each step on every core before the next one:
 /// the health checks say NOT_SERVING and end; the table closes, and the ports,
@@ -65,7 +84,7 @@ fn test_server_close_closes_in_go_order() {
     let (held, mut holding) = unbounded_channel();
     let new_shards = {
         let barrier = Arc::clone(&barrier);
-        move || holding_calls(held.clone(), Arc::clone(&barrier))
+        move |_: &Runtime| holding_calls(held.clone(), Arc::clone(&barrier))
     };
     let server = Server::start(options(2, &dir), new_shards).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
@@ -114,7 +133,7 @@ fn test_server_close_waits_for_the_calls_left() {
     let release = Arc::new(Semaphore::new(0));
     let new_shards = {
         let release = Arc::clone(&release);
-        move || keeping_calls(held.clone(), Arc::clone(&release))
+        move |_: &Runtime| keeping_calls(held.clone(), Arc::clone(&release))
     };
     let server = Server::start(options(1, &dir), new_shards).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
@@ -139,6 +158,37 @@ fn test_server_close_waits_for_the_calls_left() {
     closed.join().unwrap().unwrap();
 }
 
+/// What the shards of a core share closes once its ports have closed, as Go's
+/// `Close` closes the `ReplicationRpcProvider` last.
+#[test]
+fn test_server_close_closes_what_the_shards_share_after_the_ports() {
+    let _ports = ports();
+    let dir = DataDir::new("shared");
+    let port = Arc::new(Mutex::new(None));
+    let (closed, mut closes) = unbounded_channel();
+    let new_shards = {
+        let port = Arc::clone(&port);
+        move |_: &Runtime, _: &InstanceId, _: &Assignments| {
+            let port = Arc::clone(&port);
+            let closed = closed.clone();
+            let close: CloseShared = Box::new(move || {
+                Box::pin(async move {
+                    let port = port.lock().unwrap().expect("the server started");
+                    let free = StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
+                    closed.send(free).unwrap();
+                })
+            });
+            (serving(drop_call), Some(close))
+        }
+    };
+    let server = start_cores(options(1, &dir), new_shards).unwrap();
+    *port.lock().unwrap() = Some(server.public_port());
+    assert!(closes.try_recv().is_err());
+    server.close().unwrap();
+    assert_eq!(closes.try_recv(), Ok(true));
+    assert!(closes.try_recv().is_err());
+}
+
 /// A core that stops in the middle of the close stops the others, in the
 /// middle of a step too: the close of the shard of the first core never ends,
 /// and that of the other core panics.
@@ -146,7 +196,7 @@ fn test_server_close_waits_for_the_calls_left() {
 fn test_server_close_stops_every_core_once_one_stops() {
     let _ports = ports();
     let dir = DataDir::new("stop");
-    let new_shards = || {
+    let new_shards = |_: &Runtime| {
         serving_and_closing(drop_call, |shard| -> Task {
             if shard.id == 2 {
                 panic!("the close of shard 2");
@@ -179,7 +229,7 @@ fn test_server_close_stops_every_core_once_one_stops() {
 fn test_server_close_reports_the_panic_of_a_task() {
     let _ports = ports();
     let dir = DataDir::new("task");
-    let new_shards = || serving(|shard, _| panic!("the call of shard {}", shard.id));
+    let new_shards = |_: &Runtime| serving(|shard, _| panic!("the call of shard {}", shard.id));
     let server = Server::start(options(1, &dir), new_shards).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
@@ -205,7 +255,7 @@ fn test_server_close_reports_the_panic_of_a_core() {
     let _ports = ports();
     let dir = DataDir::new("core");
     let (dropped, mut drops) = unbounded_channel();
-    let new_shards = move || {
+    let new_shards = move |_: &Runtime| {
         // Dropped with the shards of its core, once the core has stopped
         let dropped = Dropped(dropped.clone());
         move |shard: i64, _: Entry<FakeShard>| -> FakeShard {
@@ -240,7 +290,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
     for (validation, status) in [(None, not_initialized), (Some(false), not_leader)] {
         let mut options = options(1, &dir);
         options.feature_flags.authority_validation = validation;
-        let server = Server::start(options, || serving(drop_call)).unwrap();
+        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
         let public_port = server.public_port();
         Runtime::block_on_compio(|runtime| async move {
             let client = connect(&runtime, public_port).await;
@@ -263,7 +313,7 @@ fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
         assert!(manifest.set_instance_id("cluster-a").await.unwrap());
     })
     .unwrap();
-    let new_shards = || serving(|_, end| end.close(ok()));
+    let new_shards = |_: &Runtime| serving(|_, end| end.close(ok()));
     let server = Server::start(options(2, &dir), new_shards).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
@@ -298,37 +348,110 @@ fn test_server_start_releases_what_it_started_on_error() {
         .bind_address
         .clone_from(&public_address);
     options.server.internal.bind_address = internal_address.to_string();
-    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the public gRPC server on {public_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     drop(StdListener::bind(internal_address).unwrap());
     // A retry binds the same internal address and opens the same directory
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, || serving(drop_call)).unwrap();
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
     assert_eq!(server.internal_port(), internal_address.port());
     server.close().unwrap();
 }
 
-/// The start fails with the address of the internal port, which another
-/// socket has, and releases what it started: a retry opens the same
-/// directory.
+/// The start fails with a TLS of the internal or the public port, or of the
+/// metrics, that can't be configured, or with the address of the internal port
+/// or of the metrics, which another socket has, and releases what it started: a
+/// retry opens the same directory.
 #[test]
 fn test_server_start_releases_what_it_started_on_startup_error() {
     let _ports = ports();
     let dir = DataDir::new("startup");
+    let invalid_tls = TlsOptions {
+        enabled: Some(true),
+        ..TlsOptions::default()
+    };
+    for (name, set) in [("internal", true), ("public", false)] {
+        let mut invalid = options(1, &dir);
+        match set {
+            true => invalid.server.internal.tls = invalid_tls.clone(),
+            false => invalid.server.public.tls = invalid_tls.clone(),
+        }
+        let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+        let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
+        assert!(invalid, "{name} tls: {error}");
+        let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+        server.close().unwrap();
+    }
     let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let internal_address = internal.local_addr().unwrap().to_string();
-    let mut options = options(1, &dir);
-    options
+    let mut bound = options(1, &dir);
+    bound
         .server
         .internal
         .bind_address
         .clone_from(&internal_address);
-    let error = Server::start(options.clone(), || serving(drop_call)).unwrap_err();
+    let error = Server::start(bound.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
     let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, || serving(drop_call)).unwrap();
+    bound.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    let server = Server::start(bound, |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+    let mut invalid = options(1, &dir);
+    invalid.observability.metric.tls = invalid_tls;
+    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
+    assert!(invalid, "metric tls: {error}");
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+    let metrics = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let metrics_address = metrics.local_addr().unwrap().to_string();
+    let mut invalid = options(1, &dir);
+    invalid
+        .observability
+        .metric
+        .bind_address
+        .clone_from(&metrics_address);
+    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let failed = format!("failed to start the metrics server on {metrics_address}: ");
+    assert!(error.to_string().starts_with(&failed), "{error}");
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+}
+
+/// The server serves its metrics on the port of its options, as Go's `New`,
+/// and not when they are disabled.
+#[test]
+fn test_server_new_serves_its_metrics() {
+    let _ports = ports();
+    let dir = DataDir::new("metrics");
+    let server = Server::new(options(1, &dir)).unwrap();
+    let port = server.metrics.as_ref().unwrap().port();
+
+    let response = get_metrics(port);
+
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(&body[..7], "# HELP ");
+    server.close().unwrap();
+    let refused = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+
+    let mut disabled = options(1, &dir);
+    disabled.observability.metric.enabled = Some(false);
+    let server = Server::new(disabled).unwrap();
+    assert!(server.metrics.is_none());
+    server.close().unwrap();
+}
+
+/// A negative interval of the checksums turns them off, as in Go.
+#[test]
+fn test_server_new_without_the_checksums() {
+    let _ports = ports();
+    let dir = DataDir::new("no-checksums");
+    let mut options = options(1, &dir);
+    options.scheduler.checksum.interval = oxia_common::option::Duration::from_secs(-1);
+    let server = Server::new(options).unwrap();
     server.close().unwrap();
 }
 
@@ -342,7 +465,7 @@ fn test_server_start_fails_without_its_manifest() {
     fs::write(&file, b"").unwrap();
     let mut options = options(1, &dir);
     options.storage.database.dir = file.join("db");
-    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
 }
 
@@ -357,7 +480,7 @@ fn test_server_start_fills_the_defaults() {
         options.server.cores = 1;
         options.server.public.bind_address = "127.0.0.1:0".to_owned();
         options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-        let server = Server::start(options, || serving(drop_call)).unwrap();
+        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
         server.close().unwrap();
         assert!(Path::new("data/db/MANIFEST").exists());
         return;
@@ -386,7 +509,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
 
-    let error = Server::start(options, || serving(drop_call)).unwrap_err();
+    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
 
     assert!(matches!(error, StartError::Options(_)), "{error:?}");
     assert!(
@@ -396,51 +519,476 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     assert!(!dir.0.exists());
 }
 
-/// The start refuses TLS and authentication, which the server doesn't
-/// support yet, rather than serve without them, before it writes anything.
+/// The start removes the snapshots that a previous run left, as Go's factory
+/// does, and fails when it can't.
 #[test]
-fn test_server_start_refuses_tls_and_authentication() {
-    fn tls() -> TlsOptions {
-        TlsOptions {
-            cert_file: "cert.pem".to_owned(),
-            ..TlsOptions::default()
-        }
+fn test_server_new_fails_when_snapshots_cannot_be_removed() {
+    let dir = DataDir::new("snapshots");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("snapshots"), b"not a directory").unwrap();
+
+    let error = Server::new(options(1, &dir)).unwrap_err();
+
+    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("failed to delete database snapshots"),
+        "{error}"
+    );
+}
+
+/// A leader whose log no longer starts at 0, as after a trimming, sends a
+/// snapshot of its database through the real `SendSnapshot` path to a
+/// follower that is empty, and to one behind the first entry of its log: the
+/// follower installs it, gets the entries after it, and the leader commits
+/// them with the follower's acknowledgments.
+#[test]
+fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
+    // The leader's database holds the entries up to 9, and its log the
+    // entries 10 and 11 alone
+    const APPLIED: i64 = 9;
+    const HEAD: i64 = 11;
+    for follower_head in [INVALID_OFFSET, 3] {
+        let _ports = ports();
+        let leader_dir = DataDir::new(&format!("snapshot-leader{follower_head}"));
+        let follower_dir = DataDir::new(&format!("snapshot-follower{follower_head}"));
+        seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+        seed_shard(&follower_dir, 0..=follower_head, follower_head);
+        let leader = Server::new(options(1, &leader_dir)).unwrap();
+        let follower = Server::new(options(1, &follower_dir)).unwrap();
+        let follower_address = format!("127.0.0.1:{}", follower.internal_port());
+        let (leader_port, follower_port) = (leader.internal_port(), follower.internal_port());
+        Runtime::block_on_compio(|runtime| async move {
+            let leader = connect(&runtime, leader_port).await;
+            let follower = connect(&runtime, follower_port).await;
+            let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(2)).await;
+            assert_eq!(head.head_entry_id.offset, follower_head);
+            let _: NewTermResponse = coordinate(&leader, NEW_TERM, &new_term_request(2)).await;
+            let become_leader = BecomeLeaderRequest {
+                namespace: DEFAULT_NAMESPACE.into(),
+                shard: 0,
+                term: 2,
+                replication_factor: 2,
+                follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+                    .into_iter()
+                    .collect(),
+                ..BecomeLeaderRequest::default()
+            };
+            let _: BecomeLeaderResponse = coordinate(&leader, BECOME_LEADER, &become_leader).await;
+
+            let status = GetStatusRequest {
+                shard: 0,
+                ..GetStatusRequest::default()
+            };
+            for _ in 0..1000 {
+                let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
+                if leader.commit_offset >= HEAD {
+                    break;
+                }
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+            let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
+            assert!(leader.commit_offset >= HEAD, "the follower never caught up");
+            let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
+            assert!(follower.head_offset >= HEAD, "{follower:?}");
+        })
+        .unwrap();
+        leader.close().unwrap();
+        follower.close().unwrap();
+
+        // The follower holds the records of the snapshot
+        Runtime::block_on_compio(|runtime| async move {
+            let (db, wal) = open_shard(&runtime, &follower_dir, Encoder::Hierarchical).await;
+            assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
+            assert_eq!(wal.first_offset(), APPLIED + 1);
+            assert!(wal.last_offset() >= HEAD);
+            for offset in 0..=APPLIED {
+                let request = GetRequest {
+                    key: format!("key-{offset}").into(),
+                    include_value: true,
+                    ..GetRequest::default()
+                };
+                let bytes = request.encode_to_vec();
+                let mut response = GetResponse::default();
+                db.get(
+                    &GetRequestView::decode_view(&bytes).unwrap(),
+                    &mut GetBuf::new(),
+                    &mut response,
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.value.as_deref(), Some(b"value".as_slice()));
+            }
+            wal.close().await.unwrap();
+            db.close().await.unwrap();
+        })
+        .unwrap();
     }
+}
+
+/// A server that leads a shard, with a follower behind the first entry of its
+/// log, and takes a write and a session through its public port, serves Go's
+/// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
+/// the database and of its store, roble's, of the leader, of its follower and
+/// of the snapshot it sends it, of the checksums, of the sessions, of the
+/// controllers and of the clients of the assignments, and the target's.
+#[test]
+fn test_server_serves_the_go_metrics() {
+    // The leader's database holds the entries up to 9, and its log the
+    // entries 10 and 11 alone: the follower gets a snapshot
+    const APPLIED: i64 = 9;
+    const HEAD: i64 = 11;
+    let _ports = ports();
+    let leader_dir = DataDir::new("go-metrics-leader");
+    let follower_dir = DataDir::new("go-metrics-follower");
+    seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+    bind_instance(&follower_dir);
+    let mut options = options(1, &leader_dir);
+    // The client of the test calls the authority `a:1`
+    options.feature_flags.authority_validation = Some(false);
+    let server = Server::new(options).unwrap();
+    let follower = Server::new(self::options(1, &follower_dir)).unwrap();
+    let follower_address = format!("127.0.0.1:{}", follower.internal_port());
+    let (internal, public) = (server.internal_port(), server.public_port());
+    let follower_port = follower.internal_port();
+    let metrics_port = server.metrics.as_ref().unwrap().port();
+    let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
+    let acked_by = follower_label.clone();
+    let text = Runtime::block_on_compio(|runtime| async move {
+        let coordinator = connect(&runtime, internal).await;
+        let follower = connect(&runtime, follower_port).await;
+        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(1)).await;
+        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
+        let become_leader = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: 0,
+            term: 1,
+            replication_factor: 2,
+            follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+                .into_iter()
+                .collect(),
+            // Enabled by the first entry of the term, a control request
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
+        let leader = ShardAssignment {
+            shard: 0,
+            leader: format!("127.0.0.1:{public}").into_bytes(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![leader],
+            ..NamespaceShardsAssignment::default()
+        };
+        let assignments = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            ..ShardAssignments::default()
+        };
+        let assignments = assignments.encode_to_vec();
+        let messages: [&[u8]; 1] = [&assignments];
+        let (pushed, _send) =
+            start(&coordinator, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
+        let (_, (code, message, _)) = answer(pushed).await;
+        assert_eq!(code, "0", "{message}");
+        let client = connect(&runtime, public).await;
+        let write = PbWriteRequest {
+            puts: vec![put("key", "value")],
+            ..PbWriteRequest::default()
+        };
+        let headers = [("shard-id", "0"), ("namespace", DEFAULT_NAMESPACE)];
+        let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
+        let (messages, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        assert_eq!(messages.len(), 1);
+        let session = CreateSessionRequest {
+            shard: 0,
+            session_timeout_ms: 5_000,
+            client_identity: "go-metrics".into(),
+            ..CreateSessionRequest::default()
+        };
+        let (call, _send) = start(&client, CREATE_SESSION, &[], &[&session.encode_to_vec()]).await;
+        let (_, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        // A client of the assignments, which stays while the metrics are read
+        let request = ShardAssignmentsRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            ..ShardAssignmentsRequest::default()
+        };
+        let (call, _assignments) = start(
+            &client,
+            GET_SHARD_ASSIGNMENTS,
+            &[],
+            &[&request.encode_to_vec()],
+        )
+        .await;
+        let mut assignments = Messages::of(call).await;
+        assignments.next().await.unwrap();
+
+        // The follower acknowledges the entries once it installed the snapshot,
+        // and both apply the request that enabled the checksums
+        for _ in 0..1000 {
+            let response = get_metrics(metrics_port);
+            let text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+            let acked = value(
+                &text,
+                "oxia_server_follower_ack_offset_count",
+                &[acked_by.as_str()],
+            );
+            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &[]);
+            if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
+                return text;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the follower never acknowledged the entries, or no checksum came");
+    })
+    .unwrap();
+
+    for (name, kind) in [
+        ("grpc_server_started_total", "counter"),
+        ("grpc_server_handled_total", "counter"),
+        ("grpc_server_msg_received_total", "counter"),
+        ("grpc_server_msg_sent_total", "counter"),
+        ("oxia_server_wal_append_bytes_total", "counter"),
+        ("oxia_server_wal_append_latency_seconds", "histogram"),
+        ("oxia_server_wal_sync_latency_seconds", "histogram"),
+        ("oxia_server_wal_read_bytes_total", "counter"),
+        ("oxia_server_wal_trim_count_total", "counter"),
+        ("oxia_server_wal_write_errors_count_total", "counter"),
+        ("oxia_server_wal_entries_count", "gauge"),
+        ("oxia_server_db_puts_count_total", "counter"),
+        ("oxia_server_db_lists_count_total", "counter"),
+        ("oxia_server_db_batch_write_latency_seconds", "histogram"),
+        ("oxia_server_kv_write_ops_count_total", "counter"),
+        ("oxia_server_kv_batch_commit_latency_seconds", "histogram"),
+        ("oxia_server_kv_batch_size_bytes", "histogram"),
+        ("oxia_server_kv_batch_count", "histogram"),
+        ("oxia_server_leader_write_latency_seconds", "histogram"),
+        ("oxia_server_leader_head_offset", "gauge"),
+        ("oxia_server_leader_commit_offset", "gauge"),
+        ("oxia_server_follower_ack_offset_count", "gauge"),
+        ("oxia_server_follower_write_latency_seconds", "histogram"),
+        ("oxia_dataserver_db_checksum_count", "gauge"),
+        ("oxia_dataserver_wal_checksum_count", "gauge"),
+        ("oxia_server_snapshots_started_count_total", "counter"),
+        ("oxia_server_snapshots_completed_count_total", "counter"),
+        ("oxia_server_snapshots_failed_count_total", "counter"),
+        ("oxia_server_snapshots_sent_bytes_total", "counter"),
+        ("oxia_server_snapshots_transfer_time_seconds", "histogram"),
+        ("oxia_server_sessions_created_count_total", "counter"),
+        ("oxia_server_sessions_closed_count_total", "counter"),
+        ("oxia_server_sessions_expired_count_total", "counter"),
+        ("oxia_server_session_active_count", "gauge"),
+        ("oxia_server_leaders_count", "gauge"),
+        ("oxia_server_followers_count", "gauge"),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            "gauge",
+        ),
+        ("target_info", "gauge"),
+    ] {
+        assert!(
+            text.contains(&format!("\n# TYPE {name} {kind}\n")),
+            "{name}\n{text}"
+        );
+    }
+    let write_stream = [
+        "grpc_code=\"OK\"",
+        "grpc_method=\"WriteStream\"",
+        "grpc_service=\"io.oxia.proto.v1.OxiaClient\"",
+        "grpc_type=\"bidi_stream\"",
+    ];
+    let shard = ["oxia_namespace=\"default\"", "shard=\"0\""];
+    for (name, labels, at_least) in [
+        ("grpc_server_handled_total", &write_stream[..], 1.0),
+        ("oxia_server_db_puts_count_total", &shard[..], 1.0),
+        ("oxia_server_leader_head_offset", &shard[..], HEAD as f64),
+        ("oxia_server_leader_commit_offset", &shard[..], HEAD as f64),
+        (
+            "oxia_server_follower_ack_offset_count",
+            &[follower_label.as_str(), "shard=\"0\""][..],
+            HEAD as f64,
+        ),
+        ("oxia_server_snapshots_completed_count_total", &[][..], 1.0),
+        ("oxia_server_sessions_created_count_total", &shard[..], 1.0),
+        ("oxia_server_session_active_count", &shard[..], 1.0),
+        ("oxia_server_leaders_count", &[][..], 1.0),
+        ("oxia_server_followers_count", &[][..], 1.0),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            &[][..],
+            1.0,
+        ),
+    ] {
+        let found = value(&text, name, labels);
+        assert!(
+            found.is_some_and(|found| found >= at_least),
+            "{name}: {found:?}"
+        );
+    }
+    let roble = text.lines().any(|line| {
+        line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
+    });
+    assert!(roble, "no metric of roble's:\n{text}");
+    server.close().unwrap();
+    follower.close().unwrap();
+}
+
+/// The ports serve TLS with the options of each, as Go's servers do: a client
+/// of TLS calls the health service of both, and a client without TLS can't
+/// call.
+#[test]
+fn test_server_start_serves_tls() {
+    let _ports = ports();
+    let dir = DataDir::new("security");
+    let files = dir.0.join("security");
+    fs::create_dir_all(&files).unwrap();
+    let write = |name: &str, contents: String| {
+        let path = files.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let tls = TlsOptions {
+        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
+        key_file: write("key.pem", key.serialize_pem()),
+        ..TlsOptions::default()
+    };
+    let mut options = options(2, &dir);
+    options.server.public.tls = tls.clone();
+    options.server.internal.tls = tls;
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    Runtime::block_on_compio(|runtime| async move {
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
+        let plain = ClientPool::new(&runtime, None, None);
+        let check = |pool: &ClientPool, port: u16| {
+            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            async move {
+                let timeout = Some(Duration::from_secs(10));
+                let request = Bytes::new();
+                connection
+                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                    .await
+            }
+        };
+
+        for port in [public_port, internal_port] {
+            let response = check(&pool, port).await.unwrap();
+            assert_eq!(response, health(ServingStatus::SERVING));
+            let status = check(&plain, port).await.unwrap_err();
+            assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+        }
+        pool.close();
+        plain.close();
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// The start refuses the authentication, which the server doesn't support
+/// yet, rather than serve without it, before it writes anything.
+#[test]
+fn test_server_start_refuses_authentication() {
     /// What a case sets in the options.
     type Set = fn(&mut Options);
     let dir = DataDir::new("unsupported");
-    let cases: [(Set, &str); 5] = [
-        (|o| o.server.public.tls = tls(), "TLS on the public port"),
+    let cases: [(Set, &str); 2] = [
         (
             |o| o.server.public.auth.provider = "oidc".to_owned(),
             "authentication on the public port",
         ),
         (
-            |o| o.server.internal.tls = tls(),
-            "TLS on the internal port",
-        ),
-        (
             |o| o.server.internal.auth.enabled = Some(true),
             "authentication on the internal port",
         ),
-        (|o| o.replication.tls = tls(), "TLS on the replication"),
     ];
     for (set, expected) in cases {
         let mut options = options(1, &dir);
         set(&mut options);
 
-        let error = Server::start(options, || serving(drop_call)).unwrap_err();
-
-        assert!(
-            matches!(error, StartError::Unsupported(what) if what == expected),
-            "{error}"
-        );
-        assert_eq!(
-            error.to_string(),
-            format!("{expected} is not supported yet")
-        );
+        let started = Server::start(options.clone(), |_: &Runtime| serving(drop_call));
+        for error in [started.unwrap_err(), Server::new(options).unwrap_err()] {
+            assert!(
+                matches!(error, StartError::Unsupported(what) if what == expected),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("{expected} is not supported yet")
+            );
+        }
         assert!(!dir.0.exists());
     }
+}
+
+/// The TLS of the replication that can't be configured fails the start, as
+/// Go's `NewReplicationRpcProvider` does.
+#[test]
+fn test_server_new_rejects_invalid_replication_tls() {
+    let dir = DataDir::new("replication-tls");
+    let mut options = options(1, &dir);
+    options.replication.tls = TlsOptions {
+        enabled: Some(true),
+        min_version: 0x0301,
+        ..TlsOptions::default()
+    };
+
+    let error = Server::new(options).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            StartError::Tls(TlsError::MinVersionBelowTls12(0x0301))
+        ),
+        "{error}"
+    );
+}
+
+/// As Go's, but from the level `error`, and back to it: the logger is the
+/// process's, which the other tests log to.
+#[test]
+fn test_server_reconfigures_log_level() {
+    let _ports = ports();
+    let dir = DataDir::new("reconfigure");
+    let options = options(1, &dir);
+    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
+    let (publish, watch) = tokio::sync::watch::channel(options.clone());
+    let server = Server::new_with_options_watch(watch).unwrap();
+    assert!(!tracing::enabled!(tracing::Level::DEBUG));
+    let publish_log_level = |level: &str| {
+        let mut updated = options.clone();
+        level.clone_into(&mut updated.observability.log.level);
+        publish.send(updated).unwrap();
+    };
+    let eventually = |enabled: bool| {
+        for _ in 0..1000 {
+            if tracing::enabled!(tracing::Level::DEBUG) == enabled {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the level of the logs didn't change");
+    };
+
+    publish_log_level("debug");
+    eventually(true);
+    publish_log_level("DEBUG");
+    thread::sleep(Duration::from_millis(100));
+    assert!(tracing::enabled!(tracing::Level::DEBUG));
+    publish_log_level("error");
+    eventually(false);
+    server.close().unwrap();
 }
 
 /// The start fails when a core panics as it starts, once the cores that
@@ -450,7 +998,7 @@ fn test_server_start_fails_when_a_core_panics() {
     let _ports = ports();
     let dir = DataDir::new("panic");
     let new_shards =
-        || -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
+        |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
     let error = Server::start(options(2, &dir), new_shards).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -467,7 +1015,7 @@ fn test_server_start_fails_when_compio_fails() {
     if std::env::var_os(CHILD).is_some() {
         let dir = DataDir::new("compio");
         let _files = exhaust_files();
-        let error = Server::start(options(1, &dir), || serving(drop_call)).unwrap_err();
+        let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
         let failed = io::Error::from(Errno::MFILE);
         let expected = format!("failed to start compio on oxia-control: {failed}");
         assert_eq!(error.to_string(), expected);
@@ -488,8 +1036,15 @@ fn test_server_start_fails_when_compio_fails() {
 
 const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAssignments";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// The id of the instance that the tests bind the servers to, as a call of the
 /// cluster carries it.
@@ -504,6 +1059,7 @@ fn options(cores: usize, dir: &DataDir) -> Options {
     options.server.internal.bind_address = "127.0.0.1:0".to_owned();
     options.storage.database.dir.clone_from(&dir.0);
     options.storage.wal.dir = dir.0.join("wal");
+    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     options
 }
 
@@ -565,6 +1121,116 @@ fn closed_calls() -> Status {
     Status::new(Code::Unavailable, "the shard closed")
 }
 
+/// Writes the shard 0 of the default namespace of the server in `dir`, before
+/// it starts: its log holds the writes of `entries`, of term 1, and its
+/// database applied those up to `applied`, as a trimming of the log leaves
+/// them. Each write puts `key-<offset>`. The server is bound to [`INSTANCE`].
+fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i64) {
+    Runtime::block_on_compio(|runtime| async move {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+        let (db, wal) = open_shard(&runtime, dir, Encoder::Hierarchical).await;
+        let mut previous_crc = Some(1);
+        for offset in 0..=entries.end().max(&applied).to_owned() {
+            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+            if entries.contains(&offset) {
+                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
+            }
+            if offset <= applied {
+                let bytes = entry.encode_to_vec();
+                let view = LogEntryView::decode_view(&bytes).unwrap();
+                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
+                    .await
+                    .unwrap();
+            }
+        }
+        wal.sync().await.unwrap();
+        wal.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// Opens the database and the log of the shard 0 of the default namespace of
+/// the server in `dir`, as the server does.
+async fn open_shard(
+    runtime: &Runtime,
+    dir: &DataDir,
+    encoder: Encoder,
+) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(FileFs, runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: dir.0.clone(),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    );
+    let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, 0, Some(encoder))
+        .await
+        .unwrap();
+    let wal_factory = wal::Factory::new(
+        FileFs,
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.0.join("wal"),
+            ..wal::FactoryOptions::default()
+        },
+    );
+    let wal = wal_factory
+        .new_wal(DEFAULT_NAMESPACE, 0, NoTrimming)
+        .await
+        .unwrap();
+    (db, wal)
+}
+
+/// The commit offset of a log that the test writes, which nothing trims.
+struct NoTrimming;
+
+impl CommitOffsetProvider for NoTrimming {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+}
+
+/// Binds the server of `dir` to the instance of [`INSTANCE`], before it
+/// starts, without any shard.
+fn bind_instance(dir: &DataDir) {
+    Runtime::block_on_compio(|_| async {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+    })
+    .unwrap();
+}
+
+/// The `NewTerm` of the shard 0 of the default namespace for `term`.
+fn new_term_request(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard: 0,
+        term,
+        ..NewTermRequest::default()
+    }
+}
+
+/// Calls `path` of the coordination service through `client` with `request`,
+/// as the coordinator of [`INSTANCE`], and returns its answer, which must be
+/// `Ok`.
+async fn coordinate<Res: Message + Default>(
+    client: &SendRequest<Bytes>,
+    path: &str,
+    request: &impl Message,
+) -> Res {
+    let (call, _send) = start(client, path, &INSTANCE, &[&request.encode_to_vec()]).await;
+    let (messages, (code, message, _)) = answer(call).await;
+    assert_eq!(code, "0", "{path}: {message}");
+    Res::decode_from_slice(&messages[0]).unwrap()
+}
 /// The request of `NewTerm` for `shard`.
 fn new_term(shard: u8) -> [u8; 2] {
     [0x10, shard]
@@ -675,6 +1341,16 @@ impl AsyncWrite for TcpIo {
     }
 }
 
+/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
+fn get_metrics(port: u16) -> String {
+    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    response
+}
+
 /// Held by each test that binds ports, while it runs, as Go runs the tests of
 /// a package one at a time: a port that a test frees stays free until it
 /// binds it again.
@@ -727,4 +1403,19 @@ fn exhaust_files() -> Vec<File> {
             }
         }
     }
+}
+
+/// The value of the series of the metric `name` in `text`, as the endpoint
+/// of the metrics gives it, whose labels have each of `labels`, written
+/// `key="value"`.
+fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let series = line.strip_prefix(name)?;
+        if !series.starts_with(['{', ' ']) {
+            return None;
+        }
+        let (series, value) = series.rsplit_once(' ')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
+    })
 }

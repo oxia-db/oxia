@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
+use std::path::Path;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
@@ -42,7 +43,9 @@ use oxia_proto::io::oxia::proto::v1::{
     NotificationBatch, NotificationsRequestView, RangeScanRequestView, ReadRequestView,
     WriteRequest, WriteResponse,
 };
-use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
+use oxia_proto::proto::{
+    ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
+};
 use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{
     AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
@@ -65,7 +68,8 @@ use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogPr
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::{
-    Db, DbError, INVALID_TERM, NotificationBatches, SequenceWaiter, TermOptions, kvstore,
+    Checkpoint, Db, DbError, INVALID_TERM, NotificationBatches, SequenceWaiter, TermOptions,
+    kvstore,
 };
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
@@ -104,9 +108,6 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 ///
 /// A split child that holds records outside its hash range deletes them once it
 /// leads (`split_deferred_filter`).
-///
-/// Not ported yet: the notifications and the sequences, the rest of the splits,
-/// the checkpoints, and the proposals that record the checksums.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions and the
@@ -117,6 +118,7 @@ pub struct LeaderController<F: Fs, R> {
     runtime: Runtime,
     /// The calls to the followers.
     rpc: Rc<R>,
+    kv_factory: Rc<kvstore::Factory<F>>,
     /// The database, until the shard closes.
     db: RefCell<Option<Rc<Db<F>>>>,
     wal: Rc<Wal<F>>,
@@ -259,6 +261,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             shard,
             runtime,
             rpc,
+            kv_factory: Rc::clone(kv_factory),
             db: RefCell::new(Some(db)),
             wal,
             applied_offset,
@@ -730,6 +733,51 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
     }
 
+    /// Proposes a `RecordChecksumRequest`, as Go's `ProposeRecordChecksum`:
+    /// each replica that applies it has the checksum of its database at the
+    /// same offset. It logs whether the entry was applied, and fails no
+    /// caller.
+    pub async fn propose_record_checksum(&self) {
+        let term = self.term();
+        match self.record_checksum().await {
+            Ok(()) => tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                "Recorded checksum"
+            ),
+            Err(error) => tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                %error,
+                "Failed to record checksum"
+            ),
+        }
+    }
+
+    async fn record_checksum(&self) -> Result<(), LeaderError> {
+        let value = LogEntryValue {
+            value: ControlRequest {
+                value: RecordChecksumRequest::default().into(),
+                ..ControlRequest::default()
+            }
+            .into(),
+            ..LogEntryValue::default()
+        };
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            self.propose(|_| value.encode_to_vec(), Some(answer))
+                .await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+            .map(drop)
+    }
+
     /// Appends the entry of the value that `value` gives for its offset to
     /// the log, and queues it to be applied, as Go's `proposeLocked`. The
     /// caller holds the gate.
@@ -994,6 +1042,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         follower: &str,
         tracker: &Rc<QuorumAckTracker>,
     ) -> Result<(), LeaderError> {
+        if request.split_hash_range.as_option().is_some()
+            && self.db()?.deferred_split_filter().is_some()
+        {
+            return Err(LeaderError::SplitFilterPending);
+        }
         let target_shard = request.target_shard.unwrap_or(self.shard);
         let observer_key = format!("{follower}:{target_shard}");
         if self.state.borrow().observers.contains_key(&observer_key) {
@@ -1550,6 +1603,50 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
         self.applied_offset.get()
+    }
+
+    /// Takes a checkpoint of the database, for a backup, as Go's
+    /// `Checkpoint`. It waits for a change of term or of role to end first.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - Those of [`Db::snapshot`].
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, LeaderError> {
+        let _role = self.role.read().await;
+        let db = self.db.borrow().clone().ok_or(LeaderError::Closed)?;
+        let snapshot = db.snapshot().await?;
+        Ok(Checkpoint {
+            snapshot,
+            generation: self
+                .kv_factory
+                .database_generation(&self.namespace, self.shard),
+        })
+    }
+
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`:
+    /// no change of term or of role runs meanwhile, so the database stays
+    /// the one of the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::Closed`]: the shard is closed.
+    /// - [`LeaderError::DatabaseReplaced`]: the database is not the one of
+    ///   `generation` any more.
+    pub async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, LeaderError> {
+        let _role = self.role.read().await;
+        if self.db.borrow().is_none() {
+            return Err(LeaderError::Closed);
+        }
+        let factory = &self.kv_factory;
+        if factory.database_generation(&self.namespace, self.shard) != generation {
+            return Err(LeaderError::DatabaseReplaced);
+        }
+        Ok(f(&factory.database_dir(&self.namespace, self.shard)).await)
     }
 
     /// The database, until the shard closes.
@@ -2270,6 +2367,16 @@ pub enum LeaderError {
     /// The replication factor has no room for another follower.
     #[error("all followers are already attached")]
     AllFollowersAttached,
+    /// A split of a shard that still holds records of its own split outside
+    /// its hash range, as Go's `errSplitFilterPending`: the children would
+    /// apply the steps of its deferred filter with their own filter, and keep
+    /// other records than the shard. The split can start once the filter
+    /// completed.
+    #[error(
+        "the shard still holds records outside its hash range since its split: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    SplitFilterPending,
     /// A call to a follower failed.
     #[error("{0}")]
     Rpc(#[from] Status),
@@ -2294,6 +2401,10 @@ pub enum LeaderError {
     /// A call to the sessions failed.
     #[error("{0}")]
     Session(#[from] SessionError),
+    /// The database of the shard was replaced since a checkpoint, as Go's
+    /// wrapped `ErrUnavailable`.
+    #[error("the database of the shard was replaced: unavailable")]
+    DatabaseReplaced,
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
@@ -2313,6 +2424,7 @@ impl From<LeaderError> for Status {
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
             LeaderError::NotApplied { .. }
             | LeaderError::Closed
+            | LeaderError::SplitFilterPending
             | LeaderError::Db(DbError::NotificationsTrimmed { .. }) => {
                 ProtocolError::ResourceUnavailable
             }
@@ -2326,7 +2438,8 @@ impl From<LeaderError> for Status {
             | LeaderError::Wal(_)
             | LeaderError::Db(_)
             | LeaderError::Apply(_)
-            | LeaderError::Tracker(_) => return Status::new(Code::Unknown, message),
+            | LeaderError::Tracker(_)
+            | LeaderError::DatabaseReplaced => return Status::new(Code::Unknown, message),
         };
         protocol.status(message, None)
     }

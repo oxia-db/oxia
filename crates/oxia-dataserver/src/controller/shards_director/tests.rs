@@ -28,10 +28,11 @@ use std::future::pending;
 use super::*;
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::{FactoryOptions, StoreEnv};
+use crate::db::read_checkpoint;
 use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::inbox;
 use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
+use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -66,6 +67,16 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             leader.write(puts(vec![put(key, "v")])).await.unwrap();
         }
         assert_eq!(led.commit_offset().unwrap(), 1);
+        let checkpoint = led.checkpoint().await.unwrap();
+        let kv = &env.director.kv_factory;
+        let read = read_checkpoint(kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap().0, 1);
+        checkpoint.snapshot.close().await.unwrap();
+        let dir = led
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, kv.database_dir(NAMESPACE, 1));
         let leaders = env.director.get_all_leaders();
         assert_eq!(leaders.len(), 1);
         assert!(Rc::ptr_eq(&leaders[0], &leader));
@@ -85,11 +96,24 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         let view = NewTermRequestView::decode_view(&bytes).unwrap();
         follower.new_term(&view).await.unwrap();
         assert_eq!(followed.commit_offset().unwrap(), INVALID_OFFSET);
+        let checkpoint = followed.checkpoint().await.unwrap();
+        checkpoint.snapshot.close().await.unwrap();
+        followed
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap();
         assert_eq!(env.director.get_all_leaders().len(), 1);
 
         // A shard not hosted here
         let absent = env.shard(3);
         let err = absent.commit_offset().unwrap_err();
+        assert!(matches!(err, DirectorError::NotMember), "{err}");
+        let err = absent.checkpoint().await.unwrap_err();
+        assert!(matches!(err, DirectorError::NotMember), "{err}");
+        let err = absent
+            .with_database(0, async |_: &Path| {})
+            .await
+            .unwrap_err();
         assert!(matches!(err, DirectorError::NotMember), "{err}");
         assert_eq!(
             ProtocolError::from_status(&err.into()),
@@ -119,12 +143,39 @@ fn test_shards_director_get_or_create_follower_after_close() {
 }
 
 #[test]
+fn test_shards_director_checkpoint_fails_when_closed() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close_controller().await;
+
+        let err = sd.checkpoint().await.unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+    });
+}
+
+#[test]
 fn test_shards_director_commit_offset_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close_controller().await;
 
         let err = sd.commit_offset().unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_shards_director_with_database_fails_when_closed() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close_controller().await;
+
+        let err = sd
+            .with_database(0, async |_: &Path| {
+                panic!("the database of a closed director was used")
+            })
+            .await
+            .unwrap_err();
         assert!(matches!(err, DirectorError::Closed), "{err}");
     });
 }
@@ -482,6 +533,58 @@ fn test_director_error_status() {
 }
 
 const INVALID_NAMESPACE: &str = "../invalid";
+
+#[test]
+fn test_shard_director_open_routes_each_port_to_its_server() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let (sender, _inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        let call = |path: &str, port: Port, request: Vec<u8>| {
+            let head = Open {
+                method: find(port, path).unwrap(),
+                shard: 1,
+                term: None,
+                metadata: HeaderMap::new(),
+                deadline: None,
+            };
+            let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
+            Shard::open(Rc::clone(&sd), end);
+            caller
+        };
+        let caller = call(
+            "/replication.OxiaCoordination/NewTerm",
+            Port::Internal,
+            NewTermRequest {
+                namespace: NAMESPACE.into(),
+                shard: 1,
+                term: 1,
+                ..NewTermRequest::default()
+            }
+            .encode_to_vec(),
+        );
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a second response")
+        };
+        assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Ok, "{status}");
+
+        let caller = call(
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            Port::Public,
+            Vec::new(),
+        );
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a response")
+        };
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader),
+            "{status}"
+        );
+        Shard::close(sd).await;
+    });
+}
 
 fn new_term(shard: i64, term: i64) -> Vec<u8> {
     NewTermRequest {

@@ -31,6 +31,7 @@ use oxia_proto::replication::{
     FreezeShardRequest, NewTermOptions, NewTermRequest, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
+use roble::Disk;
 use roble::sim::SimFs;
 use std::future::{pending, ready};
 use std::time::Duration;
@@ -46,11 +47,11 @@ use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, index, put, put_raw, puts};
-use crate::db::{NoOpCallback, Rejection};
+use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
 const NAMESPACE: &str = "default";
-const SHARD: i64 = 1;
+pub(crate) const SHARD: i64 = 1;
 
 #[test]
 fn test_leader_controller_not_initialized() {
@@ -929,6 +930,56 @@ fn test_leader_controller_write_fails_when_the_log_fails() {
         });
     }
     assert!(failed > 0);
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_propose_record_checksum() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        let db = lc.db().unwrap();
+        let before = db.checksum();
+        assert!(!before.is_zero());
+
+        lc.propose_record_checksum().await;
+        let entries = entries(&lc).await;
+        let last = entries.last().unwrap();
+        let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
+        let Some(log_entry_value::Value::ControlRequest(request)) = value.value else {
+            panic!("{value:?}");
+        };
+        assert!(matches!(
+            request.value,
+            Some(control_request::Value::RecordChecksum(_))
+        ));
+        assert_eq!(db.read_commit_offset().await.unwrap(), last.offset);
+        assert_eq!(db.checksum(), before);
+        drop(db);
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_propose_record_checksum_logs_a_failure() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 1).await.unwrap();
+            lc.propose_record_checksum().await;
+            lc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(|line| line
+            == "WARN oxia_dataserver::controller::lead::leader_controller: Failed to record \
+                checksum namespace=\"default\" shard=1 term=1 error=oxia: node is not leader"),
+        "{logs:#?}"
+    );
 }
 
 /// A database that another holder keeps is left open by the close, for its
@@ -3265,6 +3316,65 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
     });
 }
 
+#[test]
+fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for _ in 0..3 {
+            write(&lc, "k").await.unwrap();
+        }
+
+        let checkpoint = lc.checkpoint().await.unwrap();
+        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap(), (2, 2));
+        checkpoint.snapshot.close().await.unwrap();
+
+        let dir = lc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        let err = lc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::DatabaseReplaced), "{err}");
+
+        lc.close().await.unwrap();
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = lc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        env.fs
+            .create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
@@ -3399,7 +3509,7 @@ impl Env {
     }
 }
 
-struct NoProvider;
+pub(crate) struct NoProvider;
 
 impl CommitOffsetProvider for NoProvider {
     fn commit_offset(&self) -> i64 {

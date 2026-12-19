@@ -24,6 +24,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use oxia_common::compare::Encoder;
@@ -38,11 +39,11 @@ use tokio::sync::Mutex;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::db::kvstore;
+use crate::db::{Checkpoint, kvstore};
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::{public_rpc_server, wal};
+use crate::{internal_rpc_server, public_rpc_server, wal};
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their
@@ -213,6 +214,23 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         }
     }
 
+    /// Takes a checkpoint of the database of the shard, as Go's `Checkpoint`,
+    /// through its leader or its follower.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down,
+    /// [`DirectorError::NotMember`] if the shard has no controller, and those
+    /// of [`LeaderController::checkpoint`] and
+    /// [`FollowerController::checkpoint`].
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, DirectorError> {
+        match self.hosting_controller()? {
+            Controller::Leader(leader) => Ok(leader.checkpoint().await?),
+            Controller::Follower(follower) => Ok(follower.checkpoint().await?),
+            Controller::None => Err(DirectorError::NotMember),
+        }
+    }
+
     /// The offset of the last entry applied to the database of the shard, as
     /// Go's `CommitOffset`.
     ///
@@ -224,6 +242,28 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         match self.hosting_controller()? {
             Controller::Leader(leader) => Ok(leader.commit_offset()),
             Controller::Follower(follower) => Ok(follower.commit_offset()),
+            Controller::None => Err(DirectorError::NotMember),
+        }
+    }
+
+    /// Runs `f` with the directory of the database of the shard, as Go's
+    /// `WithDatabase`, through its leader or its follower, while the
+    /// database is the one of the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down,
+    /// [`DirectorError::NotMember`] if the shard has no controller, and those
+    /// of [`LeaderController::with_database`] and
+    /// [`FollowerController::with_database`].
+    pub async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, DirectorError> {
+        match self.hosting_controller()? {
+            Controller::Leader(leader) => Ok(leader.with_database(generation, f).await?),
+            Controller::Follower(follower) => Ok(follower.with_database(generation, f).await?),
             Controller::None => Err(DirectorError::NotMember),
         }
     }
@@ -447,7 +487,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R>
         let runtime = self.director.runtime.clone();
         runtime
             .spawn(async move {
-                public_rpc_server::serve(&self, stream).await;
+                if stream.head().method.service.starts_with("replication.") {
+                    internal_rpc_server::serve(&self, stream).await;
+                } else {
+                    public_rpc_server::serve(&self, stream).await;
+                }
             })
             .detach();
     }
