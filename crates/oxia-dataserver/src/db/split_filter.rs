@@ -22,6 +22,7 @@ use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{HashRange, NotificationBatch, WriteRequestView};
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
+use serde::{Deserialize, Serialize};
 
 use super::kvstore::{IteratorOpts, Kv, WriteBatch};
 use super::notifications::NOTIFICATIONS_PREFIX;
@@ -30,6 +31,7 @@ use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_
 use crate::controller::lead::delete_entries;
 use crate::controller::lead::session_manager::delete_shadow_key;
 
+/// The key of the record of the [`SplitFilter`] of a split child.
 pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 
 /// The filter commits its deletions in chunks of at most this many operations,
@@ -38,6 +40,33 @@ pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 /// serve yet, while the filter can run again.
 const SPLIT_FILTER_MAX_BATCH_COUNT: u32 = 100_000;
 const SPLIT_FILTER_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+/// What a split child keeps of the data of its parent, as Go's `SplitFilter`:
+/// the keys whose hash is in `[min_hash, max_hash]`, of the parent's snapshot
+/// and of the parent's log entries, of the terms up to `parent_term`, that the
+/// child applies after it. It is recorded in JSON, with Go's field names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct SplitFilter {
+    /// The first hash of the child's range.
+    pub min_hash: u32,
+    /// The last hash of the child's range, included.
+    pub max_hash: u32,
+    /// The term of the parent when it sent the snapshot: the child writes its
+    /// own entries in the terms after it.
+    pub parent_term: i64,
+}
+
+impl SplitFilter {
+    /// The child's hash range.
+    pub fn hash_range(&self) -> HashRange {
+        HashRange {
+            min: self.min_hash,
+            max: self.max_hash,
+            ..HashRange::default()
+        }
+    }
+}
 
 /// Deletes from `kv` the keys that don't belong to `hash_range`, as Go's
 /// `FilterDBForSplit`: a split child does it once it installed the snapshot of

@@ -625,6 +625,30 @@ fn test_filter_db_for_split_logs() {
     assert!(text.contains("Split filter complete, committing deleted_keys=1"));
 }
 
+#[test]
+fn test_db_set_split_filter_fails_when_write_fails() {
+    let mut failed = 0;
+    for n in 1..=10 {
+        failed += simulate_with_wal(async |stores| {
+            let db = stores.open(Encoder::Hierarchical).await;
+            let filter = SplitFilter {
+                max_hash: u32::MAX / 2,
+                parent_term: 1,
+                ..SplitFilter::default()
+            };
+            stores.fs.fail_at(n);
+            let result = db.set_split_filter(filter, 0).await;
+            stores.fs.stop_failing();
+            if result.is_err() {
+                assert_eq!(db.split_filter(), None);
+            }
+            let _ = db.close().await;
+            usize::from(result.is_err())
+        });
+    }
+    assert!(failed > 0, "no write failed");
+}
+
 /// Splits the hash space in two halves.
 pub(crate) fn split_ranges() -> (HashRange, HashRange) {
     let mid = u32::MAX / 2;
