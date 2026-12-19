@@ -371,6 +371,12 @@ TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dataserver::controller::foll
 TestFollower_CumulativeAcks = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_cumulative_acks" }
 TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_append_entries_rejects_not_member" }
 TestFollowerController_DeleteShard = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard" }
+TestFollower_HandleSnapshot = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_handle_snapshot" }
+TestFollower_SnapshotRecoveryFromNotMember = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_snapshot_recovery_from_not_member" }
+TestFollower_NewTermAfterSnapshot = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_new_term_after_snapshot" }
+TestFollower_FailedSnapshotInstall = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_failed_snapshot_install" }
+TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_handle_snapshot_with_wrong_term" }
+TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard_wrong_term" }
 TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_closed" }
 # Owed: TestFollower_GetStatus, for the entries that the leader replicates and commits, which come with the log synchronizer and the state applier. test_follower_get_status checks the status of a follower over a log and a database written before.
@@ -383,8 +389,8 @@ TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { p
 TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
 # Owed: TestFollowerControllerCloseReportsWalCloseError, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the close.
 TestFollowerControllerFlushDatabaseFailsWhileBusy = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_flush_database_fails_while_busy" }
-# Owed: TestFollowerControllerRejectsRequestsOnceClosed, for the install of a snapshot, which comes with the snapshots. test_follower_controller_rejects_requests_once_closed checks the replication stream, GetStatus and Delete.
-# Owed: TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock, for the install of a snapshot, which comes with the snapshots. test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock checks the replication stream, NewTerm and Truncate.
+TestFollowerControllerRejectsRequestsOnceClosed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_rejects_requests_once_closed" }
+TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock" }
 TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
 TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
 # Owed: TestFollowerControllerNewTermFailsWhenHeadEntryReadFails, for a read of the log's head that fails, which comes with a hook of the log.
@@ -395,8 +401,13 @@ TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dat
 TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_term_fails_to_recover_database" }
 TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_fails_when_wal_truncate_fails" }
 TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_refuses_below_the_commit_offset" }
-# Owed: TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating, for the install of a snapshot, which comes with the snapshots. test_follower_controller_rejects_truncate_and_snapshot_while_replicating checks Truncate.
+TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
 # Owed: TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset, for the reads of the log that fail while the new term comes, which come with a hook of the log. test_follower_controller_new_term_reports_the_advertised_commit_offset checks the commit offset that the new term reports.
+TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_ends_on_empty_stream" }
+# Owed: TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails, for a stream whose first read fails, which comes with a hook of the stream. test_follower_failed_snapshot_install checks a stream that the leader cancels.
+TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
+TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_fails_to_recover_database" }
+# Owed: TestFollowerControllerInstallSnapshotFailsWhenResponseFails, for a response that fails to send, which comes with a hook of the stream: the router's credit lets the response go. test_follower_controller_install_snapshot_fails_when_the_leader_is_gone checks a response to a leader that is gone.
 # Owed: TestFollowerControllerDeleteFailsWhenCloseFails, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the deletion.
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
 
