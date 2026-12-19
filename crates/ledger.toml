@@ -405,6 +405,8 @@ TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver
 TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_new_term_rejects_unsupported_feature" }
 TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_invalid_namespace_does_not_escape_data_dir" }
 TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_closes_database_on_wal_failure" }
+TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_checkpoint_reads_the_database" }
+TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_checkpoint_returns_snapshot_error" }
 # Owed: TestFollowerControllerNewFollowerControllerAppliesNewTermOptions, for its check that the notifications are disabled, which comes with a read of the notifications that fails while they are. test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting opens a follower with the options of a term.
 TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
 # Owed: TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails, for a hook of the store. test_follower_closes_database_on_wal_failure fails each operation of the open.
