@@ -134,6 +134,7 @@ impl Notifications {
     /// ephemeral record of a session that ends, is notified with
     /// [`Notifications::deleted_record`], rather than
     /// [`Notifications::deleted`], as Go's `NeedsDeletedRecord`.
+    #[must_use]
     pub fn needs_deleted_record(&self) -> bool {
         self.enabled && self.split_filter.is_some()
     }
@@ -384,11 +385,13 @@ pub struct NotificationBatches {
 
 impl NotificationBatches {
     /// The number of batches.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.batches.len()
     }
 
     /// Whether there is no batch.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.batches.is_empty()
     }
@@ -404,6 +407,7 @@ impl NotificationBatches {
     }
 
     /// The number of notifications that the batches carry.
+    #[must_use]
     pub fn notifications(&self) -> usize {
         self.notifications
     }

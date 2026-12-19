@@ -110,26 +110,31 @@ pub struct SnapshotChunk {
 
 impl SnapshotChunk {
     /// The name of the file, in the directory of the store.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The index of the chunk in its file, from 0.
+    #[must_use]
     pub fn index(&self) -> i32 {
         self.index
     }
 
     /// The number of chunks of the file.
+    #[must_use]
     pub fn total_count(&self) -> i32 {
         self.total_count
     }
 
     /// The bytes of the chunk.
+    #[must_use]
     pub fn content(&self) -> &[u8] {
         &self.content
     }
 
     /// The bytes of the chunk, which the chunk gives away.
+    #[must_use]
     pub fn into_content(self) -> Vec<u8> {
         self.content
     }

@@ -130,6 +130,7 @@ impl Status {
     /// The status with `detail` after its details, as grpc-go's `WithDetails`
     /// gives it. A status of `Code::Ok` stays as it is: grpc-go refuses to
     /// detail one.
+    #[must_use]
     pub fn with_detail(mut self, detail: Any) -> Self {
         if self.code != Code::Ok {
             self.details.push(detail);
@@ -138,16 +139,19 @@ impl Status {
     }
 
     /// The code of the status.
+    #[must_use]
     pub fn code(&self) -> Code {
         self.code
     }
 
     /// The message of the status.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// The messages that detail the status.
+    #[must_use]
     pub fn details(&self) -> &[Any] {
         &self.details
     }
@@ -185,6 +189,7 @@ pub fn encode_message(message: &str) -> Cow<'_, str> {
 /// `google.rpc.Status` of its code, its message and its details, in base64
 /// without padding. None when the status has no details, for which grpc-go
 /// writes no header.
+#[must_use]
 pub fn encode_details(status: &Status) -> Option<String> {
     if status.details.is_empty() {
         return None;
@@ -201,6 +206,7 @@ pub fn encode_details(status: &Status) -> Option<String> {
 /// The message of `grpc-message`, as grpc-go's `decodeGrpcMessage` reads it:
 /// `%` and two hexadecimal digits become their byte, and any other `%` stays
 /// as it is. Bytes that aren't UTF-8 become U+FFFD, where Go keeps them.
+#[must_use]
 pub fn decode_message(value: &[u8]) -> String {
     fn hex(digit: u8) -> Option<u8> {
         char::from(digit).to_digit(16).map(|value| value as u8)
@@ -231,6 +237,7 @@ pub fn decode_message(value: &[u8]) -> String {
 /// `grpc-status-details-bin` in `details`, when it is a `google.rpc.Status`
 /// of the same code. Its message then replaces `message`. Details of another
 /// code make the status `Internal`, and any other value is ignored.
+#[must_use]
 pub fn decode_details(code: Code, message: String, details: &[&[u8]]) -> Status {
     let [value] = details else {
         return Status::new(code, message);
@@ -271,6 +278,7 @@ fn decode_bin_value(value: &[u8]) -> Option<Vec<u8>> {
 /// The code of the number that `grpc-status` carries, or `Unknown` for a
 /// number that no code has: grpc-go keeps the number, which no code of
 /// Oxia's is.
+#[must_use]
 pub fn code_of(number: u32) -> Code {
     const CODES: [Code; 17] = [
         Code::Ok,
@@ -296,6 +304,7 @@ pub fn code_of(number: u32) -> Code {
 
 /// `timeout` as `grpc-timeout` carries it, as grpc-go's `EncodeDuration`
 /// writes it: in the finest unit that takes it in eight digits, rounded up.
+#[must_use]
 pub fn encode_timeout(timeout: Duration) -> String {
     const MAX: u128 = 99_999_999;
     let nanos = timeout.as_nanos();
@@ -355,6 +364,7 @@ pub fn decode_timeout(value: &[u8]) -> Option<Duration> {
 /// reads it: what follows `application/grpc+` or `application/grpc;`, and
 /// nothing for `application/grpc` alone. None for a content type that isn't
 /// gRPC's.
+#[must_use]
 pub fn content_subtype(content_type: &[u8]) -> Option<&[u8]> {
     match content_type.strip_prefix(b"application/grpc")? {
         [] => Some(b""),
@@ -497,6 +507,7 @@ pub struct MessageDeframer {
 impl MessageDeframer {
     /// A deframer of the messages of a stream, which refuses a message longer
     /// than `max_len`.
+    #[must_use]
     pub fn new(max_len: usize) -> Self {
         Self {
             chunks: VecDeque::new(),
@@ -514,12 +525,14 @@ impl MessageDeframer {
     }
 
     /// The bytes that arrived and aren't taken yet.
+    #[must_use]
     pub fn buffered(&self) -> usize {
         self.buffered
     }
 
     /// The length of the next message with its prefix, once its prefix has
     /// arrived, whether or not the message is longer than the limit.
+    #[must_use]
     pub fn next_len(&self) -> Option<usize> {
         let [_, a, b, c, d] = self.prefix()?;
         Some(PREFIX_LEN + u32::from_be_bytes([a, b, c, d]) as usize)

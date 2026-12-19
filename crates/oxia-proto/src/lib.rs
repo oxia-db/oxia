@@ -37,6 +37,7 @@ impl replication::KeySortingType {
     /// sorting, as the clients are told, as Go's `ToKeySorting`: the data
     /// servers keep the keys in hierarchical order when the key sorting is not
     /// set.
+    #[must_use]
     pub fn to_key_sorting(self) -> io::oxia::proto::v1::KeySorting {
         match self {
             replication::KeySortingType::NATURAL => {

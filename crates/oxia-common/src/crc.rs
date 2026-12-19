@@ -41,6 +41,7 @@ impl Checksum {
     }
 
     /// Whether the checksum is zero, as it is before any byte.
+    #[must_use]
     pub fn is_zero(self) -> bool {
         self.0 == 0
     }
@@ -48,6 +49,7 @@ impl Checksum {
     /// The value to store: the CRC rotated, and offset by [`MAGIC_NUMBER`].
     /// LevelDB masks the CRCs it stores so, because the CRC of bytes that
     /// hold CRCs is weak.
+    #[must_use]
     pub fn value(self) -> u32 {
         self.0.rotate_right(15).wrapping_add(MAGIC_NUMBER)
     }

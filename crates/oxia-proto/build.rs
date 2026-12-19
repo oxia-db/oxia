@@ -57,7 +57,8 @@ const STRINGS_AS_BYTES: [&str; 4] = [
 ];
 
 fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let proto_dir = manifest_dir.join("../../common/proto");
     let googleapis_dir = manifest_dir.join("googleapis");
     let grpc_proto_dir = manifest_dir.join("grpc-proto");
@@ -76,7 +77,8 @@ fn main() {
             file.message_type.iter_mut().for_each(strings_as_bytes);
         }
     }
-    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("common_proto.binpb");
+    let path =
+        PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("common_proto.binpb");
     write_if_changed(&path, &descriptors.encode_to_vec());
     buffa_build::Config::new()
         .descriptor_set(&path)
@@ -112,6 +114,6 @@ fn strings_as_bytes(message: &mut DescriptorProto) {
 /// run: one written on every run would run it on every build.
 fn write_if_changed(path: &Path, contents: &[u8]) {
     if fs::read(path).ok().as_deref() != Some(contents) {
-        fs::write(path, contents).unwrap();
+        fs::write(path, contents).expect("OUT_DIR is writable");
     }
 }

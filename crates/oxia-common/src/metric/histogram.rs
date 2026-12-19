@@ -44,6 +44,7 @@ impl Histogram {
 
 /// A histogram of counts named `name`, of the series of `labels`, as Go's
 /// `NewCountHistogram`: its buckets go from 1 to 1,000,000.
+#[must_use]
 pub fn new_count_histogram(
     name: &'static str,
     description: &'static str,
@@ -55,6 +56,7 @@ pub fn new_count_histogram(
 /// A histogram of sizes in bytes named `name`, of the series of `labels`, as
 /// Go's `NewBytesHistogram`: its buckets are the powers of two from 16 bytes to
 /// 8 MiB.
+#[must_use]
 pub fn new_bytes_histogram(
     name: &'static str,
     description: &'static str,
@@ -108,6 +110,7 @@ impl LatencyHistogram {
 /// `NewLatencyHistogram`, with nanometer's buckets: Renard's R5, five per
 /// decade, from 100 ns to 63 s. The first one in the process calibrates the
 /// clock, which takes 10 to 200 ms, once.
+#[must_use]
 pub fn new_latency_histogram(
     name: &'static str,
     description: &'static str,

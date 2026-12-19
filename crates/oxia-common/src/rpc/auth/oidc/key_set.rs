@@ -91,6 +91,7 @@ pub struct RemoteKeySet {
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
     /// `audiences`, which fetches the keys with `client`.
+    #[must_use]
     pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
         let verifier = IdTokenVerifier::with_jwk_set(
             &metadata.issuer,

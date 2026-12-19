@@ -74,6 +74,7 @@ pub struct PublicRouter<S> {
 
 impl<S> PublicRouter<S> {
     /// The router of the calls that `core` accepts.
+    #[must_use]
     pub fn new(core: Rc<CoreState<S>>, validate_authority: bool) -> Self {
         register(Port::Public);
         PublicRouter {
@@ -138,6 +139,7 @@ impl<S> InternalRouter<S> {
     /// The router of the calls that `core` accepts, with the sender to the
     /// inbox of the control thread for what the `coordinator` asks of the
     /// whole server.
+    #[must_use]
     pub fn new(core: Rc<CoreState<S>>, coordinator: Sender<CoordinatorRequest>) -> Self {
         register(Port::Internal);
         InternalRouter { core, coordinator }

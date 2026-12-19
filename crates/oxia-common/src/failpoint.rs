@@ -46,6 +46,7 @@ mod registry {
 
     /// The value of the point `name` on this thread, as Go's `Eval`: none if
     /// it isn't enabled, or holds a value of another type.
+    #[must_use]
     pub fn eval<T: Clone + 'static>(name: &str) -> Option<T> {
         POINTS.with_borrow(|points| points.get(name)?.downcast_ref::<T>().cloned())
     }

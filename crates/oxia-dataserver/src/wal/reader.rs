@@ -89,6 +89,7 @@ impl<F: Fs> Wal<F> {
 impl<F: Fs> Reader<'_, F> {
     /// Whether there is an entry to read: a synced one, going forward, or one
     /// from the first entry on, going backward. A closed reader has none.
+    #[must_use]
     pub fn has_next(&self) -> bool {
         if self.closed {
             return false;

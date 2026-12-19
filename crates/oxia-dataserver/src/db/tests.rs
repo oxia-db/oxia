@@ -3064,7 +3064,7 @@ fn test_db_process_write_allocations() {
             }
             // The notification batch is encoded into a buffer of its own
             batch.put(keys[4], &values[4])?;
-            batch.checksum(Checksum(0));
+            let _ = batch.checksum(Checksum(0));
             put(&mut batch, 5)?;
             batch.commit().await
         };

@@ -1104,6 +1104,7 @@ impl<F: Fs> Drop for RangeScanIter<F> {
 
 impl<F: Fs> RangeScanIter<F> {
     /// Whether it is on a record.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.it.is_valid()
     }
@@ -1228,11 +1229,13 @@ impl<F: Fs> PrefixIter<F> {
     }
 
     /// Whether it is on a key.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.it.is_valid()
     }
 
     /// The key it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         self.it.key()
     }

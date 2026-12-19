@@ -75,6 +75,7 @@ pub struct MetricOptions {
 impl MetricOptions {
     /// Whether the server serves its metrics, as Go's `IsEnabled`: unless
     /// `enabled` is false.
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }

@@ -116,6 +116,7 @@ pub struct ShardTable {
 impl ShardTable {
     /// A table with no shards, with the senders to the `inboxes` of all the
     /// cores, in order.
+    #[must_use]
     pub fn new(inboxes: Vec<Sender<ToCore>>) -> Self {
         ShardTable {
             cores: HashMap::new(),

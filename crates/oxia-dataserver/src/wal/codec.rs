@@ -50,6 +50,7 @@ impl Codec {
     pub const SUPPORTED: [Self; 2] = [Self::V2, Self::V1];
 
     /// The extension of a segment's file.
+    #[must_use]
     pub fn txn_extension(self) -> &'static str {
         match self {
             Self::V1 => ".txn",
@@ -58,6 +59,7 @@ impl Codec {
     }
 
     /// The extension of an index's file.
+    #[must_use]
     pub fn idx_extension(self) -> &'static str {
         match self {
             Self::V1 => ".idx",
@@ -66,6 +68,7 @@ impl Codec {
     }
 
     /// The size of a record's header, before its payload.
+    #[must_use]
     pub fn header_size(self) -> u32 {
         match self {
             Self::V1 => 4,
@@ -74,6 +77,7 @@ impl Codec {
     }
 
     /// The size of an index file's header, before the positions.
+    #[must_use]
     pub fn index_header_size(self) -> u32 {
         match self {
             Self::V1 => 0,

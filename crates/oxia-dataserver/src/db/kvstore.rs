@@ -222,6 +222,7 @@ impl<F: Fs> Factory<F> {
     /// counters go through the provider: the histograms, the latencies among
     /// them, go out through `nanometer::Producer`, which the caller registers
     /// on its reader. Without it, they are recorded and not exported.
+    #[must_use]
     pub fn meter_provider(mut self, provider: Arc<dyn MeterProvider + Send + Sync>) -> Self {
         self.caches = self.caches.meter_provider(&*provider, &[]);
         self.meter_provider = Some(provider);
@@ -232,6 +233,7 @@ impl<F: Fs> Factory<F> {
     /// notification batches, [`DEFAULT_NOTIFICATIONS_RETENTION`] otherwise:
     /// each one trims those past it, every tenth of it, within 500 ms and 5
     /// minutes.
+    #[must_use]
     pub fn notifications_retention(mut self, retention: Duration) -> Self {
         self.notifications_retention = retention;
         self
@@ -864,16 +866,19 @@ pub struct GetBuf {
 
 impl GetBuf {
     /// Working space that hasn't been used yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The key that the last read found.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.key
     }
 
     /// Its value.
+    #[must_use]
     pub fn value(&self) -> &[u8] {
         self.read.value()
     }
@@ -945,11 +950,13 @@ impl<F: Fs> KeyIter<F> {
     }
 
     /// Whether it is on a key.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.scan.is_valid()
     }
 
     /// The key it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.key
     }
@@ -959,6 +966,7 @@ impl<F: Fs> KeyIter<F> {
     /// # Panics
     ///
     /// If the iterator is on no key.
+    #[must_use]
     pub fn value(&self) -> &[u8] {
         self.scan.value()
     }
@@ -1040,11 +1048,13 @@ pub struct PrefixIter<F: Fs = FileFs> {
 
 impl<F: Fs> PrefixIter<F> {
     /// Whether it is on a key.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.scan.is_valid()
     }
 
     /// The key it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.key
     }
@@ -1246,17 +1256,20 @@ impl<F: Fs> WriteBatch<'_, F> {
     }
 
     /// How many writes it holds.
+    #[must_use]
     pub fn count(&self) -> u32 {
         self.batch.count()
     }
 
     /// The size of the writes it holds, in bytes.
+    #[must_use]
     pub fn size(&self) -> usize {
         self.batch.len()
     }
 
     /// `init` updated with the bytes of the batch, which are the ones that Go
     /// builds for the same writes.
+    #[must_use]
     pub fn checksum(&self, init: Checksum) -> Checksum {
         init.update(self.batch.as_bytes())
     }

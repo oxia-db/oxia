@@ -53,6 +53,7 @@ const CARDINALITY_LIMIT: usize = 1 << 16;
 
 /// The provider that Oxia's metrics, and roble's, are recorded through, as Go's
 /// global meter provider: one per process.
+#[must_use]
 pub fn meter_provider() -> &'static SdkMeterProvider {
     &PIPELINE.provider
 }
@@ -62,6 +63,7 @@ pub fn meter_provider() -> &'static SdkMeterProvider {
 /// official exporter gives them, nanometer's histograms, named and labelled
 /// the same way, and the metrics of the process, as client_golang's process
 /// collector gives them.
+#[must_use]
 pub fn gather() -> String {
     let mut families = PIPELINE.registry.gather();
     families.extend(PIPELINE.histograms.gather());
@@ -195,6 +197,7 @@ impl PrometheusMetrics {
     }
 
     /// The port that the metrics are served on, as Go's `Port`.
+    #[must_use]
     pub fn port(&self) -> u16 {
         self.port
     }

@@ -51,6 +51,7 @@ impl Runtime {
     /// Sleeping and spawning panic on a thread that compio doesn't run. Only the
     /// handle of a task gets its panic: [`block_on_compio`](Self::block_on_compio)
     /// gives a runtime that ends on it too.
+    #[must_use]
     pub fn compio() -> Self {
         Self::compio_with(Rc::default())
     }
@@ -103,6 +104,7 @@ impl Runtime {
     }
 
     /// The current time.
+    #[must_use]
     pub fn now(&self) -> Instant {
         match &self.backend {
             Backend::Compio(_) => Instant::from_std(std::time::Instant::now()),
@@ -112,6 +114,7 @@ impl Runtime {
 
     /// The wall-clock time, which may jump, unlike [`now`](Self::now): the system's in
     /// production, and in a simulation a fixed date plus the simulated time.
+    #[must_use]
     pub fn system_time(&self) -> SystemTime {
         match &self.backend {
             Backend::Compio(_) => SystemTime::now(),
@@ -173,6 +176,7 @@ impl Runtime {
     }
 
     /// A random number.
+    #[must_use]
     pub fn random_u64(&self) -> u64 {
         self.rng.borrow_mut().next_u64()
     }
@@ -182,6 +186,7 @@ impl Runtime {
     /// # Panics
     ///
     /// If `bound` is zero.
+    #[must_use]
     pub fn random_below(&self, bound: u64) -> u64 {
         self.rng.borrow_mut().below(bound)
     }

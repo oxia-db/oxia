@@ -138,6 +138,7 @@ pub struct WalOptions {
 
 impl WalOptions {
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
+    #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
         self.sync.unwrap_or(true)
     }
@@ -196,6 +197,7 @@ pub struct FeatureFlagsOptions {
 impl FeatureFlagsOptions {
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
+    #[must_use]
     pub fn is_authority_validation_enabled(&self) -> bool {
         self.authority_validation.unwrap_or(true)
     }

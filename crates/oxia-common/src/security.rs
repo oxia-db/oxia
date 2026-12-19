@@ -201,6 +201,7 @@ impl ClientTlsConfig {
 impl TlsOptions {
     /// Whether TLS is on, as Go's `IsEnabled`: as set, else with a
     /// certificate.
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(!self.cert_file.is_empty())
     }

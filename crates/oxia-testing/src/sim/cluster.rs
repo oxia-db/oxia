@@ -60,6 +60,7 @@ struct Machine {
 impl Cluster {
     /// A cluster of `servers` stopped servers of `cores` cores each, whose
     /// simulation runs from `seed`.
+    #[must_use]
     pub fn new(seed: u64, servers: usize, cores: NonZeroUsize) -> Cluster {
         let simulation = Simulation::new(seed);
         let runtime = simulation.runtime();

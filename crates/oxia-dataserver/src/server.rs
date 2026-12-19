@@ -371,11 +371,13 @@ impl Server {
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
+    #[must_use]
     pub fn public_port(&self) -> u16 {
         self.public_port
     }
 
     /// The port that the internal port listens on, as Go's `InternalPort`.
+    #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
     }
@@ -454,11 +456,13 @@ pub struct HostedServer {
 
 impl HostedServer {
     /// The port that the public port listens on.
+    #[must_use]
     pub fn public_port(&self) -> u16 {
         self.public_port
     }
 
     /// The port that the internal port listens on.
+    #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
     }

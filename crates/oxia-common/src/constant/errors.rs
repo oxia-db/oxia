@@ -189,6 +189,7 @@ pub struct LeaderHint<'a> {
 /// `UNKNOWN` after its details, unless its code is `Code::Ok`. The statuses of
 /// the server's own checks, such as of a request without a shard id, have no
 /// details: Go doesn't pass them through it.
+#[must_use]
 pub fn with_unknown_reason(status: Status) -> Status {
     with_error_info(status, REASON_UNKNOWN, None)
 }

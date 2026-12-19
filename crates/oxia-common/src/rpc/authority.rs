@@ -27,6 +27,7 @@ pub fn from_header(header: Option<&str>) -> Result<&str, AuthorityError> {
 
 /// `authority` without the scheme it starts with, if any, as Go's
 /// `StripAuthorityScheme`.
+#[must_use]
 pub fn strip_authority_scheme(authority: &str) -> &str {
     authority
         .split_once("://")

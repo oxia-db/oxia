@@ -62,6 +62,7 @@ pub struct IdToken {
 impl IdTokenVerifier {
     /// The verifier of the tokens of `issuer` for one of `audiences`, with
     /// the static `keys`, such as those of a file, which have no key id.
+    #[must_use]
     pub fn with_keys(issuer: &str, audiences: &[String], keys: Vec<DecodingKey>) -> Self {
         let keys = keys.into_iter().map(|key| (None, key)).collect();
         IdTokenVerifier::new(issuer, audiences, keys)
@@ -70,6 +71,7 @@ impl IdTokenVerifier {
     /// The verifier of the tokens of `issuer` for one of `audiences`, with
     /// the JWK set that the issuer publishes. The keys that `jsonwebtoken`
     /// can't use are left out.
+    #[must_use]
     pub fn with_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
         let keys = jwk_set.keys.iter().filter_map(|jwk| {
             let key = DecodingKey::from_jwk(jwk).ok()?;
@@ -92,6 +94,7 @@ impl IdTokenVerifier {
 
     /// Whether a key may verify a token of `key_id`: one of that key id, or
     /// one without a key id, or any key for a token without one.
+    #[must_use]
     pub fn has_key(&self, key_id: Option<&str>) -> bool {
         self.keys
             .iter()

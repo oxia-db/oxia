@@ -438,11 +438,13 @@ impl<F: Fs> IndexListIter<F> {
     }
 
     /// Whether it is on an entry.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.valid
     }
 
     /// The key of the record of the entry it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.primary_key
     }
@@ -515,11 +517,13 @@ pub struct IndexRangeScanIter<F: Fs = FileFs> {
 
 impl<F: Fs> IndexRangeScanIter<F> {
     /// Whether it is on a record.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.list.is_valid()
     }
 
     /// The key of the record it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         self.list.key()
     }
@@ -527,6 +531,7 @@ impl<F: Fs> IndexRangeScanIter<F> {
     /// The record it is on, with its key and the secondary key of its entry:
     /// the records come in the order of their secondary keys, which the
     /// clients need to merge those of several shards in that order.
+    #[must_use]
     pub fn record(&self) -> &GetResponse {
         &self.record
     }

@@ -124,12 +124,14 @@ impl Standalone {
     }
 
     /// The port that the public port listens on.
+    #[must_use]
     pub fn public_port(&self) -> u16 {
         self.server.public_port()
     }
 
     /// The address of the public port on the local host, as Go's
     /// `ServiceAddr`.
+    #[must_use]
     pub fn service_addr(&self) -> String {
         format!("localhost:{}", self.public_port())
     }

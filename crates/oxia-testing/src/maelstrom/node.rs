@@ -211,6 +211,7 @@ fn run_coordinator<W: Write>(
 /// this process, under `temp_dir`: Maelstrom runs every node of a run from
 /// one process, so a node that a nemesis restarts opens its data again,
 /// while two runs share none.
+#[must_use]
 pub fn data_dir(temp_dir: &Path) -> PathBuf {
     temp_dir
         .join("oxia-maelstrom")

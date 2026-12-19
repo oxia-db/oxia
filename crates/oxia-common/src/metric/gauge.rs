@@ -69,6 +69,7 @@ impl SyncGauge {
 
 /// A gauge named `name`, of the series of `labels`, which is set, as Go's
 /// `NewSyncGauge`.
+#[must_use]
 pub fn new_sync_gauge(
     name: &'static str,
     description: &'static str,

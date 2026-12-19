@@ -134,6 +134,7 @@ impl Display for MsgType {
 
 impl MsgType {
     /// Whether it is a call of Oxia that a data server answers.
+    #[must_use]
     pub fn is_oxia_request(&self) -> bool {
         matches!(
             self,
@@ -148,6 +149,7 @@ impl MsgType {
     }
 
     /// Whether it is the message of a stream.
+    #[must_use]
     pub fn is_oxia_stream_request(&self) -> bool {
         matches!(
             self,
@@ -160,6 +162,7 @@ impl MsgType {
     }
 
     /// Whether it is the answer to a call of Oxia.
+    #[must_use]
     pub fn is_oxia_response(&self) -> bool {
         matches!(
             self,
