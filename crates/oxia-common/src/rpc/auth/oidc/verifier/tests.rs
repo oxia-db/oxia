@@ -34,12 +34,13 @@ fn test_id_token_verifier_verify_with_keys() {
         DecodingKey::from_rsa_der(&key.pkcs1()),
     ];
     let verifier = IdTokenVerifier::with_keys(ISSUER, &audiences(), keys);
+    let claims = claims();
 
-    let token = verifier.verify(&key.sign(&claims())).unwrap();
+    let token = verifier.verify(&key.sign(&claims)).unwrap();
 
     assert_eq!(token.claims["sub"], "subject");
     let expiry = token.expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    assert_eq!(expiry as i64, unix(HOUR));
+    assert_eq!(claims["exp"], expiry);
 }
 
 #[test]
