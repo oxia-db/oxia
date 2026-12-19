@@ -1,8 +1,10 @@
 # Oxia in Rust — design
 
 Status: first proposal, for review. The spikes of phase 0 are answered, and the data
-server is on `main`: `oxia-rs server` runs it under the Go coordinator. Phases 1 to 3
-are not done ([implementation plan](implementation-plan.md) §4).
+server is on `main`: `oxia-rs server` runs it under the Go coordinator, and
+`oxia-rs standalone` alone. Most of the checkpoints of phases 1 to 3 are met, and what
+is left of them is listed in the [implementation plan](implementation-plan.md) §4.
+Phases 4 to 6 come next.
 
 This is the design for reimplementing Oxia in Rust, starting with the data server. The
 Rust data server stores its shards in [roble](https://github.com/merlimat/roble), whose

@@ -123,38 +123,50 @@ depend on it, and what the database writes must not depend on which node applied
 | 5. The coordinator and the rest | The coordinator, the command-line tools, the embedding API (D3). | Their tests ported and passing; a cluster with no Go process. |
 | 6. Production and the first release | Security, operations, packaging: `oxia` becomes the Rust binary (D14, D18). | A soak with failures, on a real cluster upgraded from the last Go release and downgraded back. The Go server code is removed. |
 
-**Where it stands.** Phase 0 is done: its spikes are answered (§5). The data server of
-phases 1 to 3 runs, but none of their checkpoints is met yet. On `main`, each with its
-ported tests, are the `wal` and `db` modules, the `rpc` module with TLS, OIDC
-authentication, the client pool and the metrics endpoint, the leader and follower
-controllers with snapshots and splits, the shards director, the public and internal RPC
-servers, the checksum scheduler, and `Server::new`, as Go's `server.go`, which serves
-both ports with TLS and authentication (PR #2093, PR #2099). The `oxia-rs server`
-command runs it under the Go coordinator (PR #2098). A test runs a split end to end
-(PR #2100). CI's chaos test has a Rust leg, not a required check: every data server is
-`oxia-rs`, and the coordinator, the probes and the load are Go's.
+**Where it stands** (2026-12-19). Phase 0 is done: its spikes are answered (§5). The
+data server of phases 1 to 3 is on `main`, each part with its ported tests: the `wal`
+and `db` modules, the `rpc` module with TLS, OIDC authentication, the client pool and
+the metrics endpoint, the leader and follower controllers with snapshots and splits,
+the shards director, the public and internal RPC servers, the checksum scheduler, and
+`Server::new`, as Go's `server.go` (PR #2093, PR #2099). `oxia-rs server` runs it under
+the Go coordinator (PR #2098), and `oxia-rs standalone` alone (PR #2114). Most of the
+three checkpoints are met. What is met, and what isn't:
 
-What each checkpoint still needs:
+- **Phase 1.** `oxia-rs standalone` takes the options of `oxia standalone` (PR #2114).
+  A server is ready when the gRPC health service `oxia-readiness` serves (D32), which
+  `oxia-rs health` asks (PR #2120). In a container under the default seccomp profile,
+  io_uring is refused and the server falls back to epoll (PR #2130). The clients'
+  suites, run by hand against `oxia-rs standalone`: the Go client's 81 of 81, the Java
+  client's 22 standalone integration tests of 22, and the Rust client's whole suite,
+  once an empty value was no longer returned as present (PR #2124). The Java client's
+  two split tests need a cluster, as do the auth, cluster and TLS scripts. CI doesn't
+  run these suites, and the testcontainers providers still wait for a line of the log.
+  Go and Rust servers open each other's directories in the local chaos scenario below,
+  not in a test of the repository. No suite of `tests/` is converted.
+- **Phase 2.** Replication runs between Go and Rust data servers. CI's Chaos Mesh test
+  has two Rust legs, neither a required check: `rust`, where every data server is
+  `oxia-rs`, and `mixed` (PR #2107), with Go's data servers in the pods of even ordinal
+  and `oxia-rs` in the others, so that a leader of each kind replicates to followers of
+  the other. The coordinator, the probes and the load are Go's. Maelstrom's `lin-kv`
+  workload passes with partitions on Rust data servers under Go's coordinator node
+  (`Maelstrom (rust)`, PR #2129, with the fix of terms of PR #2131), not yet with Go and
+  Rust data servers in one run. `oxia-testing` simulates a cluster of Rust data
+  servers on one thread, over a simulated network, driven as Go's coordinator does
+  (PR #2108, PR #2112, PR #2115, PR #2126, PR #2127, PR #2128). The checks of the
+  properties of `tlaplus/OxiaReplication.tla` on that simulation are not on `main` yet.
+- **Phase 3.** Snapshots, splits (a test runs one end to end, PR #2100), deletion,
+  freezing and feature negotiation (PR #2104) are ported. Of the Go tests of the
+  ledger's baseline in `oxiad/dataserver`, `common` and `oxiad/common`, 17 have no
+  entry in `crates/ledger.toml`: two of the leader's, for the retries of a failed
+  apply, which PR #2135 ports and which is open, 14 of the public and internal RPC
+  servers and of `server.go` in `oxiad/dataserver`, and `TestMust` of `common`. A
+  rolling upgrade and downgrade ran in a local chaos scenario on kind, not in CI: six
+  data servers, half Go and half Rust, each switched to the other implementation on its
+  own disk, one at a time under load, and back, and it passed on `main`. CI's mixed leg
+  runs Go and Rust side by side, but no node there changes implementation.
 
-- **Phase 1.** There is no `oxia-rs standalone`, and the way for the clients' suites and
-  the testcontainers providers to know that a server is ready, other than a line of its
-  log (D32), isn't there yet. The suites of the Go, Java and Rust clients don't run
-  against a Rust server, the directories aren't swapped between Go and Rust servers,
-  and no suite of `tests/` is converted.
-- **Phase 2.** `oxia-testing` simulates a cluster of Rust data servers on one thread,
-  over a simulated network, which its tests drive as Go's coordinator does. It also
-  has the Maelstrom node of the Rust data server: CI runs the `lin-kv` workload with
-  partitions on Rust data servers under Go's coordinator node (`Maelstrom (rust)`),
-  but not yet with Go and Rust data servers in one run. Chaos Mesh's mixed leg runs
-  both in one cluster.
-- **Phase 3.** 280 Go tests of the ledger's baseline are still owed, with no entry in
-  `crates/ledger.toml`: 123 in `oxiad/dataserver` and its packages, and 157 in the
-  packages of `common` and `oxiad/common` that the data server uses. 51 of them have a
-  comment there that says what they still wait for. A Rust data server advertises every
-  feature of `main`, but the negotiation of `oxiad/common/feature` isn't ported. No
-  rolling upgrade or downgrade between Go and Rust has run.
-
-Work on several of these is in progress.
+Next are phase 4, the performance, phase 5, the coordinator and the rest, and phase 6,
+the first release.
 
 Every milestone that adds code, once done:
 
@@ -352,7 +364,8 @@ term's key sorting, and its checkpoints for backups. The shards director switche
 shard between the two, on the core that runs it, and the public and internal RPC
 servers serve a shard's calls through it, but for the freeze and the removal of an
 observer, which the internal one doesn't route yet. Each core runs a checksum scheduler
-over its leaders. None of them runs in a server yet (§4, where it stands).
+over its leaders. `oxia-rs server` and `oxia-rs standalone` run them (§4, where it
+stands).
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through
