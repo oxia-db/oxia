@@ -561,6 +561,15 @@ TestLeaderController_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataser
 TestLeaderController_BecomeLeaderRejectsMissingEnabledFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_missing_enabled_feature" }
 TestLeaderController_FeatureEnableIsFirstEntryOfTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_feature_enable_is_first_entry_of_term" }
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
+TestLeaderController_Notifications = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications" }
+TestLeaderController_NotificationsResumeEchoesRequestedOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_resume_echoes_requested_offset" }
+TestLeaderController_NotificationsResumeAfterTrimmed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_resume_after_trimmed" }
+TestLeaderController_NotificationsCloseLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_close_leader" }
+TestLeaderController_NotificationsNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_new_term" }
+TestLeaderController_NotificationsWhenNotReady = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_when_not_ready" }
+TestLeaderController_NotificationsDisabled = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_disabled" }
+TestLeaderControllerGetNotificationsCompletes = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_close_leader" }
+TestLeaderControllerGetNotificationsFailsWhenTheConfirmationFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_notifications_fails_when_the_confirmation_fails" }
 TestLeaderController_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_list" }
 TestLeaderController_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_range_scan" }
 TestLeaderController_CloseWaitsForInflightRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_close_waits_for_inflight_read" }
