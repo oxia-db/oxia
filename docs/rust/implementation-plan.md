@@ -141,9 +141,12 @@ What each checkpoint still needs:
   log (D32), isn't there yet. The suites of the Go, Java and Rust clients don't run
   against a Rust server, the directories aren't swapped between Go and Rust servers,
   and no suite of `tests/` is converted.
-- **Phase 2.** There is no `oxia-testing` crate: no simulation of a cluster, and no
-  Maelstrom node; Maelstrom runs Go nodes only. No cluster in CI mixes Go and Rust data
-  servers.
+- **Phase 2.** `oxia-testing` simulates a cluster of Rust data servers on one thread,
+  over a simulated network, which its tests drive as Go's coordinator does. It also
+  has the Maelstrom node of the Rust data server: CI runs the `lin-kv` workload with
+  partitions on Rust data servers under Go's coordinator node (`Maelstrom (rust)`),
+  but not yet with Go and Rust data servers in one run. Chaos Mesh's mixed leg runs
+  both in one cluster.
 - **Phase 3.** 280 Go tests of the ledger's baseline are still owed, with no entry in
   `crates/ledger.toml`: 123 in `oxiad/dataserver` and its packages, and 157 in the
   packages of `common` and `oxiad/common` that the data server uses. 51 of them have a
