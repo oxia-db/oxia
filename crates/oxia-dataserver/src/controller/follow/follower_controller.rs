@@ -19,10 +19,11 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use buffa::EnumValue;
+use buffa::{DecodeError, EnumValue};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
+use oxia_common::metric::{LatencyHistogram, labels_for_shard, new_latency_histogram};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
@@ -31,16 +32,19 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Runtime;
 use roble::Fs;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
+use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
 use crate::controller::lead::leader_controller::get_log_state;
 use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
+use crate::router::stream::ShardEnd;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
-/// The follower of a shard, as Go's `followerController`. It takes the terms
-/// that the coordinator gives it, and truncates its log to the head the leader
-/// of the term chose.
+/// The follower of a shard, as Go's `followerController`: it appends to its
+/// log what the leader of its term replicates to it, and acknowledges what it
+/// synced. It takes the terms that the coordinator gives it, and truncates its
+/// log to the head the leader of the term chose.
 ///
 /// Its gate, as Go's lock, is the read-write lock that the changes of term,
 /// of log and of database close.
@@ -50,15 +54,20 @@ pub struct FollowerController<F: Fs> {
     runtime: Runtime,
     rw_mutex: RwLock<()>,
     closed: Cell<bool>,
-    status: Cell<ServingStatus>,
+    status: Rc<Cell<ServingStatus>>,
     term: Cell<i64>,
     /// The commit offset already applied in the database.
     commit_offset: Rc<Cell<i64>>,
+    /// The highest commit offset advertised by the leader.
+    advertised_commit_offset: Rc<Cell<i64>>,
     /// The offset of the last entry appended, and not synced yet maybe.
-    last_appended_offset: Cell<i64>,
+    last_appended_offset: Rc<Cell<i64>>,
     wal: Rc<Wal<F>>,
     /// None once closed.
     db: RefCell<Option<Rc<Db<F>>>>,
+    log_synchronizer: RefCell<Option<Rc<LogSynchronizer<F>>>>,
+    state_applier_cond: Rc<Notify>,
+    metrics: Metrics,
 }
 
 impl<F: Fs> fmt::Debug for FollowerController<F> {
@@ -71,6 +80,24 @@ impl<F: Fs> fmt::Debug for FollowerController<F> {
             .field("commit_offset", &self.commit_offset.get())
             .field("closed", &self.closed.get())
             .finish()
+    }
+}
+
+/// What a follower records of its appends, as Go's `followerController`.
+struct Metrics {
+    write_latency: Rc<LatencyHistogram>,
+}
+
+impl Metrics {
+    fn new(namespace: &str, shard: i64) -> Self {
+        let labels = labels_for_shard(namespace, shard);
+        Metrics {
+            write_latency: Rc::new(new_latency_histogram(
+                "oxia_server_follower_write_latency",
+                "Latency for write operations in the follower",
+                &labels,
+            )),
+        }
     }
 }
 
@@ -123,12 +150,16 @@ impl<F: Fs + 'static> FollowerController<F> {
             runtime,
             rw_mutex: RwLock::new(()),
             closed: Cell::new(false),
-            status: Cell::new(status),
+            status: Rc::new(Cell::new(status)),
             term: Cell::new(raw_term),
             commit_offset,
-            last_appended_offset: Cell::new(last_appended_offset),
+            advertised_commit_offset: Rc::new(Cell::new(raw_commit_offset)),
+            last_appended_offset: Rc::new(Cell::new(last_appended_offset)),
             wal,
             db: RefCell::new(Some(Rc::new(db))),
+            log_synchronizer: RefCell::new(None),
+            state_applier_cond: Rc::new(Notify::new()),
+            metrics: Metrics::new(namespace, shard),
         });
         let _ = controller.set(Rc::downgrade(&fc));
         tracing::info!(
@@ -142,8 +173,8 @@ impl<F: Fs + 'static> FollowerController<F> {
         Ok(fc)
     }
 
-    /// Closes the follower, as Go's `Close`: it closes the log and the
-    /// database. Closing it again does nothing.
+    /// Closes the follower, as Go's `Close`: it ends the replication stream,
+    /// and closes the log and the database. Closing it again does nothing.
     ///
     /// # Errors
     ///
@@ -178,6 +209,10 @@ impl<F: Fs + 'static> FollowerController<F> {
 
     async fn shut_down(&self, delete: bool) -> Result<(), FollowerError> {
         let _lock = self.rw_mutex.write().await;
+        let synchronizer = self.log_synchronizer.borrow_mut().take();
+        if let Some(synchronizer) = synchronizer {
+            synchronizer.close().await;
+        }
         let db =
             self.db.borrow_mut().take().and_then(Rc::into_inner).expect(
                 "the follower shuts down once, and holds its database alone under the lock",
@@ -207,9 +242,100 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.commit_offset.get()
     }
 
+    /// Serves the replication stream `stream` of the leader of `term`, or of a
+    /// leader that doesn't send its term when it is -1, as Go's
+    /// `AppendEntries`: it appends the entries that the leader sends, and acks
+    /// them once synced, until the stream ends, and ends it with its status.
+    /// A stream of the leader of the term replaces the one it opened before.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::NotMember`]: the follower has no term yet.
+    /// - [`FollowerError::InvalidTerm`]: the term isn't the follower's, or an
+    ///   entry's is not.
+    /// - [`FollowerError::Replicating`]: a leader without a term opens a
+    ///   stream while another is open.
+    /// - [`FollowerError::InvalidNextOffset`]: an entry doesn't follow the
+    ///   last one.
+    /// - [`FollowerError::Canceled`]: the stream was replaced, or the follower
+    ///   fenced or closed, or the leader is gone.
+    /// - Those of the log.
+    pub async fn append_entries(&self, stream: ShardEnd, term: i64) -> Result<(), FollowerError> {
+        let synchronizer = match self.new_log_synchronizer(stream, term).await {
+            Ok(synchronizer) => synchronizer,
+            Err(rejected) => {
+                let (error, stream) = *rejected;
+                stream.close(error.status());
+                return Err(error);
+            }
+        };
+        let (result, stream) = synchronizer.sync_and_close().await;
+        stream.close(match &result {
+            Ok(()) => Status::new(Code::Ok, ""),
+            Err(error) => error.status(),
+        });
+        result
+    }
+
+    async fn new_log_synchronizer(
+        &self,
+        stream: ShardEnd,
+        term: i64,
+    ) -> Result<Rc<LogSynchronizer<F>>, Box<(FollowerError, ShardEnd)>> {
+        if self.closed.get() {
+            return Err(Box::new((FollowerError::Closed, stream)));
+        }
+        let _lock = self.rw_mutex.write().await;
+        if self.closed.get() {
+            return Err(Box::new((FollowerError::Closed, stream)));
+        }
+        if self.status.get() == ServingStatus::NOT_MEMBER {
+            return Err(Box::new((FollowerError::NotMember, stream)));
+        }
+        if term != INVALID_TERM && term != self.term.get() {
+            let current = self.term.get();
+            return Err(Box::new((
+                FollowerError::InvalidTerm { term, current },
+                stream,
+            )));
+        }
+        let old = self.log_synchronizer.borrow().clone();
+        if let Some(old) = old.filter(|old| old.is_valid()) {
+            if term == INVALID_TERM {
+                return Err(Box::new((FollowerError::Replicating, stream)));
+            }
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                "Replacing the replication stream of the leader"
+            );
+            old.close().await;
+        }
+        let status = Rc::clone(&self.status);
+        let synchronizer = LogSynchronizer::new(LogSynchronizerParams {
+            namespace: self.namespace.clone(),
+            shard: self.shard,
+            term: self.term.get(),
+            runtime: self.runtime.clone(),
+            wal: Rc::clone(&self.wal),
+            advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
+            last_appended_offset: Rc::clone(&self.last_appended_offset),
+            state_applier_cond: Rc::clone(&self.state_applier_cond),
+            stream,
+            on_append: Box::new(move || status.set(ServingStatus::FOLLOWER)),
+            write_latency: Rc::clone(&self.metrics.write_latency),
+        });
+        *self.log_synchronizer.borrow_mut() = Some(Rc::clone(&synchronizer));
+        Ok(synchronizer)
+    }
+
     /// Fences the follower in the term of `request`, as Go's `NewTerm`: it
-    /// records the term, with its options, and returns the head of its log
-    /// and the commit offset of its database, for the election.
+    /// ends the replication stream, records the term, with its options, and
+    /// returns the head of its log and its commit offset, for the election.
+    /// The commit offset is the highest that the leader advertised, or that of
+    /// its database.
     ///
     /// # Errors
     ///
@@ -270,6 +396,11 @@ impl<F: Fs + 'static> FollowerController<F> {
             });
         }
 
+        let synchronizer = self.log_synchronizer.borrow_mut().take();
+        if let Some(synchronizer) = synchronizer {
+            synchronizer.close().await;
+        }
+
         let db = self.db()?;
         let db_option = TermOptions::of_new_term(new_term_options);
         db.enable_notifications(db_option.notifications_enabled);
@@ -283,7 +414,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             .sync()
             .await
             .map_err(|e| unavailable("wal sync failed", e))?;
-        let (head_entry_id, commit_offset) =
+        let (head_entry_id, db_commit_offset) =
             match get_log_state::<F, FollowerError>(&self.wal, &db).await {
                 Ok(state) => state,
                 Err(error) => {
@@ -297,6 +428,7 @@ impl<F: Fs + 'static> FollowerController<F> {
                     return Err(unavailable("get head entry failed", error));
                 }
             };
+        let commit_offset = self.advertised_commit_offset.get().max(db_commit_offset);
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
@@ -321,6 +453,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// # Errors
     ///
     /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::Replicating`]: a replication stream is open.
     /// - [`FollowerError::InvalidStatus`]: the follower isn't fenced.
     /// - [`FollowerError::InvalidTerm`]: the term isn't the follower's.
     /// - [`FollowerError::TruncateBelowCommitOffset`]: the head is before the
@@ -336,6 +469,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         let _lock = self.rw_mutex.write().await;
         if self.closed.get() {
             return Err(FollowerError::Closed);
+        }
+        if self.log_synchronizer_is_valid() {
+            return Err(FollowerError::Replicating);
         }
         if self.status.get() != ServingStatus::FENCED {
             return Err(FollowerError::InvalidStatus {
@@ -446,6 +582,13 @@ impl<F: Fs + 'static> FollowerController<F> {
         }
     }
 
+    fn log_synchronizer_is_valid(&self) -> bool {
+        self.log_synchronizer
+            .borrow()
+            .as_ref()
+            .is_some_and(|synchronizer| synchronizer.is_valid())
+    }
+
     fn db(&self) -> Result<Rc<Db<F>>, FollowerError> {
         self.db.borrow().clone().ok_or(DbError::Closed.into())
     }
@@ -527,6 +670,9 @@ pub enum FollowerError {
     /// The follower is closed, as Go's `ErrResourceConflict`.
     #[error("{}", ProtocolError::ResourceConflict)]
     Closed,
+    /// A replication stream is open, as Go's `ErrResourceConflict`.
+    #[error("{}", ProtocolError::ResourceConflict)]
+    Replicating,
     /// The follower changes its log or its database, and the trimming of the
     /// log doesn't wait for it, as Go's wrapped `ErrResourceConflict`.
     #[error("the follower is busy: {}", ProtocolError::ResourceConflict)]
@@ -544,6 +690,9 @@ pub enum FollowerError {
         /// The offset of the last entry applied.
         commit_offset: i64,
     },
+    /// The follower has no term yet, as Go's `ErrNodeIsNotMember`.
+    #[error("{}", ProtocolError::NodeIsNotMember)]
+    NotMember,
     /// The term is not the follower's, or before it, as Go's
     /// `ErrInvalidTerm`.
     #[error("{}", ProtocolError::InvalidTerm)]
@@ -572,6 +721,17 @@ pub enum FollowerError {
         /// The features.
         features: Vec<EnumValue<Feature>>,
     },
+    /// An entry that doesn't follow the last one appended: entries were lost
+    /// on their way, as Go's wrapped `ErrInvalidArgument`.
+    #[error(
+        "entry {offset} can not immediately follow {last}: invalid argument: invalid next offset in wal"
+    )]
+    InvalidNextOffset {
+        /// The offset of the entry.
+        offset: i64,
+        /// The offset of the last entry appended.
+        last: i64,
+    },
     /// The log or the database failed, as Go's wrapped
     /// `ErrResourceUnavailable`.
     #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
@@ -581,6 +741,13 @@ pub enum FollowerError {
         /// Why.
         source: Box<FollowerError>,
     },
+    /// The stream ended: the follower replaced it, fenced or closed, or the
+    /// leader is gone, as Go's `context.Canceled`.
+    #[error("context canceled")]
+    Canceled,
+    /// A message of a stream doesn't decode.
+    #[error("grpc: failed to unmarshal the received message: {0}")]
+    InvalidMessage(#[source] DecodeError),
     /// The log failed.
     #[error("{0}")]
     Wal(#[from] WalError),
@@ -596,13 +763,22 @@ impl FollowerError {
     fn status(&self) -> Status {
         let protocol = match self {
             FollowerError::Closed
+            | FollowerError::Replicating
             | FollowerError::Busy
             | FollowerError::TruncateBelowCommitOffset { .. } => ProtocolError::ResourceConflict,
+            FollowerError::NotMember => ProtocolError::NodeIsNotMember,
             FollowerError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             FollowerError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
             FollowerError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
             FollowerError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
-            FollowerError::Wal(_) | FollowerError::Db(_) | FollowerError::Apply(_) => {
+            FollowerError::InvalidMessage(_) => {
+                return Status::new(Code::Internal, self.to_string());
+            }
+            FollowerError::InvalidNextOffset { .. }
+            | FollowerError::Canceled
+            | FollowerError::Wal(_)
+            | FollowerError::Db(_)
+            | FollowerError::Apply(_) => {
                 return Status::new(Code::Unknown, self.to_string());
             }
         };
