@@ -453,8 +453,8 @@ TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait 
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
 TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
 TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_name_validation" }
-# Owed: TestSecondaryIndices_List, for its run through the leader controller, which comes with it. test_secondary_indices_list checks the list through the index, on the database.
-# Owed: TestSecondaryIndices_RangeScan, for its run through the leader controller, which comes with it. test_secondary_indices_range_scan checks the range scan through the index, on the database.
+TestSecondaryIndices_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_secondary_indices_list" }
+TestSecondaryIndices_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_secondary_indices_range_scan" }
 # Owed: TestSecondaryIndexRangeScanWithoutValues, for its run through the leader controller, which comes with it. test_secondary_index_range_scan_without_values checks the range scan through the index, on the database.
 # Owed: TestSecondaryIndexRangeScanReturnsRecordsAsOfStart, for its run through the leader controller, which comes with it. test_secondary_index_range_scan_returns_records_as_of_start checks the range scan through the index and the write during it, on the database.
 # Owed: TestSecondaryIndexRangeScanSkipsLeakedEntries, for its run through the leader controller and its session manager, which come with them. test_secondary_index_range_scan_skips_leaked_entries checks the list and the range scan through the index, on the database, with the key of the session.
@@ -522,12 +522,15 @@ TestLeaderController_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataser
 TestLeaderController_BecomeLeaderRejectsMissingEnabledFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_missing_enabled_feature" }
 TestLeaderController_FeatureEnableIsFirstEntryOfTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_feature_enable_is_first_entry_of_term" }
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
+TestLeaderController_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_list" }
+TestLeaderController_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_range_scan" }
+TestLeaderController_CloseWaitsForInflightRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_close_waits_for_inflight_read" }
 TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
-# Owed: TestLeaderController_BecomeLeader_RF1, for the read of the record through the leader, which comes with its reads. test_leader_controller_become_leader_rf1 checks the term, the status, the write and the record in the database.
-# Owed: TestLeaderController_Write, for the reads of the records through the leader, which come with its reads. test_leader_controller_write checks the versions of the writes and the records in the database.
-# Owed: TestLeaderController_RejectedWrite, for the reads of the records through the leader, which come with its reads. test_leader_controller_rejected_write checks the rejection, the commit offset and the records in the database.
-# Owed: TestLeaderController_WriteLargerThanWalSegment, for the reads of the records through the leader, which come with its reads. test_leader_controller_write_larger_than_wal_segment checks the error and the records in the database.
-# Owed: TestLeaderController_EntryVisibilityAfterBecomingLeader, for the reads of the records through the leader, which come with its reads. test_leader_controller_become_leader_commits_earlier_terms_without_followers checks the entry of the new term and the records in the database.
+TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf1" }
+TestLeaderController_Write = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write" }
+TestLeaderController_RejectedWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_rejected_write" }
+TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write_larger_than_wal_segment" }
+TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 # Owed: TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot, for the session whose id is the offset of its entry, which comes with the leader's sessions. test_leader_controller_become_leader_with_empty_wal_after_snapshot checks the offsets of the entries after the snapshot.
 
 ["oxiad/dataserver/controller/statemachine"]
