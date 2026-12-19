@@ -422,7 +422,10 @@ TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dataser
 TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
 TestFollowerCursorKeepsStreamingWhenTheAcksEnd = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_keeps_streaming_when_the_acks_end" }
 TestFollowerCursorLogsTheEntriesAtDebugLevel = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_logs_the_entries_at_debug_level" }
-# Owed: TestFollowerCursor_SendSnapshot, TestFollowerCursor_CloseWaitsForInFlightSnapshot, TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal, TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead, for the snapshot that the cursor sends to a follower that is empty or behind the log, which comes with it. oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_a_follower_behind_the_wal checks that the cursor retries such a follower meanwhile.
+TestFollowerCursor_SendSnapshot = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_send_snapshot" }
+TestFollowerCursor_CloseWaitsForInFlightSnapshot = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_close_waits_for_in_flight_snapshot" }
+TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal" }
+TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_the_snapshot_when_it_cant_be_read" }
 # Owed: TestFollowerCursor_SplitMetadata, TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead, TestObserverFollowerCursor_SeedsChildWithAnEntry, for the cursors of the observers, which come with them.
 # Owed: TestFollowerCursorHoldsBackTheCommitAdvertisement, TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry, for the failpoint that holds back the advertisement of the commit offset, which comes with the failpoints.
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
