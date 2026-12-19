@@ -88,8 +88,7 @@ fn test_histogram_exported_data() {
 
 /// A timer records the time elapsed since it started, and a latency past the
 /// last bound lands in the last bucket. The timer reads the CPU's counter, not
-/// the runtime's clock (D47), so this test waits in real time, unlike the
-/// others (D26).
+/// the runtime's clock (D47), so this test waits in real time.
 #[test]
 fn test_timer_records_elapsed_time() {
     let labels = [KeyValue::new("test", "timer")];
