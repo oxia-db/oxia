@@ -32,6 +32,7 @@ use roble::Fs;
 
 use super::leader_controller::LeaderController;
 use super::session_manager::{SessionManager, Sessions};
+use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// The sessions that the expiry task deletes in one write, as Go's
 /// `expiryBatchSize`.
@@ -187,9 +188,9 @@ impl Sessions {
     /// The expiry task, as Go's `expiryLoop`: it expires the sessions whose
     /// deadline has passed, and ends once the manager is stopped, or the
     /// leader is gone.
-    pub(super) async fn expiry_loop<F: Fs + 'static>(
+    pub(super) async fn expiry_loop<F: Fs + 'static, R: ReplicationRpc + 'static>(
         self: Rc<Self>,
-        leader: Weak<LeaderController<F>>,
+        leader: Weak<LeaderController<F, R>>,
     ) {
         loop {
             let (due, next) = {
@@ -210,9 +211,9 @@ impl Sessions {
 
     /// Deletes the keys of the `due` sessions, as Go's `expireSessions`, in
     /// batches, and removes them from the manager.
-    pub(super) async fn expire_sessions<F: Fs + 'static>(
+    pub(super) async fn expire_sessions<F: Fs + 'static, R: ReplicationRpc + 'static>(
         &self,
-        leader: &Weak<LeaderController<F>>,
+        leader: &Weak<LeaderController<F, R>>,
         due: &[Rc<Session>],
     ) {
         for batch in due.chunks(EXPIRY_BATCH_SIZE) {
