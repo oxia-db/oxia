@@ -643,6 +643,8 @@ TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::c
 TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_closed" }
 TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
+TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_offset_gauges_while_leading" }
+TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_the_observer_ack_offset_gauge" }
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }

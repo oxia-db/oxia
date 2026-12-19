@@ -17,12 +17,14 @@ use std::time::Duration;
 use std::path::Path;
 
 use oxia_common::compare::Encoder;
+use oxia_common::metric::new_sync_gauge;
 use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_runtime::Simulation;
 use roble::Disk;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::db::kvstore::tests::metric;
 use crate::db::kvstore::{self, StoreEnv};
 use crate::db::tests::{Logs, put, puts, write};
 use crate::rpc::rpc_provider::tests::{FakeReplicationRpc, SnapshotEvent};
@@ -631,6 +633,113 @@ fn test_follower_cursor_close_cancels_the_stream() {
         fc.close().await;
         assert_eq!(env.provider.open.get(), 0);
         env.no_append().await;
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_follower_cursor_records_its_snapshots() {
+    for observer in [false, true] {
+        simulate(async |mut env| {
+            write(&env.db, &puts(vec![put("key", "value")]), 0)
+                .await
+                .unwrap();
+            let entry = LogEntry {
+                term: 1,
+                offset: 1,
+                value: b"post-snapshot".to_vec(),
+                ..LogEntry::default()
+            };
+            env.wal.append(&entry).await.unwrap();
+            let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
+            let follower = format!("snapshot-metrics-{observer}");
+            let fc = if observer {
+                FollowerCursor::new_observer(
+                    &env.runtime,
+                    &follower,
+                    1,
+                    NAMESPACE,
+                    SHARD,
+                    Rc::clone(&env.provider),
+                    &tracker,
+                    Rc::clone(&env.wal),
+                    Rc::clone(&env.db),
+                    INVALID_OFFSET,
+                    None,
+                    None,
+                )
+            } else {
+                FollowerCursor::new(
+                    &env.runtime,
+                    &follower,
+                    1,
+                    NAMESPACE,
+                    SHARD,
+                    Rc::clone(&env.provider),
+                    &tracker,
+                    Rc::clone(&env.wal),
+                    Rc::clone(&env.db),
+                    INVALID_OFFSET,
+                    false,
+                )
+                .unwrap()
+            };
+            env.next_snapshot().await;
+            let failure = Status::new(Code::Unavailable, "unavailable");
+            env.provider.respond_snapshot(Err(failure));
+            env.next_snapshot().await;
+            env.provider.respond_snapshot(Ok(SnapshotResponse {
+                ack_offset: 0,
+                ..SnapshotResponse::default()
+            }));
+            env.eventually(|| fc.ack_offset() == 0).await;
+
+            let prefix = if observer {
+                "oxia_server_observer_snapshots"
+            } else {
+                "oxia_server_snapshots"
+            };
+            let follower_label = format!("follower=\"{follower}\"");
+            let labels = [follower_label.as_str(), "namespace=\"default\""];
+            let value = |suffix| metric(&format!("{prefix}_{suffix}"), &labels);
+            assert_eq!(value("started_count_total"), Some(2.0));
+            assert_eq!(value("failed_count_total"), Some(1.0));
+            assert_eq!(value("completed_count_total"), Some(1.0));
+            assert_eq!(value("transfer_time_seconds_count"), Some(1.0));
+            assert!(value("sent_bytes_total").unwrap() > 0.0);
+            fc.close().await;
+        });
+    }
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_follower_cursor_reports_its_ack_offset() {
+    simulate(async |mut env| {
+        env.append_entries(1).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, INVALID_OFFSET));
+        let labels = [KeyValue::new("follower", "ack-offset-gauge")];
+        let gauge = || {
+            metric(
+                "test_follower_cursor_ack_offset_count",
+                &["follower=\"ack-offset-gauge\""],
+            )
+        };
+
+        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        fc.report_ack_offset(new_sync_gauge(
+            "test_follower_cursor_ack_offset_count",
+            "",
+            Unit::NONE,
+            &labels,
+        ));
+        assert_eq!(gauge(), Some(INVALID_OFFSET as f64));
+        env.next_append().await;
+        env.ack(0);
+        env.eventually(|| fc.ack_offset() == 0).await;
+        assert_eq!(gauge(), Some(0.0));
+        fc.close().await;
+        assert_eq!(gauge(), None);
     });
 }
 
