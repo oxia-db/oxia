@@ -17,6 +17,7 @@ use std::time::Duration;
 use std::path::Path;
 
 use oxia_common::compare::Encoder;
+use oxia_common::failpoint;
 use oxia_common::metric::new_sync_gauge;
 use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_runtime::Simulation;
@@ -484,14 +485,20 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
 #[test]
 fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
-        Status::new(Code::Unknown, "injected"),
-        Status::new(Code::Canceled, "canceled"),
+        None,
+        Some(Status::new(Code::Unknown, "injected")),
+        Some(Status::new(Code::Canceled, "canceled")),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            let fail_send = Cell::new(Some(error.clone()));
-            *env.provider.send.borrow_mut() =
-                Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
+            if let Some(error) = error.clone() {
+                let fail_send = Cell::new(Some(error));
+                *env.provider.send.borrow_mut() =
+                    Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
+            } else {
+                env.reopen_wal().await;
+                env.fs.fail_at(1);
+            }
             let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
             let fc = env.cursor(&tracker, INVALID_OFFSET, false);
@@ -529,6 +536,80 @@ fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {
         assert_eq!(req.commit_offset, 1);
         assert!(!fail_advertisement.get());
         assert_eq!(env.provider.streams.borrow().len(), 2);
+        fc.close().await;
+    });
+}
+
+#[test]
+fn test_follower_cursor_holds_back_the_commit_advertisement() {
+    let delay = Duration::from_millis(500);
+    simulate(async |mut env| {
+        let _hold_back = HoldBack::enable(delay);
+        env.append_entries(2).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let mut regular = tracker.new_cursor_acker(0).unwrap();
+
+        let fc = env.cursor(&tracker, 0, true);
+        assert_eq!(env.next_append().await.entry.offset, 1);
+
+        let advanced = env.runtime.now();
+        tracker.advance_head_offset(1);
+        regular.ack(1);
+        let req = env.next_append().await;
+        assert!(req.entry.as_option().is_none());
+        assert_eq!(req.commit_offset, 1);
+        assert!(env.runtime.now() - advanced >= delay);
+        fc.close().await;
+    });
+}
+
+#[test]
+fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
+    simulate(async |mut env| {
+        let _hold_back = HoldBack::enable(Duration::from_secs(3600));
+        env.append_entries(2).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let mut regular = tracker.new_cursor_acker(0).unwrap();
+
+        let fc = env.cursor(&tracker, 0, true);
+        assert_eq!(env.next_append().await.entry.offset, 1);
+
+        tracker.advance_head_offset(1);
+        regular.ack(1);
+        env.append_entries(3).await;
+        tracker.advance_head_offset(2);
+        let req = env.next_append().await;
+        assert_eq!(req.entry.offset, 2);
+        assert_eq!(req.commit_offset, 1);
+
+        regular.ack(2);
+        assert_eq!(tracker.commit_offset(), 2);
+        env.no_append().await;
+        env.runtime
+            .timeout(Duration::from_secs(10), fc.close())
+            .await
+            .expect("the cursor didn't close");
+    });
+}
+
+#[test]
+fn test_follower_cursor_ends_when_the_tracker_closes_while_holding_back() {
+    simulate(async |mut env| {
+        let _hold_back = HoldBack::enable(Duration::from_secs(3600));
+        env.append_entries(2).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let mut regular = tracker.new_cursor_acker(0).unwrap();
+
+        let fc = env.cursor(&tracker, 0, true);
+        assert_eq!(env.next_append().await.entry.offset, 1);
+        tracker.advance_head_offset(1);
+        regular.ack(1);
+        env.runtime.sleep(Duration::from_millis(100)).await;
+
+        tracker.close();
+        env.eventually(|| env.provider.open.get() == 0).await;
+        env.no_append().await;
+        assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
     });
 }
@@ -746,6 +827,7 @@ fn test_follower_cursor_reports_its_ack_offset() {
 struct Env {
     runtime: Runtime,
     fs: SimFs,
+    wal_factory: Rc<wal::Factory<SimFs>>,
     wal: Rc<Wal<SimFs>>,
     db: Rc<Db<SimFs>>,
     provider: Rc<FakeReplicationRpc>,
@@ -835,6 +917,15 @@ impl Env {
         }
     }
 
+    async fn reopen_wal(&mut self) {
+        self.wal.close().await.unwrap();
+        self.wal = self
+            .wal_factory
+            .new_wal(NAMESPACE, SHARD, NoProvider)
+            .await
+            .unwrap();
+    }
+
     async fn next_append(&mut self) -> Append {
         let append = self
             .runtime
@@ -886,7 +977,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
     let fs = SimFs::new();
-    let factory = wal::Factory::new(
+    let factory = Rc::new(wal::Factory::new(
         fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
@@ -897,7 +988,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             },
             ..wal::FactoryOptions::default()
         },
-    );
+    ));
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         kvstore::FactoryOptions {
@@ -920,6 +1011,7 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             test(Env {
                 runtime: runtime.clone(),
                 fs,
+                wal_factory: Rc::clone(&factory),
                 wal: Rc::clone(&wal),
                 db: Rc::clone(&db),
                 provider,
@@ -930,4 +1022,19 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             Rc::into_inner(db).unwrap().close().await.unwrap();
         })
     });
+}
+
+struct HoldBack;
+
+impl HoldBack {
+    fn enable(delay: Duration) -> Self {
+        failpoint::enable(HOLD_BACK_COMMIT_ADVERTISEMENT, delay);
+        HoldBack
+    }
+}
+
+impl Drop for HoldBack {
+    fn drop(&mut self) {
+        failpoint::disable(HOLD_BACK_COMMIT_ADVERTISEMENT);
+    }
 }

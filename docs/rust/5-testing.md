@@ -150,12 +150,15 @@ that a ported test reads like its original:
 
 - **Hooks of a component**: a map from a name to a function, given to the database, the
   log or the leader when it is built, and triggered at the named point.
-- **A registry for the process**: a name set to a value, read at the named point. The
-  simulation needs it per server, not per process, since several servers share a
-  thread there (D3).
+- **A registry for the process**: a name set to a value, read at the named point
+  (`oxia_common::failpoint`). The Rust registry is the thread's, not the process's: the
+  tests run in parallel threads, and a simulation runs its servers on one thread (D3),
+  where they share it. A server of the simulation that needs a point of its own would
+  need a registry per server.
 
 They are compiled in for tests only, as `disable_trap` compiles them out of the Go
-binaries.
+binaries: the registry with the `failpoints` feature of `oxia-common`, which only the
+tests enable.
 
 Not every name survives. About a dozen fail the creation of a Pebble iterator or a
 batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the

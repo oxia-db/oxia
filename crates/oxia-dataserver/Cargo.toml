@@ -50,6 +50,7 @@ jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-alloc-counter.workspace = true
+oxia-common = { workspace = true, features = ["failpoints"] }
 protox.workspace = true
 rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }

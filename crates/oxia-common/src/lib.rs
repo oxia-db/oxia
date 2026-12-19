@@ -19,6 +19,7 @@ pub mod codec;
 pub mod compare;
 pub mod constant;
 pub mod crc;
+pub mod failpoint;
 pub mod feature;
 pub mod hash;
 pub mod logging;
