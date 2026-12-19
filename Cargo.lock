@@ -1147,8 +1147,8 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.3.0"
-source = "git+https://github.com/mattisonchao/grpc-compio?rev=f054528d9e3c5c8c093bd71a686b43ae062adc57#f054528d9e3c5c8c093bd71a686b43ae062adc57"
+version = "0.4.0"
+source = "git+https://github.com/mattisonchao/grpc-compio?rev=b2e6cb85b84e68027fb8ca452008d2c12f9df7bd#b2e6cb85b84e68027fb8ca452008d2c12f9df7bd"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1160,11 +1160,14 @@ dependencies = [
  "http",
  "libc",
  "percent-encoding",
+ "rustls",
  "serde_json",
  "socket2",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2859,6 +2862,16 @@ checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "pin-project-lite",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]

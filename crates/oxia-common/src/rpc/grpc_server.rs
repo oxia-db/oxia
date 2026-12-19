@@ -69,7 +69,6 @@ mod tests;
 
 pub(crate) use listener::Backoff;
 pub use listener::{GrpcServer, Listener, StartError, bind};
-pub use on_grpc_compio::{Name, Named};
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -87,20 +86,6 @@ pub trait Service: 'static {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         let _ = method;
         None
-    }
-
-    /// The router of `service`, which serves this one's calls, for a server of
-    /// grpc-compio: under the names of this one's gRPC services, Oxia's by
-    /// default, as grpc-compio routes a call by the name of its service. A call
-    /// to a service that it doesn't name ends with `Unimplemented`.
-    fn grpc_compio_router<T: Service>(
-        service: &Rc<T>,
-        server: grpc_compio::transport::Server,
-    ) -> grpc_compio::transport::Router
-    where
-        Self: Sized,
-    {
-        on_grpc_compio::oxia_services(service, server)
     }
 }
 

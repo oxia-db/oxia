@@ -200,13 +200,23 @@ fn test_stream_that_expires() {
         metadata.insert("grpc-timeout", HeaderValue::from_static("50m"));
         let stream = connection.new_stream(EXPIRED_CALL, RpcType::BidiStream, metadata, None);
         let stream = stream.await.unwrap();
-        // grpc-compio ends an expired call with its status, where grpc-go resets
-        // it with `CANCEL`
+        // The `grpc-timeout` is the client's deadline too, in grpc-compio
         let status = stream.recv_msg().await.unwrap_err();
         assert_eq!(status.code(), Code::DeadlineExceeded);
+        // The server ends the call at the same deadline, or on the client's
+        // reset, whichever comes first
+        let server_ended = || {
+            handled("server", "ExpiredCall", Code::DeadlineExceeded)
+                || handled("server", "ExpiredCall", Code::Canceled)
+        };
+        for _ in 0..500 {
+            if server_ended() {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(server_ended(), "{}", gather());
 
-        let server = Expected::new(1, 0, 0, Code::DeadlineExceeded);
-        assert_metrics("server", RpcType::BidiStream, "ExpiredCall", server);
         let client = Expected::new(1, 0, 0, Code::DeadlineExceeded);
         assert_metrics("client", RpcType::BidiStream, "ExpiredCall", client);
     });
@@ -407,17 +417,6 @@ async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
 struct TestService;
 
 impl Service for TestService {
-    fn grpc_compio_router<T: Service>(
-        service: &Rc<T>,
-        mut server: grpc_compio::transport::Server,
-    ) -> grpc_compio::transport::Router {
-        server
-            .add_service(crate::rpc::grpc_server::Named::<T, TestServiceName>::new(
-                service,
-            ))
-            .add_service(crate::rpc::grpc_server::Named::<T, RegisteredServiceName>::new(service))
-    }
-
     async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
         let method = call.method().to_owned();
         let served = async {
@@ -471,8 +470,3 @@ impl AuthenticationProvider for RejectingProvider {
         Box::pin(async { Err(AuthError::Unauthenticated("rejected".to_owned())) })
     }
 }
-
-crate::grpc_service_names!(
-    TestServiceName = "grpc.testing.TestService",
-    RegisteredServiceName = "grpc.testing.RegisteredService",
-);

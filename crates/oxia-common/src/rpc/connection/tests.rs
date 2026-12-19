@@ -26,6 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 use super::*;
 use crate::constant::ProtocolError;
+use crate::rpc::grpc::decode_timeout;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service, serve_connection};
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
@@ -85,7 +86,8 @@ fn test_connection_invoke_fails_with_unavailable_when_dial_fails() {
         let connection = connect(&runtime, &format!("127.0.0.1:{port}"));
         let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{status}");
-        assert!(status.message().contains("Error while dialing"), "{status}");
+        let target = format!("127.0.0.1:{port}");
+        assert!(status.message().contains(&target), "{status}");
     });
 }
 
@@ -226,7 +228,7 @@ fn test_connection_invoke_sends_the_metadata() {
             panic!("{events:?}");
         };
         assert!(
-            event == r#"Some("1") Some("instance-1") Some("5")"#,
+            event == r#"Some("1") Some("instance-1") Some(true)"#,
             "{event}"
         );
         server.close().await;
@@ -425,7 +427,7 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
         let started = runtime.now();
         let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{status}");
-        assert!(status.message().contains("i/o timeout"), "{status}");
+        assert!(status.message().contains(&address.to_string()), "{status}");
         assert!(runtime.now() - started >= MIN_CONNECT_TIMEOUT);
     });
 }
@@ -786,7 +788,13 @@ fn test_connection_close_while_dialing_fails_the_call() {
 #[test]
 fn test_connection_drop_while_dialing_completes_the_dial() {
     run(|runtime| async move {
-        let (server, connection) = serve(&runtime).await;
+        // The dial of the in-tree transport, which TCP's dialer doesn't use
+        let fake = Fake::new();
+        let server = ServerOf(start(&runtime, &fake).await, fake);
+        let target = format!("127.0.0.1:{}", server.0.port());
+        let dialer = Rc::new(InTreeTcp);
+        let connection =
+            Connection::new(&runtime, &target, None, None, Rc::new(|_| {}), dialer).unwrap();
         let dial = {
             let invoked = invoke(&connection, UNARY);
             let mut invoked = pin!(invoked);
@@ -1490,7 +1498,12 @@ impl Fake {
             METADATA => {
                 let metadata = call.metadata();
                 let value = |name| metadata.get(name).map(|value| value.to_str().unwrap());
-                let timeout = value("grpc-timeout").map(|timeout| &timeout[..1]);
+                // Whether the timeout decodes, and is at most the 60 s of the call
+                let timeout = value("grpc-timeout")
+                    .map(|timeout| decode_timeout(timeout.as_bytes()))
+                    .map(|timeout| {
+                        timeout.is_some_and(|timeout| timeout <= Duration::from_secs(60))
+                    });
                 let seen = format!(
                     "{:?} {:?} {:?}",
                     value("shard-id"),
@@ -1539,17 +1552,6 @@ impl Fake {
 }
 
 impl Service for Fake {
-    fn grpc_compio_router<T: Service>(
-        service: &Rc<T>,
-        mut server: grpc_compio::transport::Server,
-    ) -> grpc_compio::transport::Router {
-        server
-            .add_service(crate::rpc::grpc_server::Named::<T, FakeName>::new(service))
-            .add_service(crate::rpc::grpc_server::Named::<T, HealthName>::new(
-                service,
-            ))
-    }
-
     async fn call<'a>(&'a self, call: Call<'a>) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
@@ -1858,4 +1860,12 @@ impl Dialer for MemoryDialer {
     }
 }
 
-crate::grpc_service_names!(FakeName = "test.Fake", HealthName = "grpc.health.v1.Health");
+/// TCP's dialer on the in-tree h2 transport, which a simulation's dialers use
+/// too: without grpc-compio's endpoint.
+struct InTreeTcp;
+
+impl Dialer for InTreeTcp {
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
+        TcpDialer.dial(address, tls)
+    }
+}

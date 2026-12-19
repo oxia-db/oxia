@@ -35,6 +35,7 @@ use std::future::{Future, poll_fn};
 use std::marker::PhantomData;
 use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 use std::{fmt, io, str};
@@ -208,12 +209,9 @@ impl Connection {
             }
             tls
         });
-        let channel = match &tls {
-            None => dialer
-                .grpc_compio_endpoint(address)
-                .map(|endpoint| endpoint.connect_lazy()),
-            Some(_) => None,
-        };
+        let channel = dialer
+            .grpc_compio_endpoint(address, tls.as_ref())
+            .map(|endpoint| endpoint.connect_lazy());
         let connection = Rc::new(Connection {
             runtime: runtime.clone(),
             channel,
@@ -576,11 +574,15 @@ pub trait Dialer {
     /// takes longer than 20 s with `Unavailable`, as grpc-go does.
     fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed;
 
-    /// The endpoint of grpc-compio that reaches `address` without TLS, for the
+    /// The endpoint of grpc-compio that reaches `address`, with `tls` if any, for the
     /// calls to go through grpc-compio instead of this dialer: None, by
     /// default, as only TCP's dialer has one.
-    fn grpc_compio_endpoint(&self, address: &str) -> Option<grpc_compio::client::Endpoint> {
-        let _ = address;
+    fn grpc_compio_endpoint(
+        &self,
+        address: &str,
+        tls: Option<&ClientTlsConfig>,
+    ) -> Option<grpc_compio::client::Endpoint> {
+        let _ = (address, tls);
         None
     }
 }
@@ -595,9 +597,20 @@ impl Dialer for TcpDialer {
         Box::pin(dial_tcp(address.to_owned(), tls))
     }
 
-    fn grpc_compio_endpoint(&self, address: &str) -> Option<grpc_compio::client::Endpoint> {
-        let endpoint = grpc_compio::client::Endpoint::from_shared(format!("http://{address}"));
-        let endpoint = endpoint.ok()?;
+    fn grpc_compio_endpoint(
+        &self,
+        address: &str,
+        tls: Option<&ClientTlsConfig>,
+    ) -> Option<grpc_compio::client::Endpoint> {
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let endpoint = grpc_compio::client::Endpoint::from_shared(format!("{scheme}://{address}"));
+        let mut endpoint = endpoint.ok()?;
+        if let Some(tls) = tls {
+            let config =
+                grpc_compio::transport::ClientTlsConfig::from_rustls(Arc::clone(&tls.config))
+                    .domain_name(tls.server_name.clone());
+            endpoint = endpoint.tls_config(config).ok()?;
+        }
         // grpc-go's settings of Oxia's clients, and h2's windows
         endpoint
             .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)

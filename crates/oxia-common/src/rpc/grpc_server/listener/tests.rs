@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use compio::io::{AsyncRead, AsyncWriteExt};
+use compio::net::TcpStream;
 use compio_tls::rustls::ClientConnection;
 use compio_tls::rustls::pki_types::ServerName;
 use h2::client::SendRequest;
@@ -34,7 +35,7 @@ use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
 
 /// An answer of `Ok` from grpc-compio, which sends no empty message.
 const COMPIO_OK: &str = r#"grpc-status="0""#;
-use crate::rpc::tcp::TcpIo;
+use crate::rpc::tcp::{TcpIo, TlsIo};
 use crate::security::TlsOptions;
 use crate::security::tests::TempDir;
 
@@ -524,51 +525,6 @@ fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
     });
 }
 
-/// An accept that fails for good stops the server, which logs it, and the
-/// server still closes, as in Go: here on a socket that doesn't listen.
-#[test]
-fn test_grpc_server_serve_logs_failure() {
-    let lines = logging(|logs| {
-        run(async {
-            let runtime = Runtime::compio();
-            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            socket.bind(&address.into()).unwrap();
-            let listener = TcpListener::from_std(socket.into()).unwrap();
-            let address = listener.local_addr().unwrap();
-            let closing = Rc::<Closing>::default();
-            let serving = accept_loop(
-                runtime.clone(),
-                "test".to_owned(),
-                address,
-                Tcp { listener, address },
-                Echo::new(&runtime),
-                Tls(None),
-                Rc::clone(&closing),
-            );
-            let server = GrpcServer {
-                name: "test".to_owned(),
-                address,
-                closing,
-                accepting: runtime.spawn(serving),
-            };
-            runtime.sleep(Duration::from_millis(10)).await;
-            server.close().await;
-        });
-        logs.lines()
-    });
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("ERROR "), "{lines:?}");
-    assert!(
-        lines[0].contains(": Failed to serve grpc_server=test"),
-        "{lines:?}"
-    );
-    assert!(
-        lines[1].contains(": Stopped Grpc server grpc_server=test"),
-        "{lines:?}"
-    );
-}
-
 /// A server logs its start and its stop at the info level, as Go's does, and
 /// a connection that fails, which ends alone, at the debug level: grpc-go logs
 /// it only when asked.
@@ -823,61 +779,6 @@ fn test_bind_shares_the_connections_of_the_port() {
             let all = accepted.iter().all(|&count| count > 0);
             assert!(all, "{bind_address}: {accepted:?}");
         }
-    });
-}
-
-/// A connection is accepted with the options of Go's: `TCP_NODELAY`, and its
-/// keep-alive, which the system's connections don't have.
-#[test]
-fn test_tcp_accept_sets_the_options_of_go() {
-    run(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let listener = Tcp { listener, address };
-        let client = TcpStream::connect(address).await.unwrap();
-        let client = SockRef::from(&client);
-        assert!(!client.tcp_nodelay().unwrap());
-        assert!(!client.keepalive().unwrap());
-        let (stream, peer) = listener.accept().await.unwrap();
-        assert_eq!(peer, client.local_addr().unwrap().as_socket().unwrap());
-        let socket = SockRef::from(&stream);
-        assert!(socket.tcp_nodelay().unwrap());
-        assert!(socket.keepalive().unwrap());
-        assert_eq!(
-            socket.tcp_keepalive_time().unwrap(),
-            Duration::from_secs(15)
-        );
-        let interval = socket.tcp_keepalive_interval().unwrap();
-        assert_eq!(interval, Duration::from_secs(15));
-        assert_eq!(socket.tcp_keepalive_retries().unwrap(), 9);
-    });
-}
-
-/// A TLS handshake that its client doesn't complete within grpc-go's 120 s
-/// ends the connection: in a simulation, whose clock goes on while the
-/// handshake, which only compio's runtime would complete, never does.
-#[test]
-fn test_tls_serve_ends_a_handshake_that_takes_too_long() {
-    run(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let listener = Tcp { listener, address };
-        let _client = TcpStream::connect(address).await.unwrap();
-        let (stream, peer) = listener.accept().await.unwrap();
-        let dir = TempDir::new("listener-tls-timeout");
-        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
-        let acceptor = TlsAcceptor::from(tls.unwrap());
-        let simulation = oxia_runtime::Simulation::new(1);
-        let runtime = simulation.runtime();
-        let closing = Rc::<Closing>::default();
-        let waiter = Closing::waiter(&closing);
-        let service = Echo::new(&runtime);
-        let start = runtime.now();
-
-        let served = Tls(Some(acceptor)).serve(runtime.clone(), stream, peer, service, waiter);
-        simulation.block_on(served);
-
-        assert_eq!(runtime.now() - start, HANDSHAKE_TIMEOUT);
     });
 }
 
