@@ -51,6 +51,50 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
     });
 }
 
+/// The server takes pings as often as every 5 s, with no call open, as Go's
+/// `EnforcementPolicy` does, so Oxia's clients, which ping every 10 s even
+/// when idle, keep their connections; a client that pings more often is sent
+/// GOAWAY `too_many_pings`.
+#[test]
+fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
+    run(async {
+        let runtime = Runtime::compio();
+        let server = start(&runtime, "127.0.0.1:0").await;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        let stream = TcpStream::connect(address).await.unwrap();
+        let (requests, mut connection) = h2::client::handshake(TcpIo::new(stream)).await.unwrap();
+        let mut pings = connection.ping_pong().unwrap();
+        let driving = runtime.spawn(connection);
+
+        // Idle, at Go's limit: four pings, as many as make the three strikes
+        // after which a stricter server sends GOAWAY
+        for ping in 0..4 {
+            if ping > 0 {
+                runtime
+                    .sleep(KEEP_ALIVE_MIN_TIME + Duration::from_millis(100))
+                    .await;
+            }
+            pings.ping(h2::Ping::opaque()).await.unwrap();
+        }
+        assert_eq!(call(&requests, unary(), b"after").await.1, OK);
+
+        // More often: the server ends the connection after a few strikes
+        for _ in 0..10 {
+            if pings.ping(h2::Ping::opaque()).await.is_err() {
+                break;
+            }
+        }
+        let error = driving.await.unwrap_err();
+        assert!(error.is_go_away(), "{error:?}");
+        assert_eq!(
+            error.reason(),
+            Some(h2::Reason::ENHANCE_YOUR_CALM),
+            "{error:?}"
+        );
+        server.close().await;
+    });
+}
+
 /// A call over TCP has the `:authority` that the client sent, as it sent it:
 /// a short name, an IP or another port isn't rewritten, so the public port
 /// checks the authority that the client dialed, as grpc-go does.

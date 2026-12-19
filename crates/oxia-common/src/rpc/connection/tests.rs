@@ -209,6 +209,55 @@ fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() 
     });
 }
 
+/// A response that ends without `grpc-status` fails the call with `Unknown`,
+/// as grpc-go reads it, on either transport. grpc-go keeps its
+/// `grpc-message`, as the in-tree transport does; grpc-compio gives a message
+/// of its own.
+#[test]
+fn test_connection_invoke_reads_a_missing_grpc_status_as_unknown() {
+    run(|runtime| async move {
+        let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let _answering = runtime.spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let io = crate::rpc::tcp::TcpIo::new(stream);
+                let mut connection = h2::server::handshake(io).await.unwrap();
+                while let Some(Ok((_, mut respond))) = connection.accept().await {
+                    let head = response(&[("content-type", "application/grpc")]);
+                    let mut stream = respond.send_response(head, false).unwrap();
+                    stream
+                        .send_trailers(headers(&[("grpc-message", "why")]))
+                        .unwrap();
+                }
+            }
+        });
+        let status = invoke(&connect(&runtime, &target), UNARY)
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::Unknown, "{status}");
+        let in_tree = invoke(&connect_in_tree(&runtime, &target), UNARY).await;
+        assert_eq!(in_tree, Err(Status::new(Code::Unknown, "why")));
+    });
+}
+
+/// Metadata past gRPC C++'s 16 KiB, such as a large bearer token, goes
+/// through both ways, as grpc-go takes up to 16 MiB.
+#[test]
+fn test_connection_invoke_sends_metadata_as_large_as_grpc_go_takes() {
+    run(|runtime| async move {
+        let (server, connection) = serve(&runtime).await;
+        let mut metadata = HeaderMap::new();
+        let large = HeaderValue::try_from("a".repeat(20 << 10)).unwrap();
+        metadata.insert("x-large", large);
+        let message = Bytes::from_static(b"large");
+        let response = connection
+            .invoke(UNARY, message.clone(), metadata, None)
+            .await;
+        assert_eq!(response, Ok(message));
+        server.close().await;
+    });
+}
+
 #[test]
 fn test_connection_invoke_sends_the_metadata() {
     run(|runtime| async move {

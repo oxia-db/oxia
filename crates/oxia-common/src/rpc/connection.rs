@@ -55,8 +55,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::grpc::{
-    Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MessageDeframer, Status,
-    code_of, content_subtype, decode_details, decode_message, encode_timeout, is_valid_bin_value,
+    Chunk, Code, GRPC_MESSAGE, GRPC_STATUS, GRPC_STATUS_DETAILS_BIN, MAX_HEADER_LIST_SIZE,
+    MessageDeframer, Status, code_of, content_subtype, decode_details, decode_message,
+    encode_timeout, is_valid_bin_value,
 };
 use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
@@ -624,6 +625,8 @@ impl TcpDialer {
             .tcp_keepalive(Some(tcp::go_keepalive()))
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
+            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+            .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
             .user_agent(USER_AGENT_VALUE)
     }
 }

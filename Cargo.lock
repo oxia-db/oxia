@@ -1147,9 +1147,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c319ce947938208ab5153e18b4a42ec2decfe6859f88059d311f5f85a39307"
+checksum = "d47affe7eb2960c7969116476a4f1927e2d9b75cda5f08c5a7c1d276ab9bbdb1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
