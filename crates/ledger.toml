@@ -118,6 +118,19 @@ TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_common::constant::errors::tes
 TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_common::constant::errors::tests::test_from_status_skips_foreign_error_info" }
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
+["common/entity"]
+TestOptBoolean_MarshallTrue = { not_applicable = "OptBooleanDefaultTrue, a JSON and YAML boolean that defaults to true, has no caller in Go: no configuration or message of the data server, the coordinator or the commands holds one. The Rust options read their booleans with serde, and their defaults are tested with the options (test_options_read_fills_defaults)." }
+TestOptBoolean_MarshallFalse = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBooleanDefaultTrueMarshalYAML = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBoolean_UnmarshallTrue = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBoolean_UnmarshallFalse = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBoolean_UnmarshallMissing = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBoolean_UnmarshallNull = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBoolean_UnmarshallError = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
+TestOptBooleanViperHookConvertsBool = { not_applicable = "OptBooleanViperHook decodes an OptBooleanDefaultTrue from viper, and no Go configuration holds one. The Rust options don't go through viper's hooks." }
+TestOptBooleanViperHookRejectsNonBool = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
+TestOptBooleanViperHookPassesOtherTypes = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
+
 ["common/failpoint"]
 TestEnableSetsTheValue = { ported = "oxia_common::failpoint::tests::test_enable_sets_the_value" }
 TestDisableRemovesTheValue = { ported = "oxia_common::failpoint::tests::test_disable_removes_the_value" }
@@ -151,9 +164,54 @@ TestSyncGaugeRecord = { ported = "oxia_common::metric::gauge::tests::test_sync_g
 TestElapsedMicrosMatchesMonotonicClock = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer is nanometer's, which reads the CPU's counter and calibrates it through quanta (D47): test_timer_records_elapsed_time." }
 TestCalibrateReturnsZeroWithoutTicks = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer is nanometer's, which calibrates the CPU's counter through quanta (D47)." }
 
+["common/object"]
+TestRefCount = { not_applicable = "Go counts the holders of a read-only segment by hand, and closes it when the last one closes its RefCount. Rust's Rc counts them, and the segment's file closes when the last Rc drops: test_read_only_segments_trim_keeps_held_segment_readable holds a segment past its eviction." }
+
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::tests::test_key_sorting_type_to_key_sorting" }
+TestWriteRequestValidateKeys = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_request_validate_keys" }
+TestMarshalToBuffer = { not_applicable = "MarshalToBuffer lets vtproto encode into a buffer that the caller reuses. buffa's encode appends to any buffer, and the log reuses its own (Wal::append_entry): test_stored_messages_allocations checks that encoding into a buffer with room allocates nothing." }
+TestMarshalToBufferReturnsSerializationError = { not_applicable = "Encoding a message can't fail in Rust: buffa's encode returns nothing." }
+TestClusterConfigurationGetConfirmedDrainedDataServers = { not_applicable = "Coordinator-side, phase 5: the annotations of the cluster's configuration are read by the coordinator alone; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestClusterConfigurationListUnknownAnnotations = { not_applicable = "Coordinator-side, phase 5: the annotations of the cluster's configuration are read by the coordinator alone; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestClusterConfigurationRemoveConfirmedDrainedDataServer = { not_applicable = "Coordinator-side, phase 5: the annotations of the cluster's configuration are written by the coordinator alone; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_StabilizationPeriod = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_StabilizationPeriod_Default = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_CooldownPeriod = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_CooldownPeriod_Default = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_MaxShardSizeMBOrDefault = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_MaxThroughputOpsOrDefault = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_MaxShardsPerNamespaceOrDefault = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestClusterConfiguration_GetAutoSplitWithDefaults = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's split policy alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_CollectionInterval = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's collector alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestAutoSplitConfig_CollectionInterval_Default = { not_applicable = "Coordinator-side, phase 5: the auto-split configuration is read by the coordinator's collector alone; the data server never sees it, and the coordinator ports it with its tests." }
+TestClusterConfiguration_Validate_AutoSplitDurations = { not_applicable = "Coordinator-side, phase 5: the coordinator validates the cluster's configuration when it loads it; the data server never sees it, and the coordinator ports it with its tests." }
+TestDataServerIdentityGetNameOrDefaultNil = { not_applicable = "Coordinator-side, phase 5: the names of the data servers in the cluster's metadata are read by the coordinator (its elections, negotiation and controllers); the data server knows its peers by address, and the coordinator ports it with its tests." }
+TestDataServerGetNameOrDefaultNil = { not_applicable = "Coordinator-side, phase 5: the names of the data servers in the cluster's metadata are read by the coordinator; the data server knows its peers by address, and the coordinator ports it with its tests." }
+TestShardMetadataGetStatusOrDefaultNil = { not_applicable = "Coordinator-side, phase 5: ShardMetadata is the coordinator's record of a shard; the data server never reads it, and the coordinator ports it with its tests." }
+TestSplitMetadataGetPhaseOrDefaultNil = { not_applicable = "Coordinator-side, phase 5: SplitMetadata is the coordinator's record of a split's phase; the data server never reads it, and the coordinator ports it with its tests." }
+TestNamespaceSetKeySortingType = { not_applicable = "Coordinator-side, phase 5: the namespaces of the cluster's configuration are the coordinator's; the data server gets the key sorting in its term options, and the coordinator ports it with its tests." }
+TestAntiAffinityGetModeOrDefault = { not_applicable = "Coordinator-side, phase 5: anti-affinity places the shards, which the coordinator alone does; the coordinator ports it with its tests." }
+TestAntiAffinitySetModeOrDefault = { not_applicable = "Coordinator-side, phase 5: anti-affinity places the shards, which the coordinator alone does; the coordinator ports it with its tests." }
+TestClusterConfigurationGetDataServerNil = { not_applicable = "Coordinator-side, phase 5: the data servers of the cluster's configuration are the coordinator's; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestClusterConfigurationListDataServers = { not_applicable = "Coordinator-side, phase 5: the data servers of the cluster's configuration are the coordinator's; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestClusterConfigurationGetCoordinator = { not_applicable = "Coordinator-side, phase 5: the coordinators of the cluster's configuration are the coordinator's; the data server never sees the configuration, and the coordinator ports it with its tests." }
+TestClusterConfigurationValidateRejectsNil = { not_applicable = "Coordinator-side, phase 5: the coordinator validates the cluster's configuration when it loads it; the data server never sees it, and the coordinator ports it with its tests." }
+TestClusterConfigurationValidateNamespaces = { not_applicable = "Coordinator-side, phase 5: the coordinator validates the cluster's configuration when it loads it; the data server never sees it, and the coordinator ports it with its tests." }
+TestClusterConfigurationValidateLoadBalancerDurations = { not_applicable = "Coordinator-side, phase 5: the coordinator validates the cluster's configuration when it loads it; the data server never sees it, and the coordinator ports it with its tests." }
+TestClusterConfigurationValidateCoordinators = { not_applicable = "Coordinator-side, phase 5: the coordinator validates the cluster's configuration when it loads it; the data server never sees it, and the coordinator ports it with its tests." }
+TestAntiAffinityValidate = { not_applicable = "Coordinator-side, phase 5: anti-affinity places the shards, which the coordinator alone does; the coordinator ports it with its tests." }
+TestLoadBalancerScheduleIntervalDuration = { not_applicable = "Coordinator-side, phase 5: the load balancer is the coordinator's; the coordinator ports it with its tests." }
+TestLoadBalancerQuarantineTimeDuration = { not_applicable = "Coordinator-side, phase 5: the load balancer is the coordinator's; the coordinator ports it with its tests." }
+TestVtprotoCodec_Registration = { not_applicable = "grpc-go picks its codec from a registry, where vtproto's must replace the default. The Rust transport has no codecs: each call decodes its messages with buffa (oxia_common::rpc::grpc)." }
+TestVtprotoCodec_RoundTrip = { not_applicable = "grpc-go's codec pools the buffers of the messages it encodes. The Rust transport frames buffa's bytes with gRPC's prefix and deframes them (test_message_prefix, test_message_deframer_takes_the_messages_of_a_chunk), and test_stored_messages_golden checks that the messages encode and decode as Go's." }
+TestVtprotoCodec_UnmarshalMultiBuffer = { ported = "oxia_common::rpc::grpc::tests::test_message_deframer_takes_messages_cut_anywhere" }
+TestVtprotoCodec_UnmarshalOwnsTheBytes = { not_applicable = "grpc-go reuses the buffer of a received message, so its codec copies the values out of it. A Rust message is decoded from Bytes, which count their references and are never written again: a value that a follower keeps holds the buffer alive, unchanged." }
+TestVtprotoCodec_StandardProtoFallback = { not_applicable = "grpc-go's codec falls back to the standard marshaling for messages without vtproto's methods, such as the health service's. In Rust every message, the health service's included, is generated by buffa (oxia_proto's grpc-proto files)." }
+TestVtprotoCodec_EncodedNotificationBatch = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_notifications" }
+TestVtprotoCodec_InvalidMessage = { not_applicable = "grpc-go's codec takes any value, and refuses one that is not a message. The Rust calls are typed: only messages are encoded and decoded." }
+TestVtprotoCodecMarshalReturnsSerializationError = { not_applicable = "Encoding a message can't fail in Rust: buffa's encode returns nothing." }
 
 ["common/rpc"]
 TestClientPool_RemovesConnectionAfterHealthFailure = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_after_health_failure" }
@@ -162,15 +220,33 @@ TestClientPool_KeepsConnectionOnTransientHealthFailures = { ported = "oxia_commo
 TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_removes_connection_after_consecutive_health_failures" }
 TestClientPool_KeepsConnectionWhenHealthIsServing = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_is_serving" }
 TestClientPool_KeepsConnectionWhenHealthCheckIsUnsupported = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_keeps_connection_when_health_check_is_unsupported" }
-# Owed: TestClientPoolGetRpcReturnsConnectionError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of. test_client_pool_get_rpc_returns_connection_error checks the targets that the pool refuses.
+TestClientPoolGetRpcReturnsConnectionError = { not_applicable = "Go fails the dial when the call credentials require TLS and the connection has none. The data server's pools have no call credentials (Go passes none, and the Rust ClientPool takes none): the authentication of the calls of a client is the coordinator's and the clients', phase 5. test_client_pool_get_rpc_returns_connection_error checks the targets that the pool refuses." }
 TestClientPoolGetRpcReusesConnection = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_get_rpc_reuses_connection" }
 TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: Connection::close returns nothing, and closing it again does nothing. test_client_pool_close_closes_the_connections checks the close." }
 TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_ignores_connection_close_error" }
 TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_keeps_other_targets" }
-# Owed: TestConnectionReconnectsToNewAddressOfRestartedServer, for a name whose address changes, which comes with the network seam that a test resolves names through. test_connection_reconnects_to_restarted_server checks the reconnect to a server restarted on its address.
+TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia_common::rpc::connection::tests::test_connection_reconnects_to_new_address_of_restarted_server" }
 TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::test_connection_dials_name_of_tls_target" }
-# Owed: TestConnectionReturnsClientError, for credentials that require TLS, which come with the authentication of the calls of a client, which the data server makes none of.
+TestConnectionReturnsClientError = { not_applicable = "As TestClientPoolGetRpcReturnsConnectionError: the data server's connections have no call credentials, so none can require TLS." }
 TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::test_connection_close_stops_health_ping_in_flight" }
+TestLoggingClientRpcWrite = { not_applicable = "The client of the OxiaClient service that Go's pool gives with GetClientRpc, which nothing in this repository calls: the clients live in their own repositories, and the data server calls only the health and replication services." }
+TestLoggingClientRpcGetNotifications = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
+TestLoggingClientRpcGetSequenceUpdates = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
+TestLoggingClientRpcForwardsEachCall = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
+TestWithOutgoingMetadataMergesValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_merges_values" }
+TestWithOutgoingMetadataKeepsContextWithoutValues = { ported = "oxia_common::rpc::metadata::tests::test_with_outgoing_metadata_keeps_context_without_values" }
+TestMockServerReplicateStreamSendAfterCancel = { not_applicable = "Tests Go's test doubles of the gRPC streams (mock.go). The Rust tests have their own fakes, one per interface (FakeReplicationRpc, FakeReplicateClient and FakeSendSnapshotClient in oxia_dataserver::rpc::rpc_provider::tests), which only tests compile." }
+TestMockRpcClientCloseCancelsStreams = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockReplicateStreamSendAfterCloseSend = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockReplicateStreamRecvClosedChannel = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockReplicateStreamCloseSendWithoutContext = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockShardAssignmentControllerStreamSendAndClose = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockServerSendSnapshotStreamSendAndClose = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockSendSnapshotClientStreamSendAfterCloseSend = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockBaseUnimplementedMethodsPanic = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles, here of the methods of grpc-go's stream interfaces that they don't implement." }
+TestMockBaseSetHeader = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestMockBaseContextDefaultsToBackground = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
+TestOxiaErrorServerStreamingClientRecvConvertsTheError = { not_applicable = "Go wraps the streams of its clients to turn their statuses into Oxia's errors, and its server-streaming wrapper has no caller. The Rust calls keep the statuses, which the callers read with ProtocolError::from_status (test_from_status_as_go_reads_it)." }
 
 ["common/rpc/grpcmetrics"]
 TestUnary = { ported = "oxia_common::rpc::grpcmetrics::tests::test_unary" }
