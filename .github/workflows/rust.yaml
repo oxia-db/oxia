@@ -27,7 +27,7 @@ on:
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      # The configuration of cargo and its tools, none of them in use yet
+      # The configuration of cargo and its tools
       - '.cargo/**'
       - 'rust-toolchain'
       - 'rust-toolchain.toml'
