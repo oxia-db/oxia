@@ -121,7 +121,12 @@ fn test_connection_new_stream_streams_a_client_streaming_call() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
         let stream = connection
-            .new_stream("/test.Fake/Collect", HeaderMap::new(), None)
+            .new_stream(
+                "/test.Fake/Collect",
+                RpcType::ClientStream,
+                HeaderMap::new(),
+                None,
+            )
             .await
             .unwrap();
         let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
@@ -142,7 +147,9 @@ fn test_connection_new_stream_streams_a_client_streaming_call() {
 fn test_connection_new_stream_streams_both_ways_with_backpressure() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        let stream = connection.new_stream(BIDI, HeaderMap::new(), None).await;
+        let stream = connection
+            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
+            .await;
         let stream = Rc::new(stream.unwrap());
         const COUNT: usize = 200;
         let message = |i: usize| Bytes::from(vec![i as u8; 64 * 1024 + i]);
@@ -169,7 +176,7 @@ fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() 
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
         let stream = connection
-            .new_stream(HANG, HeaderMap::new(), None)
+            .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
             .await
             .unwrap();
         let mut sent = 0;
@@ -648,7 +655,7 @@ fn test_connection_close_fails_the_calls() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
         let stream = connection
-            .new_stream(BIDI, HeaderMap::new(), None)
+            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
             .await
             .unwrap();
         connection.close();
@@ -697,7 +704,7 @@ fn test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
         let stream = connection
-            .new_stream(BIDI, HeaderMap::new(), None)
+            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
             .await
             .unwrap();
         let stream = GenericClientStream::<GetRequest, HealthCheckRequest>::new(stream);
@@ -724,7 +731,7 @@ fn test_generic_client_stream_recv_takes_the_messages() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
         let stream = connection
-            .new_stream(BIDI, HeaderMap::new(), None)
+            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
             .await
             .unwrap();
         let stream = GenericClientStream::<GetRequest, GetRequest>::new(stream);
@@ -1137,7 +1144,7 @@ fn test_http2_open_fails_once_the_connection_broke() {
         drop(server);
         until(&runtime, || http2.ended.get()).await;
         let uri = Uri::from_static("http://a:1/test.Fake/Unary");
-        let opened = Rc::clone(&http2).open(&runtime, uri, HeaderMap::new(), None);
+        let opened = Rc::clone(&http2).open(&runtime, uri, HeaderMap::new(), None, None);
         opened.await.unwrap_err()
     });
     assert_eq!(status.code(), Code::Unavailable, "{status}");
@@ -1582,7 +1589,7 @@ async fn pair(runtime: &Runtime) -> (Rc<Http2>, RawServer) {
 async fn open(runtime: &Runtime, http2: &Rc<Http2>, timeout: Option<Duration>) -> ClientStream {
     let uri = Uri::from_static("http://a:1/test.Fake/Unary");
     let deadline = timeout.map(|timeout| runtime.now() + timeout);
-    let opened = Rc::clone(http2).open(runtime, uri, HeaderMap::new(), deadline);
+    let opened = Rc::clone(http2).open(runtime, uri, HeaderMap::new(), deadline, None);
     opened.await.unwrap()
 }
 

@@ -16,12 +16,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
+use bytes::Bytes;
+use http::HeaderMap;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{
-    DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions, NewTermRequest,
-    TruncateRequest,
+    Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
+    NewTermRequest, TruncateRequest,
 };
-use oxia_runtime::Simulation;
+use oxia_runtime::{JoinHandle, Simulation};
 use roble::sim::SimFs;
 
 use super::*;
@@ -30,9 +32,13 @@ use crate::controller::statemachine::tests::write_entry;
 use crate::db::NoOpCallback;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{put, puts};
+use crate::router::inbox::{Inbox, ToCore, inbox};
+use crate::router::method::{Port, find};
+use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
 
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 0;
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 
 #[test]
 fn test_follower_restore_commit_offset() {
@@ -171,9 +177,14 @@ fn test_follower_controller_delete_shard() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        append(&fc, 1, 0..1).await;
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
 
         delete(&fc, 1).await.unwrap();
+        assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
         fc.close().await.unwrap();
 
         let fc = env.open().await;
@@ -428,6 +439,8 @@ fn test_follower_controller_rejects_requests_once_closed() {
         new_term(&fc, 1).await.unwrap();
         fc.close().await.unwrap();
 
+        let stream = env.append_entries(&fc, 1);
+        assert!(matches!(stream.end().await, Err(FollowerError::Closed)));
         assert!(matches!(get_status(&fc), Err(FollowerError::Closed)));
         assert!(matches!(delete(&fc, 1).await, Err(FollowerError::Closed)));
     });
@@ -435,16 +448,18 @@ fn test_follower_controller_rejects_requests_once_closed() {
 
 #[test]
 fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
-    for call in 0..2 {
+    for call in 0..3 {
         simulate(async |env| {
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
             let lock = fc.rw_mutex.read().await;
             let result = {
                 let fc = Rc::clone(&fc);
+                let (_caller, end) = env.open_stream(REPLICATE, 1);
                 env.runtime.spawn(async move {
                     match call {
-                        0 => new_term(&fc, 2).await.map(|_| ()),
+                        0 => fc.append_entries(end, 1).await,
+                        1 => new_term(&fc, 2).await.map(|_| ()),
                         _ => truncate(&fc, 1, 1, 0).await.map(|_| ()),
                     }
                 })
@@ -640,10 +655,362 @@ fn test_follower_controller_delete_and_close_fail_when_the_files_fail() {
 }
 
 #[test]
+fn test_follower_duplicate_entry_ack_after_reconnect() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+
+        let stream = env.append_entries(&fc, 1);
+        for i in 0..10 {
+            stream
+                .add_request(add_request(1, i, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            assert_eq!(stream.get_response().await, i);
+        }
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+
+        let stream = env.append_entries(&fc, 1);
+        for i in 0..10 {
+            stream
+                .add_request(add_request(1, i, &[("a", "0")], INVALID_OFFSET))
+                .await;
+        }
+        for i in 0..10 {
+            assert_eq!(stream.get_response().await, i);
+        }
+        stream
+            .add_request(add_request(1, 10, &[("a", "1")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 10);
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_duplicate_entry_ack_concurrent_appends() {
+    const NUM_ENTRIES: i64 = 100;
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+
+        let stream = env.append_entries(&fc, 1);
+        for i in 0..NUM_ENTRIES {
+            stream
+                .add_request(add_request(1, i, &[("a", "0")], INVALID_OFFSET))
+                .await;
+        }
+        for i in 0..NUM_ENTRIES {
+            assert_eq!(stream.get_response().await, i);
+        }
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+
+        let stream = env.append_entries(&fc, 1);
+        for i in 0..2 * NUM_ENTRIES {
+            stream
+                .add_request(add_request(1, i, &[("a", "0")], INVALID_OFFSET))
+                .await;
+        }
+        for i in 0..2 * NUM_ENTRIES {
+            assert_eq!(stream.get_response().await, i);
+        }
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_reject_entries_with_different_term() {
+    simulate(async |env| {
+        let db = env.open_db().await;
+        db.update_term(5, &TermOptions::default(), 0).await.unwrap();
+        db.close().await.unwrap();
+
+        let fc = env.open().await;
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.term(), 5);
+
+        let stream = env.append_entries(&fc, INVALID_TERM);
+        stream
+            .add_request(add_request(1, 0, &[("a", "1"), ("b", "1")], INVALID_OFFSET))
+            .await;
+        let err = stream.join().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FollowerError::InvalidTerm {
+                    term: 1,
+                    current: 5
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.term(), 5);
+
+        let stream = env.append_entries(&fc, INVALID_TERM);
+        stream
+            .add_request(add_request(5, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        fc.close().await.unwrap();
+        assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
+
+        let fc = env.open().await;
+        let stream = env.append_entries(&fc, INVALID_TERM);
+        stream
+            .add_request(add_request(6, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
+            .await;
+        let err = stream.join().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FollowerError::InvalidTerm {
+                    term: 6,
+                    current: 5
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.term(), 5);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_disconnect_leader() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        env.eventually(|| fc.log_synchronizer_is_valid()).await;
+
+        new_term(&fc, 2).await.unwrap();
+        assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
+
+        let stream = env.append_entries(&fc, 2);
+        env.eventually(|| fc.log_synchronizer_is_valid()).await;
+        fc.close().await.unwrap();
+        assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
+    });
+}
+
+#[test]
+fn test_follower_dup_entries() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        for (offset, ack) in [(0, 0), (0, 0), (1, 1), (0, 0)] {
+            stream
+                .add_request(add_request(
+                    1,
+                    offset,
+                    &[("a", "0"), ("b", "1")],
+                    INVALID_OFFSET,
+                ))
+                .await;
+            assert_eq!(stream.get_response().await, ack);
+        }
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
+}
+
+#[test]
+fn test_follower_controller_append_entries_replaces_stale_stream() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stale = env.append_entries(&fc, 1);
+        env.eventually(|| fc.log_synchronizer_is_valid()).await;
+
+        let reconnected = env.append_entries(&fc, 1);
+        assert!(matches!(stale.join().await, Err(FollowerError::Canceled)));
+        reconnected
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(reconnected.get_response().await, 0);
+        fc.close().await.unwrap();
+        assert!(matches!(
+            reconnected.join().await,
+            Err(FollowerError::Canceled)
+        ));
+    });
+}
+
+#[test]
+fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
+    for stream_term in [1, INVALID_TERM] {
+        simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 2).await.unwrap();
+            let current = env.append_entries(&fc, 2);
+            env.eventually(|| fc.log_synchronizer_is_valid()).await;
+
+            let stale = env.append_entries(&fc, stream_term);
+            let err = stale.join().await.unwrap_err();
+            if stream_term == 1 {
+                assert!(matches!(err, FollowerError::InvalidTerm { .. }), "{err}");
+            } else {
+                assert!(matches!(err, FollowerError::Replicating), "{err}");
+            }
+
+            current
+                .add_request(add_request(2, 0, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            assert_eq!(current.get_response().await, 0);
+            fc.close().await.unwrap();
+            assert!(matches!(current.join().await, Err(FollowerError::Canceled)));
+        });
+    }
+}
+
+#[test]
+fn test_follower_reject_gap_on_empty_wal() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 5, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        let (err, status) = stream.end_with_status().await;
+        let err = err.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FollowerError::InvalidNextOffset {
+                    offset: 5,
+                    last: -1
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "entry 5 can not immediately follow -1: invalid argument: invalid next offset in wal"
+        );
+        assert_eq!(status.code(), Code::Unknown);
+
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        stream
+            .add_request(add_request(1, 1, &[("a", "1")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 1);
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
+}
+
+#[test]
+fn test_follower_cumulative_acks() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        truncate(&fc, 1, 1, 0).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        const ENTRIES: i64 = 10;
+        for i in 0..ENTRIES {
+            let mut req = add_request(1, i, &[("k", &i.to_string())], INVALID_OFFSET);
+            req.cumulative_acks_supported = true;
+            stream.add_request(req).await;
+        }
+        let mut last = -1;
+        let mut acks = 0;
+        while last < ENTRIES - 1 {
+            let offset = stream.get_response().await;
+            assert!(offset > last);
+            last = offset;
+            acks += 1;
+        }
+        assert_eq!(last, ENTRIES - 1);
+        assert!(acks <= ENTRIES);
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
+}
+
+#[test]
+fn test_follower_controller_append_entries_rejects_not_member() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        let stream = env.append_entries(&fc, 1);
+        let (err, status) = stream.end_with_status().await;
+        assert!(matches!(err, Err(FollowerError::NotMember)), "{err:?}");
+        assert_eq!(status.code(), Code::Aborted);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        env.eventually(|| fc.log_synchronizer_is_valid()).await;
+
+        let err = truncate(&fc, 1, 1, 0).await.unwrap_err();
+        assert!(matches!(err, FollowerError::Replicating), "{err}");
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        let stream = env.append_entries(&fc, 1);
+        for offset in 0..2 {
+            stream
+                .add_request(add_request(1, offset, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            assert_eq!(stream.get_response().await, offset);
+        }
+        stream.add_request(advertisement(1)).await;
+        env.eventually(|| fc.advertised_commit_offset.get() == 1)
+            .await;
+        let (result, status) = stream.end_with_status().await;
+        result.unwrap();
+        assert_eq!(status.code(), Code::Ok);
+
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(res.commit_offset, Some(1));
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_follower_controller_error_statuses() {
     let errors = [
         (FollowerError::Closed, Code::FailedPrecondition),
+        (FollowerError::Replicating, Code::FailedPrecondition),
         (FollowerError::Busy, Code::FailedPrecondition),
+        (FollowerError::NotMember, Code::Aborted),
         (
             FollowerError::TruncateBelowCommitOffset {
                 offset: 0,
@@ -675,6 +1042,15 @@ fn test_follower_controller_error_statuses() {
             unavailable("x", FollowerError::Wal(WalError::Closed)),
             Code::Unavailable,
         ),
+        (
+            FollowerError::InvalidNextOffset { offset: 5, last: 3 },
+            Code::Unknown,
+        ),
+        (FollowerError::Canceled, Code::Unknown),
+        (
+            FollowerError::InvalidMessage(LogEntryView::decode_view(&[0xff]).unwrap_err()),
+            Code::Internal,
+        ),
         (FollowerError::Wal(WalError::Closed), Code::Unknown),
         (FollowerError::Db(DbError::Closed), Code::Unknown),
         (
@@ -699,6 +1075,8 @@ struct Env {
     wal: wal::Factory<SimFs>,
     runtime: Runtime,
     fs: SimFs,
+    streams: Rc<Streams>,
+    _inbox: Inbox<ToCore>,
 }
 
 impl Env {
@@ -724,11 +1102,15 @@ impl Env {
                 ..wal::FactoryOptions::default()
             },
         );
+        let (sender, inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             kv,
             wal,
             runtime,
             fs,
+            streams,
+            _inbox: inbox,
         }
     }
 
@@ -776,6 +1158,26 @@ impl Env {
         fc
     }
 
+    fn open_stream(&self, path: &str, term: i64) -> (CallerEnd, ShardEnd) {
+        let head = Open {
+            method: find(Port::Internal, path).unwrap(),
+            shard: SHARD,
+            term: Some(term),
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        self.streams.open_here(head, None)
+    }
+
+    fn append_entries(&self, fc: &Rc<FollowerController<SimFs>>, term: i64) -> ReplicateStream {
+        let (caller, end) = self.open_stream(REPLICATE, term);
+        let fc = Rc::clone(fc);
+        let handler = self
+            .runtime
+            .spawn(async move { fc.append_entries(end, term).await });
+        ReplicateStream { caller, handler }
+    }
+
     async fn eventually(&self, condition: impl Fn() -> bool) {
         for _ in 0..1000 {
             if condition() {
@@ -784,6 +1186,51 @@ impl Env {
             self.runtime.sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
+    }
+}
+
+struct ReplicateStream {
+    caller: CallerEnd,
+    handler: JoinHandle<Result<(), FollowerError>>,
+}
+
+impl ReplicateStream {
+    async fn add_request(&self, append: Append) {
+        self.caller.credit().await;
+        self.caller.send(Bytes::from(append.encode_to_vec()));
+    }
+
+    async fn get_response(&self) -> i64 {
+        match self.caller.next().await {
+            ToCaller::Message(message) => {
+                self.caller.grant(credit_of(&message));
+                Ack::decode_from_slice(&message).unwrap().offset
+            }
+            other => panic!("no ack: {other:?}"),
+        }
+    }
+
+    async fn join(self) -> Result<(), FollowerError> {
+        self.handler.await
+    }
+
+    async fn end(self) -> Result<(), FollowerError> {
+        self.end_with_status().await.0
+    }
+
+    async fn end_with_status(self) -> (Result<(), FollowerError>, Status) {
+        self.caller.half_close();
+        let result = self.handler.await;
+        loop {
+            if let ToCaller::Close(status) = self.caller.next().await {
+                return (result, status);
+            }
+        }
+    }
+
+    async fn cancel(self) -> Result<(), FollowerError> {
+        drop(self.caller);
+        self.handler.await
     }
 }
 
@@ -797,6 +1244,26 @@ fn entry(term: i64, offset: i64) -> LogEntry {
     let mut entry = write_entry(offset, puts(vec![put("a", offset.to_string())]));
     entry.term = term;
     entry
+}
+
+fn add_request(term: i64, offset: i64, kvs: &[(&str, &str)], commit_offset: i64) -> Append {
+    let request = puts(kvs.iter().map(|(k, v)| put(k, v)).collect());
+    let mut entry = write_entry(offset, request);
+    entry.term = term;
+    Append {
+        term,
+        entry: entry.into(),
+        commit_offset,
+        ..Append::default()
+    }
+}
+
+fn advertisement(commit_offset: i64) -> Append {
+    Append {
+        term: 1,
+        commit_offset,
+        ..Append::default()
+    }
 }
 
 async fn append(fc: &FollowerController<SimFs>, term: i64, offsets: std::ops::Range<i64>) {
