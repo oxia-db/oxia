@@ -1692,7 +1692,9 @@ fn fail_put(response: &mut PutResponse, status: Status) {
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` and
-/// the `secondary_key` that the response returns, if any.
+/// the `secondary_key` that the response returns, if any. An empty value is
+/// left out, as Go leaves it: its stored entry doesn't encode it, and reads
+/// back as none.
 fn set_found(
     response: &mut GetResponse,
     key: Option<&[u8]>,
@@ -1708,7 +1710,8 @@ fn set_found(
     version.modified_timestamp = entry.modification_timestamp;
     version.session_id = entry.session_id;
     set_bytes(&mut version.client_identity, entry.client_identity);
-    set_bytes(&mut response.value, include_value.then_some(entry.value));
+    let value = include_value.then_some(entry.value);
+    set_bytes(&mut response.value, value.filter(|value| !value.is_empty()));
     set_bytes(&mut response.key, key);
     set_bytes(&mut response.secondary_index_key, secondary_key);
 }
