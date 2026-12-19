@@ -49,7 +49,11 @@ A data server runs one compio runtime per core, and one more for control. State 
   | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
   | The watch of the configuration file | The goroutine that applies a new log level. |
 
-  It reaches the cores through the queues, so nothing it does delays a request.
+  It reaches the cores through the queues, so nothing it does delays a request. The
+  endpoint of the metrics runs on a thread of its own, `oxia-metrics`, with a compio
+  runtime of its own, as Go serves it from a goroutine of its own: a scrape runs on
+  neither a core nor the control thread
+  ([compatibility](4-compatibility.md) §4).
 - **Start and close.** The control thread opens the `MANIFEST` and binds both ports, a
   socket of each for every core, before any core serves: a port that can't be bound
   fails the start, which frees the other. The close goes in the Go server's order, a
@@ -69,7 +73,8 @@ What the Go server shares across shards, and what becomes of it:
 
 | Shared in Go | Here |
 |---|---|
-| One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10). |
+| One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10), each connection checking its server's health as Go's does ([compatibility](4-compatibility.md) §1). |
+| One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
 | One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
@@ -251,6 +256,16 @@ A put that fails its checks writes nothing and takes no version id.
 **Reads** take no lock, in Go or here. A scan sees the store as it was when it started,
 which a roble scan does by recording the sequence number it began at. The gets of one
 `Read` each see the store as it is when they run, as in Go.
+
+**A split child seeded with its parent's data** reads past the records outside its hash
+range, and its own writes drop them, until the steps of its deferred split filter have
+deleted them through its log, as Go's `split_deferred_filter.go` does
+([compatibility](4-compatibility.md) §2.1).
+
+**Statistics.** `Db::stats` gives Go's `ShardStats`: the size of the store, the reads
+and the writes since the database opened, and whether a deferred split filter is still
+pending. Pebble tracks the size in memory; roble's is a walk of the store's files. The
+statistics can't fail, as in Go: a walk that fails gives a size of 0, with a warning.
 
 **Caches.** The Go server has one block cache for all its shards, so a shard that needs
 more of it takes it from those that need less. That has to stay true here, without a
