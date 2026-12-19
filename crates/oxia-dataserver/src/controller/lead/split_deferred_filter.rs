@@ -14,12 +14,11 @@
 
 //! What a split child seeded with all the data of its parent does until it
 //! deletes the records outside its hash range, from `split_deferred_filter.go`
-//! (see [`DeferredSplitFilter`](crate::db::DeferredSplitFilter)). None of it
-//! runs on a shard that doesn't hold such records.
-//!
-//! Not ported yet: the wait for a majority of the shard to hold the entries of
-//! the leader before the first step (Go's `waitForSplitFilterQuorum`), which
-//! comes in a later change. A leader without followers holds them alone.
+//! (see [`DeferredSplitFilter`]). None of it runs on a shard that doesn't hold
+//! such records.
+
+use std::rc::Rc;
+use std::time::Duration;
 
 use buffa::Message;
 use oxia_common::time::backoff::new_back_off;
@@ -29,7 +28,10 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::{LeaderController, LeaderError};
+use crate::db::{DeferredSplitFilter, PrefixIter};
 use crate::rpc::rpc_provider::ReplicationRpc;
+
+const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The bounds of a step of the deferred split filter, which every replica of
 /// the shard applies like a write: the records it goes through, and the size of
@@ -40,8 +42,10 @@ const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Starts deleting, in a task, the records that the shard holds outside
     /// its hash range since its split, if any, while it leads `term`, as Go's
-    /// `startDeferredSplitFilter`. The caller holds the gate.
-    pub(super) fn start_deferred_split_filter(&self, term: i64) {
+    /// `startDeferredSplitFilter`. `commit_offset` is the one of the database
+    /// when it was elected: the task first waits for a majority of the shard
+    /// to hold the entries up to it. The caller holds the gate.
+    pub(super) fn start_deferred_split_filter(&self, term: i64, commit_offset: i64) {
         let db = self
             .db()
             .ok()
@@ -66,12 +70,28 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             return;
         }
         let this = self.this.clone();
+        let runtime = self.runtime.clone();
         self.runtime
             .spawn(async move {
-                let Some(lc) = this.upgrade() else { return };
-                lc.apply_deferred_split_filter(term).await;
+                let lc = wait_for_split_filter_quorum(&this, &runtime, term, commit_offset).await;
+                if let Some(lc) = lc {
+                    lc.apply_deferred_split_filter(term).await;
+                }
             })
             .detach();
+    }
+
+    fn split_filter_quorum(&self, term: i64, offset: i64) -> (bool, bool) {
+        let state = self.state.borrow();
+        if state.status != ServingStatus::LEADER || state.term != term {
+            return (false, false);
+        }
+        let holders = 1 + state
+            .followers
+            .values()
+            .filter(|follower| follower.ack_offset() >= offset)
+            .count();
+        (holders > state.replication_factor as usize / 2, true)
     }
 
     /// Deletes, through the log, the records that the shard holds outside its
@@ -174,6 +194,47 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 }
 
+async fn wait_for_split_filter_quorum<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    lc: &std::rc::Weak<LeaderController<F, R>>,
+    runtime: &oxia_runtime::Runtime,
+    term: i64,
+    offset: i64,
+) -> Option<Rc<LeaderController<F, R>>> {
+    loop {
+        let controller = lc.upgrade()?;
+        match controller.split_filter_quorum(term, offset) {
+            (true, true) => return Some(controller),
+            (_, false) => {
+                tracing::info!(
+                    namespace = controller.namespace,
+                    shard = controller.shard,
+                    term,
+                    "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
+                );
+                return None;
+            }
+            (false, true) => {}
+        }
+        drop(controller);
+        runtime.sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
+    }
+}
+
+/// Makes `it`, an iterator over the entries of a secondary index, skip the
+/// entries of the records that the shard holds but doesn't keep, by `filter`,
+/// the deferred split filter of the shard when it made it, as Go's
+/// `keptIndexEntries`: the records of a split child outside its hash range,
+/// until it deletes them. It doesn't skip the entries from `end` on, if not
+/// empty, which the reads of the index don't go past. On any other shard,
+/// `filter` is none, and it skips none.
+pub(crate) fn kept_index_entries<F: Fs>(
+    filter: Option<Rc<DeferredSplitFilter>>,
+    it: &mut PrefixIter<F>,
+    end: &[u8],
+) {
+    it.keep_index_entries(filter, end);
+}
+
 #[cfg(test)]
 #[path = "split_deferred_filter/tests.rs"]
-mod tests;
+pub(crate) mod tests;

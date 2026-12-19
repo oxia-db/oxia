@@ -899,6 +899,8 @@ impl<F: Fs> Db<F> {
         Ok(PrefixIter {
             it: self.kv.key_prefix_iterator(prefix, end)?,
             read_ops_total: Rc::clone(&self.read_ops_total),
+            encoder: self.kv.encoder(),
+            kept: None,
             get_counter: Rc::clone(&self.get_counter),
         })
     }
@@ -1118,12 +1120,31 @@ impl<F: Fs> RangeScanIter<F> {
 pub struct PrefixIter<F: Fs = FileFs> {
     it: kvstore::PrefixIter<F>,
     read_ops_total: Rc<Cell<u64>>,
+    encoder: Encoder,
+    kept: Option<(Rc<DeferredSplitFilter>, Vec<u8>)>,
     /// The database's, which the reads of records count in, as Go's
     /// `prefixIterator` does.
     get_counter: Rc<Counter>,
 }
 
 impl<F: Fs> PrefixIter<F> {
+    /// Makes the moves skip the entries of the secondary indexes that a split
+    /// child with `filter` doesn't keep (see [`PrefixIter::keeps_index_entry`]),
+    /// but those from `end` on, if not empty, which the reads of an index
+    /// don't go past, as Go's `keptIndexEntries`. Without a filter, it skips
+    /// none. It doesn't move.
+    pub fn keep_index_entries(&mut self, filter: Option<Rc<DeferredSplitFilter>>, end: &[u8]) {
+        self.kept = filter.map(|filter| {
+            let mut buf = Vec::new();
+            let encoded = if end.is_empty() {
+                Vec::new()
+            } else {
+                self.encoder.encode(end, &mut buf).to_vec()
+            };
+            (filter, encoded)
+        });
+    }
+
     /// Whether a split child with `filter` keeps the entry of a secondary
     /// index at `index_key`, at the point in time of the iterator, as Go's
     /// `KeepsIndexEntry`: it keeps the record of the entry, and the record has
@@ -1149,6 +1170,39 @@ impl<F: Fs> PrefixIter<F> {
         ))
     }
 
+    async fn skip(&mut self, forward: bool) -> Result<bool, DbError> {
+        let Some((filter, end)) = self.kept.take() else {
+            return Ok(self.it.is_valid());
+        };
+        let skipped = self.skip_with(&filter, &end, forward).await;
+        self.kept = Some((filter, end));
+        skipped
+    }
+
+    async fn skip_with(
+        &mut self,
+        filter: &DeferredSplitFilter,
+        end: &[u8],
+        forward: bool,
+    ) -> Result<bool, DbError> {
+        let mut encoded = Vec::new();
+        while self.it.is_valid() {
+            let key = self.it.key().to_vec();
+            if !end.is_empty() && self.encoder.encode(&key, &mut encoded) >= end {
+                return Ok(true);
+            }
+            if self.keeps_index_entry(filter, &key).await? {
+                return Ok(true);
+            }
+            if forward {
+                self.it.next().await?;
+            } else {
+                self.it.prev().await?;
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether it is on a key.
     pub fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -1161,22 +1215,26 @@ impl<F: Fs> PrefixIter<F> {
 
     /// Moves to the next key with the prefix.
     pub async fn next(&mut self) -> Result<bool, DbError> {
-        self.it.next().await
+        self.it.next().await?;
+        self.skip(true).await
     }
 
     /// Moves to the previous key with the prefix.
     pub async fn prev(&mut self) -> Result<bool, DbError> {
-        self.it.prev().await
+        self.it.prev().await?;
+        self.skip(false).await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
     pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_ge(key).await
+        self.it.seek_ge(key).await?;
+        self.skip(true).await
     }
 
     /// Moves to the last key with the prefix before `key`.
     pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_lt(key).await
+        self.it.seek_lt(key).await?;
+        self.skip(false).await
     }
 
     /// Writes to `response` the record at `key`, wherever it sorts, as a get

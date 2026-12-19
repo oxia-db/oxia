@@ -19,7 +19,9 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
-    HashRange, PutRequest, SecondaryIndex, WriteRequest, WriteRequestView, WriteResponse,
+    DeleteRequest, GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType,
+    ListRequest, ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView,
+    SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
@@ -27,11 +29,14 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, become_leader, capture_logs, new_term, simulate,
+    Env, add_follower, become_leader, capture_logs, new_term, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
+use crate::controller::lead::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use crate::db::split_deferred_filter::tests::control;
+use crate::db::split_deferred_filter::tests::{control, step_request};
 use crate::db::tests::text;
 use crate::db::{Db, DeferredSplitFilter as Filter};
 
@@ -77,6 +82,318 @@ fn test_leader_controller_deferred_split_filter() {
         }
         assert!(stored(&db, &session_of(5)).await);
         drop(db);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        add_follower(&lc, 2, "f1", (-1, -1), None).await.unwrap();
+
+        env.runtime
+            .sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+        assert_eq!(
+            lc.wal.last_offset(),
+            -1,
+            "the leader proposed a step of the filter"
+        );
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+
+        let gets = [&left[0], &right[0]]
+            .map(|key| GetRequest {
+                key: key.as_bytes().to_vec(),
+                ..GetRequest::default()
+            })
+            .to_vec();
+        let responses = read_all(&lc, gets).await.unwrap();
+        assert_eq!(responses[0].status.as_known(), Some(Status::OK));
+        assert_eq!(responses[1].status.as_known(), Some(Status::KEY_NOT_FOUND));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+        let mut kept: Vec<(String, String)> = write.puts[1..]
+            .iter()
+            .filter(|put| in_child(&put.key))
+            .map(|put| {
+                (
+                    text(&put.secondary_indexes[0].secondary_key),
+                    text(&put.key),
+                )
+            })
+            .collect();
+        kept.sort_by(|a, b| compare(&db, &a.0, &b.0).then_with(|| compare(&db, &a.1, &b.1)));
+        let primaries: Vec<String> = kept.iter().map(|(_, primary)| primary.clone()).collect();
+
+        assert_eq!(index_list(&db, "sec-", "sec-~", false).await, primaries);
+        assert_eq!(index_range_scan(&db, "sec-", "sec-~").await, primaries);
+
+        for i in -1..=7 {
+            let key = format!("sec-{i:02}");
+            let expected: Vec<String> = kept
+                .iter()
+                .filter(|(secondary, _)| *secondary == key)
+                .map(|(_, primary)| primary.clone())
+                .collect();
+            assert_eq!(index_list(&db, &key, &key, true).await, expected, "{key}");
+        }
+
+        for i in -1..=7 {
+            let probe = format!("sec-{i:02}");
+            for comparison in [
+                KeyComparisonType::EQUAL,
+                KeyComparisonType::FLOOR,
+                KeyComparisonType::LOWER,
+                KeyComparisonType::CEILING,
+                KeyComparisonType::HIGHER,
+            ] {
+                let mut expected: Option<&(String, String)> = None;
+                for entry in &kept {
+                    let order = compare(&db, &entry.0, &probe);
+                    let other_key = expected.is_none_or(|e| entry.0 != e.0);
+                    let matches = match comparison {
+                        KeyComparisonType::EQUAL => order.is_eq() && expected.is_none(),
+                        KeyComparisonType::FLOOR => order.is_le() && other_key,
+                        KeyComparisonType::LOWER => order.is_lt() && other_key,
+                        KeyComparisonType::CEILING => order.is_ge() && expected.is_none(),
+                        _ => order.is_gt() && expected.is_none(),
+                    };
+                    if matches {
+                        expected = Some(entry);
+                    }
+                }
+                let response = index_get(&db, &probe, comparison).await;
+                let context = format!("{comparison:?} {probe}");
+                let Some(expected) = expected else {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::KEY_NOT_FOUND),
+                        "{context}"
+                    );
+                    continue;
+                };
+                assert_eq!(response.status.as_known(), Some(Status::OK), "{context}");
+                assert_eq!(
+                    response.secondary_index_key.as_deref(),
+                    Some(expected.0.as_bytes()),
+                    "{context}"
+                );
+                assert!(in_child(response.key.as_deref().unwrap()), "{context}");
+            }
+        }
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+
+        let request = list_request("sec-", "sec-~", false);
+        let bytes = request.encode_to_vec();
+        let mut it = secondary_index_list(&db, &ListRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+        let step = step_request(write.puts.len() as u32, 0);
+        control(&db, &step, 2, &mut WrapperUpdateCallback::default())
+            .await
+            .unwrap();
+        assert!(db.deferred_split_filter().is_none());
+        let mut listed = Vec::new();
+        while it.is_valid() {
+            listed.push(text(it.key()));
+            it.next().await.unwrap();
+        }
+        drop(it);
+        let mut expected = left.clone();
+        expected.sort();
+        listed.sort();
+        assert_eq!(listed, expected);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_replaced_record() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let write = split_child_records(5, &left, &right);
+        let db = new_split_child_db(&env, &write).await;
+        let filter = db.deferred_split_filter().unwrap();
+
+        let mut it = db.key_prefix_iterator(b"__oxia/idx/idx/", b"").unwrap();
+        let replace = WriteRequest {
+            puts: vec![PutRequest {
+                key: right[0].as_bytes().to_vec(),
+                value: b"child".to_vec(),
+                partition_key: Some(left[0].as_bytes().to_vec()),
+                ..PutRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        apply(&db, &replace, 2).await;
+        let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
+        assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
+        drop(it);
+        assert!(index_list(&db, "sec-05", "sec-06", false).await.is_empty());
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_racing_writes() {
+    for scan in [false, true] {
+        simulate(async |env| {
+            let (left, right) = split_keys_with("key-{}", 5);
+            let db = new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
+            let race = WriteRequest {
+                puts: vec![PutRequest {
+                    key: left[2].as_bytes().to_vec(),
+                    value: b"moved".to_vec(),
+                    secondary_indexes: vec![index("sec-99")],
+                    ..PutRequest::default()
+                }],
+                deletes: vec![DeleteRequest {
+                    key: left[1].as_bytes().to_vec(),
+                    ..DeleteRequest::default()
+                }],
+                ..WriteRequest::default()
+            };
+            let mut keys = Vec::new();
+            if scan {
+                let request = RangeScanRequest {
+                    secondary_index_name: Some(b"idx".to_vec()),
+                    start_inclusive: b"sec-".to_vec(),
+                    end_exclusive: b"sec-~".to_vec(),
+                    ..RangeScanRequest::default()
+                };
+                let bytes = request.encode_to_vec();
+                let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+                let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+                apply(&db, &race, 2).await;
+                while it.is_valid() {
+                    let record = it.record();
+                    let key = text(record.key.as_deref().unwrap());
+                    let secondary = format!("sec-{:02}", keys.len());
+                    assert_eq!(
+                        record.secondary_index_key.as_deref(),
+                        Some(secondary.as_bytes())
+                    );
+                    assert_eq!(
+                        record.value.as_deref(),
+                        Some(format!("value-{key}").as_bytes())
+                    );
+                    keys.push(key);
+                    it.next().await.unwrap();
+                }
+            } else {
+                let request = list_request("sec-", "sec-~", false);
+                let bytes = request.encode_to_vec();
+                let view = ListRequestView::decode_view(&bytes).unwrap();
+                let mut it = secondary_index_list(&db, &view).await.unwrap();
+                apply(&db, &race, 2).await;
+                while it.is_valid() {
+                    keys.push(text(it.key()));
+                    it.next().await.unwrap();
+                }
+            }
+            assert_eq!(keys, left, "scan: {scan}");
+            db.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_secondary_indexes_deferred_split_filter_query_end() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 100);
+        let mut write = WriteRequest {
+            puts: vec![PutRequest {
+                key: left[0].as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                secondary_indexes: vec![index("a")],
+                ..PutRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        for (i, key) in right.iter().enumerate() {
+            write.puts.push(PutRequest {
+                key: key.as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                secondary_indexes: vec![index(&format!("b-{i:03}"))],
+                ..PutRequest::default()
+            });
+        }
+        let db = new_split_child_db(&env, &write).await;
+        assert_eq!(
+            index_list(&db, "a", "b", false).await,
+            vec![left[0].clone()]
+        );
+        for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
+            let response = index_get(&db, "a", comparison).await;
+            assert_eq!(
+                response.key.as_deref(),
+                Some(left[0].as_bytes()),
+                "{comparison:?}"
+            );
+        }
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        env.runtime
+            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+
+        new_term(&lc, 3).await.unwrap();
+        assert_eq!(lc.split_filter_quorum(2, 0), (false, false));
+        env.runtime
+            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
+            .await;
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.term(), 3);
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        assert_eq!(
+            lc.wal.last_offset(),
+            -1,
+            "the leader proposed a step of the filter"
+        );
         lc.close().await.unwrap();
     });
 }
@@ -175,7 +492,7 @@ fn child_filter() -> Filter {
     }
 }
 
-fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
+pub(crate) fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
     let (mut kept, mut others) = (Vec::new(), Vec::new());
     for i in 0.. {
         if kept.len() == count && others.len() == count {
@@ -201,7 +518,7 @@ fn session_metadata() -> Vec<u8> {
     .encode_to_vec()
 }
 
-fn index(secondary_key: &str) -> SecondaryIndex {
+pub(crate) fn index(secondary_key: &str) -> SecondaryIndex {
     SecondaryIndex {
         index_name: b"idx".to_vec(),
         secondary_key: secondary_key.as_bytes().to_vec(),
@@ -230,7 +547,7 @@ fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> Wr
     write
 }
 
-async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<SimFs> {
+pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<SimFs> {
     let db = env.open_db().await;
     let enable = ControlRequest {
         value: FeatureEnableRequest {
@@ -284,4 +601,75 @@ async fn stored(db: &Db<SimFs>, key: &[u8]) -> bool {
         )
         .await
         .unwrap()
+}
+fn compare(db: &Db<SimFs>, a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
+    db.raw_kv()
+        .compare_keys(a.as_bytes(), b.as_bytes(), &mut a_buf, &mut b_buf)
+}
+
+fn list_request(start: &str, end: &str, end_inclusive: bool) -> ListRequest {
+    ListRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        end_inclusive,
+        ..ListRequest::default()
+    }
+}
+
+async fn index_list(db: &Db<SimFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let bytes = list_request(start, end, end_inclusive).encode_to_vec();
+    let mut it = secondary_index_list(db, &ListRequestView::decode_view(&bytes).unwrap())
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String> {
+    let request = RangeScanRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        ..RangeScanRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut it = secondary_index_range_scan(db, &view).await.unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        assert_eq!(it.record().status.as_known(), Some(Status::OK));
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+pub(crate) async fn index_get(
+    db: &Db<SimFs>,
+    key: &str,
+    comparison: KeyComparisonType,
+) -> GetResponse {
+    let request = GetRequest {
+        key: key.as_bytes().to_vec(),
+        secondary_index_name: Some(b"idx".to_vec()),
+        comparison_type: comparison.into(),
+        ..GetRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let mut response = GetResponse::default();
+    secondary_index_get(
+        db,
+        &GetRequestView::decode_view(&bytes).unwrap(),
+        &mut IndexGetBuf::default(),
+        &mut response,
+    )
+    .await
+    .unwrap();
+    response
 }
