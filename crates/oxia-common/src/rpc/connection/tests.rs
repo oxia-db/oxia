@@ -310,6 +310,43 @@ fn test_connection_reconnects_to_restarted_server() {
 }
 
 #[test]
+fn test_connection_reconnects_to_new_address_of_restarted_server() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        let old = start(&runtime, &fake).await;
+        let dialer = MemoryDialer::new(&runtime);
+        dialer.resolve_to(format!("127.0.0.1:{}", old.port()));
+        let connection = Connection::new(
+            &runtime,
+            "oxia.test:6649",
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::clone(&dialer) as Rc<dyn Dialer>,
+        )
+        .unwrap();
+        assert!(invoke(&connection, UNARY).await.is_ok());
+
+        old.close().await;
+        let new = start(&runtime, &fake).await;
+        dialer.resolve_to(format!("127.0.0.1:{}", new.port()));
+        let mut answered = false;
+        for _ in 0..100 {
+            if invoke(&connection, UNARY).await.is_ok() {
+                answered = true;
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(answered);
+        let dials = dialer.dials();
+        assert!(dials.len() > 1);
+        assert!(dials.iter().all(|dialed| dialed == "oxia.test:6649"));
+        new.close().await;
+    });
+}
+
+#[test]
 fn test_connection_drop_stops_the_health_checks() {
     run(|runtime| async move {
         let fake = Fake::new();
@@ -1758,12 +1795,14 @@ fn connect_tls(runtime: &Runtime, server: &TlsServer, options: TlsOptions) -> Rc
     .unwrap()
 }
 
-/// A dialer that serves each connection with a [`Fake`] in memory, and notes
-/// the addresses it dialed.
+/// A dialer that serves each connection with a [`Fake`] in memory, or dials the
+/// address that its name resolves to over TCP, and notes the addresses it
+/// dialed.
 pub(crate) struct MemoryDialer {
     runtime: Runtime,
     dials: RefCell<Vec<String>>,
     pub(crate) refuse: Cell<bool>,
+    resolved: RefCell<Option<String>>,
 }
 
 impl MemoryDialer {
@@ -1772,19 +1811,27 @@ impl MemoryDialer {
             runtime: runtime.clone(),
             dials: RefCell::default(),
             refuse: Cell::new(false),
+            resolved: RefCell::default(),
         })
     }
 
     pub(crate) fn dials(&self) -> Vec<String> {
         self.dials.borrow().clone()
     }
+
+    pub(crate) fn resolve_to(&self, address: String) {
+        *self.resolved.borrow_mut() = Some(address);
+    }
 }
 
 impl Dialer for MemoryDialer {
-    fn dial(&self, address: &str, _: Option<ClientTlsConfig>) -> Dialed {
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
         self.dials.borrow_mut().push(address.to_owned());
         if self.refuse.get() {
             return Box::pin(async { Err(Status::new(Code::Unavailable, "refused")) });
+        }
+        if let Some(address) = self.resolved.borrow().as_deref() {
+            return TcpDialer.dial(address, tls);
         }
         let (client, server) = duplex(1 << 16);
         let runtime = self.runtime.clone();
