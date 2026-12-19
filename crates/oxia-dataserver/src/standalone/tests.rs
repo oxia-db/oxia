@@ -30,8 +30,9 @@ use oxia_common::security::TlsOptions;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, PutRequest, ReadRequest, ReadResponse, SecondaryIndex, Status as PbStatus,
-    WriteRequest, WriteResponse,
+    CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, ListRequest,
+    ListResponse, PutRequest, RangeScanRequest, RangeScanResponse, ReadRequest, ReadResponse,
+    SecondaryIndex, SessionHeartbeat, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
 use oxia_runtime::Runtime;
@@ -415,6 +416,83 @@ fn test_standalone_leads_every_shard_on_every_core() {
     });
 }
 
+#[test]
+fn test_compat_public_rpc_server() {
+    let dir = TestDir::new("compat");
+    let standalone = Standalone::new(dir.config()).unwrap();
+    let port = standalone.public_port();
+    let compat = |method: &str, request: &[u8]| {
+        let path = format!("/io.streamnative.oxia.proto.OxiaClient/{method}");
+        call(port, &path, request, HeaderMap::new()).unwrap()
+    };
+
+    for key in ["a", "b"] {
+        let request = WriteRequest {
+            shard: Some(0),
+            puts: vec![put(key)],
+            ..WriteRequest::default()
+        };
+        let response = compat("Write", &request.encode_to_vec());
+        let response = WriteResponse::decode_from_slice(&response).unwrap();
+        assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
+    }
+
+    let request = ReadRequest {
+        shard: Some(0),
+        gets: vec![GetRequest {
+            key: b"a".to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        }],
+        ..ReadRequest::default()
+    };
+    let response = compat("Read", &request.encode_to_vec());
+    let response = ReadResponse::decode_from_slice(&response).unwrap();
+    assert_eq!(response.gets[0].value.as_deref(), Some(&b"value"[..]));
+
+    let request = ListRequest {
+        shard: Some(0),
+        start_inclusive: b"a".to_vec(),
+        end_exclusive: b"c".to_vec(),
+        ..ListRequest::default()
+    };
+    let response = compat("List", &request.encode_to_vec());
+    let response = ListResponse::decode_from_slice(&response).unwrap();
+    assert_eq!(response.keys, [b"a".to_vec(), b"b".to_vec()]);
+
+    let request = RangeScanRequest {
+        shard: Some(0),
+        start_inclusive: b"a".to_vec(),
+        end_exclusive: b"c".to_vec(),
+        ..RangeScanRequest::default()
+    };
+    let response = compat("RangeScan", &request.encode_to_vec());
+    let response = RangeScanResponse::decode_from_slice(&response).unwrap();
+    assert_eq!(response.records.len(), 2);
+
+    let request = CreateSessionRequest {
+        shard: 0,
+        session_timeout_ms: 5_000,
+        ..CreateSessionRequest::default()
+    };
+    let response = compat("CreateSession", &request.encode_to_vec());
+    let session_id = CreateSessionResponse::decode_from_slice(&response)
+        .unwrap()
+        .session_id;
+    let heartbeat = SessionHeartbeat {
+        shard: 0,
+        session_id,
+        ..SessionHeartbeat::default()
+    };
+    compat("KeepAlive", &heartbeat.encode_to_vec());
+    let request = CloseSessionRequest {
+        shard: 0,
+        session_id,
+        ..CloseSessionRequest::default()
+    };
+    compat("CloseSession", &request.encode_to_vec());
+    standalone.close().unwrap();
+}
 #[test]
 fn test_standalone_config_default() {
     let config = StandaloneConfig::default();

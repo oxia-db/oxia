@@ -30,7 +30,8 @@ use oxia_proto::io::oxia::proto::v1::{
     ShardAssignment, ShardAssignments, Status as PbStatus, WriteResponse,
 };
 use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
+    BecomeLeaderRequest, BecomeLeaderRequestView, FreezeShardRequest, FreezeShardRequestView,
+    NewTermRequest, NewTermRequestView,
 };
 
 use super::*;
@@ -298,6 +299,199 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
         }
         Shard::close(led).await;
     });
+}
+
+#[test]
+fn test_write_stream_slow_client_does_not_block_write_callbacks() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let leader = led.get_leader().unwrap();
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
+        let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
+        let mut sent = 0;
+        while sent < total && within(&led, caller.credit()).await {
+            caller.send(message(&request(sent)));
+            sent += 1;
+        }
+        assert!(sent >= MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+        assert!(sent < total, "{sent}");
+
+        let (_, status) = calls
+            .call(&led, "Write", &puts(vec![put("other", "v")]))
+            .await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert_eq!(leader.commit_offset(), i64::try_from(sent).unwrap());
+
+        let mut versions = Vec::new();
+        for i in 0..total {
+            if i == sent {
+                for rest in sent..total {
+                    write_on(&caller, &request(rest)).await;
+                }
+                caller.half_close();
+            }
+            let ToCaller::Message(message) = caller.next().await else {
+                panic!("a write got no response")
+            };
+            caller.grant(credit_of(&message));
+            let response = WriteResponse::decode_from_slice(&message).unwrap();
+            assert_eq!(response.puts[0].status, PbStatus::OK);
+            versions.push(response.puts[0].version.as_option().unwrap().version_id);
+        }
+        assert!(versions.is_sorted_by(|a, b| a < b), "{versions:?}");
+        let (responses, status) = finish(&caller).await;
+        assert!(responses.is_empty());
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_sends_no_response_after_a_failed_write() {
+    let mut both_written = 0;
+    for n in 1..=10 {
+        simulate(async |env| {
+            let led = lead(&env, &[]).await;
+            let calls = Calls::new();
+            let (caller, served) = calls.stream(&led, "WriteStream", None);
+            let rejected = PutRequest {
+                sequence_key_delta: vec![1],
+                ..put("s", "v")
+            };
+            env.fs.pause_at(n);
+            write_on(&caller, &puts(vec![rejected])).await;
+            write_on(&caller, &puts(vec![put("a", "v")])).await;
+
+            let (responses, status) = finish(&caller).await;
+            assert!(responses.is_empty(), "{n}: {responses:?}");
+            assert_eq!(status.code(), Code::Unknown, "{n}");
+            assert!(
+                status.message().contains("invalid sequential key"),
+                "{n}: {status}"
+            );
+            served.await;
+            let (_, status) = calls.call(&led, "Write", &puts(vec![put("b", "v")])).await;
+            assert_eq!(status.code(), Code::Ok, "{n}: {}", status.message());
+            if led.get_leader().unwrap().commit_offset() == 2 {
+                both_written += 1;
+            }
+            Shard::close(led).await;
+        });
+    }
+    assert!(both_written > 0);
+}
+
+#[test]
+fn test_write_stream_ends_at_once_when_a_write_fails() {
+    simulate(async |env| {
+        let led = lead_with(&env, &[], 2).await;
+        let leader = led.get_leader().unwrap();
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        write_on(&caller, &puts(vec![put("a", "v")])).await;
+        settle(&led).await;
+        let freeze = FreezeShardRequest {
+            shard: SHARD,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let bytes = freeze.encode_to_vec();
+        let request = FreezeShardRequestView::decode_view(&bytes).unwrap();
+        leader.freeze(&request).await.unwrap();
+        write_on(&caller, &puts(vec![put("b", "v")])).await;
+
+        let (responses, status) = finish(&caller).await;
+        assert!(responses.is_empty(), "{responses:?}");
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader),
+            "{status}"
+        );
+        served.await;
+        let pending = leader.get_status().await;
+        assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_ends_while_waiting_for_a_response() {
+    simulate(async |env| {
+        let led = lead_with(&env, &[], 2).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        write_on(&caller, &puts(vec![put("a", "v")])).await;
+        settle(&led).await;
+        let pending = led.get_leader().unwrap().get_status().await;
+        assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
+
+        drop(caller);
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
+    simulate(async |env| {
+        let led = lead_with(&env, &[], 2).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let mut sent = 0;
+        while within(&led, caller.credit()).await {
+            caller.send(message(&puts(vec![put(format!("k-{sent}"), "v")])));
+            sent += 1;
+        }
+        assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+
+        drop(caller);
+        assert!(within(&led, served).await);
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let mut sent = 0;
+        while within(&led, caller.credit()).await {
+            let keys = (0..64).map(|j| put(format!("k-{sent}-{j}"), "v"));
+            caller.send(message(&puts(keys.collect())));
+            sent += 1;
+        }
+        assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+
+        caller.half_close();
+        let (responses, status) = finish(&caller).await;
+        assert_eq!(responses.len(), sent);
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_log_failure() {
+    let logs = capture_logs(|| {
+        complain("Failed", LeaderError::DatabaseReplaced);
+        complain("Redirected", LeaderError::NotLeader);
+        complain("Unavailable", LeaderError::Closed);
+        complain("Cancelled", LeaderError::Cancelled);
+    });
+    assert_eq!(logs.len(), 3, "{logs:?}");
+    assert!(logs[0].contains("WARN"), "{logs:?}");
+    assert!(logs[0].contains("Failed error="), "{logs:?}");
+    assert!(logs[1].contains("DEBUG"), "{logs:?}");
+    assert!(logs[1].contains("Redirected"), "{logs:?}");
+    assert!(logs[2].contains("DEBUG"), "{logs:?}");
+    assert!(logs[2].contains("Unavailable"), "{logs:?}");
 }
 
 #[test]
@@ -827,6 +1021,7 @@ fn test_public_rpc_server_call_cancelled_before_its_request() {
         let calls = Calls::new();
         let methods = [
             "Write",
+            "WriteStream",
             "Read",
             "List",
             "RangeScan",
@@ -918,6 +1113,10 @@ const SHARD: i64 = 1;
 /// The director of [`SHARD`], whose leader leads term 1 alone, with
 /// `features`.
 async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
+    lead_with(env, features, 1).await
+}
+
+async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Rc<Sd> {
     let director = env.shard(SHARD);
     let leader = director
         .get_or_create_leader(DEFAULT_NAMESPACE, None)
@@ -936,7 +1135,7 @@ async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
     let become_leader = BecomeLeaderRequest {
         shard: SHARD,
         term: 1,
-        replication_factor: 1,
+        replication_factor,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..BecomeLeaderRequest::default()
     };
@@ -949,6 +1148,22 @@ async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
         .await
         .unwrap();
     director
+}
+
+async fn settle(director: &Sd) {
+    director.runtime().sleep(Duration::from_secs(1)).await;
+}
+
+async fn within(director: &Sd, call: impl Future<Output = ()>) -> bool {
+    let mut call = pin!(call);
+    let mut settled = pin!(settle(director));
+    poll_fn(|cx| {
+        if call.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(true);
+        }
+        settled.as_mut().poll(cx).map(|()| false)
+    })
+    .await
 }
 
 /// The keys, from "a", that take two responses of a List and of a RangeScan.
