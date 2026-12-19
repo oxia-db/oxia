@@ -32,6 +32,7 @@ use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
 use super::*;
+use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::lead::leader_controller::tests::{
     become_leader, new_term as leader_new_term,
@@ -481,6 +482,7 @@ fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
             );
             if unanswered {
                 assert_eq!(fc.commit_offset(), 99);
+                assert_ne!(fc.status(), ServingStatus::FOLLOWER);
             }
             fc.close().await.unwrap();
             unanswered
@@ -1732,24 +1734,37 @@ fn test_follower_commit_offset_last_entry() {
 
 #[test]
 fn test_follower_controller_new_term_wakes_the_state_applier() {
-    simulate(async |env| {
-        let fc = env.replicating_follower().await;
-        env.append_uncommitted_entries(&fc, 2).await;
-        let stream = env.append_entries(&fc, 1);
-        stream.add_request(advertisement(1)).await;
-        env.eventually(|| fc.advertised_commit_offset.get() == 1)
-            .await;
-        assert!(matches!(
-            stream.cancel().await,
-            Err(FollowerError::Canceled)
-        ));
+    for last in [add_request(1, 2, &[("a", "2")], 1), advertisement(1)] {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            let held = fc.wal.hold_syncs().await;
+            let stream = env.append_entries(&fc, 1);
+            for offset in 0..2 {
+                stream
+                    .add_request(add_request(
+                        1,
+                        offset,
+                        &[("a", &offset.to_string())],
+                        INVALID_OFFSET,
+                    ))
+                    .await;
+            }
+            stream.add_request(last.clone()).await;
+            env.eventually(|| fc.advertised_commit_offset.get() == 1)
+                .await;
+            let canceled = env.runtime.spawn(stream.cancel());
+            yield_now().await;
+            drop(held);
+            assert!(matches!(canceled.await, Err(FollowerError::Canceled)));
+            assert_eq!(fc.commit_offset(), INVALID_OFFSET);
 
-        let res = new_term(&fc, 2).await.unwrap();
-        assert_eq!(res.commit_offset, Some(1));
-        env.eventually(|| fc.commit_offset() == 1).await;
-        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
-        fc.close().await.unwrap();
-    });
+            let res = new_term(&fc, 2).await.unwrap();
+            assert_eq!(res.commit_offset, Some(1));
+            env.eventually(|| fc.commit_offset() == 1).await;
+            assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+            fc.close().await.unwrap();
+        });
+    }
 }
 
 #[test]
@@ -1878,15 +1893,24 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
         .filter(|line| line.contains("State applier failed, retrying"))
         .count();
     assert!(retries > 1, "{logs:#?}");
+    assert!(reads_of(&logs, 0) >= 2, "{logs:#?}");
 }
 
 #[test]
-fn test_follower_controller_install_snapshot_while_applying_committed_entries() {
+fn test_follower_install_snapshot_while_applying_entries() {
+    install_snapshot_while_applying_entries(99);
+}
+
+#[test]
+fn test_follower_install_snapshot_below_applied_entries() {
+    install_snapshot_while_applying_entries(4);
+}
+
+fn install_snapshot_while_applying_entries(last: i64) {
     let mut logs = Vec::new();
-    let cases = [(true, 99), (false, 99), (true, 4), (false, 4)].map(|(restarted, last)| {
-        (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, last, seed, n)))
-    });
-    for (restarted, last, seed, n) in cases.into_iter().flatten() {
+    let cases = [true, false]
+        .map(|restarted| (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, seed, n))));
+    for (restarted, seed, n) in cases.into_iter().flatten() {
         logs.extend(capture_logs(|| {
             simulate_seed(seed, async |env| {
                 let mut fc = env.replicating_follower().await;
@@ -1910,11 +1934,26 @@ fn test_follower_controller_install_snapshot_while_applying_committed_entries() 
                 env.install_snapshot(&fc, &chunks).await.unwrap();
                 env.runtime.sleep(Duration::from_secs(1)).await;
                 assert_eq!(fc.commit_offset(), last);
+                let db_commit_offset = fc.db().unwrap().read_commit_offset().await;
+                assert_eq!(db_commit_offset.unwrap(), last);
                 assert_eq!(read_value(&fc, "a").await, None);
+                assert_eq!(read_value(&fc, "b").await, None);
                 let key = format!("key-{last}");
                 let value = format!("value-{last}");
                 assert_eq!(read_value(&fc, &key).await, Some(value));
+
+                let stream = env.append_entries(&fc, 1);
+                let mut append = add_request(1, last + 1, &[("b", "next")], last);
+                append.cumulative_acks_supported = true;
+                stream.add_request(append).await;
+                assert_eq!(stream.get_response().await, last + 1);
+                env.runtime.sleep(Duration::from_secs(1)).await;
+                assert_eq!(fc.commit_offset(), last);
+                stream.add_request(advertisement(last + 1)).await;
+                env.eventually(|| fc.commit_offset() == last + 1).await;
+                assert_eq!(read_value(&fc, "b").await.as_deref(), Some("next"));
                 fc.close().await.unwrap();
+                stream.join().await.unwrap_err();
             });
         }));
     }
@@ -2274,7 +2313,6 @@ fn test_follower_split_deferred_filter() {
                 .unwrap();
             assert!(found, "{key}");
         }
-        drop(db);
 
         let stream = env.append_entries(&fc, 1);
         let request = puts(vec![PutRequest {
@@ -2300,7 +2338,6 @@ fn test_follower_split_deferred_filter() {
             .await
             .unwrap();
         assert_eq!(response.version.version_id, 7);
-        drop(db);
         assert_split_test_keys(
             &fc,
             &[
@@ -2320,7 +2357,6 @@ fn test_follower_split_deferred_filter() {
             db.deferred_split_filter().as_deref(),
             Some(&expected_filter)
         );
-        drop(db);
         assert_split_test_keys(&fc, &snapshot).await;
         fc.close().await.unwrap();
     });
@@ -2370,6 +2406,469 @@ fn test_follower_split_deferred_filter_notifications() {
             fc.close().await.unwrap();
         });
     }
+}
+
+#[test]
+fn test_follower_crash_after_wal_trim() {
+    let wal_options = || wal::FactoryOptions {
+        base_dir: "wal".into(),
+        log: wal::Options {
+            segment_size: 4 * 1024,
+            sync_data: true,
+        },
+        trimmer: wal::TrimmerOptions {
+            retention: Duration::from_secs(3600),
+            check_interval: Duration::from_secs(60),
+        },
+    };
+    simulate(async |env| {
+        let wal = wal::Factory::new(env.fs.clone(), env.runtime.clone(), wal_options());
+        let fc = FollowerController::new(
+            Rc::clone(&env.kv),
+            &wal,
+            env.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap();
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        let value = "v".repeat(500);
+        let timestamp = fc.now_millis();
+        for offset in 0..=20 {
+            let key = format!("key-{offset:02}");
+            let mut append = add_request(1, offset, &[(&key, &value)], offset - 1);
+            append.entry.as_option_mut().unwrap().timestamp = timestamp;
+            stream.add_request(append).await;
+        }
+        env.eventually(|| fc.commit_offset() == 19).await;
+        assert_eq!(fc.wal.first_offset(), 0);
+
+        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
+        assert_eq!(fc.wal.first_offset(), 19);
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let wal = wal::Factory::new(env.fs.clone(), env.runtime.clone(), wal_options());
+        let fc = FollowerController::new(
+            Rc::clone(&crashed.kv),
+            &wal,
+            env.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(fc.wal.first_offset() > 0);
+        assert_eq!(fc.commit_offset(), 19);
+
+        new_term(&fc, 2).await.unwrap();
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 21, &[("key-21", &value)], 21))
+            .await;
+        env.eventually(|| fc.commit_offset() == 21).await;
+        for offset in 0..=21 {
+            let key = format!("key-{offset:02}");
+            assert_eq!(read_value(&fc, &key).await, Some(value.clone()), "{key}");
+        }
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
+}
+
+#[test]
+fn test_follower_applies_received_entries_without_reading_wal() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            let stream = env.append_entries(&fc, 1);
+            for offset in 0..10 {
+                let value = format!("v{offset}");
+                stream
+                    .add_request(add_request(1, offset, &[("k", &value)], offset - 1))
+                    .await;
+                assert_eq!(stream.get_response().await, offset);
+                env.eventually(|| fc.commit_offset() == offset - 1).await;
+            }
+            stream.add_request(advertisement(9)).await;
+            env.eventually(|| fc.commit_offset() == 9).await;
+            assert_eq!(read_value(&fc, "k").await.as_deref(), Some("v9"));
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+        });
+    });
+    for offset in 0..10 {
+        assert_eq!(reads_of(&logs, offset), 0, "{offset}: {logs:#?}");
+    }
+}
+
+#[test]
+fn test_follower_reads_each_committed_entry_once() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            env.append_uncommitted_entries(&fc, 10).await;
+            let stream = env.append_entries(&fc, 1);
+            for offset in 0..10 {
+                stream.add_request(advertisement(offset)).await;
+                env.eventually(|| fc.commit_offset() == offset).await;
+            }
+            assert_eq!(read_value(&fc, "a").await.as_deref(), Some("9"));
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+        });
+    });
+    for offset in 0..10 {
+        assert_eq!(reads_of(&logs, offset), 1, "{offset}: {logs:#?}");
+    }
+}
+
+#[test]
+fn test_follower_reads_entries_past_appended_bound_from_wal() {
+    let entries = MAX_APPENDED_ENTRIES as i64 + 10;
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            let stream = env.append_entries(&fc, 1);
+            for offset in 0..entries {
+                let value = format!("v{offset}");
+                stream
+                    .add_request(add_request(1, offset, &[("k", &value)], INVALID_OFFSET))
+                    .await;
+                assert_eq!(stream.get_response().await, offset);
+            }
+            stream.add_request(advertisement(entries - 1)).await;
+            env.eventually(|| fc.commit_offset() == entries - 1).await;
+            let last = format!("v{}", entries - 1);
+            assert_eq!(read_value(&fc, "k").await, Some(last));
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+        });
+    });
+    for offset in 0..entries {
+        let reads = usize::from(offset >= MAX_APPENDED_ENTRIES as i64);
+        assert_eq!(reads_of(&logs, offset), reads, "{offset}");
+    }
+}
+
+#[test]
+fn test_follower_applies_entries_once_synced() {
+    let mut lagged = false;
+    for seed in 0..16 {
+        let mut applied_while_held = INVALID_OFFSET;
+        let logs = capture_logs(|| {
+            applied_while_held = simulate_seed(seed, async |env| {
+                let fc = env.replicating_follower().await;
+                let stream = env.append_entries(&fc, 1);
+                let held = fc.wal.hold_syncs().await;
+                stream
+                    .add_request(add_request(1, 0, &[("k", "v0")], INVALID_OFFSET))
+                    .await;
+                env.eventually(|| fc.last_appended_offset.get() == 0).await;
+                drop(held);
+                stream
+                    .add_request(add_request(1, 1, &[("k", "v1")], 1))
+                    .await;
+                let held = fc.wal.hold_syncs().await;
+                env.runtime.sleep(Duration::from_secs(1)).await;
+                let applied_while_held = fc.commit_offset();
+                assert!(applied_while_held <= fc.wal.last_offset());
+                drop(held);
+
+                stream.add_request(advertisement(1)).await;
+                env.eventually(|| fc.commit_offset() == 1).await;
+                assert_eq!(read_value(&fc, "k").await.as_deref(), Some("v1"));
+                fc.close().await.unwrap();
+                stream.join().await.unwrap_err();
+                applied_while_held
+            });
+        });
+        let lag = logs.iter().any(|line| {
+            line.contains("Apply committed entries")
+                && line.contains("max_inclusive=1")
+                && line.contains("head_offset=0")
+        });
+        if lag {
+            assert_eq!(applied_while_held, 0, "{seed}");
+        }
+        lagged |= lag;
+    }
+    assert!(lagged);
+}
+
+#[test]
+fn test_follower_applies_entries_replaced_after_truncate() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            let stream = env.append_entries(&fc, 1);
+            for offset in 0..5 {
+                let key = format!("k{offset}");
+                stream
+                    .add_request(add_request(1, offset, &[(&key, "term-1")], INVALID_OFFSET))
+                    .await;
+                assert_eq!(stream.get_response().await, offset);
+            }
+            assert!(matches!(
+                stream.cancel().await,
+                Err(FollowerError::Canceled)
+            ));
+
+            new_term(&fc, 2).await.unwrap();
+            truncate(&fc, 2, 1, 1).await.unwrap();
+            let stream = env.append_entries(&fc, 2);
+            for offset in 2..5 {
+                let key = format!("k{offset}");
+                stream
+                    .add_request(add_request(2, offset, &[(&key, "term-2")], 4))
+                    .await;
+                assert_eq!(stream.get_response().await, offset);
+            }
+            env.eventually(|| fc.commit_offset() == 4).await;
+            for offset in 0..5 {
+                let expected = if offset < 2 { "term-1" } else { "term-2" };
+                let value = read_value(&fc, &format!("k{offset}")).await;
+                assert_eq!(value.as_deref(), Some(expected), "{offset}");
+            }
+            fc.close().await.unwrap();
+            stream.join().await.unwrap_err();
+        });
+    });
+    for offset in 0..5 {
+        let reads = usize::from(offset < 2);
+        assert_eq!(reads_of(&logs, offset), reads, "{offset}: {logs:#?}");
+    }
+}
+
+#[test]
+fn test_follower_new_term_waits_for_pending_syncs() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+
+        let held = fc.wal.hold_syncs().await;
+        stream
+            .add_request(add_request(1, 1, &[("a", "1")], INVALID_OFFSET))
+            .await;
+        env.eventually(|| get_status(&fc).unwrap().head_offset == 1)
+            .await;
+        let done = Rc::new(Cell::new(false));
+        let fenced = {
+            let (fc, done) = (Rc::clone(&fc), Rc::clone(&done));
+            env.runtime.spawn(async move {
+                let res = new_term(&fc, 2).await;
+                done.set(true);
+                res
+            })
+        };
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!done.get());
+
+        drop(held);
+        let res = fenced.await.unwrap();
+        assert_eq!(head(&res), (1, 1));
+        assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_follower_controller_applies_new_term_options() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.close().await.unwrap();
+
+        let bytes = NewTermOptions {
+            enable_notifications: false,
+            ..NewTermOptions::default()
+        }
+        .encode_to_vec();
+        let options = NewTermOptionsView::decode_view(&bytes).unwrap();
+        let fc = FollowerController::new(
+            Rc::clone(&env.kv),
+            &env.wal,
+            env.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            Some(&options),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fc.term(), 1);
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        let mut reader = fc.db().unwrap().notifications_reader(0);
+        let read = reader.wait().await;
+        assert!(
+            matches!(read, Err(DbError::NotificationsDisabled)),
+            "{read:?}"
+        );
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_follower_controller_fails_when_database_open_fails() {
+    simulate(async |env| {
+        env.fs.fail_at(1);
+        let opened = FollowerController::new(
+            Rc::clone(&env.kv),
+            &env.wal,
+            env.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await;
+        env.fs.stop_failing();
+        let err = opened.unwrap_err();
+        assert!(matches!(err, FollowerError::Db(_)), "{err}");
+        env.open().await.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_close_reports_wal_close_error() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            append(&fc, 1, 0..1).await;
+            env.fs.fail_at(1);
+            let err = fc.close().await.unwrap_err();
+            env.fs.stop_failing();
+            assert!(matches!(err, FollowerError::Wal(_)), "{err}");
+            fc.close().await.unwrap();
+        });
+    });
+    let closed = |line: &&String| line.contains("Follower controller closed");
+    assert!(
+        logs.iter()
+            .filter(closed)
+            .all(|line| line.contains("Follower controller closed with error")),
+        "{logs:#?}"
+    );
+    assert_eq!(logs.iter().filter(closed).count(), 1, "{logs:#?}");
+}
+
+#[test]
+fn test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let fc = env.replicating_follower().await;
+            env.append_uncommitted_entries(&fc, 3).await;
+            fc.close().await.unwrap();
+            let fc = env.open().await;
+            truncate(&fc, 1, 1, 2).await.unwrap();
+
+            let stream = env.append_entries(&fc, 1);
+            env.fs.fail_at(1);
+            stream.add_request(advertisement(1)).await;
+            env.eventually(|| fc.advertised_commit_offset.get() == 1)
+                .await;
+            assert!(matches!(
+                stream.cancel().await,
+                Err(FollowerError::Canceled)
+            ));
+
+            let res = new_term(&fc, 2).await.unwrap();
+            assert_eq!(res.commit_offset, Some(1));
+            assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+
+            env.eventually(|| fc.commit_offset() == 1).await;
+            let res = truncate(&fc, 2, INVALID_TERM, 1).await.unwrap();
+            assert_eq!(res.head_entry_id.offset, 1);
+            assert_eq!(fc.commit_offset(), 1);
+            fc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("Error reading committed entry")),
+        "{logs:#?}"
+    );
+}
+
+#[test]
+fn test_follower_controller_process_committed_entries_loop_stops_after_max_inclusive() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let generation = fc.snapshot_generation.get();
+        let mut callback = WrapperUpdateCallback::default();
+        fc.apply_wal_entries(generation, INVALID_OFFSET, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        fc.apply_wal_entries(generation, 0, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), 0);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_process_committed_entries_loop_stops_at_wal_end() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let generation = fc.snapshot_generation.get();
+        let mut callback = WrapperUpdateCallback::default();
+        fc.apply_wal_entries(generation, 5, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), 1);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        drop(caller);
+        let err = fc.install_snapshot(end).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                FollowerError::Unavailable { context, .. }
+                    if context == "failed to read first snapshot chunk"
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_delete_fails_when_close_fails() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..1).await;
+        env.fs.fail_at(1);
+        let err = delete(&fc, 1).await.unwrap_err();
+        env.fs.stop_failing();
+        assert!(
+            matches!(
+                &err,
+                FollowerError::Unavailable { context, source }
+                    if context == "delete follower failed" && matches!(**source, FollowerError::Wal(_))
+            ),
+            "{err}"
+        );
+    });
 }
 
 struct Env<F: Fs = SimFs> {
@@ -2991,4 +3490,11 @@ impl<F: Fs + 'static> FollowerController<F> {
             self.split_parent_hash_range.borrow().clone(),
         )
     }
+}
+
+fn reads_of(logs: &[String], offset: i64) -> usize {
+    let field = format!(" offset={offset}");
+    logs.iter()
+        .filter(|line| line.contains("Reading entry") && line.ends_with(&field))
+        .count()
 }

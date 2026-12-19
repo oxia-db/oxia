@@ -2028,3 +2028,9 @@ fn wal_metric(name: &str, namespace: &str) -> Option<f64> {
         labels.contains(&namespace).then(|| value.parse().unwrap())
     })
 }
+
+impl<F: Fs> Wal<F> {
+    pub(crate) async fn hold_syncs(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.syncs.lock().await
+    }
+}
