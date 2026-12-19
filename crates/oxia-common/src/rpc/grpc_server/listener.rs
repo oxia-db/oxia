@@ -28,7 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -44,7 +44,9 @@ use compio_tls::rustls::ServerConfig;
 use oxia_runtime::{JoinHandle, Runtime};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use super::{Call, HANDSHAKE_TIMEOUT, Service, serve_connection_from};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use super::{Call, ConnectionError, HANDSHAKE_TIMEOUT, Service, serve_connection_from};
 use crate::rpc::auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use crate::rpc::grpc::Status;
 use crate::rpc::grpcmetrics::RpcType;
@@ -124,8 +126,44 @@ impl GrpcServer {
         // compio's drivers of Unix keep no state of a socket: they only make it
         // non-blocking, where they poll
         let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
+        let listener = Tcp { listener, address };
+        let tls = Tls(tls.map(TlsAcceptor::from));
+        GrpcServer::accepting(runtime, name, listener, service, tls, authentication)
+    }
+
+    /// Starts a server of `service` on the connections of `listener`, which
+    /// it accepts on a task of `runtime`, as [`serve`](Self::serve) does on a
+    /// socket, without TLS: the connections of a simulation, in memory.
+    pub fn serve_on<S, L>(
+        runtime: &Runtime,
+        name: &str,
+        listener: L,
+        service: Rc<S>,
+        authentication: Option<Rc<dyn AuthenticationProvider>>,
+    ) -> GrpcServer
+    where
+        S: Service,
+        L: Listener,
+        L::Stream: AsyncRead + AsyncWrite + Unpin,
+    {
+        GrpcServer::accepting(runtime, name, listener, service, Plain, authentication)
+    }
+
+    fn accepting<S, L, H>(
+        runtime: &Runtime,
+        name: &str,
+        listener: L,
+        service: Rc<S>,
+        handshake: H,
+        authentication: Option<Rc<dyn AuthenticationProvider>>,
+    ) -> GrpcServer
+    where
+        S: Service,
+        L: Listener,
+        H: Handshake<L::Stream>,
+    {
+        let address = listener.local_addr();
         let closing = Rc::<Closing>::default();
-        let acceptor = tls.map(TlsAcceptor::from);
         let accepting = match authentication {
             None => runtime.spawn(accept_loop(
                 runtime.clone(),
@@ -133,7 +171,7 @@ impl GrpcServer {
                 address,
                 listener,
                 service,
-                acceptor,
+                handshake,
                 Rc::clone(&closing),
             )),
             Some(provider) => runtime.spawn(accept_loop(
@@ -145,7 +183,7 @@ impl GrpcServer {
                     delegator: GrpcAuthenticationDelegator::new(runtime.clone(), provider),
                     service,
                 }),
-                acceptor,
+                handshake,
                 Rc::clone(&closing),
             )),
         };
@@ -227,29 +265,50 @@ pub async fn bind(
         .map_err(|source| StartError::new(name, bind_address, source))
 }
 
+/// What a [`GrpcServer`] accepts its connections from, in place of a socket
+/// of TCP: the connections in memory of a simulation.
+pub trait Listener: 'static {
+    /// A connection that it accepts.
+    type Stream: 'static;
+
+    /// The address that it listens on, which the server's logs and
+    /// [`port`](GrpcServer::port) give.
+    fn local_addr(&self) -> SocketAddr;
+
+    /// The next connection, and the address of its client. An error that the
+    /// system calls temporary, such as `EMFILE`, is retried after a backoff,
+    /// as grpc-go's `Serve` does; any other stops the server.
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, SocketAddr)>>;
+
+    /// Stops listening, once the server stops accepting.
+    fn close(self) -> impl Future<Output = ()>;
+}
+
 /// Accepts the connections of `listener`, and serves each on a task of its
-/// own, until the server closes or an accept fails for good, as grpc-go's
-/// `Serve` does. It then closes `listener`.
-async fn accept_loop<S: Service>(
+/// own, after `handshake`, until the server closes or an accept fails for
+/// good, as grpc-go's `Serve` does. It then closes `listener`.
+async fn accept_loop<S: Service, L: Listener, H: Handshake<L::Stream>>(
     runtime: Runtime,
     name: String,
     address: SocketAddr,
-    listener: TcpListener,
+    listener: L,
     service: Rc<S>,
-    tls: Option<TlsAcceptor>,
+    handshake: H,
     closing: Rc<Closing>,
 ) {
     let waiter = Closing::waiter(&closing);
     let mut backoff = Backoff::default();
     loop {
-        let error = match waiter.unless_closed(accept(&listener)).await {
+        let error = match waiter.unless_closed(listener.accept()).await {
             None => break,
             Some(Ok((stream, peer))) => {
                 backoff.reset();
                 let waiter = Closing::waiter(&closing);
                 let service = Rc::clone(&service);
                 let connection =
-                    serve_tcp(runtime.clone(), stream, peer, service, tls.clone(), waiter);
+                    handshake
+                        .clone()
+                        .serve(runtime.clone(), stream, peer, service, waiter);
                 runtime.spawn(connection).detach();
                 continue;
             }
@@ -275,47 +334,85 @@ async fn accept_loop<S: Service>(
             break;
         }
     }
-    // An accept that was cancelled holds the listener until the cancellation
-    // completes, and closing waits for it: the port is free once the task
-    // ends. Go ignores the failure of a close, which leaves nothing to undo.
-    let _ = listener.close().await;
+    listener.close().await;
 }
 
-/// Serves the calls of the connection `stream` from `peer`, over TLS with
-/// `tls`, until the connection ends or the server closes.
-async fn serve_tcp<S: Service>(
-    runtime: Runtime,
-    stream: TcpStream,
-    peer: SocketAddr,
-    service: Rc<S>,
-    tls: Option<TlsAcceptor>,
-    waiter: Waiter,
-) {
-    let served = match tls {
-        None => {
-            let io = TcpIo::new(stream);
-            serve_connection_from(runtime, io, Some(peer), service, waiter.closed()).await
-        }
-        Some(acceptor) => {
-            let handshake = runtime.timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
-            let stream = match waiter.unless_closed(handshake).await {
-                None => return,
-                Some(Ok(Ok(stream))) => stream,
-                Some(Ok(Err(error))) => {
-                    // grpc-go logs these at its level of warnings, which
-                    // Oxia's logger doesn't print
-                    tracing::debug!(%peer, %error, "Failed to complete security handshake");
-                    return;
-                }
-                Some(Err(_)) => {
-                    tracing::debug!(%peer, "Failed to complete security handshake in time");
-                    return;
-                }
-            };
-            let io = TlsIo::new(stream);
-            serve_connection_from(runtime, io, Some(peer), service, waiter.closed()).await
-        }
-    };
+/// What a connection goes through before its calls are served.
+trait Handshake<T>: Clone + 'static {
+    /// Serves the calls of the connection `stream` from `peer`, until the
+    /// connection ends or the server closes.
+    fn serve<S: Service>(
+        self,
+        runtime: Runtime,
+        stream: T,
+        peer: SocketAddr,
+        service: Rc<S>,
+        waiter: Waiter,
+    ) -> impl Future<Output = ()>;
+}
+
+/// TLS, if any, on a connection of TCP.
+#[derive(Clone)]
+struct Tls(Option<TlsAcceptor>);
+
+impl Handshake<TcpStream> for Tls {
+    async fn serve<S: Service>(
+        self,
+        runtime: Runtime,
+        stream: TcpStream,
+        peer: SocketAddr,
+        service: Rc<S>,
+        waiter: Waiter,
+    ) {
+        let served = match self.0 {
+            None => {
+                let io = TcpIo::new(stream);
+                serve_connection_from(runtime, io, Some(peer), service, waiter.closed()).await
+            }
+            Some(acceptor) => {
+                let handshake = runtime.timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
+                let stream = match waiter.unless_closed(handshake).await {
+                    None => return,
+                    Some(Ok(Ok(stream))) => stream,
+                    Some(Ok(Err(error))) => {
+                        // grpc-go logs these at its level of warnings, which
+                        // Oxia's logger doesn't print
+                        tracing::debug!(%peer, %error, "Failed to complete security handshake");
+                        return;
+                    }
+                    Some(Err(_)) => {
+                        tracing::debug!(%peer, "Failed to complete security handshake in time");
+                        return;
+                    }
+                };
+                let io = TlsIo::new(stream);
+                serve_connection_from(runtime, io, Some(peer), service, waiter.closed()).await
+            }
+        };
+        log_failure(peer, served);
+    }
+}
+
+/// None: HTTP/2 from the first byte.
+#[derive(Clone)]
+struct Plain;
+
+impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Handshake<I> for Plain {
+    async fn serve<S: Service>(
+        self,
+        runtime: Runtime,
+        stream: I,
+        peer: SocketAddr,
+        service: Rc<S>,
+        waiter: Waiter,
+    ) {
+        let served =
+            serve_connection_from(runtime, stream, Some(peer), service, waiter.closed()).await;
+        log_failure(peer, served);
+    }
+}
+
+fn log_failure(peer: SocketAddr, served: Result<(), ConnectionError>) {
     if let Err(error) = served {
         // grpc-go logs these at its level of information, which it doesn't
         // print unless asked to
@@ -344,12 +441,33 @@ impl<S: Service> Service for Authenticated<S> {
     }
 }
 
-/// Accepts a connection of `listener`, with the options that Go sets on the
+/// A socket of TCP, whose connections get the options that Go sets on the
 /// connections it accepts.
-async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
-    let (stream, peer) = listener.accept().await?;
-    tcp::set_options(&stream);
-    Ok((stream, peer))
+struct Tcp {
+    listener: TcpListener,
+    address: SocketAddr,
+}
+
+impl Listener for Tcp {
+    type Stream = TcpStream;
+
+    fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        let (stream, peer) = self.listener.accept().await?;
+        tcp::set_options(&stream);
+        Ok((stream, peer))
+    }
+
+    async fn close(self) {
+        // An accept that was cancelled holds the listener until the
+        // cancellation completes, and closing waits for it: the port is free
+        // once the task ends. Go ignores the failure of a close, which leaves
+        // nothing to undo.
+        let _ = self.listener.close().await;
+    }
 }
 
 /// How long the accept loop waits after an accept that failed, as grpc-go's

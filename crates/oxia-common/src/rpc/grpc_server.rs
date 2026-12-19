@@ -68,7 +68,7 @@ mod listener;
 mod tests;
 
 pub(crate) use listener::Backoff;
-pub use listener::{GrpcServer, StartError, bind};
+pub use listener::{GrpcServer, Listener, StartError, bind};
 
 /// The calls that a server serves.
 pub trait Service: 'static {

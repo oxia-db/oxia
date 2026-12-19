@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::error::Error as _;
 use std::io::Write;
 use std::net::TcpListener as StdListener;
@@ -25,6 +25,8 @@ use compio_tls::rustls::pki_types::ServerName;
 use h2::client::SendRequest;
 use http::{HeaderValue, Request};
 use socket2::SockRef;
+use tokio::io::DuplexStream;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::*;
 use crate::rpc::auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
@@ -484,6 +486,34 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
     });
 }
 
+/// A server on a listener of its own serves the calls of the connections it
+/// hands over, in a simulation, and closes the listener when it closes.
+#[test]
+fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
+    let simulation = oxia_runtime::Simulation::new(1);
+    let runtime = simulation.runtime();
+    simulation.block_on(async {
+        let (listener, connections) = MemoryListener::new();
+        let closed = Rc::clone(&listener.closed);
+        let server = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime), None);
+        assert_eq!(server.port(), 6649);
+        let (client, served) = tokio::io::duplex(1 << 16);
+        let peer = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 40000));
+        connections.send((served, peer)).unwrap();
+        let (requests, connection) = h2::client::handshake(client).await.unwrap();
+        runtime
+            .spawn(async move {
+                let _ = connection.await;
+            })
+            .detach();
+        let answered = call(&requests, unary(), b"in memory").await;
+        assert_eq!(answered, (vec![Bytes::from("in memory")], OK.to_owned()));
+        assert!(!closed.get());
+        server.close().await;
+        assert!(closed.get());
+    });
+}
+
 /// An accept that fails for good stops the server, which logs it, and the
 /// server still closes, as in Go: here on a socket that doesn't listen.
 #[test]
@@ -501,9 +531,9 @@ fn test_grpc_server_serve_logs_failure() {
                 runtime.clone(),
                 "test".to_owned(),
                 address,
-                listener,
+                Tcp { listener, address },
                 Echo::new(&runtime),
-                None,
+                Tls(None),
                 Rc::clone(&closing),
             );
             let server = GrpcServer {
@@ -785,16 +815,16 @@ fn test_bind_shares_the_connections_of_the_port() {
 /// A connection is accepted with the options of Go's: `TCP_NODELAY`, and its
 /// keep-alive, which the system's connections don't have.
 #[test]
-fn test_accept_sets_the_options_of_go() {
+fn test_tcp_accept_sets_the_options_of_go() {
     run(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let listener = Tcp { listener, address };
+        let client = TcpStream::connect(address).await.unwrap();
         let client = SockRef::from(&client);
         assert!(!client.tcp_nodelay().unwrap());
         assert!(!client.keepalive().unwrap());
-        let (stream, peer) = accept(&listener).await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         assert_eq!(peer, client.local_addr().unwrap().as_socket().unwrap());
         let socket = SockRef::from(&stream);
         assert!(socket.tcp_nodelay().unwrap());
@@ -813,13 +843,13 @@ fn test_accept_sets_the_options_of_go() {
 /// ends the connection: in a simulation, whose clock goes on while the
 /// handshake, which only compio's runtime would complete, never does.
 #[test]
-fn test_serve_tcp_ends_a_handshake_that_takes_too_long() {
+fn test_tls_serve_ends_a_handshake_that_takes_too_long() {
     run(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
-        let (stream, peer) = accept(&listener).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let listener = Tcp { listener, address };
+        let _client = TcpStream::connect(address).await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         let dir = TempDir::new("listener-tls-timeout");
         let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
         let acceptor = TlsAcceptor::from(tls.unwrap());
@@ -830,14 +860,7 @@ fn test_serve_tcp_ends_a_handshake_that_takes_too_long() {
         let service = Echo::new(&runtime);
         let start = runtime.now();
 
-        let served = serve_tcp(
-            runtime.clone(),
-            stream,
-            peer,
-            service,
-            Some(acceptor),
-            waiter,
-        );
+        let served = Tls(Some(acceptor)).serve(runtime.clone(), stream, peer, service, waiter);
         simulation.block_on(served);
 
         assert_eq!(runtime.now() - start, HANDSHAKE_TIMEOUT);
@@ -1151,5 +1174,40 @@ impl AuthenticationProvider for TokenProvider {
                 )),
             }
         })
+    }
+}
+
+/// A listener of connections in memory, which the test hands over through
+/// its sender, on port 6649 of 10.0.0.1.
+struct MemoryListener {
+    connections: RefCell<UnboundedReceiver<(DuplexStream, SocketAddr)>>,
+    closed: Rc<Cell<bool>>,
+}
+
+impl MemoryListener {
+    fn new() -> (MemoryListener, UnboundedSender<(DuplexStream, SocketAddr)>) {
+        let (sender, connections) = unbounded_channel();
+        let listener = MemoryListener {
+            connections: RefCell::new(connections),
+            closed: Rc::default(),
+        };
+        (listener, sender)
+    }
+}
+
+impl Listener for MemoryListener {
+    type Stream = DuplexStream;
+
+    fn local_addr(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 6649))
+    }
+
+    async fn accept(&self) -> io::Result<(DuplexStream, SocketAddr)> {
+        let next = poll_fn(|cx| self.connections.borrow_mut().poll_recv(cx)).await;
+        next.ok_or_else(|| io::Error::other("no more connections"))
+    }
+
+    async fn close(self) {
+        self.closed.set(true);
     }
 }
