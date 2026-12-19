@@ -64,6 +64,21 @@ pub fn unsupported(
     features.into_iter().filter(|f| !is_supported(*f)).collect()
 }
 
+/// The features of `required` that `available` doesn't hold, in the order and
+/// with the repetitions of `required`, as Go's `Missing`.
+///
+/// The data server checks with it that an ensemble or a follower supports
+/// every feature that a shard needs: the result is empty when it does.
+pub fn missing(
+    required: impl IntoIterator<Item = EnumValue<Feature>>,
+    available: &[EnumValue<Feature>],
+) -> Vec<EnumValue<Feature>> {
+    required
+        .into_iter()
+        .filter(|f| !available.contains(f))
+        .collect()
+}
+
 /// A set of supported features, such as those that a shard enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features(u64);

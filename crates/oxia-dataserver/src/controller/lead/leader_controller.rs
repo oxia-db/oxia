@@ -529,9 +529,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             );
         })?;
 
-        let enabled = self.db()?.features().iter().map(EnumValue::from);
-        let supported: Vec<_> = request.features_supported.iter().copied().collect();
-        let missing: Vec<_> = enabled.filter(|f| !supported.contains(f)).collect();
+        let missing = feature::missing(
+            self.db()?.features().iter().map(EnumValue::from),
+            &request.features_supported,
+        );
         if !missing.is_empty() {
             tracing::warn!(
                 namespace = self.namespace,
@@ -914,11 +915,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 required.extend(self.db()?.features().iter().map(EnumValue::from));
                 required.sort_by_key(EnumValue::to_i32);
                 required.dedup();
-                let supported: Vec<_> = features.supported.iter().copied().collect();
-                let missing: Vec<_> = required
-                    .into_iter()
-                    .filter(|f| !supported.contains(f))
-                    .collect();
+                let missing = feature::missing(required, &features.supported);
                 if !missing.is_empty() {
                     tracing::warn!(
                         namespace = self.namespace,
