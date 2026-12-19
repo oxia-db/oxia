@@ -58,8 +58,7 @@ use oxia_proto::io::oxia::proto::v1::{
     RangeScanRequestView, Status, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::__buffa::view::oneof::control_request;
-use oxia_proto::proto::ControlRequestView;
-use oxia_proto::proto::StorageEntryView;
+use oxia_proto::proto::{ControlRequestView, StorageEntryView};
 use oxia_proto::replication::{Feature, ShardStats};
 use oxia_runtime::{Instant, Runtime};
 use roble::{FileFs, Fs};

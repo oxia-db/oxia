@@ -17,8 +17,7 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::wal::ReadWriteSegment;
-use crate::wal::codec::tests::GO_LOGS_DIR;
-use crate::wal::codec::tests::{GO_LOGS, go_log_entry, log_segments};
+use crate::wal::codec::tests::{GO_LOGS, GO_LOGS_DIR, go_log_entry, log_segments};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, copy_go_log, corrupt_payload,

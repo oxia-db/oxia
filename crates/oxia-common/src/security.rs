@@ -22,9 +22,8 @@
 //! keep the TLS 1.2 ones that they list, as Go does; and a client names the
 //! server it expects beside its configuration, in [`ClientTlsConfig`].
 
-use std::fmt;
-use std::io;
 use std::sync::{Arc, OnceLock};
+use std::{fmt, io};
 
 use compio_tls::rustls::client::ResolvesClientCert;
 use compio_tls::rustls::client::danger::{

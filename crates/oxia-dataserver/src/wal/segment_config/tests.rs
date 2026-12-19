@@ -15,9 +15,8 @@
 use std::{fs, io};
 
 use oxia_runtime::Simulation;
-use roble::FileFs;
 use roble::sim::{SimDisk, SimFs};
-use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
+use roble::{DirEntry, DiskUsage, FileFs, ReadBuf, WriteBuf};
 
 use super::*;
 use crate::db::tests::Logs;

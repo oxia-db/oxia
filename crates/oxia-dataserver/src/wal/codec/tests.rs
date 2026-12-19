@@ -13,10 +13,9 @@
 // limitations under the License.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::hint::black_box;
 use std::path::Path;
-use std::ptr;
+use std::{fs, ptr};
 
 use buffa::Message;
 use oxia_alloc_counter::allocations;

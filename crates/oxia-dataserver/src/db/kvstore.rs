@@ -39,15 +39,14 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::fmt;
 use std::future::Future;
-use std::io;
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fmt, io};
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;

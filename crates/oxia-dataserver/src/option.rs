@@ -18,12 +18,10 @@
 //! As in Go, a value that isn't set is the zero value of its key, and its
 //! default replaces it: a key that is `0` or empty has its default too.
 
-use std::env;
-use std::fs;
-use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::{env, fs, io};
 
 use oxia_common::codec::{self, CodecError, null_as_default};
 use oxia_common::constant::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};

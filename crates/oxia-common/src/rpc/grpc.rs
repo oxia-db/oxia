@@ -30,10 +30,9 @@ use std::fmt;
 use std::io::IoSlice;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::alphabet;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD_NO_PAD};
+use base64::{Engine, alphabet};
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use bytes::{Buf, Bytes, BytesMut};

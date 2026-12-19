@@ -21,9 +21,8 @@ use oxia_common::hash::xxh332;
 use oxia_common::metric::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
-    DeleteRequest, PutRequest, WriteRequest,
+    DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };
-use oxia_proto::io::oxia::proto::v1::{HashRange, Status, WriteResponse};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use oxia_proto::replication::{
     DeleteShardRequest, DeleteShardRequestView, LogEntryView, ServingStatus,
