@@ -222,6 +222,21 @@ fn test_segment_config_remove_files_fails_on_filesystem_errors() {
 }
 
 #[test]
+fn test_remove_file_if_exists() {
+    simulate(async |fs| {
+        fs.mkdir_all(Path::new(DIR)).await.unwrap();
+        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        config.remove_files(&fs).await.unwrap();
+
+        create_file(&fs, &config.txn_path, b"txn").await;
+        create_file(&fs, &config.idx_path, b"idx").await;
+        assert_eq!(fs.list(Path::new(DIR)).await.unwrap().len(), 2);
+        config.remove_files(&fs).await.unwrap();
+        assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
+    });
+}
+
+#[test]
 fn test_get_or_create_returns_stat_error() {
     let dir = TempDir::new("stat-error");
     let file = dir.0.join("file");
