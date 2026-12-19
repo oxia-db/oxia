@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-testing"
-description = "The Maelstrom node of the Rust data server, as oxiad/maelstrom is in Go"
+description = "The simulated cluster and the Maelstrom node of the Rust data server (not shipped)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -41,6 +41,7 @@ buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
 tracing-subscriber.workspace = true
 
 [lints]

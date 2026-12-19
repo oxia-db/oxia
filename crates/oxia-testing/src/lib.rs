@@ -13,10 +13,11 @@
 // limitations under the License.
 
 //! What tests the Rust data server from outside it, as the Go code has it
-//! beside the server: the node that Maelstrom runs, as `oxiad/maelstrom`
-//! (docs/rust/5-testing.md).
+//! beside the server: the node that Maelstrom runs, as `oxiad/maelstrom`, and
+//! the simulation of a cluster (docs/rust/5-testing.md).
 
 pub mod maelstrom;
+pub mod sim;
 
 /// The messages of `replication.proto` and `client.proto`, in protobuf's JSON
 /// mapping, which the Maelstrom nodes exchange.
