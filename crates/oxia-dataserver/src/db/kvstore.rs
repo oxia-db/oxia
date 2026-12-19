@@ -54,6 +54,7 @@ use opentelemetry::metrics::MeterProvider;
 use oxia_common::compare::{Encoder, PrefixRanges};
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
+use oxia_common::failpoint;
 use oxia_common::metric::{
     Counter, Histogram, LatencyHistogram, Unit, labels_for_shard, new_bytes_histogram,
     new_count_histogram, new_counter, new_latency_histogram,
@@ -91,6 +92,11 @@ pub const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
 /// How long a database keeps its notification batches when the factory is
 /// given no retention, as the default of Go's `storage.notification.retention`.
 pub const DEFAULT_NOTIFICATIONS_RETENTION: Duration = Duration::from_secs(60 * 60);
+
+/// The failpoint that fails [`WriteBatch::get`] with an I/O error of its
+/// [`io::ErrorKind`], as the failpoint of the same name fails the get of a
+/// batch of Pebble in Go.
+pub const BATCH_GET_NEW_ITER: &str = "batchGet.newIter";
 
 /// What the stores of a core run on: a filesystem, and the core's runtime,
 /// which runs their flushes and compactions.
@@ -1181,7 +1187,11 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// it has none.
     pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        match self.batch.get(key, Comparison::Equal).await {
+        let found = match failpoint::eval::<io::ErrorKind>(BATCH_GET_NEW_ITER) {
+            Some(kind) => Err(io::Error::from(kind).into()),
+            None => self.batch.get(key, Comparison::Equal).await,
+        };
+        match found {
             Ok(found) => Ok(found.map(|found| found.value)),
             Err(error) => {
                 self.kv.read_errors.inc();

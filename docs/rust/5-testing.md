@@ -166,6 +166,10 @@ error path of a Pebble call that can't otherwise fail. Where roble's call can fa
 a read from disk, the simulated filesystem fails it and the test stays. Where it can't
 fail at all, the error path doesn't exist in Rust, and the ledger says so.
 
+One point has no name in Go: `reader.readNext` fails the read of an entry of the log, where
+Go's tests of the leader give the log a hook of `ReadNext`. A retried apply reads its entry
+from the entries the log keeps in memory, which the simulated filesystem can't fail.
+
 ## 5. Simulation
 
 Every failure scenario has to be testable deterministically (D12). A shard's code runs

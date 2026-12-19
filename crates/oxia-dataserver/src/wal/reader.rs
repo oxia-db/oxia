@@ -12,10 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io;
+
+use oxia_common::failpoint;
 use roble::Fs;
 
 use super::codec::Record;
 use super::{INVALID_OFFSET, Wal, WalError};
+
+/// The failpoint that fails [`Reader::read_next`] with an I/O error of its
+/// [`io::ErrorKind`], before it reads, as the hooks of `ReadNext` do in Go's
+/// tests of the leader.
+pub const READ_NEXT: &str = "reader.readNext";
 
 /// Reads the entries of a [`Wal`] one after the other, as the readers of
 /// `wal_reader.go` do in Go: forward from an offset, or backward from the
@@ -106,6 +114,13 @@ impl<F: Fs> Reader<'_, F> {
     pub async fn read_next<'b>(&mut self, buf: &'b mut Vec<u8>) -> Result<Record<'b>, WalError> {
         if self.closed {
             return Err(WalError::ReaderClosed);
+        }
+        if let Some(kind) = failpoint::eval::<io::ErrorKind>(READ_NEXT) {
+            return Err(WalError::io(
+                "failed to read wal entry",
+                self.wal.path(),
+                io::Error::from(kind).into(),
+            ));
         }
         let record = self.wal.read(self.next_offset, buf).await?;
         match self.direction {
