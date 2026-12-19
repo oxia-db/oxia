@@ -214,6 +214,20 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
+        let signals = catch_signals().unwrap();
+        for signal in ["TERM", "INT"] {
+            let killed = std::process::Command::new("kill")
+                .args([format!("-{signal}"), std::process::id().to_string()])
+                .status()
+                .unwrap();
+            assert!(killed.success());
+            signals.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        assert!(signals.try_recv().is_err());
+    }
+
     /// Replaces the file at `path` with `content` at once, as a rename, so that
     /// the watch never reads it truncated.
     fn replace(path: &std::path::Path, content: &str) {
