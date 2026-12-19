@@ -1719,6 +1719,7 @@ dependencies = [
  "libc",
  "oxia-common",
  "oxia-dataserver",
+ "oxia-proto",
  "serde",
  "serde_json",
  "tokio",

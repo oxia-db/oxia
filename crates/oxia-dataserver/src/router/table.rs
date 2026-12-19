@@ -152,7 +152,7 @@ impl ShardTable {
 
     /// Places `shard` on the core that runs the fewest shards, the first one
     /// of them, unless a core runs it.
-    fn open(&mut self, shard: i64) {
+    pub fn open(&mut self, shard: i64) {
         let Entry::Vacant(place) = self.cores.entry(shard) else {
             return;
         };

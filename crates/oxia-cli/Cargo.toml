@@ -35,6 +35,8 @@ libc.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
 oxia-common.workspace = true
 oxia-dataserver.workspace = true
+# The key sorting of --key-sorting
+oxia-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

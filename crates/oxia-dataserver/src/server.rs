@@ -31,6 +31,11 @@
 //! the calls left. A core that stops before, such as when it panics, stops the
 //! server: the control thread stops every core at once, in the middle of a
 //! step or not, and `close` reports why.
+//!
+//! A [standalone](crate::standalone) server starts the same way, without the
+//! `MANIFEST` and the internal port: the table places its shards first, and
+//! each core leads those it runs before it serves the public port. A shard
+//! that fails to lead closes the server, in the same steps.
 
 use std::cell::OnceCell;
 use std::convert::Infallible;
@@ -50,23 +55,25 @@ use oxia_common::rpc::auth::oidc::http::HttpClient;
 use oxia_common::rpc::auth::{
     AuthOptions, AuthenticationProvider, ProviderError, SendProvider, new_authentication_provider,
 };
+use oxia_common::rpc::grpc::Status;
 use oxia_common::rpc::grpc_server::{self, GrpcServer};
 use oxia_common::security::TlsError;
 use oxia_common::security::rustls::ServerConfig;
+use oxia_proto::replication::{KeySortingType, NewTermOptions};
 use oxia_runtime::{Runtime, panic_message};
 use roble::FileFs;
 use tokio::sync::{oneshot, watch};
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::checksum_scheduler::ChecksumScheduler;
-use crate::controller::shards_director::ShardsDirector;
+use crate::controller::shards_director::{ShardDirector, ShardsDirector};
 use crate::db::kvstore::{self, StoreEnv};
 use crate::manifest::{Manifest, ManifestError};
-use crate::option::{Options, OptionsError, ServerOptions};
+use crate::option::{Options, OptionsError, ServerOptions, StorageOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
 use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
-use crate::router::shards::{Entry, Shard, Shards};
+use crate::router::shards::{Entry, Place, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::{ShardTable, ToControl};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -136,53 +143,17 @@ impl Server {
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
-        let notifications_retention = storage.notification.retention.to_duration();
         let cores = options.server.cores().get();
         start_cores(
             options,
             move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
-                let cache_size_mb =
-                    usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
-                let kv_factory = kvstore::Factory::new(
-                    StoreEnv::new(FileFs, runtime.clone()),
-                    kvstore::FactoryOptions {
-                        data_dir: storage.database.dir.clone(),
-                        cache_size_mb: (cache_size_mb / cores).max(1),
-                        // The log of the shard holds the writes
-                        use_wal: false,
-                        sync_data: false,
-                    },
-                )
-                .notifications_retention(notifications_retention)
-                .meter_provider(Arc::new(metric::meter_provider().clone()));
-                let wal_factory = wal::Factory::new(
-                    FileFs,
-                    runtime.clone(),
-                    wal::FactoryOptions {
-                        base_dir: storage.wal.dir.clone(),
-                        log: wal::Options {
-                            sync_data: storage.wal.is_sync_enabled(),
-                            ..wal::Options::default()
-                        },
-                        trimmer: TrimmerOptions {
-                            retention: storage.wal.retention.to_duration(),
-                            ..TrimmerOptions::default()
-                        },
-                    },
-                );
                 let instance_id = Rc::clone(instance_id);
                 let rpc = ReplicationRpcProvider::new(
                     runtime.clone(),
                     replication_tls.clone(),
                     move || instance_id.get().cloned().unwrap_or_default(),
                 );
-                let director = ShardsDirector::new(
-                    runtime.clone(),
-                    Rc::new(kv_factory),
-                    wal_factory,
-                    Rc::clone(&rpc),
-                    Rc::clone(assignments),
-                );
+                let director = new_director(runtime, &storage, cores, &rpc, assignments);
                 if !checksum_interval.is_zero() {
                     let scheduler =
                         ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
@@ -196,6 +167,42 @@ impl Server {
                 )
             },
         )
+    }
+
+    /// Starts a standalone server with `options`, as Go's `NewStandalone`: it
+    /// serves no internal port and keeps no `MANIFEST`, and leads the shards of
+    /// `shards` itself, in the term of `term_options`, each on the core that
+    /// the table places it on, before any core serves its public port.
+    pub(crate) fn new_standalone(
+        mut options: Options,
+        shards: StandaloneShards,
+        term_options: NewTermOptions,
+    ) -> Result<Server, StartError> {
+        options.fill_defaults();
+        options.validate()?;
+        let storage = options.storage.clone();
+        let cores = options.server.cores().get();
+        let factories = (0..cores).map(|_| {
+            let storage = storage.clone();
+            let options = term_options.clone();
+            Box::new(
+                move |runtime: &Runtime, _: &InstanceId, assignments: &Assignments| {
+                    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+                    let director = new_director(runtime, &storage, cores, &rpc, assignments);
+                    let lead: Lead<StandaloneShard> = Box::new(move |shard| {
+                        Box::pin(crate::standalone::lead_shard(shard, options.clone()))
+                    });
+                    let close: CloseShared =
+                        Box::new(move || Box::pin(async move { rpc.close().await }));
+                    CoreParts {
+                        new_shard: Box::new(move |shard, entry| director.new_shard(shard, entry)),
+                        close: Some(close),
+                        lead: Some(lead),
+                    }
+                },
+            ) as Factory<StandaloneShard>
+        });
+        start_threads(options, Some(shards), factories.collect())
     }
 
     /// Starts a data server with the options that `options` holds, as Go's
@@ -281,6 +288,15 @@ pub enum StartError {
     /// couldn't be removed.
     #[error("failed to delete database snapshots: {0}")]
     Snapshots(io::Error),
+    /// A standalone server failed to lead one of its shards, as Go's
+    /// `NewStandalone` fails when a shard refuses its term or its leadership.
+    #[error("failed to lead shard {shard}: {source}")]
+    Lead {
+        /// The shard.
+        shard: i64,
+        /// Why: the status that the error of the shard is to the clients.
+        source: Status,
+    },
 }
 
 /// Why a thread of a server stopped before the server closed.
@@ -312,17 +328,86 @@ type NewShard<S> = Box<dyn Fn(i64, Entry<S>) -> S>;
 /// server closes its `ReplicationRpcProvider` last.
 type CloseShared = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>>>;
 
-/// What a core calls, on its thread, for what makes its shards, and what closes
-/// what they share.
-type Factory<S> = Box<
-    dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> (NewShard<S>, Option<CloseShared>) + Send,
->;
+/// Leads a shard of a standalone server, which its core runs, before the core
+/// serves its public port.
+type Lead<S> = Box<dyn Fn(Rc<S>) -> Pin<Box<dyn Future<Output = Result<(), StartError>>>>>;
+
+/// What a core makes, on its thread, for its shards.
+struct CoreParts<S> {
+    /// What makes its shards.
+    new_shard: NewShard<S>,
+    /// What closes what they share.
+    close: Option<CloseShared>,
+    /// What leads them, in a standalone server.
+    lead: Option<Lead<S>>,
+}
+
+/// What a core calls, on its thread, for what it makes for its shards.
+type Factory<S> = Box<dyn FnOnce(&Runtime, &InstanceId, &Assignments) -> CoreParts<S> + Send>;
+
+/// The shards of a standalone server, which its cores lead from the start.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StandaloneShards {
+    /// How many shards, from shard 0.
+    pub(crate) count: u32,
+    /// How their keys sort, which their assignments tell the clients.
+    pub(crate) key_sorting: KeySortingType,
+}
+
+/// The shard of a standalone server.
+pub(crate) type StandaloneShard = ShardDirector<FileFs, ReplicationRpcProvider>;
 
 /// The id of the instance that a core's server is bound to, once it is.
 type InstanceId = Rc<OnceCell<String>>;
 
 /// The core's copy of the assignments.
 type Assignments = Rc<ShardAssignmentsDispatcher>;
+
+/// The director of the shards of a core on `runtime`, one of `cores`, with
+/// the `storage` options, whose leaders call their followers through `rpc`.
+fn new_director(
+    runtime: &Runtime,
+    storage: &StorageOptions,
+    cores: usize,
+    rpc: &Rc<ReplicationRpcProvider>,
+    assignments: &Assignments,
+) -> Rc<ShardsDirector<FileFs, ReplicationRpcProvider>> {
+    let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(FileFs, runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: storage.database.dir.clone(),
+            cache_size_mb: (cache_size_mb / cores).max(1),
+            // The log of the shard holds the writes
+            use_wal: false,
+            sync_data: false,
+        },
+    )
+    .notifications_retention(storage.notification.retention.to_duration())
+    .meter_provider(Arc::new(metric::meter_provider().clone()));
+    let wal_factory = wal::Factory::new(
+        FileFs,
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: storage.wal.dir.clone(),
+            log: wal::Options {
+                sync_data: storage.wal.is_sync_enabled(),
+                ..wal::Options::default()
+            },
+            trimmer: TrimmerOptions {
+                retention: storage.wal.retention.to_duration(),
+                ..TrimmerOptions::default()
+            },
+        },
+    );
+    ShardsDirector::new(
+        runtime.clone(),
+        Rc::new(kv_factory),
+        wal_factory,
+        Rc::clone(rpc),
+        Rc::clone(assignments),
+    )
+}
 
 /// Starts the server with `options`, as [`Server::start`], each core with what
 /// `new_shards` makes for it, from its runtime and its instance id: what makes
@@ -346,17 +431,23 @@ where
         Box::new(
             move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
                 let (new_shard, close) = new_shards(runtime, instance_id, assignments);
-                (Box::new(new_shard) as NewShard<S>, close)
+                CoreParts {
+                    new_shard: Box::new(new_shard),
+                    close,
+                    lead: None,
+                }
             },
         ) as Factory<S>
     });
-    start_threads(options, factories.collect())
+    start_threads(options, None, factories.collect())
 }
 
 /// Starts the server with `options`, each core with its factory of
-/// `factories`, as [`Server::start`].
+/// `factories`, as [`Server::start`], or as a standalone server that leads
+/// the `standalone` shards.
 fn start_threads<S: Shard>(
     options: Options,
+    standalone: Option<StandaloneShards>,
     factories: Vec<Factory<S>>,
 ) -> Result<Server, StartError> {
     let metric_options = options.observability.metric.clone();
@@ -364,7 +455,7 @@ fn start_threads<S: Shard>(
     let (close, closing) = oneshot::channel();
     let control = spawn("oxia-control".to_owned(), move || {
         Runtime::block_on_compio(|runtime| {
-            run_control(runtime, options, factories, report, closing)
+            run_control(runtime, options, standalone, factories, report, closing)
         })
     });
     let Ok(started) = reported.recv() else {
@@ -390,6 +481,10 @@ fn start_threads<S: Shard>(
         Started::CoreStopped(cores) => {
             let stopped = join_all(iter::once(control).chain(cores.threads));
             Err(stopped.expect_err("checked: a core stopped").into())
+        }
+        Started::Refused(cores, error) => {
+            let _ = join_all(iter::once(control).chain(cores.threads));
+            Err(error)
         }
     }
 }
@@ -428,11 +523,15 @@ enum Started {
     Failed(StartError),
     /// A core stopped as it started, which stopped the others.
     CoreStopped(Cores),
+    /// A core of a standalone server failed to lead a shard: the server has
+    /// closed.
+    Refused(Cores, StartError),
 }
 
 /// The cores of a server, and its ports.
 struct Cores {
     public_port: u16,
+    /// 0 in a standalone server, which has none.
     internal_port: u16,
     /// The thread of each core.
     threads: Vec<JoinHandle<io::Result<()>>>,
@@ -484,18 +583,20 @@ fn join_all(
 async fn run_control<S: Shard>(
     runtime: Runtime,
     options: Options,
+    standalone: Option<StandaloneShards>,
     factories: Vec<Factory<S>>,
     report: mpsc::Sender<Started>,
     closing: oneshot::Receiver<Infallible>,
 ) {
-    let (server, cores, services) = match Running::start(&runtime, options, factories).await {
-        Ok(started) => started,
-        Err(error) => {
-            // `start_threads` waits for the report: it can't fail
-            let _ = report.send(Started::Failed(error));
-            return;
-        }
-    };
+    let (server, cores, services) =
+        match Running::start(&runtime, options, standalone, factories).await {
+            Ok(started) => started,
+            Err(error) => {
+                // `start_threads` waits for the report: it can't fail
+                let _ = report.send(Started::Failed(error));
+                return;
+            }
+        };
     // The services run in the main future of the thread, not as tasks:
     // compio-executor 0.1 aborts the process when a thread that unwinds wakes
     // a task of another thread, as a core that panics does once it drops the
@@ -546,35 +647,64 @@ impl Running {
     /// ports, binds them, and starts the threads of the cores. With the
     /// services of the control thread, which end once no core, and nothing of
     /// the control thread, can send them a letter.
+    ///
+    /// A `standalone` server has neither the `MANIFEST` nor the internal port,
+    /// and its table places its shards before any core asks for one.
     async fn start<S: Shard>(
         runtime: &Runtime,
         options: Options,
+        standalone: Option<StandaloneShards>,
         factories: Vec<Factory<S>>,
     ) -> Result<(Running, Cores, impl Future<Output = ()>), StartError> {
-        let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
+        let manifest = match standalone {
+            Some(_) => None,
+            None => Some(Manifest::open(FileFs, &options.storage.database.dir).await?),
+        };
         // Go configures and binds the internal port first. A port that fails
         // drops the sockets of the other, which frees it
         let ServerOptions {
             public, internal, ..
         } = &options.server;
         let count = options.server.cores();
-        let internal_tls = internal.tls.try_into_server_tls_conf()?;
-        let internal_auth = providers(runtime, &internal.auth, count.get()).await?;
-        let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
+        let (internal_tls, internal_auth, internal) = match standalone {
+            Some(_) => (
+                None,
+                iter::repeat_with(|| None).take(count.get()).collect(),
+                iter::repeat_with(|| None).take(count.get()).collect(),
+            ),
+            None => {
+                let tls = internal.tls.try_into_server_tls_conf()?;
+                let auth = providers(runtime, &internal.auth, count.get()).await?;
+                let sockets = grpc_server::bind("internal", &internal.bind_address, count).await?;
+                (tls, auth, sockets.into_iter().map(Some).collect::<Vec<_>>())
+            }
+        };
         let public_tls = public.tls.try_into_server_tls_conf()?;
         let public_auth = providers(runtime, &public.auth, count.get()).await?;
         let public = grpc_server::bind("public", &public.bind_address, count).await?;
-        let (public_port, internal_port) = (port(&public), port(&internal));
+        let public_port = port(&public);
+        let internal_port = internal[0].as_ref().map_or(0, |socket| {
+            let address = socket.local_addr();
+            address.expect("a bound socket has an address").port()
+        });
 
         let (senders, inboxes): (Vec<_>, Vec<_>) =
             iter::repeat_with(inbox).take(count.get()).unzip();
         let (table, questions) = inbox();
         let (coordinator, requests) = inbox();
         let (events_sender, events) = inbox();
-        let instance_id = manifest.instance_id().map(str::to_owned);
+        let instance_id = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.instance_id().map(str::to_owned));
+        let placed = standalone.map_or(0, |standalone| standalone.count);
+        let inboxes_of_cores = senders.clone();
         let services = both(
-            serve_table(senders.clone(), questions),
-            serve_coordinator(requests, manifest, senders.clone()),
+            serve_table(senders.clone(), questions, placed),
+            async move {
+                if let Some(manifest) = manifest {
+                    serve_coordinator(requests, manifest, inboxes_of_cores).await;
+                }
+            },
         );
         let mut controls = Vec::with_capacity(count.get());
         let mut threads = Vec::with_capacity(count.get());
@@ -594,6 +724,7 @@ impl Running {
                 coordinator: coordinator.clone(),
                 instance_id: instance_id.clone(),
                 authority_validation: options.feature_flags.is_authority_validation_enabled(),
+                standalone,
                 new_shards,
                 public,
                 public_tls: public_tls.clone(),
@@ -622,32 +753,67 @@ impl Running {
 
     /// Reports the start of the `cores` to `start_threads`, which waits for
     /// it: once each one serves, or once one has stopped, which stops the
-    /// others. Then serves until `closing` ends, closes the server, and stops
-    /// it.
+    /// others, or once each one has led its shards, or failed to, which
+    /// closes the server. Then serves until `closing` ends, closes the
+    /// server, and stops it.
     async fn run(
         mut self,
         cores: Cores,
         report: mpsc::Sender<Started>,
         closing: oneshot::Receiver<Infallible>,
     ) {
-        if self.each_core().await.is_err() {
-            drop(self);
-            let _ = report.send(Started::CoreStopped(cores));
-            return;
+        match self.started().await {
+            Err(Stopped) => {
+                drop(self);
+                let _ = report.send(Started::CoreStopped(cores));
+                return;
+            }
+            Ok(Some(error)) => {
+                let _ = self.close().await;
+                drop(self);
+                let _ = report.send(Started::Refused(cores, error));
+                return;
+            }
+            Ok(None) => {}
         }
         let _ = report.send(Started::Serving(cores));
         // A core that stops ends the close early: the server stops either way
         let _ = self.serve(closing).await;
     }
 
-    /// Serves until `closing` ends, then closes the server as Go's `Close`
-    /// does: in steps, which every core takes before the next one starts.
+    /// Waits for each core to serve, or to have failed to lead a shard of a
+    /// standalone server: the first such failure, in the order they come.
+    async fn started(&mut self) -> Result<Option<StartError>, Stopped> {
+        let mut refused = None;
+        for _ in &self.cores {
+            match self.events.next().await {
+                Some(Event::Done) => {}
+                Some(Event::Refused(error)) => {
+                    refused.get_or_insert(*error);
+                }
+                Some(Event::Ended) | None => return Err(Stopped),
+            }
+        }
+        Ok(refused)
+    }
+
+    /// Serves until `closing` ends, then closes the server.
     ///
     /// # Errors
     ///
     /// Once a core stops, before the close or in the middle of it.
     async fn serve(&mut self, closing: oneshot::Receiver<Infallible>) -> Result<(), Stopped> {
         self.wait(closing).await?;
+        self.close().await
+    }
+
+    /// Closes the server as Go's `Close` does: in steps, which every core
+    /// takes before the next one starts.
+    ///
+    /// # Errors
+    ///
+    /// Once a core stops in the middle of it.
+    async fn close(&mut self) -> Result<(), Stopped> {
         self.step(Step::Dispatcher).await?;
         self.close_table().await?;
         self.step(Step::Shards).await?;
@@ -676,11 +842,11 @@ impl Running {
     }
 
     /// Waits for each core to tell that it has done what it was to: that it
-    /// serves, or that it has taken a step.
+    /// has taken a step.
     async fn each_core(&mut self) -> Result<(), Stopped> {
         for _ in &self.cores {
             match self.events.next().await {
-                Some(Event::Done) => {}
+                Some(Event::Done | Event::Refused(_)) => {}
                 Some(Event::Ended) | None => return Err(Stopped),
             }
         }
@@ -706,6 +872,9 @@ enum Event {
     /// It has done what the control thread waits for: it serves, or it has
     /// taken a step of the close.
     Done,
+    /// It has failed to lead a shard of a standalone server, and serves no
+    /// port: it takes the steps of the close.
+    Refused(Box<StartError>),
     /// Its thread has ended, or unwinds.
     Ended,
 }
@@ -742,11 +911,15 @@ struct Core<S> {
     /// The id of the instance that the `MANIFEST` has, if it has one.
     instance_id: Option<String>,
     authority_validation: bool,
+    /// The shards that the core leads before it serves, in a standalone
+    /// server.
+    standalone: Option<StandaloneShards>,
     new_shards: Factory<S>,
     public: TcpListener,
     public_tls: Option<Arc<ServerConfig>>,
     public_auth: Option<SendProvider>,
-    internal: TcpListener,
+    /// None in a standalone server.
+    internal: Option<TcpListener>,
     internal_tls: Option<Arc<ServerConfig>>,
     internal_auth: Option<SendProvider>,
     steps: Inbox<Step>,
@@ -794,57 +967,91 @@ async fn run_core<S: Shard>(
 }
 
 /// Serves the ports and the inbox of `core`, and takes each step of the close
-/// that the control thread sends, until it sends no more.
+/// that the control thread sends, until it sends no more. In a standalone
+/// server, the core first leads the shards that the table placed on it, and
+/// serves no port if it fails to.
 async fn serve_core<S: Shard>(runtime: Runtime, core: Core<S>) {
-    let instance_id = Rc::new(core.instance_id.map_or_else(OnceCell::new, OnceCell::from));
-    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-    let (new_shard, close_shared) = (core.new_shards)(&runtime, &instance_id, &assignments);
+    let Core {
+        id,
+        inbox,
+        inboxes,
+        table,
+        coordinator,
+        instance_id,
+        authority_validation,
+        standalone,
+        new_shards,
+        public,
+        public_tls,
+        public_auth,
+        internal,
+        internal_tls,
+        internal_auth,
+        steps,
+        events,
+    } = core;
+    let instance_id = Rc::new(instance_id.map_or_else(OnceCell::new, OnceCell::from));
+    let assignments = Rc::new(match standalone {
+        Some(shards) => ShardAssignmentsDispatcher::standalone(shards.count, shards.key_sorting),
+        None => ShardAssignmentsDispatcher::new(),
+    });
+    let parts = new_shards(&runtime, &instance_id, &assignments);
     let state = Rc::new(CoreState {
-        shards: Shards::new(core.id, core.table, new_shard),
-        streams: Streams::new(core.id, core.inboxes),
+        shards: Shards::new(id, table, parts.new_shard),
+        streams: Streams::new(id, inboxes),
         assignments,
         instance_id,
     });
-    // Go starts the internal server first
-    let internal = Rc::new(InternalRouter::new(Rc::clone(&state), core.coordinator));
-    let internal = GrpcServer::serve(
-        &runtime,
-        "internal",
-        core.internal,
-        internal,
-        core.internal_tls,
-        core.internal_auth.map(shared),
-    );
-    let public = Rc::new(PublicRouter::new(
-        Rc::clone(&state),
-        core.authority_validation,
-    ));
-    let public = GrpcServer::serve(
-        &runtime,
-        "public",
-        core.public,
-        public,
-        core.public_tls,
-        core.public_auth.map(shared),
-    );
-    core.events.send(Event::Done);
-    let mut inbox = pin!(serve_inbox(core.inbox, Rc::clone(&state)));
-    // Go closes the public server first
-    let ports = vec![public, internal];
-    let mut closing = pin!(take_steps(
-        &state,
-        core.steps,
-        ports,
-        close_shared,
-        &core.events
-    ));
+    let mut inbox = pin!(serve_inbox(inbox, Rc::clone(&state)));
+    let mut serving = pin!(async {
+        let led = match (standalone, &parts.lead) {
+            (Some(shards), Some(lead)) => lead_shards(&state, shards.count, lead).await,
+            _ => Ok(()),
+        };
+        let mut ports = Vec::with_capacity(2);
+        if let Err(error) = led {
+            events.send(Event::Refused(Box::new(error)));
+        } else {
+            // Go starts the internal server first, and closes the public one
+            // first
+            let internal = internal.map(|socket| {
+                let router = Rc::new(InternalRouter::new(Rc::clone(&state), coordinator));
+                let auth = internal_auth.map(shared);
+                GrpcServer::serve(&runtime, "internal", socket, router, internal_tls, auth)
+            });
+            let router = Rc::new(PublicRouter::new(Rc::clone(&state), authority_validation));
+            let auth = public_auth.map(shared);
+            ports.push(GrpcServer::serve(
+                &runtime, "public", public, router, public_tls, auth,
+            ));
+            ports.extend(internal);
+            events.send(Event::Done);
+        }
+        take_steps(&state, steps, ports, parts.close, &events).await;
+    });
     poll_fn(|cx| {
-        if closing.as_mut().poll(cx).is_ready() {
+        if serving.as_mut().poll(cx).is_ready() {
             return Poll::Ready(());
         }
         inbox.as_mut().poll(cx)
     })
     .await;
+}
+
+/// Leads the shards of a standalone server, of the `count` from shard 0, that
+/// the table placed on the core of `state`, in the order of their ids, with
+/// `lead`, until one fails.
+async fn lead_shards<S: Shard>(
+    state: &CoreState<S>,
+    count: u32,
+    lead: &Lead<S>,
+) -> Result<(), StartError> {
+    for shard in 0..i64::from(count) {
+        if let Ok(Some(Place::Here(shard))) = state.shards.ask(shard, false).await {
+            lead(shard).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Takes each step of the close that comes in `steps`, and tells the control
@@ -901,9 +1108,13 @@ fn shared(provider: SendProvider) -> Rc<dyn AuthenticationProvider> {
 }
 
 /// Serves the table of the shards with the `questions` of the cores, whose
-/// inboxes are `inboxes`, until no core can ask one.
-async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) {
+/// inboxes are `inboxes`, until no core can ask one. The table first places
+/// the `placed` shards from shard 0, those of a standalone server.
+async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>, placed: u32) {
     let mut table = ShardTable::new(inboxes);
+    for shard in 0..i64::from(placed) {
+        table.open(shard);
+    }
     questions.run(|letter| table.take(letter)).await;
 }
 

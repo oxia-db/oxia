@@ -148,7 +148,7 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()
 
 /// Catches SIGINT and SIGTERM from now until the process exits, on a thread
 /// of its own: each one sends on the returned channel.
-fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
     let (sender, signals) = std::sync::mpsc::channel();
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::Builder::new()
