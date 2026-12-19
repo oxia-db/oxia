@@ -30,9 +30,9 @@
 //! ([`close_running`](Shards::close_running)).
 //!
 //! Not ported yet: what has a shard leave ([`Entry::leave`]), its deletion or
-//! a failure to open, what the calls that still wait for it get, and the
+//! a failure to open, and what the calls that still wait for it get. The
 //! counts of the leaders and of the followers (`oxia_server_leaders_count`
-//! and `oxia_server_followers_count`), which come with the controllers.
+//! and `oxia_server_followers_count`) are the shards director's.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

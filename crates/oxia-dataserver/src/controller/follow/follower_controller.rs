@@ -524,10 +524,6 @@ impl<F: Fs + 'static> FollowerController<F> {
             synchronizer.close().await;
         }
 
-        // The split range only holds in the parent's term: a follower of the
-        // child applies the child's entries, and installs its snapshots, as
-        // they are. The split filter of the database tells how it applies the
-        // parent's entries that it replays
         self.split_hash_range.replace(None);
         self.split_parent_hash_range.replace(None);
 
@@ -1206,8 +1202,6 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let db = self.db()?;
         let response = &mut WriteResponse::default();
-        // A split child that holds all the records of its parent applies the
-        // parent's entries as they are
         let split_hash_range = self
             .split_hash_range
             .borrow()

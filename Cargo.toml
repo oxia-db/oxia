@@ -19,6 +19,7 @@ members = [
     "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
+    "crates/oxia-grpc-interop",
     "crates/oxia-proto",
     "crates/oxia-runtime",
 ]

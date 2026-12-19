@@ -306,7 +306,6 @@ impl FollowerCursor {
                 if !cursor.closing.get() && closed.as_mut().poll(cx).is_ready() {
                     cursor.closing.set(true);
                 }
-                // A snapshot being sent ends first, and removes its files
                 if cursor.closing.get() && !cursor.sending_snapshot.get() {
                     return Poll::Ready(());
                 }
@@ -441,11 +440,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 self.offsets.set_ack_offset(INVALID_OFFSET);
                 self.offsets.last_pushed.set(INVALID_OFFSET);
             }
-            let retry_after = self
-                .back_off
-                .borrow_mut()
-                .next()
-                .expect("the backoff never ends");
+            let retry_after = self.back_off.borrow_mut().next().unwrap_or_default();
             tracing::warn!(
                 namespace = self.namespace,
                 shard = self.shard,

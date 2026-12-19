@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
@@ -28,7 +29,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, Lc, SHARD, add_follower, become_leader, new_term, read_all, simulate,
+    Env, Lc, SHARD, add_follower, become_leader, capture_logs, new_term, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
@@ -848,4 +849,65 @@ async fn add_split_observer(
     let bytes = request.encode_to_vec();
     let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
     lc.add_follower(&view).await
+}
+
+async fn new_split_child_db_without_feature(env: &Env) {
+    let (left, right) = split_keys_with("key-{}", 5);
+    let db = env.open_shard_db().await;
+    apply(&db, &split_child_records(5, &left, &right), 1, false).await;
+    db.set_deferred_split_filter(child_filter(), None, 0)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+}
+
+#[test]
+fn test_leader_controller_apply_deferred_split_filter_retries_while_it_leads() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            new_split_child_db_without_feature(&env).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader(&lc, 2, 1, &[]).await.unwrap();
+
+            lc.apply_deferred_split_filter(3).await;
+            let err = lc.propose_split_filter_step(3).await.unwrap_err();
+            assert!(matches!(err, LeaderError::NotLeader), "{err}");
+
+            let (failed, failure) = oneshot::channel();
+            lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
+            lc.sync().await.unwrap();
+
+            let stopped = Rc::new(Cell::new(false));
+            let deletion = {
+                let (lc, stopped) = (Rc::clone(&lc), Rc::clone(&stopped));
+                env.runtime.spawn(async move {
+                    lc.apply_deferred_split_filter(2).await;
+                    stopped.set(true);
+                })
+            };
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            assert!(!stopped.get(), "the deletion stopped while the shard leads");
+            new_term(&lc, 3).await.unwrap();
+            deletion.await;
+            let err = failure.await.unwrap().unwrap_err();
+            assert!(matches!(err, LeaderError::NotApplied { .. }), "{err}");
+
+            assert!(stopped.get());
+            assert!(lc.db().unwrap().deferred_split_filter().is_some());
+            lc.close().await.unwrap();
+        });
+    });
+    let retries = logs
+        .iter()
+        .filter(|line| {
+            line.contains("Failed to delete records outside the hash range of the shard, retrying")
+        })
+        .count();
+    assert!(retries >= 1, "{logs:#?}");
+    assert!(
+        logs.iter().any(|line| line
+            .contains("Stopped deleting the records outside the hash range of the shard")),
+        "{logs:#?}"
+    );
 }

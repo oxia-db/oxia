@@ -195,30 +195,29 @@ pub(super) struct SessionMetrics {
 
 impl SessionMetrics {
     fn new(labels: &[KeyValue]) -> Self {
-        let count = Unit::NONE;
         SessionMetrics {
             created: new_counter(
                 "oxia_server_sessions_created_count",
                 "The total number of sessions created",
-                count,
+                Unit::NONE,
                 labels,
             ),
             closed: new_counter(
                 "oxia_server_sessions_closed_count",
                 "The total number of sessions closed",
-                count,
+                Unit::NONE,
                 labels,
             ),
             expired: new_counter(
                 "oxia_server_sessions_expired_count",
                 "The total number of sessions expired",
-                count,
+                Unit::NONE,
                 labels,
             ),
             active: new_up_down_counter(
                 "oxia_server_session_active_count",
                 "The number of sessions currently active",
-                count,
+                Unit::NONE,
                 labels,
             ),
         }

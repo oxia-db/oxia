@@ -418,9 +418,6 @@ impl<F: Fs> IndexListIter<F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
-        // The split filter is taken before the iterator, which holds the
-        // entries of its time; the iterator stops at the end, so the kept
-        // entries need none
         let split_filter = db.deferred_split_filter();
         let mut entries = db.list_prefix(&prefix, &read_end)?;
         kept_index_entries(split_filter, &mut entries, b"");
@@ -576,8 +573,7 @@ pub async fn secondary_index_get<F: Fs>(
 ) -> Result<(), DbError> {
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
-    // hierarchical key sorting groups by level (see `IndexListIter::new`).
-    // The split filter is taken before it, as it holds the entries of its time
+    // hierarchical key sorting groups by level (see `IndexListIter::new`)
     let split_filter = db.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
     if split_filter.is_some() {
@@ -587,14 +583,6 @@ pub async fn secondary_index_get<F: Fs>(
     get_from(&mut it, db.encoder(), request, buf, response).await
 }
 
-/// The entry of the index whose entries start with `prefix` up to which a get
-/// of `request` looks for an entry of a record that a split child keeps, as
-/// Go's `secondaryGetSkipEnd` (see `kept_index_entries`): an EQUAL or FLOOR get
-/// finds an entry of the secondary key of the request, or one before, so it
-/// stops after the entries of the key, which sort before the key followed by
-/// the byte after the separator. The other gets go as far as they need, and so
-/// does a FLOOR get of a key with the separator or NUL: it can find an entry of
-/// a shorter key that the key extends, after these entries.
 fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8> {
     let comparison = request.comparison_type.as_known();
     let floor_of_plain_key = comparison == Some(KeyComparisonType::FLOOR)

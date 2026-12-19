@@ -1148,9 +1148,6 @@ pub struct PrefixIter<F: Fs = FileFs> {
     it: kvstore::PrefixIter<F>,
     read_ops_total: Rc<Cell<u64>>,
     encoder: Encoder,
-    /// The deferred filter of a split child, whose entries of the records it
-    /// doesn't keep the moves skip, up to the encoding of an end, if not
-    /// empty, from which they skip none (see [`PrefixIter::keep_index_entries`]).
     kept: Option<(Rc<DeferredSplitFilter>, Vec<u8>)>,
     /// The database's, which the reads of records count in, as Go's
     /// `prefixIterator` does.
@@ -1200,8 +1197,6 @@ impl<F: Fs> PrefixIter<F> {
         ))
     }
 
-    /// Moves forward, or backward, until an entry that the split child keeps,
-    /// or the end of the kept entries, and returns whether it is on a key.
     async fn skip(&mut self, forward: bool) -> Result<bool, DbError> {
         let Some((filter, end)) = self.kept.take() else {
             return Ok(self.it.is_valid());

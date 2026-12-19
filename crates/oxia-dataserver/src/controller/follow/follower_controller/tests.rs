@@ -3106,3 +3106,27 @@ fn entry(term: i64, offset: i64) -> LogEntry {
     entry.term = term;
     entry
 }
+
+#[test]
+fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        let stream = env.append_entries(&fc, 1);
+        for offset in 0..2 {
+            stream
+                .add_request(add_request(1, offset, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            assert_eq!(stream.get_response().await, offset);
+        }
+        stream.add_request(advertisement(1)).await;
+        env.eventually(|| fc.advertised_commit_offset.get() == 1)
+            .await;
+        let (result, status) = stream.end_with_status().await;
+        result.unwrap();
+        assert_eq!(status.code(), Code::Ok);
+
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(res.commit_offset, Some(1));
+        fc.close().await.unwrap();
+    });
+}

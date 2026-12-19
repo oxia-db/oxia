@@ -31,8 +31,6 @@ use super::{LeaderController, LeaderError};
 use crate::db::{DeferredSplitFilter, PrefixIter};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
-/// How often the leader checks whether a majority of the shard holds its
-/// entries (see [`LeaderController::wait_for_split_filter_quorum`]).
 const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The bounds of a step of the deferred split filter, which every replica of
@@ -83,9 +81,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .detach();
     }
 
-    /// Whether a majority of the shard, the leader included, holds the entries
-    /// up to `offset`, and whether the node still leads `term`, as Go's
-    /// `splitFilterQuorum`.
     fn split_filter_quorum(&self, term: i64, offset: i64) -> (bool, bool) {
         let state = self.state.borrow();
         if state.status != ServingStatus::LEADER || state.term != term {
@@ -137,7 +132,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             match self.propose_split_filter_step(term).await {
                 Ok(()) => back_off = new_back_off(&self.runtime),
                 Err(error) => {
-                    let retry_after = back_off.next().expect("the backoff never ends");
+                    let retry_after = back_off.next().unwrap_or_default();
                     tracing::warn!(
                         namespace = self.namespace,
                         shard = self.shard,
@@ -199,12 +194,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 }
 
-/// Waits until a majority of the shard, the leader included, holds the entries
-/// up to `offset`, those the leader had when elected, as Go's
-/// `waitForSplitFilterQuorum`: a step that can't be committed would hold back
-/// the next election of the shard, which must commit it, such as while the
-/// followers that missed the split install a snapshot of the child. Returns
-/// the leader, while the node leads `term`.
 async fn wait_for_split_filter_quorum<F: Fs + 'static, R: ReplicationRpc + 'static>(
     lc: &std::rc::Weak<LeaderController<F, R>>,
     runtime: &oxia_runtime::Runtime,

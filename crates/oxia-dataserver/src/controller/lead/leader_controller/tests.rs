@@ -13,6 +13,10 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_common::constant::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, CreateSessionRequestView, DeleteRangeRequest, GetRequest, GetResponse,
     GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch, NotificationType,
@@ -20,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::StorageEntry;
-use std::future::pending;
+use std::future::{pending, ready};
 use std::time::Duration;
 
 use oxia_proto::replication::{
@@ -107,6 +111,7 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].status, Status::OK);
         assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
+        assert_eq!(lc.commit_offset(), 0);
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
@@ -2118,10 +2123,15 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
             ..NotificationsRequestView::default()
         };
         let err = lc
-            .get_notifications(&request, async |_, _: &[u8]| Err(LeaderError::Cancelled))
+            .get_notifications(&request, async |_, _: &[u8]| {
+                Err(LeaderError::Db(DbError::UnsupportedControlRequest))
+            })
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert!(
+            matches!(err, LeaderError::Db(DbError::UnsupportedControlRequest)),
+            "{err}"
+        );
         lc.close().await.unwrap();
     });
 }
@@ -2389,9 +2399,29 @@ fn test_secondary_indices_get() {
     });
 }
 
-/// The statuses of the errors that no call of the tests above ends with.
 #[test]
 fn test_leader_error_status() {
+    let status = GrpcStatus::from(LeaderError::InvalidTerm {
+        term: 1,
+        current: 2,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidTerm)
+    );
+    let status = GrpcStatus::from(LeaderError::UnsupportedFeatures {
+        term: 1,
+        features: vec![EnumValue::from(999)],
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::UnsupportedFeatures)
+    );
+    let status = GrpcStatus::from(LeaderError::NotLeader);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
+    );
     let status = GrpcStatus::from(LeaderError::InvalidStatus {
         status: ServingStatus::FENCED,
     });
@@ -2399,10 +2429,22 @@ fn test_leader_error_status() {
         ProtocolError::from_status(&status),
         Some(ProtocolError::InvalidStatus)
     );
-    let status = GrpcStatus::from(LeaderError::Cancelled);
-    assert_eq!(status.code(), Code::Canceled);
+    let status = GrpcStatus::from(LeaderError::Closed);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = GrpcStatus::from(LeaderError::Session(SessionError::SessionNotFound));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::SessionNotFound)
+    );
+    let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
+    assert_eq!(status.code(), Code::Unknown);
     let status = GrpcStatus::from(LeaderError::DatabaseReplaced);
     assert_eq!(status.code(), Code::Unknown);
+    let status = GrpcStatus::from(LeaderError::Cancelled);
+    assert_eq!(status.code(), Code::Canceled);
 }
 
 /// The puts of "/a" to "/e", with the values and secondary keys "0" to "4" in
@@ -2718,7 +2760,7 @@ async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
     response
 }
 
-fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
@@ -3269,3 +3311,229 @@ async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
     lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
         .await
 }
+
+#[test]
+fn test_leader_controller_add_observer_follower_of_a_split_child() {
+    simulate(async |env| {
+        let lc = env.leader(5).await;
+        write(&lc, "a").await.unwrap();
+        let range = |min, max| {
+            oxia_proto::io::oxia::proto::v1::Int32HashRange {
+                min_hash_inclusive: min,
+                max_hash_inclusive: max,
+                ..Default::default()
+            }
+            .into()
+        };
+        let request = AddFollowerRequest {
+            shard: SHARD,
+            term: 5,
+            follower_name: b"child-1".to_vec(),
+            follower_head_entry_id: EntryId {
+                term: INVALID_TERM,
+                offset: INVALID_OFFSET,
+                ..EntryId::default()
+            }
+            .into(),
+            observer: true,
+            target_shard: Some(10),
+            split_hash_range: range(0, 100),
+            split_parent_hash_range: range(0, 200),
+            ..AddFollowerRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.contains_key("child-1:10"));
+
+        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
+            .await;
+        let call = env.rpc.snapshots.borrow()[0].clone();
+        assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
+        assert_eq!(
+            call.metadata,
+            vec![
+                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "200".to_owned()),
+            ]
+        );
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let request =
+            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
+        let err = lc
+            .become_leader(
+                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
+                ready(()),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(err.to_string(), "context canceled");
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        assert_eq!(env.rpc.open.get(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_close_waits_for_inflight_read() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let (first_started, release_first, first) = blocked_read(&env, &lc);
+        let (second_started, release_second, second) = blocked_read(&env, &lc);
+        first_started.await.unwrap();
+        second_started.await.unwrap();
+        let closed = Rc::new(Cell::new(false));
+        let close = env.runtime.spawn({
+            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
+            async move {
+                let result = lc.close().await;
+                closed.set(true);
+                result
+            }
+        });
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !closed.get(),
+            "close returned while two reads were in flight"
+        );
+
+        release_first.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), 2);
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!closed.get(), "close returned while a read was in flight");
+
+        release_second.send(()).unwrap();
+        close.await.unwrap();
+        assert_eq!(second.await.unwrap(), 2);
+    });
+}
+
+#[test]
+fn test_leader_controller_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
+        assert!(list(&lc, "/y", "/z", false).await.is_empty());
+        assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", false).await);
+        assert_eq!(results, ["/a", "/b"]);
+        assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
+        assert_eq!(results, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
+    let (started, read_started) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let read = env.runtime.spawn({
+        let lc = Rc::clone(lc);
+        async move {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: vec![get_value("a"), get_value("a")],
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let (mut started, mut released) = (Some(started), Some(released));
+            let mut count = 0;
+            lc.read(&view, async |_: &GetResponse| {
+                count += 1;
+                if let Some(started) = started.take() {
+                    started.send(()).unwrap();
+                    released.take().unwrap().await.unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .map(|()| count)
+        }
+    });
+    (read_started, release, read)
+}
+
+async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+async fn range_scan(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn range_scan_with(lc: &Lc, request: &RangeScanRequestView<'_>) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.range_scan(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+type BlockedRead = (
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    JoinHandle<Result<usize, LeaderError>>,
+);

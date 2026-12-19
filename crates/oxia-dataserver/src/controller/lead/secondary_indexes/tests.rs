@@ -985,10 +985,6 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     });
 }
 
-/// A get of a split child that walks back from the requested key finds the
-/// entries of the shorter keys that it extends, past those of the records
-/// that the child doesn't keep. The child keeps the record of "a", and not
-/// the one of "b".
 #[test]
 fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
     use crate::controller::lead::leader_controller::split_deferred_filter::tests::{

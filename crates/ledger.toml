@@ -444,6 +444,22 @@ TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dataserver::con
 # Owed: TestFollower_CrashAfterWalTrim, for the crash of a follower after its log's trimming, which comes with a test of the trimming through the follower.
 TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_rejected_write" }
 TestFollower_CumulativeAcks = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_cumulative_acks" }
+# Owed: TestFollower_InstallSnapshotWhileApplyingEntries, for an install that races the state applier, which comes with a seam that pauses the applier at a named point.
+# Owed: TestFollower_InstallSnapshotBelowAppliedEntries, for an install that races the state applier, which comes with a seam that pauses the applier at a named point.
+# Owed: TestFollower_AppliesReceivedEntriesWithoutReadingWal, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollower_ReadsEachCommittedEntryOnce, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollowerStateApplierRetriesFailedApply, for a read of the log that fails once, which comes with a hook of the log. test_follower_controller_state_applier_retries_entries_failing_to_apply checks the retries.
+# Owed: TestFollower_ReadsEntriesPastAppendedBoundFromWal, for a count of the reads of the log, which comes with a counting log.
+# Owed: TestFollower_AppliesEntriesOnceSynced, for a log whose syncs lag, which comes with a hook of the log.
+# Owed: TestFollower_AppliesEntriesReplacedAfterTruncate, for the truncation of entries that the stream kept, which comes with a port of the scenario.
+# Owed: TestFollower_NewTermWaitsForPendingSyncs, for a sync held while a new term comes, which comes with a hook of the log.
+# Owed: TestFollowerControllerNewTermWakesTheStateApplier, for the syncs held until the stream closed, which come with a hook of the log. test_follower_controller_new_term_wakes_the_state_applier checks that the entries up to the commit offset are applied after the new term.
+# Owed: TestFollowerControllerStateApplierRetriesWalReadFailures, for the reads of the log that fail, which come with a hook of the log.
+TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
+# Owed: TestFollowerControllerStateApplierRetriesEntriesFailingToApply, for an entry that applies once retried, which comes with a hook of the database. test_follower_controller_state_applier_retries_entries_failing_to_apply checks that an entry that fails to apply is retried.
+# Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive, for a reader of the log handed to the loop, which comes with a hook of the log.
+# Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd, for a reader of the log handed to the loop, which comes with a hook of the log.
+TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_state_applier_logs_at_debug_level" }
 TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_new_term_rejects_unsupported_feature" }
 TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_invalid_namespace_does_not_escape_data_dir" }
 TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_closes_database_on_wal_failure" }
@@ -481,7 +497,6 @@ TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dat
 # Owed: TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset, for the reads of the log that fail while the new term comes, which come with a hook of the log. test_follower_controller_new_term_reports_the_advertised_commit_offset checks the commit offset that the new term reports.
 # Owed: TestFollowerControllerNewTermWakesTheStateApplier, for the syncs held until the stream closed, which come with a hook of the log. test_follower_controller_new_term_wakes_the_state_applier checks that the entries up to the commit offset are applied after the new term.
 # Owed: TestFollowerControllerStateApplierRetriesWalReadFailures, for the reads of the log that fail, which come with a hook of the log.
-TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
 # Owed: TestFollowerControllerStateApplierRetriesEntriesFailingToApply, for an entry that applies once retried, which comes with a hook of the database. test_follower_controller_state_applier_retries_entries_failing_to_apply checks that an entry that fails to apply is retried.
 # Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive, for a reader of the log handed to the loop, which comes with a hook of the log.
 # Owed: TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd, for a reader of the log handed to the loop, which comes with a hook of the log.
@@ -493,7 +508,6 @@ TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxi
 # Owed: TestFollowerControllerInstallSnapshotFailsWhenResponseFails, for a response that fails to send, which comes with a hook of the stream: the router's credit lets the response go. test_follower_controller_install_snapshot_fails_when_the_leader_is_gone checks a response to a leader that is gone.
 # Owed: TestFollowerControllerDeleteFailsWhenCloseFails, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the deletion.
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
-TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_state_applier_logs_at_debug_level" }
 
 ["oxiad/dataserver/controller/lead"]
 TestFollowerCursor = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor" }
@@ -613,6 +627,9 @@ TestSessionManager_RequeueRefreshed = { ported = "oxia_dataserver::controller::l
 TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
 TestSessionHeap_Ordering = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_queue_ordering" }
 TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. The Rust manager is owned by the leader, on the core of the shard, whose tasks run one at a time: its calls can't race." }
+TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }
+# Owed: TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails, for the append that fails, which needs the failpoints of the log. oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_orphaned_ephemeral_records checks that a new leader deletes the orphaned records.
+TestLeaderController_NotInitialized = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_not_initialized" }
 TestLeaderController_BecomeLeader_NoFencing = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_no_fencing" }
 TestLeaderController_TermPersistent = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_term_persistent" }
 TestLeaderController_FenceTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_fence_term" }
@@ -620,7 +637,6 @@ TestLeaderController_BecomeLeaderTerm = { ported = "oxia_dataserver::controller:
 TestLeaderControllerNewTermRejectsTheTermItLeads = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_new_term_rejects_the_term_it_leads" }
 TestLeaderController_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_new_term_rejects_unsupported_feature" }
 TestLeaderController_BecomeLeaderRejectsMissingEnabledFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_missing_enabled_feature" }
-TestLeaderController_NotInitialized = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_not_initialized" }
 TestLeaderController_FeatureEnableIsFirstEntryOfTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_feature_enable_is_first_entry_of_term" }
 TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf2" }
 TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower" }
@@ -664,7 +680,6 @@ TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::cont
 TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_the_observer_ack_offset_gauge" }
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_concurrent_write" }
-TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_leader_controller_duplicate_new_term_with_session" }
 TestLeaderController_Notifications = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications" }
 TestLeaderController_NotificationsResumeEchoesRequestedOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_resume_echoes_requested_offset" }
 TestLeaderController_NotificationsResumeAfterTrimmed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_notifications_resume_after_trimmed" }
@@ -689,9 +704,23 @@ TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller:
 TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers" }
 TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
+TestLeaderController_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_list" }
+TestLeaderController_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_range_scan" }
+TestLeaderController_CloseWaitsForInflightRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_close_waits_for_inflight_read" }
 TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
 # Owed: TestLeaderControllerBecomeLeaderFailsWhenTheWalEntriesCantBeApplied, for the failure of the database, which comes with its failpoints in the leader's tests. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied checks an entry that doesn't decode.
 TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_reports_offset_gauges_while_leading" }
+# Owed: TestLeaderController_FailedApplyUntilNewTerm, for the entries that the next term applies from the log once the store recovers, which needs a store that fails until a test stops it, a hook of the store. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_failed_apply_until_new_term checks that an entry that keeps failing holds back the next ones until the term ends, when they fail, and that the close stops the retries.
+# Owed: TestLeaderController_RetriesFailedApply, for the comparison with the database and the checksum of a follower, and the new term that applies the log again, which come with a follower in the leader's tests. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_retries_failed_apply checks that an entry whose read of its key fails is applied again, and its write succeeds.
+# Owed: TestLeaderController_RetriesFailedApplyFromWal, for the sequential put that a failed read of its session modifies, which needs a hook of the store. oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_retries_failed_apply checks that the entry is applied again from the log.
+# Owed: TestLeaderController_RetriesFailedApplyPastWalRetention, for the trimming of the log past the retention, which comes with a clock of the log's trimmer in the leader's tests.
+# Owed: TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead, for the reads of the log that fail, which come with a hook of the log.
+# Owed: TestSecondaryIndexes_DeferredSplitFilterRacingLastStep, for its FLOOR get, which comes with a hook of the database that runs the step after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step checks the list.
+# Owed: TestSecondaryIndexesDeferredSplitFilterRacingWrites, for its get, which comes with a hook of the database that writes after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes checks the list and the range scan.
+# Owed: TestSecondaryIndexes_DeferredSplitFilterQueryEnd, for the count of the checks of the entries and of the reads, which comes with a hook of the database. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_query_end checks the results of the list and of the gets.
+# Owed: TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails, for a check of an entry that fails, which comes with a hook of the database.
+TestLeaderControllerBecomeLeaderFailsWhenCanceledBeforeTheWalIsCommitted = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed" }
+# Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }

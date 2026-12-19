@@ -76,6 +76,9 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             .await
             .unwrap();
         assert_eq!(dir, env.kv.database_dir(NAMESPACE, 1));
+        let leaders = env.director.get_all_leaders();
+        assert_eq!(leaders.len(), 1);
+        assert!(Rc::ptr_eq(&leaders[0], &leader));
 
         // A shard followed here, with no entry yet
         let followed = env.shard(2);
@@ -98,6 +101,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             .with_database(checkpoint.generation, async |_: &Path| {})
             .await
             .unwrap();
+        assert_eq!(env.director.get_all_leaders().len(), 1);
 
         // A shard not hosted here
         let absent = env.shard(3);
@@ -131,6 +135,8 @@ fn test_shards_director_get_or_create_follower_after_close() {
             .get_or_create_follower(NAMESPACE, 1, None)
             .await
             .unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+        let err = sd.get_or_create_leader(NAMESPACE, None).await.unwrap_err();
         assert!(matches!(err, DirectorError::Closed), "{err}");
     });
 }
@@ -210,7 +216,18 @@ fn test_shards_director_get_or_create_follower() {
         // Will get closed if term is correct
         let follower = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
         assert_eq!(leader.status(), ServingStatus::NOT_MEMBER);
-        follower.close().await.unwrap();
+        let again = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
+        assert!(Rc::ptr_eq(&again, &follower));
+        assert_eq!(sd.get_leader().unwrap_err(), ProtocolError::NodeIsNotLeader);
+
+        let leader = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
+        assert!(matches!(
+            sd.get_follower(),
+            Err(DirectorError::ShardNotMember { .. })
+        ));
+        let again = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
+        assert!(Rc::ptr_eq(&again, &leader));
+        Shard::close(sd).await;
     });
 }
 
@@ -475,6 +492,8 @@ fn test_shards_director_get_or_create_leader_with_key_sorting() {
 fn test_shards_director_debug() {
     simulate(async |env| {
         let sd = env.shard(1);
+        sd.settle().await;
+        assert_eq!(sd.shard(), 1);
         assert_eq!(
             format!("{sd:?}"),
             "ShardDirector { shard: 1, closed: false, .. }"
@@ -485,6 +504,19 @@ fn test_shards_director_debug() {
 
 #[test]
 fn test_director_error_status() {
+    let status = Status::from(DirectorError::Closed);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = Status::from(DirectorError::InvalidTerm {
+        term: 1,
+        current: 2,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidTerm)
+    );
     let status = Status::from(DirectorError::ShardNotMember { shard: 1 });
     assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Unknown);
     let status = Status::from(DirectorError::Leader(LeaderError::Closed));
@@ -563,6 +595,7 @@ pub(crate) struct Env {
     pub(crate) kv: Rc<kvstore::Factory<SimFs>>,
     pub(crate) shards: Rc<Shards<Sd>>,
     pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
+    pub(crate) director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
 }
 
 impl Env {
@@ -601,14 +634,16 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
     let director = ShardsDirector::new(runtime, Rc::clone(&kv), wal, rpc, Rc::clone(&assignments));
     let (control, _inbox) = inbox();
-    let shards = Shards::new(CoreId(1), control, move |shard, entry| {
-        director.new_shard(shard, entry)
+    let shards = Shards::new(CoreId(1), control, {
+        let director = Rc::clone(&director);
+        move |shard, entry| director.new_shard(shard, entry)
     });
     crate::tests::logged(|| {
         simulation.block_on(test(Env {
             kv,
             shards,
             assignments,
+            director,
         }))
     });
 }

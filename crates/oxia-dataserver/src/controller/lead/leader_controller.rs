@@ -14,7 +14,7 @@
 
 //! The leader of a shard, as `leader_controller.go` is in Go: here its life,
 //! from opening the shard to leading it, with its followers, and closing it,
-//! and its writes.
+//! and its writes, reads and notifications.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -110,7 +110,8 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// leads (`split_deferred_filter`).
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
-    /// The controller itself, which the expiry task of the sessions holds.
+    /// The controller itself, which the expiry task of the sessions and the
+    /// deletion of the records outside the hash range of a split child hold.
     this: Weak<Self>,
     namespace: String,
     shard: i64,
@@ -1813,7 +1814,7 @@ impl<F: Fs> Applying<F> {
             if self.proposals.closed.get() {
                 return Err(LeaderError::NotApplied { offset });
             }
-            let retry_after = backoff.next().expect("the backoff never ends");
+            let retry_after = backoff.next().unwrap_or_default();
             tracing::error!(
                 namespace = self.namespace,
                 shard = self.shard,
