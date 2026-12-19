@@ -47,6 +47,7 @@ oxia-proto.workspace = true
 oxia-runtime.workspace = true
 pem.workspace = true
 prometheus.workspace = true
+rustix = { workspace = true, features = ["param"] }
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

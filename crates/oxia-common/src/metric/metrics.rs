@@ -38,6 +38,7 @@ use oxia_runtime::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
 
+use self::process::ProcessCollector;
 use super::collector::HistogramCollector;
 use crate::rpc::grpc_server::{self, Backoff};
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
@@ -57,8 +58,9 @@ pub fn meter_provider() -> &'static SdkMeterProvider {
 
 /// The metrics of the process, in the text format of Prometheus, as Go's
 /// promhttp handler serves them on `/metrics`: those of the SDK, as the
-/// official exporter gives them, and nanometer's histograms, named and labelled
-/// the same way.
+/// official exporter gives them, nanometer's histograms, named and labelled
+/// the same way, and the metrics of the process, as client_golang's process
+/// collector gives them.
 pub fn gather() -> String {
     let mut families = PIPELINE.registry.gather();
     families.extend(PIPELINE.histograms.gather());
@@ -70,7 +72,7 @@ pub fn gather() -> String {
 
 struct Collection {
     provider: SdkMeterProvider,
-    /// The exporter's.
+    /// The exporter's, and the process's.
     registry: Registry,
     /// nanometer's histograms', apart: a registry takes one collector without
     /// descriptions, as the exporter's is.
@@ -87,6 +89,9 @@ static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
     histograms
         .register(Box::new(HistogramCollector::default()))
         .expect("checked: a new registry has no collector to clash with");
+    registry
+        .register(Box::new(ProcessCollector::default()))
+        .expect("checked: the exporter's collector has no description to clash with");
     let provider = SdkMeterProvider::builder()
         .with_reader(exporter)
         .with_resource(resource())
@@ -336,6 +341,8 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
         .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok(response)
 }
+
+mod process;
 
 #[cfg(test)]
 mod tests;
