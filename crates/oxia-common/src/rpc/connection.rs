@@ -32,7 +32,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io;
 use std::marker::PhantomData;
 use std::pin::{Pin, pin};
@@ -113,6 +113,7 @@ pub struct Connection {
     address: String,
     /// The TLS that the connection dials with, if any.
     tls: Option<ClientTlsConfig>,
+    dialer: Rc<dyn Dialer>,
     authority: Authority,
     metadata: Option<MetadataValueSupplier>,
     on_failure: ConnectionFailureCallback,
@@ -145,7 +146,8 @@ impl Connection {
     ///
     /// It dials with `tls`, as grpc-go does with the credentials of a
     /// configuration; else a target of TLS, `tls://host:port`, with
-    /// [`ClientTlsConfig::system`]; else over TCP.
+    /// [`ClientTlsConfig::system`]; else without TLS. `dialer` connects it to the
+    /// server: [`TcpDialer`] in production.
     ///
     /// # Errors
     ///
@@ -156,6 +158,7 @@ impl Connection {
         tls: Option<ClientTlsConfig>,
         metadata: Option<MetadataValueSupplier>,
         on_failure: ConnectionFailureCallback,
+        dialer: Rc<dyn Dialer>,
     ) -> Result<Rc<Connection>, Status> {
         Connection::with_health_config(
             runtime,
@@ -163,6 +166,7 @@ impl Connection {
             tls,
             metadata,
             on_failure,
+            dialer,
             DEFAULT_CONNECTION_HEALTH_INTERVAL,
             DEFAULT_CONNECTION_HEALTH_PING_TIMEOUT,
         )
@@ -170,12 +174,14 @@ impl Connection {
 
     /// As [`new`](Self::new), with the cadence and the deadline of the checks
     /// of the server's health, as Go's `newConnectionWithHealthConfig`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_health_config(
         runtime: &Runtime,
         target: &str,
         tls: Option<ClientTlsConfig>,
         metadata: Option<MetadataValueSupplier>,
         on_failure: ConnectionFailureCallback,
+        dialer: Rc<dyn Dialer>,
         health_interval: Duration,
         health_ping_timeout: Duration,
     ) -> Result<Rc<Connection>, Status> {
@@ -205,6 +211,7 @@ impl Connection {
             target: target.to_owned(),
             address: address.to_owned(),
             tls,
+            dialer,
             authority,
             metadata,
             on_failure,
@@ -355,6 +362,7 @@ impl Connection {
                     *transport = Transport::Connecting(Rc::clone(&dial));
                     let dialing = dial_task(
                         self.runtime.clone(),
+                        Rc::clone(&self.dialer),
                         self.address.clone(),
                         self.tls.clone(),
                         Rc::downgrade(self),
@@ -485,17 +493,19 @@ impl Dial {
     }
 }
 
-/// Dials `address` of `connection`, with `tls` if any, for the calls that wait
-/// for `dial`, and makes the result the connection's transport, unless it has
-/// moved on.
+/// Dials `address` of `connection` with `dialer`, with `tls` if any, for the
+/// calls that wait for `dial`, and makes the result the connection's
+/// transport, unless it has moved on.
 async fn dial_task(
     runtime: Runtime,
+    dialer: Rc<dyn Dialer>,
     address: String,
     tls: Option<ClientTlsConfig>,
     connection: Weak<Connection>,
     dial: Rc<Dial>,
 ) {
-    let dialed = runtime.timeout(MIN_CONNECT_TIMEOUT, connect(&runtime, &address, tls));
+    let connected = connect(&runtime, &*dialer, &address, tls);
+    let dialed = runtime.timeout(MIN_CONNECT_TIMEOUT, connected);
     let result = dialed.await.unwrap_or_else(|_| {
         let error = format!("dial tcp {address}: i/o timeout");
         Err(dial_error(&error))
@@ -513,21 +523,54 @@ async fn dial_task(
     dial.complete(result);
 }
 
-/// Dials `address` over TCP, with the options of Go's sockets, then TLS with
-/// `tls` if any, and starts HTTP/2 on it. As grpc-go, it fails a server of TLS
-/// that doesn't choose HTTP/2 with ALPN.
+/// Dials `address` with `dialer`, and starts HTTP/2 on what it connected.
 async fn connect(
     runtime: &Runtime,
+    dialer: &dyn Dialer,
     address: &str,
     tls: Option<ClientTlsConfig>,
 ) -> Result<Http2, Status> {
-    let stream = TcpStream::connect(address).await.map_err(|error| {
+    let io = dialer.dial(address, tls).await?;
+    handshake(runtime, io).await
+}
+
+/// What a [`Connection`] reads and writes the bytes of HTTP/2 through.
+pub trait Io: AsyncRead + AsyncWrite + Unpin {}
+
+impl<I: AsyncRead + AsyncWrite + Unpin> Io for I {}
+
+/// What a dial of a [`Dialer`] returns: the IO of the connection to the server,
+/// or the status that the calls waiting for it fail with.
+pub type Dialed = Pin<Box<dyn Future<Output = Result<Box<dyn Io>, Status>>>>;
+
+/// How a [`Connection`] reaches its server, as grpc-go's `WithContextDialer`:
+/// [`TcpDialer`] in production, and connections in memory in a simulation.
+pub trait Dialer {
+    /// Connects to `address`, `host:port`, with `tls` if any. A dial that fails
+    /// fails the calls waiting for it with the status it returns, and one that
+    /// takes longer than 20 s with `Unavailable`, as grpc-go does.
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed;
+}
+
+/// The dialer of grpc-go: TCP, with the options of Go's sockets, then TLS when
+/// given, which fails a server that doesn't choose HTTP/2 with ALPN.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TcpDialer;
+
+impl Dialer for TcpDialer {
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
+        Box::pin(dial_tcp(address.to_owned(), tls))
+    }
+}
+
+async fn dial_tcp(address: String, tls: Option<ClientTlsConfig>) -> Result<Box<dyn Io>, Status> {
+    let stream = TcpStream::connect(&address).await.map_err(|error| {
         let error = format!("dial tcp {address}: {error}");
         dial_error(&error)
     })?;
     tcp::set_options(&stream);
     let Some(tls) = tls else {
-        return handshake(runtime, TcpIo::new(stream)).await;
+        return Ok(Box::new(TcpIo::new(stream)));
     };
     let connector = TlsConnector::from(tls.config);
     let stream = connector
@@ -538,7 +581,7 @@ async fn connect(
         let error = "credentials: cannot check peer: missing selected ALPN property";
         return Err(handshake_error(error));
     }
-    handshake(runtime, TlsIo::new(stream)).await
+    Ok(Box::new(TlsIo::new(stream)))
 }
 
 /// Starts HTTP/2 on `io`, as a client, with a task that drives it until it

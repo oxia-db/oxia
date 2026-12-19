@@ -22,8 +22,8 @@ use oxia_runtime::Runtime;
 use super::*;
 use crate::metric::gather;
 use crate::rpc::auth::{AuthError, Authenticated, AuthenticationProvider};
-use crate::rpc::connection::Connection;
 use crate::rpc::connection::tests::{run, until};
+use crate::rpc::connection::{Connection, TcpDialer};
 use crate::rpc::grpc::Status;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service};
 
@@ -137,7 +137,15 @@ fn test_unauthenticated() {
         );
         let server = server.await.unwrap();
         let target = format!("127.0.0.1:{}", server.port());
-        let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {})).unwrap();
+        let connection = Connection::new(
+            &runtime,
+            &target,
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        )
+        .unwrap();
 
         let stream = connection
             .new_stream(
@@ -160,7 +168,14 @@ fn test_unauthenticated() {
 #[test]
 fn test_stream_that_doesnt_open() {
     run(|runtime| async move {
-        let connection = Connection::new(&runtime, "127.0.0.1:1", None, None, Rc::new(|_| {}));
+        let connection = Connection::new(
+            &runtime,
+            "127.0.0.1:1",
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        );
         let connection = connection.unwrap();
         let timeout = Some(Duration::ZERO);
         let opened = connection.new_stream(
@@ -375,7 +390,15 @@ async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
     let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
     let server = server.await.unwrap();
     let target = format!("127.0.0.1:{}", server.port());
-    let connection = Connection::new(runtime, &target, None, None, Rc::new(|_| {})).unwrap();
+    let connection = Connection::new(
+        runtime,
+        &target,
+        None,
+        None,
+        Rc::new(|_| {}),
+        Rc::new(TcpDialer),
+    )
+    .unwrap();
     (server, connection)
 }
 

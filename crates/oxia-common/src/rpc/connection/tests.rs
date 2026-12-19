@@ -207,8 +207,15 @@ fn test_connection_invoke_sends_the_metadata() {
         let supplier: MetadataValueSupplier =
             Rc::new(|| HashMap::from([("instance-id".to_owned(), "instance-1".to_owned())]));
         let target = format!("127.0.0.1:{}", server.port());
-        let connection =
-            Connection::new(&runtime, &target, None, Some(supplier), Rc::new(|_| {})).unwrap();
+        let connection = Connection::new(
+            &runtime,
+            &target,
+            None,
+            Some(supplier),
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        )
+        .unwrap();
         let mut metadata = HeaderMap::new();
         metadata.insert("shard-id", HeaderValue::from_static("1"));
         let timeout = Some(Duration::from_secs(60));
@@ -240,6 +247,7 @@ fn test_connection_invoke_refuses_a_malformed_method() {
             None,
             Some(supplier),
             Rc::new(|_| {}),
+            Rc::new(TcpDialer),
         )
         .unwrap();
         let status = invoke(&connection, UNARY).await.unwrap_err();
@@ -256,8 +264,15 @@ fn test_connection_new_rejects_malformed_targets() {
             "user@localhost:1",
             "tls://localhost",
         ] {
-            let status =
-                Connection::new(&runtime, target, None, None, Rc::new(|_| {})).unwrap_err();
+            let status = Connection::new(
+                &runtime,
+                target,
+                None,
+                None,
+                Rc::new(|_| {}),
+                Rc::new(TcpDialer),
+            )
+            .unwrap_err();
             assert_eq!(status.code(), Code::InvalidArgument, "{target}");
             assert!(
                 status.message().starts_with("error connecting to"),
@@ -306,6 +321,7 @@ fn test_connection_drop_stops_the_health_checks() {
             None,
             None,
             Rc::new(|_| {}),
+            Rc::new(TcpDialer),
             Duration::from_millis(10),
             Duration::from_secs(1),
         )
@@ -374,6 +390,40 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
         assert_eq!(status.code(), Code::Unavailable, "{status}");
         assert!(status.message().contains("i/o timeout"), "{status}");
         assert!(runtime.now() - started >= MIN_CONNECT_TIMEOUT);
+    });
+}
+
+#[test]
+fn test_connection_dials_with_its_dialer() {
+    simulate(|runtime| async move {
+        let dialer = MemoryDialer::new(&runtime);
+        let connection = Connection::new(
+            &runtime,
+            "server:6649",
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::clone(&dialer) as Rc<dyn Dialer>,
+        )
+        .unwrap();
+        let message = Bytes::from_static(b"in memory");
+        let response = connection
+            .invoke(UNARY, message.clone(), HeaderMap::new(), None)
+            .await;
+        assert_eq!(response, Ok(message));
+        assert_eq!(dialer.dials(), ["server:6649"]);
+    });
+}
+
+#[test]
+fn test_connection_invoke_fails_with_the_status_of_its_dialer() {
+    simulate(|runtime| async move {
+        let dialer = MemoryDialer::new(&runtime);
+        dialer.refuse.set(true);
+        let connection =
+            Connection::new(&runtime, "server:6649", None, None, Rc::new(|_| {}), dialer).unwrap();
+        let status = invoke(&connection, UNARY).await.unwrap_err();
+        assert_eq!(status, Status::new(Code::Unavailable, "refused"));
     });
 }
 
@@ -534,7 +584,15 @@ fn test_connection_fails_a_server_of_tls_without_alpn() {
         };
         let tls = client.try_into_client_tls_conf().unwrap();
         let target = format!("127.0.0.1:{port}");
-        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
+        let connection = Connection::new(
+            &runtime,
+            &target,
+            tls,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        )
+        .unwrap();
 
         let status = invoke(&connection, UNARY).await.unwrap_err();
 
@@ -571,7 +629,15 @@ fn test_connection_fails_the_call_when_a_server_of_tls_resets_the_connection() {
         };
         let tls = client.try_into_client_tls_conf().unwrap();
         let target = format!("127.0.0.1:{port}");
-        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
+        let connection = Connection::new(
+            &runtime,
+            &target,
+            tls,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        )
+        .unwrap();
 
         let status = invoke(&connection, UNARY).await.unwrap_err();
 
@@ -634,6 +700,7 @@ fn test_connection_close_stops_health_ping_in_flight() {
             None,
             None,
             on_failure,
+            Rc::new(TcpDialer),
             Duration::from_millis(1),
             Duration::from_secs(3600),
         )
@@ -1500,7 +1567,15 @@ fn server_fake(server: &ServerOf) -> Rc<Fake> {
 
 /// A connection to `target`, whose failure does nothing.
 fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
-    Connection::new(runtime, target, None, None, Rc::new(|_| {})).unwrap()
+    Connection::new(
+        runtime,
+        target,
+        None,
+        None,
+        Rc::new(|_| {}),
+        Rc::new(TcpDialer),
+    )
+    .unwrap()
 }
 
 /// Calls `method` of [`Fake`] with an empty request.
@@ -1672,5 +1747,53 @@ impl TlsServer {
 fn connect_tls(runtime: &Runtime, server: &TlsServer, options: TlsOptions) -> Rc<Connection> {
     let tls = options.try_into_client_tls_conf().unwrap();
     let target = format!("127.0.0.1:{}", server.port());
-    Connection::new(runtime, &target, tls, None, Rc::new(|_| {})).unwrap()
+    Connection::new(
+        runtime,
+        &target,
+        tls,
+        None,
+        Rc::new(|_| {}),
+        Rc::new(TcpDialer),
+    )
+    .unwrap()
+}
+
+/// A dialer that serves each connection with a [`Fake`] in memory, and notes
+/// the addresses it dialed.
+pub(crate) struct MemoryDialer {
+    runtime: Runtime,
+    dials: RefCell<Vec<String>>,
+    pub(crate) refuse: Cell<bool>,
+}
+
+impl MemoryDialer {
+    pub(crate) fn new(runtime: &Runtime) -> Rc<MemoryDialer> {
+        Rc::new(MemoryDialer {
+            runtime: runtime.clone(),
+            dials: RefCell::default(),
+            refuse: Cell::new(false),
+        })
+    }
+
+    pub(crate) fn dials(&self) -> Vec<String> {
+        self.dials.borrow().clone()
+    }
+}
+
+impl Dialer for MemoryDialer {
+    fn dial(&self, address: &str, _: Option<ClientTlsConfig>) -> Dialed {
+        self.dials.borrow_mut().push(address.to_owned());
+        if self.refuse.get() {
+            return Box::pin(async { Err(Status::new(Code::Unavailable, "refused")) });
+        }
+        let (client, server) = duplex(1 << 16);
+        let runtime = self.runtime.clone();
+        let serving = serve_connection(runtime.clone(), server, Fake::new(), pending());
+        self.runtime
+            .spawn(async move {
+                let _ = serving.await;
+            })
+            .detach();
+        Box::pin(async move { Ok(Box::new(client) as Box<dyn Io>) })
+    }
 }
