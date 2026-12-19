@@ -72,12 +72,8 @@ fn test_http_client_get_json_fails() {
         let server = HttpServer::start(&runtime, None).await;
         server.route("/text", Route::Respond(200, "text".to_owned()));
         server.route("/large", Route::Respond(200, " ".repeat(MAX_BODY_SIZE + 1)));
-        server.route("/hang", Route::Hang);
         server.route("/close", Route::Close);
-        let client = HttpClient::new(
-            Arc::clone(&HttpClient::system().tls),
-            Duration::from_millis(50),
-        );
+        let client = HttpClient::system();
         let url = |path: &str| format!("{}{path}", server.url);
         let cases = [
             ("not a URL".to_owned(), "get not a URL: "),
@@ -92,12 +88,28 @@ fn test_http_client_get_json_fails() {
             (url("/missing"), "unexpected status 404 Not Found"),
             (url("/text"), "decode "),
             (url("/large"), "length limit exceeded"),
-            (url("/hang"), "timed out after 50ms"),
             (url("/close"), "connection closed"),
         ];
         for (url, expected) in cases {
             let error = client.get_json::<Value>(&runtime, &url).await.unwrap_err();
             assert!(error.contains(expected), "{url}: {error}");
         }
+    });
+}
+
+#[test]
+fn test_http_client_get_json_times_out() {
+    run(|runtime| async move {
+        let server = HttpServer::start(&runtime, None).await;
+        server.route("/hang", Route::Hang);
+        let client = HttpClient::new(
+            Arc::clone(&HttpClient::system().tls),
+            Duration::from_millis(50),
+        );
+        let url = format!("{}/hang", server.url);
+
+        let error = client.get_json::<Value>(&runtime, &url).await.unwrap_err();
+
+        assert!(error.contains("timed out after 50ms"), "{error}");
     });
 }
