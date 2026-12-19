@@ -405,7 +405,8 @@ TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_datase
 TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_checkpoint_fails_when_closed" }
 TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_with_database_fails_when_closed" }
 TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
-# Owed: TestShardsDirectorGetOrCreateLeaderFollowerCloseError, TestShardsDirectorGetOrCreateFollowerLeaderCloseError, for a controller that fails to close, which needs a fake of it: the director serves the controllers themselves. oxia_dataserver::controller::shards_director::tests::test_shards_director_delete_shard_leader_error and test_shards_director_delete_shard_follower_error check that a controller that fails stays in place.
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_leader_follower_close_error" }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { ported = "oxia_dataserver::controller::shards_director::tests::test_shards_director_get_or_create_follower_leader_close_error" }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }
@@ -742,6 +743,11 @@ TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dataserver::cont
 TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
 TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
 TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
+TestApplyProposal_Write = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_proposal_write" }
+TestApplyProposal_Control_FeatureEnable = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_proposal_control_feature_enable" }
+TestApplyProposal_Write_MultipleKeys = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_proposal_write_multiple_keys" }
+TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_proposal_then_apply_log_entry" }
+TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_dataserver::controller::statemachine::tests::test_notifications_trimmer_gap_from_control_requests" }
 TestNewWriteProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a write proposal." }
 TestNewControlProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a control proposal." }
 TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
@@ -770,6 +776,8 @@ TestDB_NotificationsInternalKeys = { ported = "oxia_dataserver::db::tests::test_
 TestDB_NotificationsDeleteRangeInternalKeys = { ported = "oxia_dataserver::db::tests::test_db_notifications_delete_range_internal_keys" }
 TestDB_NotificationsReadBatchLimit = { ported = "oxia_dataserver::db::tests::test_db_notifications_read_batch_limit" }
 TestDB_NotificationsWaitWhenNothingRetained = { ported = "oxia_dataserver::db::tests::test_db_notifications_wait_when_nothing_retained" }
+TestDB_NotificationsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_notifications_read_failure" }
+TestDB_Delete = { ported = "oxia_dataserver::db::tests::test_db_delete" }
 TestDB_FeatureFlagsReadFailure = { ported = "oxia_dataserver::db::tests::test_db_feature_flags_read_failure" }
 TestDB_SequenceUpdatesReadFailure = { ported = "oxia_dataserver::db::tests::test_db_get_sequence_updates_read_failure" }
 TestPrefixIteratorRecordFailsOnReadError = { ported = "oxia_dataserver::db::tests::test_prefix_iterator_record_fails_on_read_error" }
@@ -782,6 +790,7 @@ TestDBGolden = { ported = "oxia_dataserver::db::tests::test_db_golden" }
 TestDBSameKeyMutations = { ported = "oxia_dataserver::db::tests::test_db_same_key_mutations" }
 TestDBGetClientIdentity = { ported = "oxia_dataserver::db::tests::test_db_get_client_identity" }
 TestDBList = { ported = "oxia_dataserver::db::tests::test_db_list" }
+TestDBListFailsWhenScanFails = { ported = "oxia_dataserver::db::tests::test_db_list_fails_when_scan_fails" }
 TestDBDeleteRange = { ported = "oxia_dataserver::db::tests::test_db_delete_range" }
 TestDBDeleteRangeErrorClosesIterator = { ported = "oxia_dataserver::db::tests::test_db_delete_range_error_closes_iterator" }
 TestDBDeleteRangeInvertedRange = { ported = "oxia_dataserver::db::tests::test_db_delete_range_inverted_range" }
@@ -842,7 +851,9 @@ TestDeferredSplitFilterGetRejectsUnknownComparison = { ported = "oxia_dataserver
 TestKeptRecordsIteratorError = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_kept_records_iterator_error" }
 TestDBSetDeferredSplitFilterFailsWhenWriteFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_db_set_deferred_split_filter_fails_when_write_fails" }
 TestDBSetDeferredSplitFilterFailsWhenMarshalFails = { not_applicable = "The filter is integers and a string, which serde_json always encodes: the encoding has no error to fail with." }
-# Owed: TestPrefixIteratorKeepsIndexEntryFailsWhenRecordReadFails, TestDeferredSplitFilterGetFailsWhenReadFails, TestKeptRecordsIteratorFailsWhenValueReadFails, for a read of the store that fails, which comes with a hook of the store: the reads of a small store are served from the cache that its open fills. test_deferred_split_filter_get_fails_on_corrupted_record checks that a get of a split child returns the error of a read.
+TestPrefixIteratorKeepsIndexEntryFailsWhenRecordReadFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails" }
+TestDeferredSplitFilterGetFailsWhenReadFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_deferred_split_filter_get_fails_when_read_fails" }
+TestKeptRecordsIteratorFailsWhenValueReadFails = { ported = "oxia_dataserver::db::split_deferred_filter::tests::test_kept_records_iterator_fails_when_value_read_fails" }
 TestDB_InheritedNotifications = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications" }
 TestDB_InheritedNotificationsFilterCompletion = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_filter_completion" }
 TestDB_InheritedNotificationsChildOfChild = { ported = "oxia_dataserver::db::split_notifications::tests::test_db_inherited_notifications_child_of_child" }
@@ -1018,10 +1029,11 @@ TestPebbleIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestP
 TestPebbleReverseIteratorValueFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
 TestPebblePrefixIteratorLookupFailsWhenValueCannotBeRead = { not_applicable = "As TestPebbleScanFailsWhenValueCannotBeRead." }
 TestPebbleBatchCommitFailsWhenPebbleRejectsTheBatch = { not_applicable = "Pebble refuses to sync a commit to a store without a log. The factory gives a store no log without use_wal, whatever sync_data says, which test_factory_options_wal checks, and the data server opens its stores without either." }
+TestPebbleKeyPrefixIteratorSeeksOverOtherKeys = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_key_prefix_iterator_seeks_over_other_keys" }
 TestPebbleHierarchicalScanStop = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_hierarchical_scan_stop" }
 TestPebbleBatchChecksum = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum" }
 TestPebbleBatchChecksumChaining = { ported = "oxia_dataserver::db::kvstore::tests::test_kv_batch_checksum_chaining" }
-# Owed: TestPebbleRejectsInvalidNamespace, for its check of the namespace of the snapshot loader, which comes with the loader. test_factory_new_kv_rejects_invalid_namespace checks the one of a new store.
+TestPebbleRejectsInvalidNamespace = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_rejects_invalid_namespace" }
 TestCompareWithDataset = { ported = "oxia_dataserver::db::kvstore::tests::test_compare_with_dataset" }
 TestNewPebbleKVFactoryUsesDefaultOptions = { ported = "oxia_dataserver::db::kvstore::tests::test_factory_uses_default_options" }
 TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved = { ported = "oxia_dataserver::db::kvstore::tests::test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed" }
@@ -1269,6 +1281,13 @@ TestV2_ReadEmptyIndexFile = { ported = "oxia_dataserver::wal::codec::tests::test
 TestV2_ReadShortIndex = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_short_index" }
 TestV2_ReadWithValidation = { ported = "oxia_dataserver::wal::codec::tests::test_v2_read_with_validation" }
 TestV2_RecoveryWithNotEnoughBuf = { ported = "oxia_dataserver::wal::codec::tests::test_v2_recovery_with_not_enough_buf" }
+TestCodec_GetOrCreate = { ported = "oxia_dataserver::wal::segment_config::tests::test_segment_config_new_picks_codec_of_file" }
+TestGetOrCreateReturnsStatError = { ported = "oxia_dataserver::wal::segment_config::tests::test_get_or_create_returns_stat_error" }
+TestV1WriteIndexFailsWhenDirectoryIsMissing = { ported = "oxia_dataserver::wal::segment_config::tests::test_v1_write_index_fails_when_directory_is_missing" }
+TestV1ReadIndexFailsWhenFileIsMissing = { ported = "oxia_dataserver::wal::segment_config::tests::test_v1_read_index_fails_when_file_is_missing" }
+TestV1ReadIndexFailsWhenPathIsDirectory = { ported = "oxia_dataserver::wal::segment_config::tests::test_v1_read_index_fails_when_path_is_directory" }
+TestV2WriteIndexFailsWhenDirectoryIsMissing = { ported = "oxia_dataserver::wal::segment_config::tests::test_v2_write_index_fails_when_directory_is_missing" }
+TestV2ReadIndexFailsWhenPathIsDirectory = { ported = "oxia_dataserver::wal::segment_config::tests::test_v2_read_index_fails_when_path_is_directory" }
 
 ["oxiad/maelstrom"]
 TestShardAssignmentsLeader = { ported = "oxia_testing::maelstrom::assignments::tests::test_shard_assignments_leader" }

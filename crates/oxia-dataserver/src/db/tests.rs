@@ -45,10 +45,10 @@ use super::kvstore::tests::{Op, kv_metric, on_disk};
 use super::kvstore::{FactoryOptions, StoreEnv};
 use super::notifications::notification_key;
 use super::sequences::waiters::tests::{receive_now, received, sequences};
+use super::split_deferred_filter::tests::set_left_child_filter;
 use super::*;
 
 /// The databases that the Go database writes, and the records that Pebble
-/// reads back from them, from `TestDBGolden` in `db_test.go`.
 const GO_DATABASES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../oxiad/dataserver/database/testdata"
@@ -3397,6 +3397,63 @@ fn test_db_get_reuses_response() {
     });
 }
 
+#[test]
+fn test_db_notifications_read_failure() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        for offset in 0..3 {
+            let keys = (0..3000).map(|i| put(format!("k-{offset}-{i:04}"), "v"));
+            write(&db, &puts(keys.collect()), offset).await.unwrap();
+        }
+        db.kv.flush().await.unwrap();
+        write(&db, &puts(vec![put("a", "0")]), 3).await.unwrap();
+        db.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        assert_read_failures(&stores, async |db| {
+            let mut reader = db.notifications_reader(0);
+            let batches = read_notifications(db, &mut reader).await?.unwrap();
+            Ok(batches.iter().map(|batch| batch.offset).collect::<Vec<_>>())
+        })
+        .await;
+    });
+}
+
+#[test]
+fn test_db_delete() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();
+        db.delete().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_list_fails_when_scan_fails() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        set_left_child_filter(&db).await;
+        for i in 0..300 {
+            let key = format!("k-{i:03}");
+            put_raw(&db, key.as_bytes(), &entry_of(&"v".repeat(100))).await;
+        }
+        db.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        let bytes = ListRequest::default().encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        assert_read_failures(&stores, async |db| {
+            let it = db.list(&view).await?;
+            Ok(text(it.key()))
+        })
+        .await;
+    });
+}
+
 /// A list returns the keys from its start up to its end.
 #[test]
 fn test_db_list() {
@@ -4009,6 +4066,42 @@ pub(crate) struct Stores {
     pub(crate) runtime: Runtime,
     pub(crate) env: StoreEnv<SimFs>,
     options: FactoryOptions,
+}
+
+pub(crate) async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
+    stores: &Stores,
+    read: impl AsyncFn(&Db<SimFs>) -> Result<T, DbError>,
+) {
+    let open = async || {
+        Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
+            .await
+            .unwrap()
+    };
+    let db = open().await;
+    let expected = read(&db).await.unwrap();
+    db.close().await.unwrap();
+
+    let mut failures = 0;
+    for n in 1.. {
+        let db = open().await;
+        let ops = stores.fs.ops();
+        stores.fs.fail_at(n);
+        let result = read(&db).await;
+        stores.fs.stop_failing();
+        let failed = stores.fs.ops() - ops >= n;
+        match result {
+            Ok(found) => assert_eq!(found, expected, "{n}"),
+            Err(err) => {
+                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                failures += 1;
+            }
+        }
+        db.close().await.unwrap();
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
 }
 
 impl Stores {
