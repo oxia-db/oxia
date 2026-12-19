@@ -72,6 +72,14 @@ pub struct MetricOptions {
     pub tls: TlsOptions,
 }
 
+impl MetricOptions {
+    /// Whether the server serves its metrics, as Go's `IsEnabled`: unless
+    /// `enabled` is false.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+}
+
 /// The logs of a server, as Go's `LogOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

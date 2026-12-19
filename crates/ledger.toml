@@ -337,7 +337,9 @@ TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_dataserver::s
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::test_server_start_fails_without_its_manifest" }
-# Owed: TestNewReleasesWhatItStartedOnStartupError, for its cases of TLS and of the metrics' port, which come with TLS and with the metrics of the data server. test_server_start_releases_what_it_started_on_startup_error checks the rest: the case of the internal port.
+TestServerReconfiguresLogLevel = { ported = "oxia_dataserver::server::tests::test_server_reconfigures_log_level" }
+TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_dataserver::server::tests::test_server_start_releases_what_it_started_on_startup_error" }
+TestNewServer = { ported = "oxia_dataserver::server::tests::test_server_new_serves_its_metrics" }
 
 ["oxiad/dataserver/assignment"]
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }
@@ -1047,7 +1049,7 @@ TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option
 TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
-# Owed: TestNewReplicationRpcProviderInvalidTLS, for the TLS of the replication, which the server makes from its options.
+TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_dataserver::server::tests::test_server_new_rejects_invalid_replication_tls" }
 TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
 TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
 TestReplicationRpcProviderTruncate = { ported = "oxia_dataserver::rpc::rpc_provider::tests::test_replication_rpc_provider_truncate" }
