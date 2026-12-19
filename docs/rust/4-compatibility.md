@@ -577,9 +577,9 @@ What the ported tests define (D5). The parts that no file or message shows:
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
   are logged at start, as the Go server's banner and `oxia version` give them today.
-  Tests that start a server in a container wait for a line of the log today, and get a
-  better way to know that it is ready (D32,
-  [the coordinator and the rest](6-coordinator.md) §6.2).
+  Tests that start a server in a container wait for a line of the log today. The Rust
+  server is ready when `oxia-readiness` serves, which is what they are to wait for
+  instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).
 
 ## 5. Switching a node
 
