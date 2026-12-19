@@ -452,7 +452,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// server shuts down: it closes its controller, and refuses every call
     /// after. A controller that fails to close is logged, and the shard is
     /// closed all the same.
-    async fn close_controller(&self) {
+    pub async fn close_controller(&self) {
         let _lock = self.lock.lock().await;
         self.closed.set(true);
         let controller = self.set_controller(Controller::None);

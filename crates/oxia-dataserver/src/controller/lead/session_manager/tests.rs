@@ -518,16 +518,10 @@ fn test_session_manager_logs() {
     );
 }
 
-/// A split child that catches up from its parent's log keeps the creation of
-/// a session, the put of its key, whatever the hash of the key: an ephemeral
-/// record of the session placed in the child is otherwise rejected for an
-/// unknown session.
 #[test]
 fn test_split_child_session_created_during_catch_up() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
-        // The child is the half of the hash space without the key of the
-        // session, and holds the ephemeral record
         let session_id = 10;
         let mid = u32::MAX / 2;
         let child = if xxh332(&session_of(session_id)) <= mid {
@@ -581,9 +575,6 @@ fn test_split_child_session_created_during_catch_up() {
     });
 }
 
-/// The split filter deletes, with each record that goes to the other child,
-/// the index entries and the shadow key that the leader wrote for it: they
-/// follow the partition key of the record, whatever the hash of its key.
 #[test]
 fn test_split_child_record_internal_keys_follow_partition_key() {
     let mid = u32::MAX / 2;

@@ -625,7 +625,6 @@ fn test_filter_db_for_split_logs() {
     assert!(text.contains("Split filter complete, committing deleted_keys=1"));
 }
 
-/// A filter that fails to be recorded isn't the database's.
 #[test]
 fn test_db_set_split_filter_fails_when_write_fails() {
     let mut failed = 0;

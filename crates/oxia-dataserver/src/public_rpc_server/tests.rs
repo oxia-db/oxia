@@ -740,6 +740,47 @@ fn test_public_rpc_server_call_cancelled_before_its_request() {
     });
 }
 
+#[test]
+fn test_public_rpc_server_call_cancelled_after_its_request() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: 5_000,
+            ..CreateSessionRequest::default()
+        };
+        let (caller, end) = calls.open(&led, "CreateSession", Some(message(&request)));
+        {
+            let mut served = pin!(serve(&led, end));
+            assert!(poll_now(served.as_mut()).is_pending());
+            drop(caller);
+            served.await;
+        }
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = Some(Bytes::from_static(b"\xff"));
+        let (caller, served) = calls.stream(&led, "Write", request);
+        let (_, status) = finish(&caller).await;
+        served.await;
+        assert_eq!(status.code(), Code::Internal);
+        assert!(
+            status
+                .message()
+                .starts_with("error decoding the request message"),
+            "{status}"
+        );
+        Shard::close(led).await;
+    });
+}
+
 /// A method that isn't for a shard, which the router answers itself.
 #[test]
 fn test_public_rpc_server_method_not_for_a_shard() {

@@ -24,6 +24,4 @@ impl Unit {
     pub const NONE: Unit = Unit("");
     /// Bytes.
     pub const BYTES: Unit = Unit("By");
-    /// Milliseconds.
-    pub const MILLISECONDS: Unit = Unit("ms");
 }

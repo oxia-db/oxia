@@ -449,11 +449,11 @@ fn test_kv_read_write_ops_metrics() {
         assert_eq!(value("oxia_server_kv_read_ops_count_total"), Some(5.0));
         assert_eq!(value("oxia_server_kv_read_bytes_total"), Some(4.0));
         assert_eq!(
-            value("oxia_server_kv_read_latency_milliseconds_count"),
+            value("oxia_server_kv_read_latency_seconds_count"),
             Some(5.0)
         );
         assert_eq!(
-            value("oxia_server_kv_batch_commit_latency_milliseconds_count"),
+            value("oxia_server_kv_batch_commit_latency_seconds_count"),
             Some(1.0)
         );
         assert_eq!(value("oxia_server_kv_batch_count_count"), Some(1.0));
@@ -3286,12 +3286,7 @@ impl Disk for FaultDisk {
 /// The value of the metric `name` of the shard 1 of `namespace`, as the
 /// endpoint of the metrics gives it.
 pub(crate) fn kv_metric(name: &str, namespace: &str) -> Option<f64> {
-    let namespace = format!("oxia_namespace=\"{namespace}\"");
-    oxia_common::metric::gather().lines().find_map(|line| {
-        let (series, value) = line.rsplit_once(' ')?;
-        let labels = series.strip_prefix(name)?.strip_prefix('{')?;
-        labels.contains(&namespace).then(|| value.parse().unwrap())
-    })
+    metric(name, &[&format!("oxia_namespace=\"{namespace}\"")])
 }
 
 /// The value of the series of the metric `name` whose labels have each of

@@ -286,9 +286,10 @@ another case, as it does an unknown one, and refuses those `null`s.
 **The split filters.** A split child seeded with all of its parent's data keeps its
 deferred filter in `__oxia/split-deferred-filter`, in the JSON that Go writes (its hash
 range, the parent's term and the cursor of the deletion), until the filter's last step
-deletes it; the Rust server reads and writes it as Go does. The other filter, of a child
-seeded with its parent's data filtered to its hash range, is kept in
-`__oxia/split-filter`, in Go's JSON, which the Rust server reads and writes as Go does.
+deletes it; the Rust server reads and writes it as Go does. A child seeded with a
+snapshot of its parent keeps the other filter, `__oxia/split-filter`, in Go's JSON too
+(its hash range and the parent's term), and the Rust server reads and writes it as Go
+does.
 
 ### 2.2 The log
 
@@ -549,6 +550,12 @@ What the ported tests define (D5). The parts that no file or message shows:
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
     Three dashboards of `deploy/dashboards` read them and change with it:
     `oxia-nodes`, `oxia-shards` and `oxia-overview`.
+  - **The latencies are in seconds** (D47), nanometer's: the twelve of the data
+    server, as `oxia_server_wal_append_latency_milliseconds`, which becomes
+    `oxia_server_wal_append_latency_seconds`. Their buckets are nanometer's, five
+    per decade from 100 ns to 63 s, in place of Go's, from 0.1 ms to 50 s. Three
+    dashboards of `deploy/dashboards` read them, and their panels' units change with
+    the names: `oxia-nodes`, `oxia-shards` and `oxia-overview`.
   - **The Go runtime's metrics are gone**, and the `oxia-golang` dashboard with them.
   - **`oxia_build_info`** keeps `version` and `commit`. Its third label, `go_version`,
     becomes `rust_version`: no dashboard here, nor the Helm chart, reads it.

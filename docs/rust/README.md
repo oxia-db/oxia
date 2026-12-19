@@ -1,6 +1,7 @@
 # Oxia in Rust — design
 
-Status: first proposal, for review. Phase 0 has started
+Status: first proposal, for review. The spikes of phase 0 are answered, and the parts of
+the data server are ported, and run as a server
 ([implementation plan](implementation-plan.md) §4).
 
 This is the design for reimplementing Oxia in Rust, starting with the data server. The
@@ -32,8 +33,8 @@ Each document ends with its open questions.
 
 ## 2. Decisions
 
-Made by Matteo Merli from 2026-12-01 to 2026-12-10. The other documents refer to them
-as D1 to D46.
+Made by Matteo Merli from 2026-12-01 to 2026-12-18. The other documents refer to them
+as D1 to D47.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -92,6 +93,7 @@ implementation.
 | D44 | The transport serves HTTP/2 with `h2` used directly, not through hyper, so that the router can read a stream's frames and still keep their window ([routing](3-routing.md) §8). | Asked which binding the router should use, after the spike: "h2 directly". |
 | D45 | Connections aware of the shard's core ([routing](3-routing.md) §12) stay in phase 4, where the plan has them. The rule that the hop's spike set before its runs said to bring them forward: a hop added more than 30% to the server's CPU for a read held in memory, at two of the three rates it ran ([implementation plan](implementation-plan.md) §5). | Asked whether §12 should move earlier, as the spike's rule said, or stay in phase 4: "Keep it in phase 4". |
 | D46 | A status that grpc-go answers with itself keeps its code, and the point of the call at which it comes. Its text is the Rust server's own ([compatibility](4-compatibility.md) §1). | Asked whether the transport should keep grpc-go's texts too: "retain error codes compatibility, though not care about error texts". |
+| D47 | Oxia's latencies are nanometer's: timed with the CPU's counter, in nanometer's buckets, Renard's R5 from 100 ns to 63 s, and exported in seconds, so their names end in `_seconds` where Go's end in `_milliseconds` ([compatibility](4-compatibility.md) §4). | Of the latencies that PR 2043 kept in Go's units: "I want to use nanometer instead". Asked whether to use nanometer's latency as it is, or to give nanometer Go's units first: "nanometer's latency as is". On nanometer 0.2, not 0.1: "cannot we just pickup latest version of nanometer?" roble moved to 0.2 first, in 0.3.4, since a producer exports the histograms of its own version only. |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -106,7 +108,7 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D46.
+- **Decided.** A statement followed by one of D1 to D47.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.

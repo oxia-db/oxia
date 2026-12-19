@@ -151,8 +151,6 @@ impl Notifications {
         self.deleted(key);
     }
 
-    /// Sets the deferred filter of a split child, for the writes of its own
-    /// terms, or none.
     pub(super) fn set_split_filter(&mut self, filter: Option<DeferredSplitFilter>) {
         self.split_filter = filter;
     }

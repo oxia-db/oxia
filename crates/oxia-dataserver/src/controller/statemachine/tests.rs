@@ -17,7 +17,7 @@ use std::task::Poll;
 use buffa::{EnumValue, Message};
 use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{PutRequest, Status, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::{HashRange, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
 };
@@ -64,9 +64,6 @@ fn test_apply_log_entry_control_request() {
     });
 }
 
-/// A split child that holds all the records of its parent applies the
-/// parent's entries as the parent applied them, with the records of the other
-/// child, and its own entries as if those records were gone.
 #[test]
 fn test_apply_log_entry_deferred_split_filter() {
     simulate(async |stores| {
@@ -76,7 +73,6 @@ fn test_apply_log_entry_deferred_split_filter() {
             entry.term = term;
             apply(db, &entry, &mut NoOpCallback).await.unwrap();
         };
-        // The lower half of the hash space holds the key "a", and not "d"
         apply_put(&db, 1, 0, put("d", "parent")).await;
         let filter = db::DeferredSplitFilter {
             max_hash: 0x7FFF_FFFF,
@@ -86,7 +82,6 @@ fn test_apply_log_entry_deferred_split_filter() {
         db.set_deferred_split_filter(filter, None, 0).await.unwrap();
         assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
 
-        // An entry of the parent finds "d", and its put takes a version id
         let update = PutRequest {
             expected_version_id: Some(0),
             ..put("d", "updated")
@@ -96,7 +91,6 @@ fn test_apply_log_entry_deferred_split_filter() {
         let a = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(a.version.version_id, 2);
 
-        // An entry of the child doesn't find "d"
         let create = PutRequest {
             partition_key: Some(b"a".to_vec()),
             expected_version_id: Some(-1),
@@ -176,16 +170,11 @@ fn test_apply_log_entry_rejected_write() {
             // The rejected write says nothing, rather than what the write
             // before it said. Not in the Go test
             assert_eq!(response.puts.is_empty(), offset == 1, "{offset}");
-            let all = HashRange {
-                min: 0,
-                max: u32::MAX,
-                ..HashRange::default()
-            };
             apply_log_entry_with_split_filter(
                 &child,
                 &entry,
                 &mut NoOpCallback,
-                &all,
+                &whole(),
                 &mut response,
             )
             .await
@@ -199,13 +188,10 @@ fn test_apply_log_entry_rejected_write() {
     });
 }
 
-/// A split child filters the entries of its parent, of the terms up to the
-/// parent's, however it applies them, and applies its own entries as they are.
 #[test]
 fn test_apply_log_entry_split_filter() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        // The lower half of the hash space holds the key "a", and not "d"
         let filter = db::SplitFilter {
             min_hash: 0,
             max_hash: 0x7FFF_FFFF,
@@ -461,7 +447,6 @@ fn test_apply_log_entry_with_split_filter_write_error() {
     });
 }
 
-/// An entry without any record of the child still advances its commit offset.
 #[test]
 fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
     simulate(async |stores| {
@@ -567,7 +552,6 @@ async fn apply(
     apply_log_entry(db, &view, callback, &mut WriteResponse::default()).await
 }
 
-/// Applies `entry` to `db` with `callback`, filtered to `hash_range`.
 async fn apply_filtered(
     db: &Db<SimFs>,
     entry: &LogEntry,
@@ -586,7 +570,6 @@ async fn apply_filtered(
     .await
 }
 
-/// The whole hash space.
 fn whole() -> HashRange {
     HashRange {
         min: 0,
@@ -595,7 +578,6 @@ fn whole() -> HashRange {
     }
 }
 
-/// The lower half of the hash space, which holds the key "a", and not "d".
 fn lower_half() -> HashRange {
     HashRange {
         min: 0,

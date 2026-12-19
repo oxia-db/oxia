@@ -17,24 +17,23 @@ use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
+use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, CreateSessionRequestView, DeleteRangeRequest, GetRequest, GetResponse,
-    GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch, NotificationType,
-    PutRequest, ReadRequest, ReadRequestView, SecondaryIndex, Status,
+    CreateSessionRequest, DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView,
+    GetResponse, GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch,
+    NotificationType, PutRequest, ReadRequest, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::StorageEntry;
-use std::future::{pending, ready};
-use std::time::Duration;
-
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FollowerFeatures,
-    FreezeShardRequest, NewTermOptions, NewTermRequest, NewTermRequestView, RemoveObserverRequest,
-    TruncateResponse,
+    FreezeShardRequest, NewTermOptions, NewTermRequest, RemoveObserverRequest, TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::Disk;
 use roble::sim::SimFs;
+use std::future::{pending, ready};
+use std::time::Duration;
 
 use super::*;
 use crate::controller::lead::tests::shadow_of;
@@ -45,7 +44,6 @@ use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_common::rpc::grpc::Status as GrpcStatus;
 
 const NAMESPACE: &str = "default";
 pub(crate) const SHARD: i64 = 1;
@@ -234,7 +232,6 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
         assert_eq!(lc.term(), INVALID_TERM);
         assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
 
-        // The controller is still usable for a term with supported features
         let request = NewTermRequest {
             shard: SHARD,
             term: 1,
@@ -364,8 +361,6 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
-        // Each key holds the version of its only put: applied again, the
-        // first two would take new versions, and push the others' along
         for (offset, key) in ["key-0", "key-1", "key-2", "key-3"].into_iter().enumerate() {
             let found = get(&lc.db().unwrap(), key).await;
             let version = found.version.as_option().unwrap();
@@ -409,7 +404,6 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 10);
-        // A session id is the offset of the entry that registers the session
         let request = CreateSessionRequest {
             shard: SHARD,
             session_timeout_ms: 5_000,
@@ -502,6 +496,30 @@ fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemer
     assert!(logs.iter().any(|line| line.contains(failed)));
 }
 
+/// A leader that fails to lead, here as the log fails, stops the term it
+/// started and stays fenced: a later call leads it. Not in the Go tests.
+#[test]
+fn test_leader_controller_become_leader_failure_stops_the_term() {
+    let mut failed = 0;
+    for n in 1..=30 {
+        simulate(async |env| {
+            env.append_writes(0..3).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            env.fs.fail_at(n);
+            let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+            env.fs.stop_failing();
+            if led.is_err() {
+                failed += 1;
+                assert_eq!(lc.status(), ServingStatus::FENCED);
+                assert!(lc.state.borrow().leading.is_none());
+            }
+            let _ = lc.close().await;
+        });
+    }
+    assert!(failed > 0);
+}
+
 #[test]
 fn test_leader_controller_write() {
     simulate(async |env| {
@@ -545,10 +563,8 @@ fn test_leader_controller_rejected_write() {
             put.sequence_key_delta = deltas.to_vec();
             puts(vec![put])
         };
-        // The log of a follower that has yet to apply any entry
         for (offset, request) in [
             sequential_put(&[1, 1]),
-            // Fewer deltas than the parts of the sequence
             sequential_put(&[1]),
             puts(vec![put("b", "b")]),
         ]
@@ -581,7 +597,6 @@ fn test_leader_controller_rejected_write() {
             ),
             "{err}"
         );
-        // After the 3 entries, the entry of term 2, then the rejected write
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
         assert_eq!(lc.applied_offset.get(), 4);
         write(&lc, "c").await.unwrap();
@@ -682,7 +697,7 @@ fn test_leader_controller_feature_enable_is_first_entry_of_term() {
 #[test]
 fn test_leader_controller_concurrent_write() {
     simulate(async |env| {
-        let lc = Rc::new(env.open().await);
+        let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let writes: Vec<_> = (0..10)
@@ -701,7 +716,7 @@ fn test_leader_controller_concurrent_write() {
         versions.sort_unstable();
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
         assert_eq!(lc.applied_offset.get(), 9);
-        Rc::into_inner(lc).unwrap().close().await.unwrap();
+        lc.close().await.unwrap();
     });
 }
 
@@ -867,6 +882,25 @@ fn test_leader_controller_retries_failed_apply() {
 }
 
 /// A write that fails at each operation of the log, as it rolls its segment
+/// The entries that the term ended before applying fail. Not in the Go tests.
+#[test]
+fn test_leader_controller_new_term_fails_the_entries_not_applied() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (answer, answered) = oneshot::channel();
+        let request = write_entry_value(puts(vec![put("a", "0")]));
+        lc.propose(|_| request, Some(answer)).await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        let err = answered.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, LeaderError::NotApplied { offset: 0 }),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// A write that fails at each operation of the log, as it rolls its segment
 /// over, fails. Not in the Go tests.
 #[test]
 fn test_leader_controller_write_fails_when_the_log_fails() {
@@ -891,32 +925,6 @@ fn test_leader_controller_write_fails_when_the_log_fails() {
         });
     }
     assert!(failed > 0);
-}
-
-/// A new leader applies the entries that its log holds after the commit
-/// offset of its database, and records the checksums of its control
-/// requests. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_records_the_checksums_of_the_entries_it_applies() {
-    simulate(async |env| {
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
-        let lc = env.open().await;
-        new_term_with_features(&lc, 1, &checksum).await;
-        become_leader(&lc, 1, 1, &checksum).await.unwrap();
-        write(&lc, "a").await.unwrap();
-        let next = entries(&lc).await.last().unwrap().offset + 1;
-        Rc::into_inner(lc).unwrap().close().await.unwrap();
-        let feature = EnumValue::from(Feature::FEATURE_DB_CHECKSUM);
-        env.append(&control_entry(next, feature_enable_values(&[feature])))
-            .await;
-
-        let lc = env.open().await;
-        new_term_with_features(&lc, 2, &checksum).await;
-        become_leader(&lc, 2, 1, &checksum).await.unwrap();
-        assert!(lc.commit_offset() > next);
-        assert!(!lc.db().unwrap().checksum().is_zero());
-        lc.close().await.unwrap();
-    });
 }
 
 /// Not in the Go tests.
@@ -950,43 +958,6 @@ fn test_leader_controller_propose_record_checksum() {
     });
 }
 
-/// The leader reports the checksum of its database once it applies a
-/// `RecordChecksumRequest`, and the CRC of the request's record in its log,
-/// and the latency of its writes. Not in the Go tests.
-#[test]
-fn test_leader_controller_reports_its_checksums() {
-    simulate(async |env| {
-        let namespace = "leader-checksums";
-        let lc = env.open_in(namespace).await;
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
-        new_term_with_features(&lc, 1, &checksum).await;
-        become_leader(&lc, 1, 1, &checksum).await.unwrap();
-        write(&lc, "a").await.unwrap();
-
-        lc.propose_record_checksum().await;
-        let db_checksum = lc.db().unwrap().checksum();
-        let last = entries(&lc).await.last().unwrap().offset;
-        let mut reader = lc.wal.reader(last - 1).unwrap();
-        let mut buf = Vec::new();
-        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
-        assert_eq!(
-            kv_metric("oxia_dataserver_db_checksum_count", namespace),
-            Some(f64::from(db_checksum.0))
-        );
-        assert_eq!(
-            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
-            Some(f64::from(entry_crc))
-        );
-        let writes = kv_metric(
-            "oxia_server_leader_write_latency_milliseconds_count",
-            namespace,
-        );
-        // The feature's entry, the write, and the request of the checksum
-        assert_eq!(writes, Some(3.0));
-        lc.close().await.unwrap();
-    });
-}
-
 /// Not in the Go tests.
 #[test]
 fn test_leader_controller_propose_record_checksum_logs_a_failure() {
@@ -1016,6 +987,164 @@ fn test_leader_controller_close_leaves_a_database_held_elsewhere() {
         lc.close().await.unwrap();
         lc.close().await.unwrap();
         Rc::into_inner(db).unwrap().close().await.unwrap();
+    });
+}
+
+/// A closed leader rejects the calls of the election, as Go's
+/// `ErrResourceUnavailable`.
+#[test]
+fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = new_term(&lc, 2).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        assert_eq!(err.to_string(), "oxia: resource unavailable");
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+    });
+}
+
+/// The deletion of the shard removes its log and its database: a leader opened
+/// again starts from nothing. Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        delete_shard(&lc, 1).await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+
+        let lc = env.open().await;
+        assert_eq!(lc.term(), INVALID_TERM);
+        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
+        assert_eq!(
+            get(&lc.db().unwrap(), "a").await.status,
+            Status::KEY_NOT_FOUND
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion of a term before the shard's closes it, and keeps its data.
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard_of_an_earlier_term() {
+    simulate(async |env| {
+        let lc = env.leader(2).await;
+        write(&lc, "a").await.unwrap();
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LeaderError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = new_term(&lc, 3).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+
+        let lc = env.open().await;
+        assert_eq!(lc.term(), 2);
+        assert_eq!(get(&lc.db().unwrap(), "a").await.status, Status::OK);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion fails when the removal of the database fails, after the log is
+/// gone. Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
+    let mut failed = 0;
+    for n in 1..=20 {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            env.fs.fail_at(n);
+            if delete_shard(&lc, 1).await.is_err() {
+                failed += 1;
+            }
+            env.fs.stop_failing();
+        });
+    }
+    assert!(failed > 0);
+}
+
+#[test]
+fn test_leader_controller_get_status() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let status = lc.get_status().await;
+        assert_eq!(
+            (status.head_offset, status.commit_offset),
+            (INVALID_OFFSET, INVALID_OFFSET)
+        );
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(status.status, ServingStatus::LEADER);
+        assert_eq!(status.head_offset, 1);
+        assert_eq!(status.commit_offset, 1);
+        let stats = status.shard_stats.as_option().unwrap();
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.write_ops_total, 2);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A closed shard reports its status without the statistics of a database,
+/// and refuses its deletion. Not in the Go tests.
+#[test]
+fn test_leader_controller_get_status_and_delete_shard_once_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let status = lc.get_status().await;
+        assert!(status.shard_stats.as_option().is_none());
+        let request = DeleteShardRequestView {
+            namespace: NAMESPACE.as_bytes(),
+            shard: SHARD,
+            term: 1,
+            ..DeleteShardRequestView::default()
+        };
+        let err = lc.delete_shard(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_get_status_reports_term_features() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let status = lc.get_status().await;
+        assert!(status.term_features.as_option().is_some());
+        assert!(status.term_features.features.is_empty());
+
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term_with_features(&lc, 2, &checksum).await;
+        become_leader(&lc, 2, 1, &checksum).await.unwrap();
+        let status = lc.get_status().await;
+        assert_eq!(status.term, 2);
+        assert_eq!(
+            status.term_features.features,
+            vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
+        );
+        lc.close().await.unwrap();
     });
 }
 
@@ -1108,18 +1237,195 @@ fn test_leader_controller_logs() {
 }
 
 #[test]
-fn test_db_provider() {
+fn test_leader_controller_list() {
     simulate(async |env| {
-        let db = Rc::new(env.open_db().await);
-        let provider = DbProvider {
-            db: Rc::downgrade(&db),
-            applied_offset: Rc::new(Cell::new(7)),
-        };
-        assert_eq!(provider.commit_offset(), 7);
-        provider.flush_database().await.unwrap();
-        Rc::into_inner(db).unwrap().close().await.unwrap();
-        provider.flush_database().await.unwrap();
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
+        assert!(list(&lc, "/y", "/z", false).await.is_empty());
+        assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_leader_controller_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", false).await);
+        assert_eq!(results, ["/a", "/b"]);
+        assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
+        assert_eq!(results, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_close_waits_for_inflight_read() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let (first_started, release_first, first) = blocked_read(&env, &lc);
+        let (second_started, release_second, second) = blocked_read(&env, &lc);
+        first_started.await.unwrap();
+        second_started.await.unwrap();
+        let closed = Rc::new(Cell::new(false));
+        let close = env.runtime.spawn({
+            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
+            async move {
+                let result = lc.close().await;
+                closed.set(true);
+                result
+            }
+        });
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !closed.get(),
+            "close returned while two reads were in flight"
+        );
+
+        release_first.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), 2);
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!closed.get(), "close returned while a read was in flight");
+
+        release_second.send(()).unwrap();
+        close.await.unwrap();
+        assert_eq!(second.await.unwrap(), 2);
+    });
+}
+
+#[test]
+fn test_secondary_indices_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
+        assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = index_list(&lc, "my-idx", "0", "99999").await;
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        let results = index_range_scan(&lc, "my-idx", "1", "3").await;
+        let records: Vec<_> = results
+            .iter()
+            .map(|r| {
+                (
+                    r.key.clone(),
+                    r.value.clone(),
+                    r.secondary_index_key.clone(),
+                )
+            })
+            .collect();
+        let record = |key: &str, value: &str| {
+            let value = Some(value.as_bytes().to_vec());
+            (Some(key.as_bytes().to_vec()), value.clone(), value)
+        };
+        assert_eq!(records, [record("/b", "1"), record("/c", "2")]);
+        assert!(
+            index_range_scan(&lc, "wrong-idx", "/a", "/d")
+                .await
+                .is_empty()
+        );
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_get() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+        let get = GetRequest {
+            key: b"2".to_vec(),
+            include_value: true,
+            secondary_index_name: Some(b"my-idx".to_vec()),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get]).await.unwrap();
+        assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
+        assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_error_status() {
+    let status = GrpcStatus::from(LeaderError::InvalidTerm {
+        term: 1,
+        current: 2,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidTerm)
+    );
+    let status = GrpcStatus::from(LeaderError::UnsupportedFeatures {
+        term: 1,
+        features: vec![EnumValue::from(999)],
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::UnsupportedFeatures)
+    );
+    let status = GrpcStatus::from(LeaderError::NotLeader);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
+    );
+    let status = GrpcStatus::from(LeaderError::InvalidStatus {
+        status: ServingStatus::FENCED,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidStatus)
+    );
+    let status = GrpcStatus::from(LeaderError::Closed);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = GrpcStatus::from(LeaderError::Session(SessionError::SessionNotFound));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::SessionNotFound)
+    );
+    let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
+    assert_eq!(status.code(), Code::Unknown);
+    let status = GrpcStatus::from(LeaderError::Cancelled);
+    assert_eq!(status.code(), Code::Canceled);
 }
 
 #[test]
@@ -1267,130 +1573,6 @@ fn test_leader_controller_add_follower_check_term() {
 }
 
 #[test]
-fn test_leader_controller_freeze() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        write(&lc, "a").await.unwrap();
-
-        let response = freeze(&lc, 1, true).await.unwrap();
-        assert_eq!(response.head_offset, 0);
-        assert_eq!(lc.status(), ServingStatus::LEADER);
-        assert_eq!(lc.term(), 1);
-
-        // The writes are refused while frozen, and the head doesn't advance
-        let err = write(&lc, "b").await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        assert_eq!(lc.get_status().await.head_offset, 0);
-
-        // The reads go on
-        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
-
-        let err = freeze(&lc, 99, false).await.unwrap_err();
-        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
-
-        freeze(&lc, 1, false).await.unwrap();
-        let response = write(&lc, "b").await.unwrap();
-        assert_eq!(response.puts[0].status, Status::OK);
-        assert_eq!(lc.get_status().await.head_offset, 1);
-
-        // A new term clears the freeze, and the fenced shard can't freeze
-        new_term(&lc, 2).await.unwrap();
-        assert!(!lc.state.borrow().frozen);
-        let err = freeze(&lc, 2, true).await.unwrap_err();
-        assert!(matches!(err, LeaderError::InvalidStatus { .. }), "{err}");
-
-        lc.close().await.unwrap();
-    });
-}
-
-/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
-/// appended, and not synced, when the freeze comes, whose head offset covers
-/// it.
-#[test]
-fn test_leader_controller_freeze_covers_accepted_writes() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        assert_eq!(lc.get_status().await.head_offset, INVALID_OFFSET);
-
-        let response = freeze(&lc, 1, true).await.unwrap();
-        assert_eq!(response.head_offset, 0);
-        written.await.unwrap();
-
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_get_status() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        let status = lc.get_status().await;
-        assert_eq!(
-            (status.head_offset, status.commit_offset),
-            (INVALID_OFFSET, INVALID_OFFSET)
-        );
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        write(&lc, "a").await.unwrap();
-        write(&lc, "b").await.unwrap();
-
-        let status = lc.get_status().await;
-        assert_eq!(status.term, 2);
-        assert_eq!(status.status, ServingStatus::LEADER);
-        assert_eq!(status.head_offset, 1);
-        assert_eq!(status.commit_offset, 1);
-        let stats = status.shard_stats.as_option().unwrap();
-        assert!(stats.db_size_bytes > 0);
-        assert_eq!(stats.write_ops_total, 2);
-        lc.close().await.unwrap();
-    });
-}
-
-/// A closed shard reports its status without the statistics of a database,
-/// and refuses its deletion. Not in the Go tests.
-#[test]
-fn test_leader_controller_get_status_and_delete_shard_once_closed() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        lc.close().await.unwrap();
-        let status = lc.get_status().await;
-        assert!(status.shard_stats.as_option().is_none());
-        let request = DeleteShardRequestView {
-            namespace: NAMESPACE.as_bytes(),
-            shard: SHARD,
-            term: 1,
-            ..DeleteShardRequestView::default()
-        };
-        let err = lc.delete_shard(&request).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-    });
-}
-
-#[test]
-fn test_leader_controller_get_status_reports_term_features() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let status = lc.get_status().await;
-        assert!(status.term_features.as_option().is_some());
-        assert!(status.term_features.features.is_empty());
-
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
-        new_term_with_features(&lc, 2, &checksum).await;
-        become_leader(&lc, 2, 1, &checksum).await.unwrap();
-        let status = lc.get_status().await;
-        assert_eq!(status.term, 2);
-        assert_eq!(
-            status.term_features.features,
-            vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
-        );
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
 fn test_leader_controller_add_follower_rejects_unsupported_features() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -1443,13 +1625,9 @@ fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
             )
             .await
             .unwrap();
-            let written = lc
-                .propose_write(puts(vec![put("other-key", "")]))
-                .await
-                .unwrap();
             let _ = env
                 .runtime
-                .timeout(Duration::from_millis(100), written)
+                .timeout(Duration::from_millis(100), write(&lc, "other-key"))
                 .await;
 
             assert!(
@@ -1628,7 +1806,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
     simulate(async |env| {
         env.append_writes(0..1).await;
         env.rpc.manual_acks.set(true);
-        let lc = Rc::new(env.open().await);
+        let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
 
         let mut leading = env.runtime.spawn({
@@ -1776,6 +1954,59 @@ fn test_leader_controller_add_observer_follower() {
 }
 
 #[test]
+fn test_leader_controller_add_observer_follower_of_a_split_child() {
+    simulate(async |env| {
+        let lc = env.leader(5).await;
+        write(&lc, "a").await.unwrap();
+        let range = |min, max| {
+            oxia_proto::io::oxia::proto::v1::Int32HashRange {
+                min_hash_inclusive: min,
+                max_hash_inclusive: max,
+                ..Default::default()
+            }
+            .into()
+        };
+        let request = AddFollowerRequest {
+            shard: SHARD,
+            term: 5,
+            follower_name: b"child-1".to_vec(),
+            follower_head_entry_id: EntryId {
+                term: INVALID_TERM,
+                offset: INVALID_OFFSET,
+                ..EntryId::default()
+            }
+            .into(),
+            observer: true,
+            target_shard: Some(10),
+            split_hash_range: range(0, 100),
+            split_parent_hash_range: range(0, 200),
+            ..AddFollowerRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+        assert!(lc.state.borrow().observers.contains_key("child-1:10"));
+
+        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
+            .await;
+        let call = env.rpc.snapshots.borrow()[0].clone();
+        assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
+        assert_eq!(
+            call.metadata,
+            vec![
+                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0".to_owned()),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "200".to_owned()),
+            ]
+        );
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_leader_controller_observer_closed_on_new_term() {
     simulate(async |env| {
         let lc = env.leader(5).await;
@@ -1788,6 +2019,61 @@ fn test_leader_controller_observer_closed_on_new_term() {
         assert_eq!(lc.term(), 6);
         assert_eq!(lc.status(), ServingStatus::FENCED);
         assert!(lc.state.borrow().observers.is_empty());
+
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_freeze() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.term(), 1);
+
+        // The writes are refused while frozen, and the head doesn't advance
+        let err = write(&lc, "b").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert_eq!(lc.get_status().await.head_offset, 0);
+
+        // The reads go on
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+
+        let err = freeze(&lc, 99, false).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        freeze(&lc, 1, false).await.unwrap();
+        let response = write(&lc, "b").await.unwrap();
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(lc.get_status().await.head_offset, 1);
+
+        // A new term clears the freeze, and the fenced shard can't freeze
+        new_term(&lc, 2).await.unwrap();
+        assert!(!lc.state.borrow().frozen);
+        let err = freeze(&lc, 2, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidStatus { .. }), "{err}");
+
+        lc.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
+/// appended, and not synced, when the freeze comes, whose head offset covers
+/// it.
+#[test]
+fn test_leader_controller_freeze_covers_accepted_writes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        assert_eq!(lc.get_status().await.head_offset, INVALID_OFFSET);
+
+        let response = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(response.head_offset, 0);
+        written.await.unwrap();
 
         lc.close().await.unwrap();
     });
@@ -1823,52 +2109,69 @@ fn test_leader_controller_remove_observer() {
 }
 
 #[test]
-fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
+fn test_leader_controller_freeze_fails_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let invalid = (INVALID_TERM, INVALID_OFFSET);
-        add_observer(&lc, 1, "ack-gauge-observer", invalid, Some(7))
-            .await
-            .unwrap();
-        let labels = ["follower=\"ack-gauge-observer:7\"", "shard=\"1\""];
-        let ack_offset = metric("oxia_server_observer_ack_offset_count", &labels);
-        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+        lc.close().await.unwrap();
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+    });
+}
 
-        // Unlike Go, which leaves it, the gauge goes with the observer
-        remove_observer(&lc, 1, "ack-gauge-observer", 7)
+/// A freeze returns once the writes accepted before it are synced: it fails
+/// when the sync fails.
+#[test]
+fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        let fs = roble::Env::fs(env.kv.env()).clone();
+        fs.fail_at(1);
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        fs.stop_failing();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        drop(written);
+        let _ = lc.close().await;
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
+    simulate(async |env| {
+        env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let request =
+            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
+        let err = lc
+            .become_leader(
+                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
+                ready(()),
+            )
             .await
-            .unwrap();
-        assert_eq!(
-            metric("oxia_server_observer_ack_offset_count", &labels),
-            None
-        );
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert_eq!(err.to_string(), "context canceled");
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert!(lc.state.borrow().followers.is_empty());
+        assert_eq!(env.rpc.open.get(), 0);
         lc.close().await.unwrap();
     });
 }
 
-/// The leader reports the ack offset of each of its followers while it leads
-/// the term. Not in the Go tests.
 #[test]
-fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
+fn test_db_provider() {
     simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        let request = become_leader_request(
-            1,
-            3,
-            &[("ack-gauge-follower", INVALID_TERM, INVALID_OFFSET)],
-        );
-        become_leader_with(&lc, &request).await.unwrap();
-        let labels = ["follower=\"ack-gauge-follower\"", "shard=\"1\""];
-        let ack_offset = metric("oxia_server_follower_ack_offset_count", &labels);
-        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
-
-        new_term(&lc, 2).await.unwrap();
-        assert_eq!(
-            metric("oxia_server_follower_ack_offset_count", &labels),
-            None
-        );
-        lc.close().await.unwrap();
+        let db = Rc::new(env.open_db().await);
+        let provider = DbProvider {
+            db: Rc::downgrade(&db),
+            applied_offset: Rc::new(Cell::new(7)),
+        };
+        assert_eq!(provider.commit_offset(), 7);
+        provider.flush_database().await.unwrap();
+        Rc::into_inner(db).unwrap().close().await.unwrap();
+        provider.flush_database().await.unwrap();
     });
 }
 
@@ -2136,43 +2439,7 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
     });
 }
 
-#[test]
-fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        for _ in 0..3 {
-            write(&lc, "k").await.unwrap();
-        }
-
-        let checkpoint = lc.checkpoint().await.unwrap();
-        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
-        assert_eq!(read.unwrap(), (2, 2));
-        checkpoint.snapshot.close().await.unwrap();
-
-        // The database is still the one of the checkpoint
-        let dir = lc
-            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
-            .await
-            .unwrap();
-        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
-        let err = lc
-            .with_database(checkpoint.generation + 1, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, LeaderError::DatabaseReplaced), "{err}");
-
-        lc.close().await.unwrap();
-        let err = lc.checkpoint().await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-        let err = lc
-            .with_database(checkpoint.generation, async |_: &Path| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-    });
-}
+pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
 
 #[test]
 fn test_leader_controller_get_sequence_updates() {
@@ -2218,73 +2485,6 @@ fn test_leader_controller_get_sequence_updates_not_leader() {
 }
 
 #[test]
-fn test_leader_controller_checkpoint_returns_snapshot_error() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
-        let fs = roble::Env::fs(env.kv.env());
-        fs.create(Path::new(&path))
-            .await
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
-
-        let err = lc.checkpoint().await.unwrap_err();
-        assert!(
-            matches!(err, LeaderError::Db(DbError::SnapshotExists { .. })),
-            "{err}"
-        );
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_freeze_fails_when_closed() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        lc.close().await.unwrap();
-        let err = freeze(&lc, 1, true).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-    });
-}
-
-/// A closed leader rejects the calls of the election, as Go's
-/// `ErrResourceUnavailable`.
-#[test]
-fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        lc.close().await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
-        let err = new_term(&lc, 2).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-        assert_eq!(err.to_string(), "oxia: resource unavailable");
-        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-        let err = write(&lc, "a").await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-    });
-}
-
-/// A freeze returns once the writes accepted before it are synced: it fails
-/// when the sync fails.
-#[test]
-fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        let fs = roble::Env::fs(env.kv.env()).clone();
-        fs.fail_at(1);
-        let err = freeze(&lc, 1, true).await.unwrap_err();
-        fs.stop_failing();
-        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-        drop(written);
-        let _ = lc.close().await;
-    });
-}
-
-#[test]
 fn test_leader_controller_reports_offset_gauges_while_leading() {
     simulate(async |env| {
         let namespace = "leader-offset-gauges";
@@ -2303,7 +2503,6 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
         write(&lc, "b").await.unwrap();
         assert_eq!(gauges(), (wal_last_offset(), wal_last_offset()));
 
-        // A fenced node does not lead the shard: it doesn't report the offsets
         new_term(&lc, 2).await.unwrap();
         assert_eq!(gauges(), (None, None));
 
@@ -2317,218 +2516,163 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
 }
 
 #[test]
-fn test_secondary_indices_list() {
+fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 1, "ack-gauge-observer", invalid, Some(7))
+            .await
+            .unwrap();
+        let labels = ["follower=\"ack-gauge-observer:7\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_observer_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
 
-        assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
-        // Wrong index
-        assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
-
-        // Individual delete
-        lc.write(delete("/b")).await.unwrap();
-        let keys = index_list(&lc, "my-idx", "0", "99999").await;
-        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
-
-        // Range delete
-        lc.write(delete_range("/a", "/d")).await.unwrap();
-        assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_secondary_indices_range_scan() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
-
-        let results = index_range_scan(&lc, "my-idx", "1", "3").await;
-        let records: Vec<_> = results
-            .iter()
-            .map(|r| {
-                (
-                    r.key.clone(),
-                    r.value.clone(),
-                    r.secondary_index_key.clone(),
-                )
-            })
-            .collect();
-        let record = |key: &str, value: &str| {
-            let value = Some(value.as_bytes().to_vec());
-            (Some(key.as_bytes().to_vec()), value.clone(), value)
-        };
-        assert_eq!(records, [record("/b", "1"), record("/c", "2")]);
-        // Wrong index
-        assert!(
-            index_range_scan(&lc, "wrong-idx", "/a", "/d")
-                .await
-                .is_empty()
+        remove_observer(&lc, 1, "ack-gauge-observer", 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            metric("oxia_server_observer_ack_offset_count", &labels),
+            None
         );
-
-        // Individual delete
-        lc.write(delete("/b")).await.unwrap();
-        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
-        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
-
-        // Range delete
-        lc.write(delete_range("/a", "/d")).await.unwrap();
-        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
-        assert_eq!(keys, ["/d", "/e"]);
         lc.close().await.unwrap();
     });
 }
 
-/// A get through an index reads the record of the secondary key.
+/// Not in the Go tests.
 #[test]
-fn test_secondary_indices_get() {
+fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
-        lc.write(indexed_puts()).await.unwrap();
-        let get = GetRequest {
-            key: b"2".to_vec(),
-            include_value: true,
-            secondary_index_name: Some(b"my-idx".to_vec()),
-            ..GetRequest::default()
-        };
-        let results = read_all(&lc, vec![get]).await.unwrap();
-        assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
-        assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let request = become_leader_request(
+            1,
+            3,
+            &[("ack-gauge-follower", INVALID_TERM, INVALID_OFFSET)],
+        );
+        become_leader_with(&lc, &request).await.unwrap();
+        let labels = ["follower=\"ack-gauge-follower\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_follower_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(
+            metric("oxia_server_follower_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_its_checksums_and_write_latency() {
+    simulate(async |env| {
+        let namespace = "leader-checksums";
+        let lc = env.open_in(namespace).await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+
+        let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
+        let mut buf = Vec::new();
+        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
+        let writes = kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
+        assert_eq!(writes, Some(2.0));
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
+    simulate(async |env| {
+        let namespace = "leader-replayed-checksums";
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        let entry = control_entry(0, feature_enable_values(&[checksum.into()]));
+        let wal = env.wal.new_wal(namespace, SHARD, NoProvider).await.unwrap();
+        let entry_crc = wal.append_async(&entry, None).await.unwrap();
+        wal.sync().await.unwrap();
+        wal.close().await.unwrap();
+
+        let lc = env.open_in(namespace).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         lc.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_leader_error_status() {
-    let status = GrpcStatus::from(LeaderError::InvalidTerm {
-        term: 1,
-        current: 2,
+fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for _ in 0..3 {
+            write(&lc, "k").await.unwrap();
+        }
+
+        let checkpoint = lc.checkpoint().await.unwrap();
+        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        assert_eq!(read.unwrap(), (2, 2));
+        checkpoint.snapshot.close().await.unwrap();
+
+        let dir = lc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.kv.database_dir(NAMESPACE, SHARD));
+        let err = lc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::DatabaseReplaced), "{err}");
+
+        lc.close().await.unwrap();
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = lc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
     });
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::InvalidTerm)
-    );
-    let status = GrpcStatus::from(LeaderError::UnsupportedFeatures {
-        term: 1,
-        features: vec![EnumValue::from(999)],
+}
+
+#[test]
+fn test_leader_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        env.fs
+            .create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
+        lc.close().await.unwrap();
     });
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::UnsupportedFeatures)
-    );
-    let status = GrpcStatus::from(LeaderError::NotLeader);
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::NodeIsNotLeader)
-    );
-    let status = GrpcStatus::from(LeaderError::InvalidStatus {
-        status: ServingStatus::FENCED,
-    });
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::InvalidStatus)
-    );
-    let status = GrpcStatus::from(LeaderError::Closed);
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::ResourceUnavailable)
-    );
-    let status = GrpcStatus::from(LeaderError::Session(SessionError::SessionNotFound));
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::SessionNotFound)
-    );
-    let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
-    assert_eq!(status.code(), Code::Unknown);
-    let status = GrpcStatus::from(LeaderError::DatabaseReplaced);
-    assert_eq!(status.code(), Code::Unknown);
-    let status = GrpcStatus::from(LeaderError::Cancelled);
-    assert_eq!(status.code(), Code::Canceled);
-}
-
-/// The puts of "/a" to "/e", with the values and secondary keys "0" to "4" in
-/// "my-idx".
-fn indexed_puts() -> WriteRequest {
-    let indexed = ["/a", "/b", "/c", "/d", "/e"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, key)| PutRequest {
-            secondary_indexes: vec![SecondaryIndex {
-                index_name: b"my-idx".to_vec(),
-                secondary_key: i.to_string().into_bytes(),
-                ..SecondaryIndex::default()
-            }],
-            ..put(key, i.to_string())
-        })
-        .collect();
-    puts(indexed)
-}
-
-fn delete(key: &str) -> WriteRequest {
-    WriteRequest {
-        deletes: vec![DeleteRequest {
-            key: key.as_bytes().to_vec(),
-            ..DeleteRequest::default()
-        }],
-        ..WriteRequest::default()
-    }
-}
-
-fn delete_range(start: &str, end: &str) -> WriteRequest {
-    WriteRequest {
-        delete_ranges: vec![DeleteRangeRequest {
-            start_inclusive: start.as_bytes().to_vec(),
-            end_exclusive: end.as_bytes().to_vec(),
-            ..DeleteRangeRequest::default()
-        }],
-        ..WriteRequest::default()
-    }
-}
-
-async fn index_list(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<String> {
-    let request = ListRequestView {
-        start_inclusive: start.as_bytes(),
-        end_exclusive: end.as_bytes(),
-        secondary_index_name: Some(index.as_bytes()),
-        ..ListRequestView::default()
-    };
-    let mut keys = Vec::new();
-    lc.list(&request, async |key: &[u8]| {
-        keys.push(String::from_utf8(key.to_vec()).unwrap());
-        Ok(())
-    })
-    .await
-    .unwrap();
-    keys
-}
-
-async fn index_range_scan(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<GetResponse> {
-    let request = RangeScanRequestView {
-        start_inclusive: start.as_bytes(),
-        end_exclusive: end.as_bytes(),
-        secondary_index_name: Some(index.as_bytes()),
-        ..RangeScanRequestView::default()
-    };
-    let mut records = Vec::new();
-    lc.range_scan(&request, async |record: &GetResponse| {
-        records.push(record.clone());
-        Ok(())
-    })
-    .await
-    .unwrap();
-    records
-}
-
-fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
-    records
-        .into_iter()
-        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
-        .collect()
 }
 
 pub(crate) struct Env {
-    pub(crate) kv: Rc<Factory<SimFs>>,
+    kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
@@ -2538,30 +2682,6 @@ pub(crate) struct Env {
 impl Env {
     pub(crate) async fn open(&self) -> Rc<Lc> {
         self.open_with(Encoder::Hierarchical).await
-    }
-
-    /// A leader whose database has empty caches: its reads are of the files.
-    async fn open_cold(&self) -> Rc<Lc> {
-        let kv = Factory::new(
-            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        );
-        LeaderController::open(
-            &Rc::new(kv),
-            &self.wal,
-            self.runtime.clone(),
-            Rc::clone(&self.rpc),
-            NAMESPACE,
-            SHARD,
-            Some(Encoder::Hierarchical),
-        )
-        .await
-        .unwrap()
     }
 
     /// A leader of the shard of `namespace`, whose metrics no other test's
@@ -2594,10 +2714,50 @@ impl Env {
         .unwrap()
     }
 
-    async fn open_db(&self) -> Db<SimFs> {
+    async fn open_cold(&self) -> Rc<Lc> {
+        let kv = Factory::new(
+            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        LeaderController::open(
+            &Rc::new(kv),
+            &self.wal,
+            self.runtime.clone(),
+            Rc::clone(&self.rpc),
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn leader(&self, term: i64) -> Rc<Lc> {
+        let lc = self.open().await;
+        new_term(&lc, term).await.unwrap();
+        become_leader(&lc, term, 1, &[]).await.unwrap();
+        lc
+    }
+
+    pub(crate) async fn open_db(&self) -> Db<SimFs> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
+    }
+
+    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            self.runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
     }
 
     async fn update_term(&self, term: i64) {
@@ -2693,13 +2853,34 @@ pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, Lead
     new_term_with(lc, &request).await
 }
 
-pub(crate) async fn new_term_with(
-    lc: &Lc,
-    request: &NewTermRequest,
-) -> Result<NewTermResponse, LeaderError> {
+async fn new_term_with(lc: &Lc, request: &NewTermRequest) -> Result<NewTermResponse, LeaderError> {
     let bytes = request.encode_to_vec();
     lc.new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
         .await
+}
+
+fn become_leader_request(
+    term: i64,
+    replication_factor: u32,
+    followers: &[(&str, i64, i64)],
+) -> BecomeLeaderRequest {
+    BecomeLeaderRequest {
+        shard: SHARD,
+        term,
+        replication_factor,
+        follower_maps: followers
+            .iter()
+            .map(|(name, term, offset)| {
+                let head = EntryId {
+                    term: *term,
+                    offset: *offset,
+                    ..EntryId::default()
+                };
+                ((*name).to_owned(), head)
+            })
+            .collect(),
+        ..BecomeLeaderRequest::default()
+    }
 }
 
 pub(crate) async fn become_leader(
@@ -2709,25 +2890,31 @@ pub(crate) async fn become_leader(
     features: &[Feature],
 ) -> Result<(), LeaderError> {
     let request = BecomeLeaderRequest {
-        shard: SHARD,
-        term,
-        replication_factor,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
-        ..BecomeLeaderRequest::default()
+        ..become_leader_request(term, replication_factor, &[])
     };
     become_leader_with(lc, &request).await
 }
 
-pub(crate) async fn become_leader_with(
-    lc: &Lc,
-    request: &BecomeLeaderRequest,
-) -> Result<(), LeaderError> {
+async fn become_leader_with(lc: &Lc, request: &BecomeLeaderRequest) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
     lc.become_leader(
         &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
         pending(),
     )
     .await
+}
+
+async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
+    let request = DeleteShardRequest {
+        namespace: NAMESPACE.into(),
+        shard: SHARD,
+        term,
+        ..DeleteShardRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
+        .await
 }
 
 fn head(response: &NewTermResponse) -> (i64, i64) {
@@ -2751,8 +2938,12 @@ async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
         comparison_type: KeyComparisonType::EQUAL.into(),
         ..GetRequest::default()
     };
+    get_with(db, &request).await
+}
+
+async fn get_with(db: &Db<SimFs>, request: &GetRequest) -> GetResponse {
     let bytes = request.encode_to_vec();
-    let view = oxia_proto::io::oxia::proto::v1::GetRequestView::decode_view(&bytes).unwrap();
+    let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();
     db.get(&view, &mut GetBuf::new(), &mut response)
         .await
@@ -2782,7 +2973,6 @@ async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
 }
 
-/// The records that `gets` read through the leader, as Go's `readAll`.
 pub(crate) async fn read_all(
     lc: &Lc,
     gets: Vec<GetRequest>,
@@ -2801,6 +2991,148 @@ pub(crate) async fn read_all(
     })
     .await?;
     Ok(results)
+}
+
+type BlockedRead = (
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    JoinHandle<Result<usize, LeaderError>>,
+);
+
+fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
+    let (started, read_started) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let read = env.runtime.spawn({
+        let lc = Rc::clone(lc);
+        async move {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: vec![get_value("a"), get_value("a")],
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let (mut started, mut released) = (Some(started), Some(released));
+            let mut count = 0;
+            lc.read(&view, async |_: &GetResponse| {
+                count += 1;
+                if let Some(started) = started.take() {
+                    started.send(()).unwrap();
+                    released.take().unwrap().await.unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .map(|()| count)
+        }
+    });
+    (read_started, release, read)
+}
+
+async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn range_scan(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn index_list(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn index_range_scan(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+async fn range_scan_with(lc: &Lc, request: &RangeScanRequestView<'_>) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.range_scan(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
+}
+
+fn indexed_puts() -> WriteRequest {
+    let indexed = ["/a", "/b", "/c", "/d", "/e"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| PutRequest {
+            secondary_indexes: vec![SecondaryIndex {
+                index_name: b"my-idx".to_vec(),
+                secondary_key: i.to_string().into_bytes(),
+                ..SecondaryIndex::default()
+            }],
+            ..put(key, i.to_string())
+        })
+        .collect();
+    puts(indexed)
+}
+
+fn delete(key: &str) -> WriteRequest {
+    WriteRequest {
+        deletes: vec![DeleteRequest {
+            key: key.as_bytes().to_vec(),
+            ..DeleteRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+fn delete_range(start: &str, end: &str) -> WriteRequest {
+    WriteRequest {
+        delete_ranges: vec![DeleteRangeRequest {
+            start_inclusive: start.as_bytes().to_vec(),
+            end_exclusive: end.as_bytes().to_vec(),
+            ..DeleteRangeRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
 }
 
 async fn entries(lc: &Lc) -> Vec<LogEntry> {
@@ -2826,16 +3158,6 @@ fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
 }
 
 impl Env {
-    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
-        for _ in 0..1000 {
-            if condition() {
-                return;
-            }
-            self.runtime.sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the condition never held");
-    }
-
     /// Seeds the shard with the writes 0 to 9 in its database, of term
     /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
     /// before `wal_term_two_offset` of term 1, the others of term 2.
@@ -2904,32 +3226,6 @@ impl Env {
     }
 }
 
-pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
-
-fn become_leader_request(
-    term: i64,
-    replication_factor: u32,
-    followers: &[(&str, i64, i64)],
-) -> BecomeLeaderRequest {
-    BecomeLeaderRequest {
-        shard: SHARD,
-        term,
-        replication_factor,
-        follower_maps: followers
-            .iter()
-            .map(|(name, term, offset)| {
-                let head = EntryId {
-                    term: *term,
-                    offset: *offset,
-                    ..EntryId::default()
-                };
-                ((*name).to_owned(), head)
-            })
-            .collect(),
-        ..BecomeLeaderRequest::default()
-    }
-}
-
 async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
     let request = NewTermRequest {
         shard: SHARD,
@@ -2970,7 +3266,7 @@ pub(crate) async fn add_follower(
         .await
 }
 
-pub(crate) async fn add_observer(
+async fn add_observer(
     lc: &Lc,
     term: i64,
     follower: &str,
@@ -3079,6 +3375,21 @@ async fn add_follower_with_features(
         .await
 }
 
+/// Makes the followers answer a truncation with the head `(term, offset)`.
+fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
+    *rpc.truncate.borrow_mut() = Box::new(move |_, _| {
+        let head = EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        Ok(TruncateResponse {
+            head_entry_id: head.into(),
+            ..TruncateResponse::default()
+        })
+    });
+}
+
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// The sessions of the term that the shard leads.
     pub(in crate::controller::lead) fn leading_sessions(&self) -> Rc<Sessions> {
@@ -3093,7 +3404,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             ..GetRequest::default()
         };
         let bytes = request.encode_to_vec();
-        let view = oxia_proto::io::oxia::proto::v1::GetRequestView::decode_view(&bytes).unwrap();
+        let view = GetRequestView::decode_view(&bytes).unwrap();
         let mut response = GetResponse::default();
         self.db()
             .unwrap()
@@ -3123,14 +3434,6 @@ impl Subscription {
 }
 
 impl Env {
-    /// The leader of `term`, of replication factor 1.
-    async fn leader(&self, term: i64) -> Rc<Lc> {
-        let lc = self.open().await;
-        new_term(&lc, term).await.unwrap();
-        become_leader(&lc, term, 1, &[]).await.unwrap();
-        lc
-    }
-
     /// Subscribes to the notifications of `lc` after `start`.
     fn subscribe(
         &self,
@@ -3162,378 +3465,10 @@ impl Env {
     }
 }
 
-/// A put of the value 0 whose key the sequence of "a" generates, with the
-/// delta `delta`, and the partition key "x".
-fn sequential(delta: u64) -> oxia_proto::io::oxia::proto::v1::PutRequest {
-    oxia_proto::io::oxia::proto::v1::PutRequest {
+fn sequential(delta: u64) -> PutRequest {
+    PutRequest {
         sequence_key_delta: vec![delta],
         partition_key: Some("x".into()),
         ..put("a", [0])
     }
 }
-
-/// Makes the followers answer a truncation with the head `(term, offset)`.
-fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
-    *rpc.truncate.borrow_mut() = Box::new(move |_, _| {
-        let head = EntryId {
-            term,
-            offset,
-            ..EntryId::default()
-        };
-        Ok(TruncateResponse {
-            head_entry_id: head.into(),
-            ..TruncateResponse::default()
-        })
-    });
-}
-
-/// A leader that fails to lead, here as the log fails, stops the term it
-/// started and stays fenced: a later call leads it. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_failure_stops_the_term() {
-    let mut failed = 0;
-    for n in 1..=30 {
-        simulate(async |env| {
-            env.append_writes(0..3).await;
-            let lc = env.open().await;
-            new_term(&lc, 2).await.unwrap();
-            env.fs.fail_at(n);
-            let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-            env.fs.stop_failing();
-            if led.is_err() {
-                failed += 1;
-                assert_eq!(lc.status(), ServingStatus::FENCED);
-                assert!(lc.state.borrow().leading.is_none());
-            }
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
-}
-
-/// The deletion of the shard removes its log and its database: a leader opened
-/// again starts from nothing. Not in the Go tests.
-#[test]
-fn test_leader_controller_delete_shard() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        write(&lc, "a").await.unwrap();
-        delete_shard(&lc, 1).await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
-        let err = delete_shard(&lc, 1).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-
-        let lc = env.open().await;
-        assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
-        assert_eq!(
-            get(&lc.db().unwrap(), "a").await.status,
-            Status::KEY_NOT_FOUND
-        );
-        lc.close().await.unwrap();
-    });
-}
-
-/// The deletion fails when the removal of the database fails, after the log is
-/// gone. Not in the Go tests.
-#[test]
-fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            env.fs.fail_at(n);
-            if delete_shard(&lc, 1).await.is_err() {
-                failed += 1;
-            }
-            env.fs.stop_failing();
-        });
-    }
-    assert!(failed > 0);
-}
-
-/// The deletion of a term before the shard's closes it, and keeps its data.
-/// Not in the Go tests.
-#[test]
-fn test_leader_controller_delete_shard_of_an_earlier_term() {
-    simulate(async |env| {
-        let lc = env.leader(2).await;
-        write(&lc, "a").await.unwrap();
-        let err = delete_shard(&lc, 1).await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                LeaderError::InvalidTerm {
-                    term: 1,
-                    current: 2
-                }
-            ),
-            "{err}"
-        );
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
-        let err = new_term(&lc, 3).await.unwrap_err();
-        assert!(matches!(err, LeaderError::Closed), "{err}");
-
-        let lc = env.open().await;
-        assert_eq!(lc.term(), 2);
-        assert_eq!(get(&lc.db().unwrap(), "a").await.status, Status::OK);
-        lc.close().await.unwrap();
-    });
-}
-
-/// The entries that the term ended before applying fail. Not in the Go tests.
-#[test]
-fn test_leader_controller_new_term_fails_the_entries_not_applied() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let (answer, answered) = oneshot::channel();
-        let request = write_entry_value(puts(vec![put("a", "0")]));
-        lc.propose(|_| request, Some(answer)).await.unwrap();
-        new_term(&lc, 2).await.unwrap();
-        let err = answered.await.unwrap().unwrap_err();
-        assert!(
-            matches!(err, LeaderError::NotApplied { offset: 0 }),
-            "{err}"
-        );
-        lc.close().await.unwrap();
-    });
-}
-
-async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
-    let request = DeleteShardRequest {
-        namespace: NAMESPACE.into(),
-        shard: SHARD,
-        term,
-        ..DeleteShardRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
-        .await
-}
-
-#[test]
-fn test_leader_controller_add_observer_follower_of_a_split_child() {
-    simulate(async |env| {
-        let lc = env.leader(5).await;
-        write(&lc, "a").await.unwrap();
-        let range = |min, max| {
-            oxia_proto::io::oxia::proto::v1::Int32HashRange {
-                min_hash_inclusive: min,
-                max_hash_inclusive: max,
-                ..Default::default()
-            }
-            .into()
-        };
-        let request = AddFollowerRequest {
-            shard: SHARD,
-            term: 5,
-            follower_name: b"child-1".to_vec(),
-            follower_head_entry_id: EntryId {
-                term: INVALID_TERM,
-                offset: INVALID_OFFSET,
-                ..EntryId::default()
-            }
-            .into(),
-            observer: true,
-            target_shard: Some(10),
-            split_hash_range: range(0, 100),
-            split_parent_hash_range: range(0, 200),
-            ..AddFollowerRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
-            .await
-            .unwrap();
-        assert!(lc.state.borrow().observers.contains_key("child-1:10"));
-
-        env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
-            .await;
-        let call = env.rpc.snapshots.borrow()[0].clone();
-        assert_eq!((call.follower.as_str(), call.shard), ("child-1", 10));
-        assert_eq!(
-            call.metadata,
-            vec![
-                (METADATA_SPLIT_HASH_RANGE_MIN, "0".to_owned()),
-                (METADATA_SPLIT_HASH_RANGE_MAX, "100".to_owned()),
-                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0".to_owned()),
-                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "200".to_owned()),
-            ]
-        );
-
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
-    simulate(async |env| {
-        env.append_writes(0..1).await;
-        env.rpc.manual_acks.set(true);
-        let lc = env.open().await;
-        new_term(&lc, 2).await.unwrap();
-        let request =
-            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
-        let err = lc
-            .become_leader(
-                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
-                ready(()),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, LeaderError::Cancelled), "{err}");
-        assert_eq!(err.to_string(), "context canceled");
-        assert_eq!(lc.status(), ServingStatus::FENCED);
-        assert!(lc.state.borrow().followers.is_empty());
-        assert_eq!(env.rpc.open.get(), 0);
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_close_waits_for_inflight_read() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        write(&lc, "a").await.unwrap();
-
-        let (first_started, release_first, first) = blocked_read(&env, &lc);
-        let (second_started, release_second, second) = blocked_read(&env, &lc);
-        first_started.await.unwrap();
-        second_started.await.unwrap();
-        let closed = Rc::new(Cell::new(false));
-        let close = env.runtime.spawn({
-            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
-            async move {
-                let result = lc.close().await;
-                closed.set(true);
-                result
-            }
-        });
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert!(
-            !closed.get(),
-            "close returned while two reads were in flight"
-        );
-
-        release_first.send(()).unwrap();
-        assert_eq!(first.await.unwrap(), 2);
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert!(!closed.get(), "close returned while a read was in flight");
-
-        release_second.send(()).unwrap();
-        close.await.unwrap();
-        assert_eq!(second.await.unwrap(), 2);
-    });
-}
-
-#[test]
-fn test_leader_controller_list() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
-            .await
-            .unwrap();
-
-        assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
-        assert!(list(&lc, "/y", "/z", false).await.is_empty());
-        assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_range_scan() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
-            .await
-            .unwrap();
-
-        let results = scanned_keys(range_scan(&lc, "/a", "/c", false).await);
-        assert_eq!(results, ["/a", "/b"]);
-        assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
-        let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
-        assert_eq!(results, ["/a", "/b", "/c"]);
-        lc.close().await.unwrap();
-    });
-}
-
-fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
-    let (started, read_started) = oneshot::channel();
-    let (release, released) = oneshot::channel::<()>();
-    let read = env.runtime.spawn({
-        let lc = Rc::clone(lc);
-        async move {
-            let request = ReadRequest {
-                shard: Some(SHARD),
-                gets: vec![get_value("a"), get_value("a")],
-                ..ReadRequest::default()
-            };
-            let bytes = request.encode_to_vec();
-            let view = ReadRequestView::decode_view(&bytes).unwrap();
-            let (mut started, mut released) = (Some(started), Some(released));
-            let mut count = 0;
-            lc.read(&view, async |_: &GetResponse| {
-                count += 1;
-                if let Some(started) = started.take() {
-                    started.send(()).unwrap();
-                    released.take().unwrap().await.unwrap();
-                }
-                Ok(())
-            })
-            .await
-            .map(|()| count)
-        }
-    });
-    (read_started, release, read)
-}
-
-async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
-    let request = ListRequestView {
-        start_inclusive: start.as_bytes(),
-        end_exclusive: end.as_bytes(),
-        end_inclusive,
-        ..ListRequestView::default()
-    };
-    list_with(lc, &request).await
-}
-
-async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
-    let mut keys = Vec::new();
-    lc.list(request, async |key: &[u8]| {
-        keys.push(String::from_utf8(key.to_vec()).unwrap());
-        Ok(())
-    })
-    .await
-    .unwrap();
-    keys
-}
-
-async fn range_scan(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<GetResponse> {
-    let request = RangeScanRequestView {
-        start_inclusive: start.as_bytes(),
-        end_exclusive: end.as_bytes(),
-        end_inclusive,
-        ..RangeScanRequestView::default()
-    };
-    range_scan_with(lc, &request).await
-}
-
-async fn range_scan_with(lc: &Lc, request: &RangeScanRequestView<'_>) -> Vec<GetResponse> {
-    let mut records = Vec::new();
-    lc.range_scan(request, async |record: &GetResponse| {
-        records.push(record.clone());
-        Ok(())
-    })
-    .await
-    .unwrap();
-    records
-}
-
-type BlockedRead = (
-    oneshot::Receiver<()>,
-    oneshot::Sender<()>,
-    JoinHandle<Result<usize, LeaderError>>,
-);

@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use bytes::Bytes;
 use http::HeaderMap;
 use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
@@ -26,8 +27,8 @@ use oxia_common::constant::{
 };
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, EntryId, FreezeShardRequest,
-    FreezeShardResponse, GetStatusRequest, LogEntry, NewTermRequest, RemoveObserverRequest,
-    TruncateRequest, TruncateResponse,
+    FreezeShardResponse, GetStatusRequest, GetStatusResponse, LogEntry, NewTermRequest,
+    RemoveObserverRequest, ServingStatus, TruncateRequest, TruncateResponse,
 };
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
@@ -147,9 +148,6 @@ fn test_internal_freeze_shard_error() {
     });
 }
 
-/// The split hash ranges of a replication stream that don't parse end it, as
-/// the other headers of Go's `TestInternalReplicateInvalidMetadata` and
-/// `TestInternalSendSnapshotInvalidMetadata`, which the router checks.
 #[test]
 fn test_internal_replication_invalid_split_metadata() {
     let cases: [(&str, Headers, &str); 2] = [
@@ -207,7 +205,6 @@ fn test_set_split_hash_range() {
         assert_eq!(range.map(|r| (r.min, r.max)), Some((100, 200)));
         assert_eq!(parent.map(|r| (r.min, r.max)), Some((0, 300)));
 
-        // Not a split child
         let other = env.shard(2);
         let follower = other
             .get_or_create_follower(NAMESPACE, 2, None)
@@ -416,7 +413,6 @@ fn test_internal_add_follower() {
     });
 }
 
-/// A shard that the core runs, but doesn't lead, refuses the freeze.
 #[test]
 fn test_internal_freeze_shard_not_leader() {
     simulate(async |env| {
@@ -808,6 +804,75 @@ fn test_internal_calls_log_their_requests() {
     }
 }
 
+#[test]
+fn test_internal_add_follower_to_the_leader() {
+    let fake = Rc::new(FakeReplicationRpc::default());
+    let rpc = {
+        let fake = Rc::clone(&fake);
+        move |_| fake
+    };
+    simulate_with(rpc, async |env| {
+        let director = env.shard(1);
+        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let request = BecomeLeaderRequest {
+            replication_factor: 2,
+            ..become_leader(1, 1)
+        };
+        let (_, status) = env.call(&director, BECOME_LEADER, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let request = AddFollowerRequest {
+            shard: 1,
+            term: 1,
+            follower_name: b"follower:6649".to_vec(),
+            follower_head_entry_id: EntryId {
+                term: -1,
+                offset: -1,
+                ..EntryId::default()
+            }
+            .into(),
+            ..AddFollowerRequest::default()
+        };
+        let (response, status) = env.call(&director, ADD_FOLLOWER, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert!(response.is_some());
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_get_status_of_the_leader() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let request = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let (response, status) = env.call(&director, GET_STATUS, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
+        assert_eq!(response.term, 1);
+        assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
+        Shard::close(director).await;
+    });
+}
+
+#[test]
+fn test_internal_replication_streams_that_the_leader_ends() {
+    for path in [REPLICATE, SEND_SNAPSHOT] {
+        simulate(async |env| {
+            let director = env.shard(1);
+            director
+                .get_or_create_follower(NAMESPACE, 1, None)
+                .await
+                .unwrap();
+            env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+            let (_, status) = env.stream(&director, path, &[]).await;
+            assert_eq!(status.code(), Code::Ok, "{path}: {status}");
+            director.get_follower().unwrap().close().await.unwrap();
+        });
+    }
+}
+
 fn new_term(shard: i64, term: i64) -> NewTermRequest {
     NewTermRequest {
         namespace: NAMESPACE.into(),
@@ -848,7 +913,6 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-/// The headers of a stream, besides the namespace.
 type Headers = &'static [(&'static str, &'static str)];
 
 type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;

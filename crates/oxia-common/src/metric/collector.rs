@@ -18,8 +18,6 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Histogram, Metric, Met
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::{self, LabelPair, MetricFamily, MetricType};
 
-use super::histogram::HistogramProducer;
-
 /// The units that the exporter names, as `opentelemetry-prometheus` 0.33.1
 /// does: any other unit adds nothing to the name.
 const UNITS: &[(&str, &str)] = &[
@@ -73,7 +71,7 @@ const NOT_PER_UNITS: &[&str] = &["1", "d", "h", "min", "s", "ms", "us", "ns"];
 /// exporter, a reader that takes none, can't: named and labelled as the
 /// exporter names and labels the SDK's.
 #[derive(Debug, Default)]
-pub(super) struct HistogramCollector(HistogramProducer);
+pub(super) struct HistogramCollector(nanometer::Producer);
 
 impl Collector for HistogramCollector {
     fn desc(&self) -> Vec<&Desc> {

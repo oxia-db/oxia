@@ -257,7 +257,8 @@ fn test_new_db_fails_on_invalid_namespace() {
 
 /// The database refuses to open on an internal record that it can't read
 /// back, rather than serve the shard from a wrong state, and the failed open
-/// releases the store.
+/// releases the store. Without the records of the splits, whose stores are
+/// refused (test_db_open_refuses_split_child).
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
@@ -352,6 +353,43 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             kv.close().await.unwrap();
         });
     }
+}
+
+#[test]
+fn test_db_set_split_filter() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter(), None);
+
+        let filter = SplitFilter {
+            min_hash: 100,
+            max_hash: 200,
+            parent_term: 3,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.split_filter(), Some(filter));
+        db.close().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter(), Some(filter));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_reset_checksum_keeps_feature_enabled() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        write(&db, &puts(vec![put("a", "value-a")]), 0)
+            .await
+            .unwrap();
+
+        db.reset_checksum();
+        assert_eq!(db.checksum(), Checksum(0));
+        assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM));
+        db.close().await.unwrap();
+    });
 }
 
 /// Opening a database releases its store when it fails to read the state of
@@ -532,43 +570,6 @@ fn test_db_checksum_persistence() {
 }
 
 #[test]
-fn test_db_set_split_filter() {
-    simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.split_filter(), None);
-
-        let filter = SplitFilter {
-            min_hash: 100,
-            max_hash: 200,
-            parent_term: 3,
-        };
-        db.set_split_filter(filter, 0).await.unwrap();
-        assert_eq!(db.split_filter(), Some(filter));
-        db.close().await.unwrap();
-
-        let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.split_filter(), Some(filter));
-        db.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_db_reset_checksum_keeps_feature_enabled() {
-    simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-        write(&db, &puts(vec![put("a", "value-a")]), 0)
-            .await
-            .unwrap();
-
-        db.reset_checksum();
-        assert_eq!(db.checksum(), Checksum(0));
-        assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM));
-        db.close().await.unwrap();
-    });
-}
-
-#[test]
 fn test_db_checksum_updates_on_write() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -719,9 +720,9 @@ fn test_db_records_its_metrics() {
             ("oxia_server_db_lists_count_total", 2.0),
             ("oxia_server_db_range_scans_count_total", 1.0),
             ("oxia_server_db_get_sequence_updates_count_total", 1.0),
-            ("oxia_server_db_batch_write_latency_milliseconds_count", 1.0),
-            ("oxia_server_db_get_latency_milliseconds_count", 1.0),
-            ("oxia_server_db_list_latency_milliseconds_count", 3.0),
+            ("oxia_server_db_batch_write_latency_seconds_count", 1.0),
+            ("oxia_server_db_get_latency_seconds_count", 1.0),
+            ("oxia_server_db_list_latency_seconds_count", 3.0),
             ("oxia_server_notifications_read_batches_count_total", 1.0),
             (
                 "oxia_server_notifications_read_count_total",
@@ -4057,7 +4058,7 @@ pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -
         env,
         options,
     };
-    crate::tests::logged(|| simulation.block_on(test(stores)))
+    simulation.block_on(test(stores))
 }
 
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,

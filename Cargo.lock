@@ -1559,9 +1559,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nanometer"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "378861974743b6642127bcd7c066bad3d1746f1de35795cf5d97df7d033d0da0"
+checksum = "cec2fb10e70f47425f5fae2fb0ad0e1c8388557443021fe19486cb6f08d8e7cc"
 dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
@@ -2254,9 +2254,9 @@ dependencies = [
 
 [[package]]
 name = "roble"
-version = "0.3.3"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0d5291f5fccd9c66b2364f81bca882e1de7977aea4bb3c3302e2915e01ec97e"
+checksum = "e9a13f5d9d00acb8f2048353f3de99b0d5257ce71ee26c46a661a686741b0513"
 dependencies = [
  "compio",
  "libc",
@@ -2268,9 +2268,9 @@ dependencies = [
 
 [[package]]
 name = "roble-format"
-version = "0.3.3"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfb3e1544fddf3668b7fdafbe41eefaf099564c5262da1f725044961dd1e47fd"
+checksum = "edddb6f2ec4811ec658d65f281b4609cb59e3d55e6b997c045c305a8b91da0cd"
 dependencies = [
  "crc-fast",
  "snap",

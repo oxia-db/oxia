@@ -652,7 +652,6 @@ async fn delete_ephemeral_record<F: Fs>(
     buf: &mut Vec<u8>,
 ) -> Result<(), db::DbError> {
     let index_cleanup = features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP);
-    // The entry of the record goes with it: read it first
     let value = if index_cleanup || notifications.needs_deleted_record() {
         batch.get(key).await?
     } else {

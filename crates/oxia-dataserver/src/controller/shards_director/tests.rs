@@ -32,7 +32,7 @@ use crate::db::read_checkpoint;
 use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::inbox;
 use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
+use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -68,14 +68,15 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         }
         assert_eq!(led.commit_offset().unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
-        let read = read_checkpoint(env.kv.env(), checkpoint.snapshot.base_path()).await;
+        let kv = &env.director.kv_factory;
+        let read = read_checkpoint(kv.env(), checkpoint.snapshot.base_path()).await;
         assert_eq!(read.unwrap().0, 1);
         checkpoint.snapshot.close().await.unwrap();
         let dir = led
             .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
             .await
             .unwrap();
-        assert_eq!(dir, env.kv.database_dir(NAMESPACE, 1));
+        assert_eq!(dir, kv.database_dir(NAMESPACE, 1));
         let leaders = env.director.get_all_leaders();
         assert_eq!(leaders.len(), 1);
         assert!(Rc::ptr_eq(&leaders[0], &leader));
@@ -120,7 +121,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         );
 
         for shard in [led, followed, absent] {
-            Shard::close(shard).await;
+            shard.close_controller().await;
         }
     });
 }
@@ -129,7 +130,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
 fn test_shards_director_get_or_create_follower_after_close() {
     simulate(async |env| {
         let sd = env.shard(1);
-        Shard::close(Rc::clone(&sd)).await;
+        sd.close_controller().await;
 
         let err = sd
             .get_or_create_follower(NAMESPACE, 1, None)
@@ -145,7 +146,7 @@ fn test_shards_director_get_or_create_follower_after_close() {
 fn test_shards_director_checkpoint_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
-        Shard::close(Rc::clone(&sd)).await;
+        sd.close_controller().await;
 
         let err = sd.checkpoint().await.unwrap_err();
         assert!(matches!(err, DirectorError::Closed), "{err}");
@@ -156,7 +157,7 @@ fn test_shards_director_checkpoint_fails_when_closed() {
 fn test_shards_director_commit_offset_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
-        Shard::close(Rc::clone(&sd)).await;
+        sd.close_controller().await;
 
         let err = sd.commit_offset().unwrap_err();
         assert!(matches!(err, DirectorError::Closed), "{err}");
@@ -167,7 +168,7 @@ fn test_shards_director_commit_offset_fails_when_closed() {
 fn test_shards_director_with_database_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
-        Shard::close(Rc::clone(&sd)).await;
+        sd.close_controller().await;
 
         let err = sd
             .with_database(0, async |_: &Path| {
@@ -227,7 +228,7 @@ fn test_shards_director_get_or_create_follower() {
         ));
         let again = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
         assert!(Rc::ptr_eq(&again, &leader));
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -240,7 +241,7 @@ fn test_shards_director_get_or_create_follower_invalid_namespace() {
             .unwrap_err();
         let err = sd.get_follower().unwrap_err();
         assert!(matches!(err, DirectorError::ShardNotMember { .. }), "{err}");
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -254,7 +255,7 @@ fn test_shards_director_delete_shard_leader_error() {
 
         // The leader stays in place
         assert!(Rc::ptr_eq(&sd.get_leader().unwrap(), &leader));
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -265,7 +266,7 @@ fn test_shards_director_delete_shard_leader_error() {
 fn test_shards_director_delete_shard_without_controller() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        Shard::close(sd).await;
+        sd.close_controller().await;
 
         let sd = env.shard(1);
         let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
@@ -300,9 +301,9 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
                         .unwrap();
                     sd
                 };
-                let fs = roble::Env::fs(env.kv.env()).clone();
+                let fs = env.fs.clone();
                 fs.fail_at(n);
-                Shard::close(Rc::clone(&sd)).await;
+                sd.close_controller().await;
                 fs.stop_failing();
                 assert!(sd.get_leader().is_err());
             });
@@ -377,9 +378,9 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
                 let _ = replicating.await;
                 drop(follower);
 
-                let fs = roble::Env::fs(env.kv.env()).clone();
+                let fs = env.fs.clone();
                 fs.fail_at(n);
-                Shard::close(Rc::clone(&sd)).await;
+                sd.close_controller().await;
                 fs.stop_failing();
                 assert!(sd.get_follower().is_err());
             });
@@ -424,7 +425,7 @@ fn test_shards_director_delete_shard_not_hosted() {
         let sd = lead(&env, 1, 1, None).await;
         let leader = sd.get_leader().unwrap();
         leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
-        Shard::close(sd).await;
+        sd.close_controller().await;
 
         let sd = env.shard(1);
         sd.delete_shard(&delete_request(1)).await.unwrap();
@@ -438,7 +439,7 @@ fn test_shards_director_delete_shard_not_hosted() {
             .await
             .unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -451,7 +452,7 @@ fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
             ..delete_request(1)
         };
         sd.delete_shard(&request).await.unwrap_err();
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -483,7 +484,7 @@ fn test_shards_director_get_or_create_leader_with_key_sorting() {
                 .await
                 .unwrap();
             assert_eq!(keys, expected, "{key_sorting:?}");
-            Shard::close(sd).await;
+            sd.close_controller().await;
         });
     }
 }
@@ -498,7 +499,7 @@ fn test_shards_director_debug() {
             format!("{sd:?}"),
             "ShardDirector { shard: 1, closed: false, .. }"
         );
-        Shard::close(sd).await;
+        sd.close_controller().await;
     });
 }
 
@@ -532,6 +533,58 @@ fn test_director_error_status() {
 }
 
 const INVALID_NAMESPACE: &str = "../invalid";
+
+#[test]
+fn test_shard_director_open_routes_each_port_to_its_server() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let (sender, _inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        let call = |path: &str, port: Port, request: Vec<u8>| {
+            let head = Open {
+                method: find(port, path).unwrap(),
+                shard: 1,
+                term: None,
+                metadata: HeaderMap::new(),
+                deadline: None,
+            };
+            let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
+            Shard::open(Rc::clone(&sd), end);
+            caller
+        };
+        let caller = call(
+            "/replication.OxiaCoordination/NewTerm",
+            Port::Internal,
+            NewTermRequest {
+                namespace: NAMESPACE.into(),
+                shard: 1,
+                term: 1,
+                ..NewTermRequest::default()
+            }
+            .encode_to_vec(),
+        );
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a second response")
+        };
+        assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Ok, "{status}");
+
+        let caller = call(
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            Port::Public,
+            Vec::new(),
+        );
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a response")
+        };
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader),
+            "{status}"
+        );
+        Shard::close(sd).await;
+    });
+}
 
 fn new_term(shard: i64, term: i64) -> Vec<u8> {
     NewTermRequest {
@@ -592,10 +645,10 @@ async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingTy
 pub(crate) type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
 
 pub(crate) struct Env {
-    pub(crate) kv: Rc<kvstore::Factory<SimFs>>,
+    pub(crate) fs: SimFs,
     pub(crate) shards: Rc<Shards<Sd>>,
-    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
     pub(crate) director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
+    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl Env {
@@ -623,7 +676,7 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
         },
     ));
     let wal = wal::Factory::new(
-        fs,
+        fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: "wal".into(),
@@ -632,7 +685,7 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
     );
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(runtime, Rc::clone(&kv), wal, rpc, Rc::clone(&assignments));
+    let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
     let (control, _inbox) = inbox();
     let shards = Shards::new(CoreId(1), control, {
         let director = Rc::clone(&director);
@@ -640,10 +693,10 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
     });
     crate::tests::logged(|| {
         simulation.block_on(test(Env {
-            kv,
+            fs,
             shards,
-            assignments,
             director,
+            assignments,
         }))
     });
 }

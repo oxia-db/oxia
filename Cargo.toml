@@ -82,7 +82,7 @@ libc = "0.2"
 # What roble records its metrics with, for its `Producer`, which exports the
 # histograms through a reader of the SDK. At roble's version: the producer
 # exports those of its own version's registry.
-nanometer = { version = "0.1", features = ["sdk"] }
+nanometer = { version = "0.2", features = ["sdk"] }
 # The default number of cores of a data server (D15): the CPU limit of its
 # cgroup, v1 or v2, rounded up, else the CPUs that it may run on. std's
 # `available_parallelism` rounds the limit down.
@@ -124,8 +124,9 @@ serde_json = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider. From 0.3.3, for the data
-# syncs of the log, and the reads of its files into a reused buffer.
-roble = { version = "0.3.3", default-features = false, features = ["opentelemetry"] }
+# syncs of the log, and the reads of its files into a reused buffer, and from
+# 0.3.4, for nanometer 0.2.
+roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
 # The limit on a process's files, which a test of the transport lowers.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with

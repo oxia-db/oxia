@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
 use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType,
@@ -40,16 +40,11 @@ use crate::db::split_deferred_filter::tests::{control, step_request};
 use crate::db::tests::{notification_batch, text};
 use crate::db::{Db, DeferredSplitFilter as Filter};
 
-/// The leader of a split child deletes the records outside its hash range,
-/// with their secondary index entries and their shadow keys, once elected, in
-/// several steps, and then no longer holds the filter: a split can start
-/// again.
 #[test]
 fn test_leader_controller_deferred_split_filter() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         let mut write = split_child_records(5, &left, &right);
-        // More records than a step deletes
         let (bulk_left, bulk_right) = split_keys_with("bulk-{}", 1500);
         for key in bulk_left.iter().chain(&bulk_right) {
             write.puts.push(PutRequest {
@@ -87,17 +82,11 @@ fn test_leader_controller_deferred_split_filter() {
         }
         assert!(stored(&db, &session_of(5)).await);
         drop(db);
-
-        // A split can start again
-        let request = observer_request();
-        add_split_observer(&lc, &request).await.unwrap();
+        add_split_observer(&lc, &observer_request()).await.unwrap();
         lc.close().await.unwrap();
     });
 }
 
-/// The leader of a split child doesn't start deleting the records outside its
-/// hash range until a majority of the child holds its entries, and the child
-/// can't be split meanwhile.
 #[test]
 fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
     simulate(async |env| {
@@ -109,7 +98,6 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             .unwrap();
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
-        // No follower holds the entries of the leader
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
@@ -130,7 +118,6 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             .unwrap_err();
         assert!(matches!(err, LeaderError::SplitFilterPending), "{err}");
 
-        // The reads skip the records outside the hash range
         let gets = [&left[0], &right[0]]
             .map(|key| GetRequest {
                 key: key.as_bytes().to_vec(),
@@ -144,15 +131,12 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
     });
 }
 
-/// The secondary indexes of a split child skip the records outside its hash
-/// range until it deletes them, in every query.
 #[test]
 fn test_secondary_indexes_deferred_split_filter() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = split_child_records(5, &left, &right);
         let db = new_split_child_db(&env, &write).await;
-        // The kept entries of the index, in its order
         let mut kept: Vec<(String, String)> = write.puts[1..]
             .iter()
             .filter(|put| in_child(&put.key))
@@ -169,8 +153,6 @@ fn test_secondary_indexes_deferred_split_filter() {
         assert_eq!(index_list(&db, "sec-", "sec-~", false).await, primaries);
         assert_eq!(index_range_scan(&db, "sec-", "sec-~").await, primaries);
 
-        // A range with an inclusive end, from a secondary key to the same one,
-        // has the kept entries of the key, which sort after the end bound
         for i in -1..=7 {
             let key = format!("sec-{i:02}");
             let expected: Vec<String> = kept
@@ -181,7 +163,6 @@ fn test_secondary_indexes_deferred_split_filter() {
             assert_eq!(index_list(&db, &key, &key, true).await, expected, "{key}");
         }
 
-        // A get finds the closest kept entry, by the comparison of the request
         for i in -1..=7 {
             let probe = format!("sec-{i:02}");
             for comparison in [
@@ -229,16 +210,11 @@ fn test_secondary_indexes_deferred_split_filter() {
     });
 }
 
-/// When a session ends on a split child that still holds the ephemeral
-/// records of the other child, the child deletes them, but notifies the
-/// deletion of its own records only. It notifies all of them for an entry of
-/// its parent.
 #[test]
 fn test_session_delete_deferred_split_filter_notifications() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
         let mut write = split_child_records(5, &left, &right);
-        // A second session, ended by an entry of the parent
         let other_session = 6;
         let (other_left, other_right) = split_keys_with("other-{}", 1);
         write.puts.push(PutRequest {
@@ -295,7 +271,6 @@ fn test_session_delete_deferred_split_filter_notifications() {
         expected.sort();
         assert_eq!(deleted(3).await, expected);
 
-        // All the ephemeral records of the sessions are gone
         for put in write.puts.iter().filter(|put| put.session_id.is_some()) {
             assert!(!stored(&db, &put.key).await, "{}", text(&put.key));
         }
@@ -303,9 +278,6 @@ fn test_session_delete_deferred_split_filter_notifications() {
     });
 }
 
-/// A list of an index that starts before the last step of the filter skips
-/// the entries of the records that the step deletes, which its iterator still
-/// holds.
 #[test]
 fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
     simulate(async |env| {
@@ -337,9 +309,6 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
     });
 }
 
-/// The check of an entry of an index reads its record as it was when the
-/// query started: a record of the other child that a write of the child
-/// replaced since, without the entry, still has it, and isn't kept.
 #[test]
 fn test_secondary_indexes_deferred_split_filter_replaced_record() {
     simulate(async |env| {
@@ -359,7 +328,6 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
             ..WriteRequest::default()
         };
         apply(&db, &replace, 2, false).await;
-        // The record of the other child with the only entry of sec-05
         let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
         assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
         drop(it);
@@ -368,17 +336,12 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
     });
 }
 
-/// The queries of a secondary index of a split child check the entries, and
-/// read their records, as they were when the query started: a record deleted
-/// since, or moved to another secondary key, comes as it was, with its entry.
 #[test]
 fn test_secondary_indexes_deferred_split_filter_racing_writes() {
     for scan in [false, true] {
         simulate(async |env| {
             let (left, right) = split_keys_with("key-{}", 5);
             let db = new_split_child_db(&env, &split_child_records(5, &left, &right)).await;
-            // The record of sec-01 is deleted, and the one of sec-02 moves to
-            // sec-99, with another value
             let race = WriteRequest {
                 puts: vec![PutRequest {
                     key: left[2].as_bytes().to_vec(),
@@ -430,19 +393,15 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                     it.next().await.unwrap();
                 }
             }
-            // The kept records come in the order of their secondary keys
             assert_eq!(keys, left, "scan: {scan}");
             db.close().await.unwrap();
         });
     }
 }
 
-/// A query of an index of a split child stops at the end of the query: the
-/// entries of the other child past it don't matter.
 #[test]
 fn test_secondary_indexes_deferred_split_filter_query_end() {
     simulate(async |env| {
-        // An entry of the child, followed by many of the other child
         let (left, right) = split_keys_with("key-{}", 100);
         let mut write = WriteRequest {
             puts: vec![PutRequest {
@@ -478,40 +437,6 @@ fn test_secondary_indexes_deferred_split_filter_query_end() {
     });
 }
 
-/// A shard that holds records outside its hash range, without the feature to
-/// delete them, keeps them: only the members that support the feature can
-/// apply the steps of the filter.
-#[test]
-fn test_leader_controller_start_deferred_split_filter_without_feature() {
-    simulate(async |env| {
-        let (left, right) = split_keys_with("key-{}", 5);
-        let db = env.open_shard_db().await;
-        apply(&db, &split_child_records(5, &left, &right), 1, false).await;
-        db.set_deferred_split_filter(child_filter(), None, 0)
-            .await
-            .unwrap();
-        db.close().await.unwrap();
-
-        let lc = env.open().await;
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
-        // With a single replica, a step would be proposed right away
-        env.runtime
-            .sleep(5 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
-            .await;
-        assert!(lc.db().unwrap().deferred_split_filter().is_some());
-        assert_eq!(
-            lc.wal.last_offset(),
-            -1,
-            "the leader proposed a step of the filter"
-        );
-        lc.close().await.unwrap();
-    });
-}
-
-/// A new term that comes while the leader waits for a majority of the shard to
-/// hold its entries stops the wait: the deletion doesn't start in the old
-/// term.
 #[test]
 fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() {
     simulate(async |env| {
@@ -547,322 +472,27 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
     });
 }
 
-/// The deletion of the records outside the hash range stops once the node no
-/// longer leads the term, and retries a step that fails while it leads it.
 #[test]
-fn test_leader_controller_apply_deferred_split_filter() {
+fn test_leader_controller_start_deferred_split_filter_without_feature() {
     simulate(async |env| {
-        let (left, right) = split_keys_with("key-{}", 5);
-        new_split_child_db(&env, &split_child_records(5, &left, &right))
-            .await
-            .close()
-            .await
-            .unwrap();
+        new_split_child_db_without_feature(&env).await;
+
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
-        // No follower holds the entries of the leader: the deletion that the
-        // election started waits for them, and doesn't run
-        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
-            .await
-            .unwrap();
-        let last_offset = lc.wal.last_offset();
-
-        // Another term
-        lc.apply_deferred_split_filter(3).await;
-        let err = lc.propose_split_filter_step(3).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-
-        // A frozen shard refuses the steps: the deletion retries them until
-        // the term ends
-        lc.state.borrow_mut().frozen = true;
-        let stopped = Rc::new(std::cell::Cell::new(false));
-        let deletion = {
-            let (lc, stopped) = (Rc::clone(&lc), Rc::clone(&stopped));
-            env.runtime.spawn(async move {
-                lc.apply_deferred_split_filter(2).await;
-                stopped.set(true);
-            })
-        };
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert!(!stopped.get(), "the deletion stopped while the shard leads");
-        new_term(&lc, 3).await.unwrap();
-        deletion.await;
-
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        env.runtime.sleep(Duration::from_millis(500)).await;
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
         assert_eq!(
             lc.wal.last_offset(),
-            last_offset,
-            "a step of the filter was proposed"
+            -1,
+            "the leader proposed a step of the filter"
         );
-        assert!(lc.db().unwrap().deferred_split_filter().is_some());
         lc.close().await.unwrap();
     });
 }
 
-/// The hash range of the split children of these tests: the left half.
-fn child_range() -> HashRange {
-    HashRange {
-        min: 0,
-        max: u32::MAX / 2,
-        ..HashRange::default()
-    }
-}
-
-fn in_child(key: &[u8]) -> bool {
-    let hash = xxh332(key);
-    let range = child_range();
-    hash >= range.min && hash <= range.max
-}
-
-fn child_filter() -> Filter {
-    let range = child_range();
-    Filter {
-        min_hash: range.min,
-        max_hash: range.max,
-        parent_term: 1,
-        cursor: Vec::new(),
-    }
-}
-
-/// `count` keys that `format` gives, with its `{}` replaced by a number,
-/// whose hash is in the range of the child, and `count` whose hash is not.
-pub(crate) fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
-    let (mut kept, mut others) = (Vec::new(), Vec::new());
-    for i in 0.. {
-        if kept.len() == count && others.len() == count {
-            break;
-        }
-        let key = format.replace("{}", &i.to_string());
-        if in_child(key.as_bytes()) {
-            if kept.len() < count {
-                kept.push(key);
-            }
-        } else if others.len() < count {
-            others.push(key);
-        }
-    }
-    (kept, others)
-}
-
-fn session_metadata() -> Vec<u8> {
-    SessionMetadata {
-        timeout_ms: 10_000,
-        ..SessionMetadata::default()
-    }
-    .encode_to_vec()
-}
-
-pub(crate) fn index(secondary_key: &str) -> SecondaryIndex {
-    SecondaryIndex {
-        index_name: b"idx".to_vec(),
-        secondary_key: secondary_key.as_bytes().to_vec(),
-        ..SecondaryIndex::default()
-    }
-}
-
-/// The write of the records of both children, with secondary indexes, and the
-/// ephemeral records of the session `session_id`.
-fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> WriteRequest {
-    let mut write = WriteRequest {
-        puts: vec![PutRequest {
-            key: session_of(session_id),
-            value: session_metadata(),
-            ..PutRequest::default()
-        }],
-        ..WriteRequest::default()
-    };
-    for (i, key) in left.iter().chain(right).enumerate() {
-        write.puts.push(PutRequest {
-            key: key.as_bytes().to_vec(),
-            value: format!("value-{key}").into_bytes(),
-            secondary_indexes: vec![index(&format!("sec-{:02}", i % 7))],
-            session_id: (i % 2 == 0).then_some(session_id),
-            ..PutRequest::default()
-        });
-    }
-    write
-}
-
-impl Env {
-    /// The database of the shard of the leader of these tests.
-    async fn open_shard_db(&self) -> Db<SimFs> {
-        Db::open(&self.kv, "default", SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap()
-    }
-}
-
-/// The database of a split child that holds all the records of its parent,
-/// written by `write`, until it deletes those outside [`child_range`].
-pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<SimFs> {
-    let db = env.open_shard_db().await;
-    let enable = oxia_proto::proto::ControlRequest {
-        value: FeatureEnableRequest {
-            features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
-            ..FeatureEnableRequest::default()
-        }
-        .into(),
-        ..Default::default()
-    };
-    control(&db, &enable, 0, &mut WrapperUpdateCallback::default())
-        .await
-        .unwrap();
-    apply(&db, write, 1, false).await;
-    db.set_deferred_split_filter(child_filter(), None, 0)
-        .await
-        .unwrap();
-    db
-}
-
-/// Applies `request` at `offset` with the leader's callback, as the parent
-/// applied it if `parent`.
-async fn apply(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
-    let bytes = request.encode_to_vec();
-    let view = WriteRequestView::decode_view(&bytes).unwrap();
-    let callback = &mut WrapperUpdateCallback::default();
-    let response = &mut WriteResponse::default();
-    if parent {
-        db.process_split_parent_write(view, offset, 0, callback, response)
-            .await
-            .unwrap();
-    } else {
-        db.process_write(view, offset, 0, callback, response)
-            .await
-            .unwrap();
-    }
-}
-
-/// Whether the store holds `key`, whether the child keeps it or not.
-async fn stored(db: &Db<SimFs>, key: &[u8]) -> bool {
-    db.raw_kv()
-        .get(
-            key,
-            Comparison::Equal,
-            IteratorOpts::SHOW_INTERNAL_KEYS,
-            &mut GetBuf::new(),
-        )
-        .await
-        .unwrap()
-}
-
-fn compare(db: &Db<SimFs>, a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
-    db.raw_kv()
-        .compare_keys(a.as_bytes(), b.as_bytes(), &mut a_buf, &mut b_buf)
-}
-
-fn list_request(start: &str, end: &str, end_inclusive: bool) -> ListRequest {
-    ListRequest {
-        secondary_index_name: Some(b"idx".to_vec()),
-        start_inclusive: start.as_bytes().to_vec(),
-        end_exclusive: end.as_bytes().to_vec(),
-        end_inclusive,
-        ..ListRequest::default()
-    }
-}
-
-/// The keys of the records that a list of the index `idx` returns.
-async fn index_list(db: &Db<SimFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
-    let bytes = list_request(start, end, end_inclusive).encode_to_vec();
-    let mut it = secondary_index_list(db, &ListRequestView::decode_view(&bytes).unwrap())
-        .await
-        .unwrap();
-    let mut keys = Vec::new();
-    while it.is_valid() {
-        keys.push(text(it.key()));
-        it.next().await.unwrap();
-    }
-    keys
-}
-
-/// The keys of the records that a range scan of the index `idx` returns.
-async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String> {
-    let request = RangeScanRequest {
-        secondary_index_name: Some(b"idx".to_vec()),
-        start_inclusive: start.as_bytes().to_vec(),
-        end_exclusive: end.as_bytes().to_vec(),
-        ..RangeScanRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = secondary_index_range_scan(db, &view).await.unwrap();
-    let mut keys = Vec::new();
-    while it.is_valid() {
-        assert_eq!(it.record().status.as_known(), Some(Status::OK));
-        keys.push(text(it.key()));
-        it.next().await.unwrap();
-    }
-    keys
-}
-
-/// The record that a get of the index `idx` returns.
-pub(crate) async fn index_get(
-    db: &Db<SimFs>,
-    key: &str,
-    comparison: KeyComparisonType,
-) -> GetResponse {
-    let request = GetRequest {
-        key: key.as_bytes().to_vec(),
-        secondary_index_name: Some(b"idx".to_vec()),
-        comparison_type: comparison.into(),
-        ..GetRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let mut response = GetResponse::default();
-    secondary_index_get(
-        db,
-        &GetRequestView::decode_view(&bytes).unwrap(),
-        &mut IndexGetBuf::default(),
-        &mut response,
-    )
-    .await
-    .unwrap();
-    response
-}
-
-/// The request of an observer of the child shard 3 of a split.
-fn observer_request() -> oxia_proto::replication::AddFollowerRequest {
-    oxia_proto::replication::AddFollowerRequest {
-        shard: SHARD,
-        term: 2,
-        follower_name: b"child".to_vec(),
-        follower_head_entry_id: oxia_proto::replication::EntryId {
-            term: -1,
-            offset: -1,
-            ..Default::default()
-        }
-        .into(),
-        observer: true,
-        target_shard: Some(3),
-        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
-            max_hash_inclusive: 10,
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    }
-}
-
-async fn add_split_observer(
-    lc: &Lc,
-    request: &oxia_proto::replication::AddFollowerRequest,
-) -> Result<(), LeaderError> {
-    let bytes = request.encode_to_vec();
-    let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
-    lc.add_follower(&view).await
-}
-
-async fn new_split_child_db_without_feature(env: &Env) {
-    let (left, right) = split_keys_with("key-{}", 5);
-    let db = env.open_shard_db().await;
-    apply(&db, &split_child_records(5, &left, &right), 1, false).await;
-    db.set_deferred_split_filter(child_filter(), None, 0)
-        .await
-        .unwrap();
-    db.close().await.unwrap();
-}
-
 #[test]
-fn test_leader_controller_apply_deferred_split_filter_retries_while_it_leads() {
+fn test_leader_controller_apply_deferred_split_filter() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             new_split_child_db_without_feature(&env).await;
@@ -910,4 +540,243 @@ fn test_leader_controller_apply_deferred_split_filter_retries_while_it_leads() {
             .contains("Stopped deleting the records outside the hash range of the shard")),
         "{logs:#?}"
     );
+}
+
+fn child_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: u32::MAX / 2,
+        ..HashRange::default()
+    }
+}
+
+fn in_child(key: &[u8]) -> bool {
+    let hash = xxh332(key);
+    let range = child_range();
+    hash >= range.min && hash <= range.max
+}
+
+fn child_filter() -> Filter {
+    let range = child_range();
+    Filter {
+        min_hash: range.min,
+        max_hash: range.max,
+        parent_term: 1,
+        cursor: Vec::new(),
+    }
+}
+
+pub(crate) fn split_keys_with(format: &str, count: usize) -> (Vec<String>, Vec<String>) {
+    let (mut kept, mut others) = (Vec::new(), Vec::new());
+    for i in 0.. {
+        if kept.len() == count && others.len() == count {
+            break;
+        }
+        let key = format.replace("{}", &i.to_string());
+        if in_child(key.as_bytes()) {
+            if kept.len() < count {
+                kept.push(key);
+            }
+        } else if others.len() < count {
+            others.push(key);
+        }
+    }
+    (kept, others)
+}
+
+fn session_metadata() -> Vec<u8> {
+    SessionMetadata {
+        timeout_ms: 10_000,
+        ..SessionMetadata::default()
+    }
+    .encode_to_vec()
+}
+
+pub(crate) fn index(secondary_key: &str) -> SecondaryIndex {
+    SecondaryIndex {
+        index_name: b"idx".to_vec(),
+        secondary_key: secondary_key.as_bytes().to_vec(),
+        ..SecondaryIndex::default()
+    }
+}
+
+fn split_child_records(session_id: i64, left: &[String], right: &[String]) -> WriteRequest {
+    let mut write = WriteRequest {
+        puts: vec![PutRequest {
+            key: session_of(session_id),
+            value: session_metadata(),
+            ..PutRequest::default()
+        }],
+        ..WriteRequest::default()
+    };
+    for (i, key) in left.iter().chain(right).enumerate() {
+        write.puts.push(PutRequest {
+            key: key.as_bytes().to_vec(),
+            value: format!("value-{key}").into_bytes(),
+            secondary_indexes: vec![index(&format!("sec-{:02}", i % 7))],
+            session_id: (i % 2 == 0).then_some(session_id),
+            ..PutRequest::default()
+        });
+    }
+    write
+}
+
+pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<SimFs> {
+    let db = env.open_db().await;
+    let enable = ControlRequest {
+        value: FeatureEnableRequest {
+            features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+            ..FeatureEnableRequest::default()
+        }
+        .into(),
+        ..ControlRequest::default()
+    };
+    control(&db, &enable, 0, &mut WrapperUpdateCallback::default())
+        .await
+        .unwrap();
+    apply(&db, write, 1, false).await;
+    db.set_deferred_split_filter(child_filter(), None, 0)
+        .await
+        .unwrap();
+    db
+}
+
+async fn new_split_child_db_without_feature(env: &Env) {
+    let (left, right) = split_keys_with("key-{}", 5);
+    let db = env.open_db().await;
+    apply(&db, &split_child_records(5, &left, &right), 1, false).await;
+    db.set_deferred_split_filter(child_filter(), None, 0)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+}
+
+async fn apply(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
+    let bytes = request.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let callback = &mut WrapperUpdateCallback::default();
+    let response = &mut WriteResponse::default();
+    if parent {
+        db.process_split_parent_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    } else {
+        db.process_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    }
+}
+
+async fn stored(db: &Db<SimFs>, key: &[u8]) -> bool {
+    db.raw_kv()
+        .get(
+            key,
+            Comparison::Equal,
+            IteratorOpts::SHOW_INTERNAL_KEYS,
+            &mut GetBuf::new(),
+        )
+        .await
+        .unwrap()
+}
+fn compare(db: &Db<SimFs>, a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
+    db.raw_kv()
+        .compare_keys(a.as_bytes(), b.as_bytes(), &mut a_buf, &mut b_buf)
+}
+
+fn list_request(start: &str, end: &str, end_inclusive: bool) -> ListRequest {
+    ListRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        end_inclusive,
+        ..ListRequest::default()
+    }
+}
+
+async fn index_list(db: &Db<SimFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let bytes = list_request(start, end, end_inclusive).encode_to_vec();
+    let mut it = secondary_index_list(db, &ListRequestView::decode_view(&bytes).unwrap())
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String> {
+    let request = RangeScanRequest {
+        secondary_index_name: Some(b"idx".to_vec()),
+        start_inclusive: start.as_bytes().to_vec(),
+        end_exclusive: end.as_bytes().to_vec(),
+        ..RangeScanRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut it = secondary_index_range_scan(db, &view).await.unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        assert_eq!(it.record().status.as_known(), Some(Status::OK));
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+pub(crate) async fn index_get(
+    db: &Db<SimFs>,
+    key: &str,
+    comparison: KeyComparisonType,
+) -> GetResponse {
+    let request = GetRequest {
+        key: key.as_bytes().to_vec(),
+        secondary_index_name: Some(b"idx".to_vec()),
+        comparison_type: comparison.into(),
+        ..GetRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let mut response = GetResponse::default();
+    secondary_index_get(
+        db,
+        &GetRequestView::decode_view(&bytes).unwrap(),
+        &mut IndexGetBuf::default(),
+        &mut response,
+    )
+    .await
+    .unwrap();
+    response
+}
+
+fn observer_request() -> oxia_proto::replication::AddFollowerRequest {
+    oxia_proto::replication::AddFollowerRequest {
+        shard: SHARD,
+        term: 2,
+        follower_name: b"child".to_vec(),
+        follower_head_entry_id: oxia_proto::replication::EntryId {
+            term: -1,
+            offset: -1,
+            ..Default::default()
+        }
+        .into(),
+        observer: true,
+        target_shard: Some(3),
+        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
+            max_hash_inclusive: 10,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+async fn add_split_observer(
+    lc: &Lc,
+    request: &oxia_proto::replication::AddFollowerRequest,
+) -> Result<(), LeaderError> {
+    let bytes = request.encode_to_vec();
+    let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
+    lc.add_follower(&view).await
 }

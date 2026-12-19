@@ -37,7 +37,6 @@ use tokio::sync::mpsc;
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::lead::session_manager::SessionError;
 use crate::controller::shards_director::ShardDirector;
-use crate::internal_rpc_server::{cancelled, decode_error, ok, request, respond};
 use crate::router::service::not_leader;
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -427,4 +426,37 @@ async fn until_cancelled<T>(stream: &ShardEnd, call: impl Future<Output = T>) ->
             .map(|()| Err(cancelled()))
     })
     .await
+}
+
+pub(crate) fn cancelled() -> Status {
+    Status::new(Code::Canceled, "context canceled")
+}
+
+/// The request message of a unary call, or none if the client went away
+/// before it sent it.
+pub(crate) async fn request(stream: &ShardEnd) -> Option<Bytes> {
+    stream.grant(1);
+    match stream.next().await {
+        ToShard::Message(message) => Some(message),
+        ToShard::HalfClose | ToShard::Cancel => None,
+    }
+}
+
+/// Sends the response message of a unary call.
+pub(crate) async fn respond(stream: &ShardEnd, message: Vec<u8>) -> Result<(), Status> {
+    stream
+        .send(Bytes::from(message))
+        .await
+        .map_err(|_| cancelled())
+}
+
+pub(crate) fn decode_error(error: buffa::DecodeError) -> Status {
+    Status::new(
+        Code::Internal,
+        format!("error decoding the request message: {error}"),
+    )
+}
+
+pub(crate) fn ok() -> Status {
+    Status::new(Code::Ok, "")
 }

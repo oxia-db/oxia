@@ -1142,6 +1142,31 @@ fn test_wal_sync_off_failure_is_retried() {
     });
 }
 
+/// A sync that fails records no latency: Go times the syncs that succeed.
+#[test]
+fn test_wal_sync_failure_records_no_latency() {
+    simulate(async |fs, runtime| {
+        let labels = labels_for_shard("wal-sync-failure", 1);
+        let path = Path::new(DIR);
+        let wal = Wal::open(fs.clone(), runtime.clone(), path, NO_SYNC, None, &labels)
+            .await
+            .unwrap();
+        let syncs = || {
+            wal_metric(
+                "oxia_server_wal_sync_latency_seconds_count",
+                "wal-sync-failure",
+            )
+        };
+        wal.append_async(&entry(0, "A"), None).await.unwrap();
+        fs.fail_at(1);
+        wal.sync().await.unwrap_err();
+        fs.stop_failing();
+        assert_eq!(syncs(), Some(0.0));
+        wal.sync().await.unwrap();
+        assert_eq!(syncs(), Some(1.0));
+    });
+}
+
 #[test]
 fn test_wal_read_returns_undecodable_payload() {
     simulate(async |fs, runtime| {
@@ -1647,15 +1672,15 @@ fn test_wal_records_its_metrics() {
             Some(appended as f64)
         );
         assert_eq!(
-            value("oxia_server_wal_append_latency_milliseconds_count"),
+            value("oxia_server_wal_append_latency_seconds_count"),
             Some(4.0)
         );
         assert_eq!(
-            value("oxia_server_wal_sync_latency_milliseconds_count"),
+            value("oxia_server_wal_sync_latency_seconds_count"),
             Some(3.0)
         );
         assert_eq!(
-            value("oxia_server_wal_read_latency_milliseconds_count"),
+            value("oxia_server_wal_read_latency_seconds_count"),
             Some(3.0)
         );
         assert_eq!(
@@ -1717,7 +1742,7 @@ fn test_wal_read_latency_recorded_once_per_entry() {
             wal.append(&entry(i as i64, value)).await.unwrap();
         }
         let count = || {
-            let name = "oxia_server_wal_read_latency_milliseconds_count";
+            let name = "oxia_server_wal_read_latency_seconds_count";
             wal_metric(name, "wal-read-latency").unwrap()
         };
         let mut buf = Vec::new();

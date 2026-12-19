@@ -17,6 +17,7 @@ use std::time::Duration;
 use std::path::Path;
 
 use oxia_common::compare::Encoder;
+use oxia_common::metric::new_sync_gauge;
 use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_runtime::Simulation;
 use roble::Disk;
@@ -184,6 +185,22 @@ fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it()
             tracker.close();
         });
     }
+}
+
+#[test]
+fn test_follower_cursor_ends_when_the_tracker_closes() {
+    simulate(async |env| {
+        env.append_entries(1).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+
+        let fc = env.cursor(&tracker, 0, false);
+        env.eventually(|| env.provider.streams.borrow().len() == 1)
+            .await;
+        tracker.close();
+        env.eventually(|| env.provider.open.get() == 0).await;
+        assert_eq!(env.provider.streams.borrow().len(), 1);
+        fc.close().await;
+    });
 }
 
 #[test]
@@ -362,66 +379,6 @@ fn test_follower_cursor_send_snapshot() {
     });
 }
 
-/// The cursor of a follower, and that of an observer, record the snapshots
-/// that they send under their own names: those started, failed and completed,
-/// the bytes sent and the time of the transfers. Not in the Go tests.
-#[test]
-fn test_follower_cursor_records_its_snapshots() {
-    for observer in [false, true] {
-        simulate(async |mut env| {
-            write(&env.db, &puts(vec![put("key", "value")]), 0)
-                .await
-                .unwrap();
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
-            let follower = format!("snapshot-metrics-{observer}");
-            let fc = if observer {
-                FollowerCursor::new_observer(
-                    &env.runtime,
-                    &follower,
-                    1,
-                    NAMESPACE,
-                    SHARD,
-                    Rc::clone(&env.provider),
-                    &tracker,
-                    Rc::clone(&env.wal),
-                    Rc::clone(&env.db),
-                    INVALID_OFFSET,
-                    None,
-                    None,
-                )
-            } else {
-                env.cursor_of(&follower, &tracker, INVALID_OFFSET)
-            };
-            env.next_snapshot().await;
-            let failure = Status::new(Code::Unavailable, "unavailable");
-            env.provider.respond_snapshot(Err(failure));
-            env.next_snapshot().await;
-            env.provider.respond_snapshot(Ok(SnapshotResponse {
-                ack_offset: 0,
-                ..SnapshotResponse::default()
-            }));
-            env.eventually(|| fc.ack_offset() == 0).await;
-
-            let prefix = if observer {
-                "oxia_server_observer_snapshots"
-            } else {
-                "oxia_server_snapshots"
-            };
-            let follower_label = format!("follower=\"{follower}\"");
-            let labels = [follower_label.as_str(), "namespace=\"default\""];
-            let value = |suffix| metric(&format!("{prefix}_{suffix}"), &labels);
-            assert_eq!(value("started_count_total"), Some(2.0));
-            assert_eq!(value("failed_count_total"), Some(1.0));
-            assert_eq!(value("completed_count_total"), Some(1.0));
-            assert_eq!(value("transfer_time_milliseconds_count"), Some(1.0));
-            assert!(value("sent_bytes_total").unwrap() > 0.0);
-            fc.close().await;
-        });
-    }
-}
-
-/// Closing the cursor while it sends a snapshot ends the send, and removes
-/// the files of the snapshot before the close returns.
 #[test]
 fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
     simulate(async |env| {
@@ -467,7 +424,6 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
     });
 }
 
-/// The cursor retries a snapshot that it fails to take, or to read.
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
@@ -475,8 +431,6 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
             write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             env.db.flush().await.unwrap();
             if fail_read {
-                // The first operation after a snapshot is taken is the open of
-                // its first file
                 let before = env.fs.ops();
                 let snapshot = env.db.snapshot().await.unwrap();
                 let ops = env.fs.ops() - before;
@@ -599,8 +553,6 @@ fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     });
 }
 
-/// A cursor that advertises the commit offset, woken by an entry while the
-/// commit offset stays, sends the entry.
 #[test]
 fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
     simulate(async |mut env| {
@@ -622,8 +574,6 @@ fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
     });
 }
 
-/// The acks of a stream that fails: the cursor opens another, whether it
-/// warns of the failure or, for one that ends the call, not.
 #[test]
 fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
     for code in [Code::Internal, Code::Unavailable] {
@@ -686,39 +636,123 @@ fn test_follower_cursor_close_cancels_the_stream() {
     });
 }
 
+/// Not in the Go tests.
+#[test]
+fn test_follower_cursor_records_its_snapshots() {
+    for observer in [false, true] {
+        simulate(async |mut env| {
+            write(&env.db, &puts(vec![put("key", "value")]), 0)
+                .await
+                .unwrap();
+            let entry = LogEntry {
+                term: 1,
+                offset: 1,
+                value: b"post-snapshot".to_vec(),
+                ..LogEntry::default()
+            };
+            env.wal.append(&entry).await.unwrap();
+            let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
+            let follower = format!("snapshot-metrics-{observer}");
+            let fc = if observer {
+                FollowerCursor::new_observer(
+                    &env.runtime,
+                    &follower,
+                    1,
+                    NAMESPACE,
+                    SHARD,
+                    Rc::clone(&env.provider),
+                    &tracker,
+                    Rc::clone(&env.wal),
+                    Rc::clone(&env.db),
+                    INVALID_OFFSET,
+                    None,
+                    None,
+                )
+            } else {
+                FollowerCursor::new(
+                    &env.runtime,
+                    &follower,
+                    1,
+                    NAMESPACE,
+                    SHARD,
+                    Rc::clone(&env.provider),
+                    &tracker,
+                    Rc::clone(&env.wal),
+                    Rc::clone(&env.db),
+                    INVALID_OFFSET,
+                    false,
+                )
+                .unwrap()
+            };
+            env.next_snapshot().await;
+            let failure = Status::new(Code::Unavailable, "unavailable");
+            env.provider.respond_snapshot(Err(failure));
+            env.next_snapshot().await;
+            env.provider.respond_snapshot(Ok(SnapshotResponse {
+                ack_offset: 0,
+                ..SnapshotResponse::default()
+            }));
+            env.eventually(|| fc.ack_offset() == 0).await;
+
+            let prefix = if observer {
+                "oxia_server_observer_snapshots"
+            } else {
+                "oxia_server_snapshots"
+            };
+            let follower_label = format!("follower=\"{follower}\"");
+            let labels = [follower_label.as_str(), "namespace=\"default\""];
+            let value = |suffix| metric(&format!("{prefix}_{suffix}"), &labels);
+            assert_eq!(value("started_count_total"), Some(2.0));
+            assert_eq!(value("failed_count_total"), Some(1.0));
+            assert_eq!(value("completed_count_total"), Some(1.0));
+            assert_eq!(value("transfer_time_seconds_count"), Some(1.0));
+            assert!(value("sent_bytes_total").unwrap() > 0.0);
+            fc.close().await;
+        });
+    }
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_follower_cursor_reports_its_ack_offset() {
+    simulate(async |mut env| {
+        env.append_entries(1).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, INVALID_OFFSET));
+        let labels = [KeyValue::new("follower", "ack-offset-gauge")];
+        let gauge = || {
+            metric(
+                "test_follower_cursor_ack_offset_count",
+                &["follower=\"ack-offset-gauge\""],
+            )
+        };
+
+        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        fc.report_ack_offset(new_sync_gauge(
+            "test_follower_cursor_ack_offset_count",
+            "",
+            Unit::NONE,
+            &labels,
+        ));
+        assert_eq!(gauge(), Some(INVALID_OFFSET as f64));
+        env.next_append().await;
+        env.ack(0);
+        env.eventually(|| fc.ack_offset() == 0).await;
+        assert_eq!(gauge(), Some(0.0));
+        fc.close().await;
+        assert_eq!(gauge(), None);
+    });
+}
+
 struct Env {
     runtime: Runtime,
     fs: SimFs,
     wal: Rc<Wal<SimFs>>,
     db: Rc<Db<SimFs>>,
     provider: Rc<FakeReplicationRpc>,
-    /// The appends of `f1` that the test read.
     appended: usize,
 }
 
 impl Env {
-    fn cursor_of(
-        &self,
-        follower: &str,
-        tracker: &Rc<QuorumAckTracker>,
-        ack_offset: i64,
-    ) -> FollowerCursor {
-        FollowerCursor::new(
-            &self.runtime,
-            follower,
-            1,
-            NAMESPACE,
-            SHARD,
-            Rc::clone(&self.provider),
-            tracker,
-            Rc::clone(&self.wal),
-            Rc::clone(&self.db),
-            ack_offset,
-            false,
-        )
-        .unwrap()
-    }
-
     fn cursor(
         &self,
         tracker: &Rc<QuorumAckTracker>,
@@ -778,7 +812,6 @@ impl Env {
         }
     }
 
-    /// The files of the snapshots of the shard.
     async fn snapshot_files(&self) -> Vec<String> {
         let mut files = Vec::new();
         for n in 1..10 {
@@ -896,21 +929,5 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             wal.close().await.unwrap();
             Rc::into_inner(db).unwrap().close().await.unwrap();
         })
-    });
-}
-
-#[test]
-fn test_follower_cursor_ends_when_the_tracker_closes() {
-    simulate(async |env| {
-        env.append_entries(1).await;
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
-
-        let fc = env.cursor(&tracker, 0, false);
-        env.eventually(|| env.provider.streams.borrow().len() == 1)
-            .await;
-        tracker.close();
-        env.eventually(|| env.provider.open.get() == 0).await;
-        assert_eq!(env.provider.streams.borrow().len(), 1);
-        fc.close().await;
     });
 }

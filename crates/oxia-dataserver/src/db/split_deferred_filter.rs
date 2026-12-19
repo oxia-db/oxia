@@ -147,8 +147,8 @@ impl<F: Fs> Db<F> {
     /// flushes the database, which runs without the store's log: once the
     /// child acknowledges the snapshot, the parent doesn't send it again. A
     /// parent that is itself the child of an earlier split, seeded with a
-    /// filtered snapshot, has the filter of that split, which the child drops:
-    /// it gets no entry of the terms that it covers.
+    /// filtered snapshot, has the [`super::SplitFilter`] of that split, which
+    /// the child drops: it gets no entry of the terms that it covers.
     ///
     /// The child also records the notifications that it delivers of the
     /// batches it inherits, with the range of the parent, `parent_hash_range`,
@@ -168,9 +168,9 @@ impl<F: Fs> Db<F> {
         batch.delete(SPLIT_FILTER_KEY)?;
         batch.commit().await?;
         self.kv.flush().await?;
-        self.split_filter.set(None);
         self.deferred_split_filter.replace(Some(Rc::new(filter)));
         self.inherited_notifications.replace(inherited);
+        self.split_filter.set(None);
         Ok(())
     }
 

@@ -1267,20 +1267,6 @@ async fn state_applier<F: Fs + 'static>(fc: Weak<FollowerController<F>>) {
     }
 }
 
-/// Filters to `hash_range` the snapshot of its parent that a split child
-/// installed in `db`, as Go's `filterSplitSnapshot`, and records the filter, at
-/// `timestamp`, with the parent's term, for the parent's entries that the
-/// child applies otherwise than as the follower of the parent, such as when it
-/// replays them after a restart. The database forgets the checksum, which the
-/// filter deleted.
-///
-/// When the term of the parent pins `FEATURE_SPLIT_DEFERRED_FILTER`, the child
-/// keeps all the records of its parent until the split completes, and only
-/// records the deferred filter, which it applies afterwards: the parent accepts
-/// as observers only the members of a child that support the features of its
-/// term, and every member gets a snapshot of the same term. The range of the
-/// parent, `parent_hash_range`, if known, places the notifications that such a
-/// child inherits.
 async fn filter_split_snapshot<F: Fs>(
     db: &Db<F>,
     hash_range: &HashRange,
@@ -1313,9 +1299,6 @@ async fn filter_split_snapshot<F: Fs>(
     db.set_split_filter(filter, timestamp).await
 }
 
-/// Opens the database of the shard, with the key sorting of the options of a
-/// new term, if any, and reads its term and its commit offset, as Go's
-/// `initDatabase`.
 async fn init_database<F: Fs>(
     kv_factory: &kvstore::Factory<F>,
     namespace: &str,
@@ -1360,6 +1343,13 @@ fn encoder_of(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
     }
 }
 
+fn unavailable(context: impl Into<String>, source: impl Into<FollowerError>) -> FollowerError {
+    FollowerError::Unavailable {
+        context: context.into(),
+        source: Box::new(source.into()),
+    }
+}
+
 async fn next_chunk(
     stream: &ShardEnd,
     context: &'static str,
@@ -1378,17 +1368,6 @@ fn decode_chunk(chunk: &Bytes) -> Result<SnapshotChunkView<'_>, FollowerError> {
     SnapshotChunkView::decode_view(chunk).map_err(FollowerError::InvalidMessage)
 }
 
-fn unavailable(context: impl Into<String>, source: impl Into<FollowerError>) -> FollowerError {
-    FollowerError::Unavailable {
-        context: context.into(),
-        source: Box::new(source.into()),
-    }
-}
-
-/// What the log asks of its shard: the offset of the last entry applied to the
-/// database, which its recovery and its trimming keep the entries after, and
-/// the flush of the database, before the trimming removes them, as Go's
-/// `FlushDatabase`.
 struct DbProvider<F: Fs> {
     commit_offset: Rc<Cell<i64>>,
     controller: Rc<OnceCell<Weak<FollowerController<F>>>>,

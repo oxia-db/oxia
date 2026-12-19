@@ -632,6 +632,867 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
     }
 }
 
+/// A server that leads a shard, with a follower behind the first entry of its
+/// log, and takes a write and a session through its public port, serves Go's
+/// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
+/// the database and of its store, roble's, of the leader, of its follower and
+/// of the snapshot it sends it, of the checksums, of the sessions, of the
+/// controllers and of the clients of the assignments, and the target's.
+#[test]
+fn test_server_serves_the_go_metrics() {
+    // The leader's database holds the entries up to 9, and its log the
+    // entries 10 and 11 alone: the follower gets a snapshot
+    const APPLIED: i64 = 9;
+    const HEAD: i64 = 11;
+    let _ports = ports();
+    let leader_dir = DataDir::new("go-metrics-leader");
+    let follower_dir = DataDir::new("go-metrics-follower");
+    seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+    bind_instance(&follower_dir);
+    let mut options = options(1, &leader_dir);
+    // The client of the test calls the authority `a:1`
+    options.feature_flags.authority_validation = Some(false);
+    let server = Server::new(options).unwrap();
+    let follower = Server::new(self::options(1, &follower_dir)).unwrap();
+    let follower_address = format!("127.0.0.1:{}", follower.internal_port());
+    let (internal, public) = (server.internal_port(), server.public_port());
+    let follower_port = follower.internal_port();
+    let metrics_port = server.metrics.as_ref().unwrap().port();
+    let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
+    let acked_by = follower_label.clone();
+    let text = Runtime::block_on_compio(|runtime| async move {
+        let coordinator = connect(&runtime, internal).await;
+        let follower = connect(&runtime, follower_port).await;
+        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(1)).await;
+        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
+        let become_leader = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: 0,
+            term: 1,
+            replication_factor: 2,
+            follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
+                .into_iter()
+                .collect(),
+            // Enabled by the first entry of the term, a control request
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
+        let leader = ShardAssignment {
+            shard: 0,
+            leader: format!("127.0.0.1:{public}").into_bytes(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![leader],
+            ..NamespaceShardsAssignment::default()
+        };
+        let assignments = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            ..ShardAssignments::default()
+        };
+        let assignments = assignments.encode_to_vec();
+        let messages: [&[u8]; 1] = [&assignments];
+        let (pushed, _send) =
+            start(&coordinator, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
+        let (_, (code, message, _)) = answer(pushed).await;
+        assert_eq!(code, "0", "{message}");
+        let client = connect(&runtime, public).await;
+        let write = PbWriteRequest {
+            puts: vec![put("key", "value")],
+            ..PbWriteRequest::default()
+        };
+        let headers = [("shard-id", "0"), ("namespace", DEFAULT_NAMESPACE)];
+        let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
+        let (messages, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        assert_eq!(messages.len(), 1);
+        let session = CreateSessionRequest {
+            shard: 0,
+            session_timeout_ms: 5_000,
+            client_identity: "go-metrics".into(),
+            ..CreateSessionRequest::default()
+        };
+        let (call, _send) = start(&client, CREATE_SESSION, &[], &[&session.encode_to_vec()]).await;
+        let (_, (code, message, _)) = answer(call).await;
+        assert_eq!(code, "0", "{message}");
+        // A client of the assignments, which stays while the metrics are read
+        let request = ShardAssignmentsRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            ..ShardAssignmentsRequest::default()
+        };
+        let (call, _assignments) = start(
+            &client,
+            GET_SHARD_ASSIGNMENTS,
+            &[],
+            &[&request.encode_to_vec()],
+        )
+        .await;
+        let mut assignments = Messages::of(call).await;
+        assignments.next().await.unwrap();
+
+        // The follower acknowledges the entries once it installed the snapshot,
+        // and both apply the request that enabled the checksums
+        for _ in 0..1000 {
+            let response = get_metrics(metrics_port);
+            let text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+            let acked = value(
+                &text,
+                "oxia_server_follower_ack_offset_count",
+                &[acked_by.as_str()],
+            );
+            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &[]);
+            if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
+                return text;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the follower never acknowledged the entries, or no checksum came");
+    })
+    .unwrap();
+
+    for (name, kind) in [
+        ("grpc_server_started_total", "counter"),
+        ("grpc_server_handled_total", "counter"),
+        ("grpc_server_msg_received_total", "counter"),
+        ("grpc_server_msg_sent_total", "counter"),
+        ("oxia_server_wal_append_bytes_total", "counter"),
+        ("oxia_server_wal_append_latency_seconds", "histogram"),
+        ("oxia_server_wal_sync_latency_seconds", "histogram"),
+        ("oxia_server_wal_read_bytes_total", "counter"),
+        ("oxia_server_wal_trim_count_total", "counter"),
+        ("oxia_server_wal_write_errors_count_total", "counter"),
+        ("oxia_server_wal_entries_count", "gauge"),
+        ("oxia_server_db_puts_count_total", "counter"),
+        ("oxia_server_db_lists_count_total", "counter"),
+        ("oxia_server_db_batch_write_latency_seconds", "histogram"),
+        ("oxia_server_kv_write_ops_count_total", "counter"),
+        ("oxia_server_kv_batch_commit_latency_seconds", "histogram"),
+        ("oxia_server_kv_batch_size_bytes", "histogram"),
+        ("oxia_server_kv_batch_count", "histogram"),
+        ("oxia_server_leader_write_latency_seconds", "histogram"),
+        ("oxia_server_leader_head_offset", "gauge"),
+        ("oxia_server_leader_commit_offset", "gauge"),
+        ("oxia_server_follower_ack_offset_count", "gauge"),
+        ("oxia_server_follower_write_latency_seconds", "histogram"),
+        ("oxia_dataserver_db_checksum_count", "gauge"),
+        ("oxia_dataserver_wal_checksum_count", "gauge"),
+        ("oxia_server_snapshots_started_count_total", "counter"),
+        ("oxia_server_snapshots_completed_count_total", "counter"),
+        ("oxia_server_snapshots_failed_count_total", "counter"),
+        ("oxia_server_snapshots_sent_bytes_total", "counter"),
+        ("oxia_server_snapshots_transfer_time_seconds", "histogram"),
+        ("oxia_server_sessions_created_count_total", "counter"),
+        ("oxia_server_sessions_closed_count_total", "counter"),
+        ("oxia_server_sessions_expired_count_total", "counter"),
+        ("oxia_server_session_active_count", "gauge"),
+        ("oxia_server_leaders_count", "gauge"),
+        ("oxia_server_followers_count", "gauge"),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            "gauge",
+        ),
+        ("target_info", "gauge"),
+    ] {
+        assert!(
+            text.contains(&format!("\n# TYPE {name} {kind}\n")),
+            "{name}\n{text}"
+        );
+    }
+    let write_stream = [
+        "grpc_code=\"OK\"",
+        "grpc_method=\"WriteStream\"",
+        "grpc_service=\"io.oxia.proto.v1.OxiaClient\"",
+        "grpc_type=\"bidi_stream\"",
+    ];
+    let shard = ["oxia_namespace=\"default\"", "shard=\"0\""];
+    for (name, labels, at_least) in [
+        ("grpc_server_handled_total", &write_stream[..], 1.0),
+        ("oxia_server_db_puts_count_total", &shard[..], 1.0),
+        ("oxia_server_leader_head_offset", &shard[..], HEAD as f64),
+        ("oxia_server_leader_commit_offset", &shard[..], HEAD as f64),
+        (
+            "oxia_server_follower_ack_offset_count",
+            &[follower_label.as_str(), "shard=\"0\""][..],
+            HEAD as f64,
+        ),
+        ("oxia_server_snapshots_completed_count_total", &[][..], 1.0),
+        ("oxia_server_sessions_created_count_total", &shard[..], 1.0),
+        ("oxia_server_session_active_count", &shard[..], 1.0),
+        ("oxia_server_leaders_count", &[][..], 1.0),
+        ("oxia_server_followers_count", &[][..], 1.0),
+        (
+            "oxia_server_shards_assignments_active_clients_count",
+            &[][..],
+            1.0,
+        ),
+    ] {
+        let found = value(&text, name, labels);
+        assert!(
+            found.is_some_and(|found| found >= at_least),
+            "{name}: {found:?}"
+        );
+    }
+    let roble = text.lines().any(|line| {
+        line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
+    });
+    assert!(roble, "no metric of roble's:\n{text}");
+    server.close().unwrap();
+    follower.close().unwrap();
+}
+
+/// The ports serve TLS with the options of each, as Go's servers do: a client
+/// of TLS calls the health service of both, and a client without TLS can't
+/// call.
+#[test]
+fn test_server_start_serves_tls() {
+    let _ports = ports();
+    let dir = DataDir::new("security");
+    let files = dir.0.join("security");
+    fs::create_dir_all(&files).unwrap();
+    let write = |name: &str, contents: String| {
+        let path = files.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let tls = TlsOptions {
+        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
+        key_file: write("key.pem", key.serialize_pem()),
+        ..TlsOptions::default()
+    };
+    let mut options = options(2, &dir);
+    options.server.public.tls = tls.clone();
+    options.server.internal.tls = tls;
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    Runtime::block_on_compio(|runtime| async move {
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
+        let plain = ClientPool::new(&runtime, None, None);
+        let check = |pool: &ClientPool, port: u16| {
+            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            async move {
+                let timeout = Some(Duration::from_secs(10));
+                let request = Bytes::new();
+                connection
+                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                    .await
+            }
+        };
+
+        for port in [public_port, internal_port] {
+            let response = check(&pool, port).await.unwrap();
+            assert_eq!(response, health(ServingStatus::SERVING));
+            let status = check(&plain, port).await.unwrap_err();
+            assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+        }
+        pool.close();
+        plain.close();
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// The TLS of the replication that can't be configured fails the start, as
+/// Go's `NewReplicationRpcProvider` does.
+#[test]
+fn test_server_new_rejects_invalid_replication_tls() {
+    let dir = DataDir::new("replication-tls");
+    let mut options = options(1, &dir);
+    options.replication.tls = TlsOptions {
+        enabled: Some(true),
+        min_version: 0x0301,
+        ..TlsOptions::default()
+    };
+
+    let error = Server::new(options).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            StartError::Tls(TlsError::MinVersionBelowTls12(0x0301))
+        ),
+        "{error}"
+    );
+}
+
+/// As Go's, but from the level `error`, and back to it: the logger is the
+/// process's, which the other tests log to.
+#[test]
+fn test_server_reconfigures_log_level() {
+    let _ports = ports();
+    let dir = DataDir::new("reconfigure");
+    let options = options(1, &dir);
+    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
+    let (publish, watch) = tokio::sync::watch::channel(options.clone());
+    let server = Server::new_with_options_watch(watch).unwrap();
+    assert!(!tracing::enabled!(tracing::Level::DEBUG));
+    let publish_log_level = |level: &str| {
+        let mut updated = options.clone();
+        level.clone_into(&mut updated.observability.log.level);
+        publish.send(updated).unwrap();
+    };
+    let eventually = |enabled: bool| {
+        for _ in 0..1000 {
+            if tracing::enabled!(tracing::Level::DEBUG) == enabled {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the level of the logs didn't change");
+    };
+
+    publish_log_level("debug");
+    eventually(true);
+    publish_log_level("DEBUG");
+    thread::sleep(Duration::from_millis(100));
+    assert!(tracing::enabled!(tracing::Level::DEBUG));
+    publish_log_level("error");
+    eventually(false);
+    server.close().unwrap();
+}
+
+/// The start fails when a core panics as it starts, once the cores that
+/// started have ended.
+#[test]
+fn test_server_start_fails_when_a_core_panics() {
+    let _ports = ports();
+    let dir = DataDir::new("panic");
+    let new_shards =
+        |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
+    let error = Server::start(options(2, &dir), new_shards).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "oxia-core-0 panicked: the shards of a core"
+    );
+}
+
+/// The start fails once the process may open no more files: compio doesn't
+/// start on the control thread. It runs in a process of its own, whose limit
+/// of files it lowers.
+#[test]
+fn test_server_start_fails_when_compio_fails() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = DataDir::new("compio");
+        let _files = exhaust_files();
+        let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
+        let failed = io::Error::from(Errno::MFILE);
+        let expected = format!("failed to start compio on oxia-control: {failed}");
+        assert_eq!(error.to_string(), expected);
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_server_start_fails_when_compio_fails");
+    let output = output(
+        Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact"])
+            .env(CHILD, "1"),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAssignments";
+const WATCH: &str = "/grpc.health.v1.Health/Watch";
+const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+/// The id of the instance that the tests bind the servers to, as a call of the
+/// cluster carries it.
+const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
+
+/// The options of a server of `cores` on ports that the system picks, with its
+/// database in `dir`, and its WAL in a directory of it.
+fn options(cores: usize, dir: &DataDir) -> Options {
+    let mut options = Options::default();
+    options.server.cores = cores;
+    options.server.public.bind_address = "127.0.0.1:0".to_owned();
+    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    options.storage.database.dir.clone_from(&dir.0);
+    options.storage.wal.dir = dir.0.join("wal");
+    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    options
+}
+
+/// What makes shards that hold each call that they get, and tell `held` of
+/// it. Their close waits at `barrier` twice, for the test to see it and then
+/// to let it go on, and ends the calls that they hold.
+fn holding_calls(
+    held: UnboundedSender<i64>,
+    barrier: Arc<Barrier>,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    let calls = Rc::new(RefCell::new(Vec::<ShardEnd>::new()));
+    let hold = Rc::clone(&calls);
+    let serve = move |shard: Rc<FakeShard>, end| {
+        hold.borrow_mut().push(end);
+        held.send(shard.id).unwrap();
+    };
+    serving_and_closing(serve, move |_| {
+        let (calls, barrier) = (Rc::clone(&calls), Arc::clone(&barrier));
+        Box::pin(async move {
+            barrier.wait().await;
+            barrier.wait().await;
+            for end in calls.take() {
+                end.close(closed_calls());
+            }
+        })
+    })
+}
+
+/// What makes shards that keep each call that they get past their close, and
+/// tell `held` of it: the call ends once `release` has a permit for it.
+fn keeping_calls(
+    held: UnboundedSender<()>,
+    release: Arc<Semaphore>,
+) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
+    let runtime = Runtime::compio();
+    serving(move |_, end| {
+        let release = Arc::clone(&release);
+        let ended = async move {
+            release.acquire().await.unwrap().forget();
+            end.close(closed_calls());
+        };
+        runtime.spawn(ended).detach();
+        held.send(()).unwrap();
+    })
+}
+
+/// Tells its receiver once dropped.
+struct Dropped(UnboundedSender<()>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.send(()).unwrap();
+    }
+}
+
+/// The status that the shards of [`holding_calls`] and [`keeping_calls`] end
+/// their calls with.
+fn closed_calls() -> Status {
+    Status::new(Code::Unavailable, "the shard closed")
+}
+
+/// Writes the shard 0 of the default namespace of the server in `dir`, before
+/// it starts: its log holds the writes of `entries`, of term 1, and its
+/// database applied those up to `applied`, as a trimming of the log leaves
+/// them. Each write puts `key-<offset>`. The server is bound to [`INSTANCE`].
+fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i64) {
+    Runtime::block_on_compio(|runtime| async move {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+        let (db, wal) = open_shard(&runtime, dir, Encoder::Hierarchical).await;
+        let mut previous_crc = Some(1);
+        for offset in 0..=entries.end().max(&applied).to_owned() {
+            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
+            if entries.contains(&offset) {
+                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
+            }
+            if offset <= applied {
+                let bytes = entry.encode_to_vec();
+                let view = LogEntryView::decode_view(&bytes).unwrap();
+                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
+                    .await
+                    .unwrap();
+            }
+        }
+        wal.sync().await.unwrap();
+        wal.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// Opens the database and the log of the shard 0 of the default namespace of
+/// the server in `dir`, as the server does.
+async fn open_shard(
+    runtime: &Runtime,
+    dir: &DataDir,
+    encoder: Encoder,
+) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(FileFs, runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: dir.0.clone(),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    );
+    let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, 0, Some(encoder))
+        .await
+        .unwrap();
+    let wal_factory = wal::Factory::new(
+        FileFs,
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.0.join("wal"),
+            ..wal::FactoryOptions::default()
+        },
+    );
+    let wal = wal_factory
+        .new_wal(DEFAULT_NAMESPACE, 0, NoTrimming)
+        .await
+        .unwrap();
+    (db, wal)
+}
+
+/// The commit offset of a log that the test writes, which nothing trims.
+struct NoTrimming;
+
+impl CommitOffsetProvider for NoTrimming {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+}
+
+/// Binds the server of `dir` to the instance of [`INSTANCE`], before it
+/// starts, without any shard.
+fn bind_instance(dir: &DataDir) {
+    Runtime::block_on_compio(|_| async {
+        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        manifest.set_instance_id("cluster-a").await.unwrap();
+    })
+    .unwrap();
+}
+
+/// The `NewTerm` of the shard 0 of the default namespace for `term`.
+fn new_term_request(term: i64) -> NewTermRequest {
+    NewTermRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard: 0,
+        term,
+        ..NewTermRequest::default()
+    }
+}
+
+/// Calls `path` of the coordination service through `client` with `request`,
+/// as the coordinator of [`INSTANCE`], and returns its answer, which must be
+/// `Ok`.
+async fn coordinate<Res: Message + Default>(
+    client: &SendRequest<Bytes>,
+    path: &str,
+    request: &impl Message,
+) -> Res {
+    let (call, _send) = start(client, path, &INSTANCE, &[&request.encode_to_vec()]).await;
+    let (messages, (code, message, _)) = answer(call).await;
+    assert_eq!(code, "0", "{path}: {message}");
+    Res::decode_from_slice(&messages[0]).unwrap()
+}
+/// The request of `NewTerm` for `shard`.
+fn new_term(shard: u8) -> [u8; 2] {
+    [0x10, shard]
+}
+
+/// The message of the health service that says `status`.
+fn health(status: ServingStatus) -> Bytes {
+    let response = HealthCheckResponse {
+        status: status.into(),
+        ..Default::default()
+    };
+    Bytes::from(response.encode_to_vec())
+}
+
+/// Binds the server of `client` to the instance of [`INSTANCE`].
+async fn bind(client: &SendRequest<Bytes>) {
+    let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
+    let (_, (code, ..)) = answer(call).await;
+    assert_eq!(code, "0");
+}
+
+/// A client of h2's, on the runtime of compio's of the test, to `port` of
+/// 127.0.0.1.
+async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
+    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
+    let (client, connection) = h2::client::handshake(io).await.unwrap();
+    runtime
+        .spawn(async move {
+            let _ = connection.await;
+        })
+        .detach();
+    client
+}
+
+/// The messages of a call, as they come.
+struct Messages {
+    body: RecvStream,
+    deframer: MessageDeframer,
+}
+
+impl Messages {
+    /// The messages of the answer to `call`.
+    async fn of(call: ResponseFuture) -> Self {
+        Messages {
+            body: call.await.unwrap().into_body(),
+            deframer: MessageDeframer::new(usize::MAX),
+        }
+    }
+
+    /// The next message, or None once the call has no more.
+    async fn next(&mut self) -> Option<Bytes> {
+        loop {
+            if let Some(message) = self.deframer.take_message().unwrap() {
+                return Some(message);
+            }
+            let data = self.body.data().await?.unwrap();
+            let flow_control = self.body.flow_control();
+            flow_control.release_capacity(data.len()).unwrap();
+            self.deframer.push(data);
+        }
+    }
+
+    /// The code of the status that the call ends with, after its messages.
+    async fn end(mut self) -> String {
+        let trailers = self.body.trailers().await.unwrap().unwrap();
+        let code = trailers.get("grpc-status").unwrap();
+        code.to_str().unwrap().to_owned()
+    }
+}
+
+/// A TCP connection with tokio's traits of IO, which h2 takes, as the
+/// transport has it.
+struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
+
+impl AsyncRead for TcpIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let stream = &mut self.0;
+        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
+        let len = available.len().min(buf.remaining());
+        buf.put_slice(&available[..len]);
+        stream.as_mut().consume(len);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for TcpIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
+    }
+}
+
+/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
+fn get_metrics(port: u16) -> String {
+    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    response
+}
+
+/// Held by each test that binds ports, while it runs, as Go runs the tests of
+/// a package one at a time: a port that a test frees stays free until it
+/// binds it again.
+fn ports() -> MutexGuard<'static, ()> {
+    static PORTS: Mutex<()> = Mutex::new(());
+    PORTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A directory of a test, which it doesn't have yet, and which goes once
+/// dropped.
+struct DataDir(PathBuf, Option<OnDisk>);
+
+impl DataDir {
+    fn new(name: &str) -> Self {
+        let mut dir = Self::for_child(name);
+        dir.1 = Some(OnDisk::new());
+        dir
+    }
+
+    /// One for a process of the test, which has no store on disk in this one.
+    fn for_child(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        DataDir(dir, None)
+    }
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Lowers the limit of files of the process, and opens files until it may
+/// open no more.
+fn exhaust_files() -> Vec<File> {
+    let limit = getrlimit(Resource::Nofile);
+    let lowered = Rlimit {
+        current: Some(64),
+        maximum: limit.maximum,
+    };
+    setrlimit(Resource::Nofile, lowered).unwrap();
+    let mut files = Vec::new();
+    loop {
+        match File::open(Path::new("/dev/null")) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
+                return files;
+            }
+        }
+    }
+}
+
+/// The value of the series of the metric `name` in `text`, as the endpoint
+/// of the metrics gives it, whose labels have each of `labels`, written
+/// `key="value"`.
+fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let series = line.strip_prefix(name)?;
+        if !series.starts_with(['{', ' ']) {
+            return None;
+        }
+        let (series, value) = series.rsplit_once(' ')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
+    })
+}
+
+/// The ports serve TLS with the options of each, and the public one checks
+/// the token of each call, as Go's servers do: a client of TLS calls the
+/// health service of both, a call without a token is refused, and a client
+/// without TLS can't call.
+#[test]
+fn test_server_start_serves_tls_and_authentication() {
+    let _ports = ports();
+    let dir = DataDir::new("security");
+    let files = dir.0.join("security");
+    fs::create_dir_all(&files).unwrap();
+    let write = |name: &str, contents: String| {
+        let path = files.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let tls = TlsOptions {
+        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
+        key_file: write("key.pem", key.serialize_pem()),
+        ..TlsOptions::default()
+    };
+    let token_key = write(
+        "token-key.pem",
+        rcgen::KeyPair::generate().unwrap().public_key_pem(),
+    );
+    let params = serde_json::json!({
+        "issuers": {"https://issuer.example.com": {"allowedAudiences": "oxia", "staticKeyFile": token_key}},
+    });
+    let mut options = options(2, &dir);
+    options.server.public.tls = tls.clone();
+    options.server.public.auth = AuthOptions {
+        provider: "oidc".to_owned(),
+        provider_params: params.to_string(),
+        ..AuthOptions::default()
+    };
+    options.server.internal.tls = tls;
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    Runtime::block_on_compio(|runtime| async move {
+        let client = TlsOptions {
+            enabled: Some(true),
+            insecure_skip_verify: true,
+            ..TlsOptions::default()
+        };
+        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
+        let plain = ClientPool::new(&runtime, None, None);
+        let check = |pool: &ClientPool, port: u16| {
+            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            async move {
+                let timeout = Some(Duration::from_secs(10));
+                let request = Bytes::new();
+                connection
+                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                    .await
+            }
+        };
+
+        let status = check(&pool, public_port).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+        assert_eq!(status.message(), "unauthenticated: empty token");
+
+        let response = check(&pool, internal_port).await.unwrap();
+        assert_eq!(response, health(ServingStatus::SERVING));
+
+        for port in [public_port, internal_port] {
+            let status = check(&plain, port).await.unwrap_err();
+            assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+        }
+        pool.close();
+        plain.close();
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// A provider of authentication that the server doesn't have fails the start,
+/// on either port, as Go's `StartGrpcServer` refuses it, and releases what it
+/// started.
+#[test]
+fn test_server_start_rejects_unsupported_auth_provider() {
+    let _ports = ports();
+    let dir = DataDir::new("auth-provider");
+    /// What a case sets in the options.
+    type Set = fn(&mut Options);
+    let cases: [Set; 2] = [
+        |o| o.server.public.auth.provider = "ldap".to_owned(),
+        |o| o.server.internal.auth.enabled = Some(true),
+    ];
+    for set in cases {
+        let mut options = options(1, &dir);
+        set(&mut options);
+
+        let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
+
+        assert!(
+            matches!(error, StartError::Auth(ProviderError::NotImplemented)),
+            "{error}"
+        );
+    }
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
+}
+
 /// A split as Go's coordinator drives it (`shard_split_controller.go`): the
 /// children are fenced in the term of the parent, and their members observe
 /// the parent's leader, which seeds them with a snapshot and streams them its
@@ -935,619 +1796,13 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .unwrap();
     }
 }
-/// A server that leads a shard, with a follower behind the first entry of its
-/// log, and takes a write and a session through its public port, serves Go's
-/// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
-/// the database and of its store, roble's, of the leader, of its follower and
-/// of the snapshot it sends it, of the checksums, of the sessions, of the
-/// controllers and of the clients of the assignments, and the target's.
-#[test]
-fn test_server_serves_the_go_metrics() {
-    // The leader's database holds the entries up to 9, and its log the
-    // entries 10 and 11 alone: the follower gets a snapshot
-    const APPLIED: i64 = 9;
-    const HEAD: i64 = 11;
-    let _ports = ports();
-    let leader_dir = DataDir::new("go-metrics-leader");
-    let follower_dir = DataDir::new("go-metrics-follower");
-    seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
-    bind_instance(&follower_dir);
-    let mut options = options(1, &leader_dir);
-    // The client of the test calls the authority `a:1`
-    options.feature_flags.authority_validation = Some(false);
-    let server = Server::new(options).unwrap();
-    let follower = Server::new(self::options(1, &follower_dir)).unwrap();
-    let follower_address = format!("127.0.0.1:{}", follower.internal_port());
-    let (internal, public) = (server.internal_port(), server.public_port());
-    let follower_port = follower.internal_port();
-    let metrics_port = server.metrics.as_ref().unwrap().port();
-    let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
-    let acked_by = follower_label.clone();
-    let text = Runtime::block_on_compio(|runtime| async move {
-        let coordinator = connect(&runtime, internal).await;
-        let follower = connect(&runtime, follower_port).await;
-        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(1)).await;
-        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
-        let become_leader = BecomeLeaderRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: 0,
-            term: 1,
-            replication_factor: 2,
-            follower_maps: [(follower_address, head.head_entry_id.into_option().unwrap())]
-                .into_iter()
-                .collect(),
-            // Enabled by the first entry of the term, a control request
-            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-            ..BecomeLeaderRequest::default()
-        };
-        let _: BecomeLeaderResponse = coordinate(&coordinator, BECOME_LEADER, &become_leader).await;
-        let leader = ShardAssignment {
-            shard: 0,
-            leader: format!("127.0.0.1:{public}").into_bytes(),
-            ..ShardAssignment::default()
-        };
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![leader],
-            ..NamespaceShardsAssignment::default()
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..ShardAssignments::default()
-        };
-        let assignments = assignments.encode_to_vec();
-        let messages: [&[u8]; 1] = [&assignments];
-        let (pushed, _send) =
-            start(&coordinator, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
-        let (_, (code, message, _)) = answer(pushed).await;
-        assert_eq!(code, "0", "{message}");
-        let client = connect(&runtime, public).await;
-        let write = PbWriteRequest {
-            puts: vec![put("key", "value")],
-            ..PbWriteRequest::default()
-        };
-        let headers = [("shard-id", "0"), ("namespace", DEFAULT_NAMESPACE)];
-        let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
-        let (messages, (code, message, _)) = answer(call).await;
-        assert_eq!(code, "0", "{message}");
-        assert_eq!(messages.len(), 1);
-        let session = CreateSessionRequest {
-            shard: 0,
-            session_timeout_ms: 5_000,
-            client_identity: "go-metrics".into(),
-            ..CreateSessionRequest::default()
-        };
-        let (call, _send) = start(&client, CREATE_SESSION, &[], &[&session.encode_to_vec()]).await;
-        let (_, (code, message, _)) = answer(call).await;
-        assert_eq!(code, "0", "{message}");
-        // A client of the assignments, which stays while the metrics are read
-        let request = ShardAssignmentsRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            ..ShardAssignmentsRequest::default()
-        };
-        let (call, _assignments) = start(
-            &client,
-            GET_SHARD_ASSIGNMENTS,
-            &[],
-            &[&request.encode_to_vec()],
-        )
-        .await;
-        let mut assignments = Messages::of(call).await;
-        assignments.next().await.unwrap();
 
-        // The follower acknowledges the entries once it installed the snapshot,
-        // and both apply the request that enabled the checksums
-        for _ in 0..1000 {
-            let response = get_metrics(metrics_port);
-            let text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
-            let acked = value(
-                &text,
-                "oxia_server_follower_ack_offset_count",
-                &[acked_by.as_str()],
-            );
-            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &[]);
-            if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
-                return text;
-            }
-            runtime.sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the follower never acknowledged the entries, or no checksum came");
-    })
-    .unwrap();
-
-    for (name, kind) in [
-        ("grpc_server_started_total", "counter"),
-        ("grpc_server_handled_total", "counter"),
-        ("grpc_server_msg_received_total", "counter"),
-        ("grpc_server_msg_sent_total", "counter"),
-        ("oxia_server_wal_append_bytes_total", "counter"),
-        ("oxia_server_wal_append_latency_milliseconds", "histogram"),
-        ("oxia_server_wal_sync_latency_milliseconds", "histogram"),
-        ("oxia_server_wal_read_bytes_total", "counter"),
-        ("oxia_server_wal_trim_count_total", "counter"),
-        ("oxia_server_wal_write_errors_count_total", "counter"),
-        ("oxia_server_wal_entries_count", "gauge"),
-        ("oxia_server_db_puts_count_total", "counter"),
-        ("oxia_server_db_lists_count_total", "counter"),
-        (
-            "oxia_server_db_batch_write_latency_milliseconds",
-            "histogram",
-        ),
-        ("oxia_server_kv_write_ops_count_total", "counter"),
-        (
-            "oxia_server_kv_batch_commit_latency_milliseconds",
-            "histogram",
-        ),
-        ("oxia_server_kv_batch_size_bytes", "histogram"),
-        ("oxia_server_kv_batch_count", "histogram"),
-        ("oxia_server_leader_write_latency_milliseconds", "histogram"),
-        ("oxia_server_leader_head_offset", "gauge"),
-        ("oxia_server_leader_commit_offset", "gauge"),
-        ("oxia_server_follower_ack_offset_count", "gauge"),
-        (
-            "oxia_server_follower_write_latency_milliseconds",
-            "histogram",
-        ),
-        ("oxia_dataserver_db_checksum_count", "gauge"),
-        ("oxia_dataserver_wal_checksum_count", "gauge"),
-        ("oxia_server_snapshots_started_count_total", "counter"),
-        ("oxia_server_snapshots_completed_count_total", "counter"),
-        ("oxia_server_snapshots_failed_count_total", "counter"),
-        ("oxia_server_snapshots_sent_bytes_total", "counter"),
-        (
-            "oxia_server_snapshots_transfer_time_milliseconds",
-            "histogram",
-        ),
-        ("oxia_server_sessions_created_count_total", "counter"),
-        ("oxia_server_sessions_closed_count_total", "counter"),
-        ("oxia_server_sessions_expired_count_total", "counter"),
-        ("oxia_server_session_active_count", "gauge"),
-        ("oxia_server_leaders_count", "gauge"),
-        ("oxia_server_followers_count", "gauge"),
-        (
-            "oxia_server_shards_assignments_active_clients_count",
-            "gauge",
-        ),
-        ("target_info", "gauge"),
-    ] {
-        assert!(
-            text.contains(&format!("\n# TYPE {name} {kind}\n")),
-            "{name}\n{text}"
-        );
+fn hash_range(min: u32, max: u32) -> Int32HashRange {
+    Int32HashRange {
+        min_hash_inclusive: min,
+        max_hash_inclusive: max,
+        ..Int32HashRange::default()
     }
-    let write_stream = [
-        "grpc_code=\"OK\"",
-        "grpc_method=\"WriteStream\"",
-        "grpc_service=\"io.oxia.proto.v1.OxiaClient\"",
-        "grpc_type=\"bidi_stream\"",
-    ];
-    let shard = ["oxia_namespace=\"default\"", "shard=\"0\""];
-    for (name, labels, at_least) in [
-        ("grpc_server_handled_total", &write_stream[..], 1.0),
-        ("oxia_server_db_puts_count_total", &shard[..], 1.0),
-        ("oxia_server_leader_head_offset", &shard[..], HEAD as f64),
-        ("oxia_server_leader_commit_offset", &shard[..], HEAD as f64),
-        (
-            "oxia_server_follower_ack_offset_count",
-            &[follower_label.as_str(), "shard=\"0\""][..],
-            HEAD as f64,
-        ),
-        ("oxia_server_snapshots_completed_count_total", &[][..], 1.0),
-        ("oxia_server_sessions_created_count_total", &shard[..], 1.0),
-        ("oxia_server_session_active_count", &shard[..], 1.0),
-        ("oxia_server_leaders_count", &[][..], 1.0),
-        ("oxia_server_followers_count", &[][..], 1.0),
-        (
-            "oxia_server_shards_assignments_active_clients_count",
-            &[][..],
-            1.0,
-        ),
-    ] {
-        let found = value(&text, name, labels);
-        assert!(
-            found.is_some_and(|found| found >= at_least),
-            "{name}: {found:?}"
-        );
-    }
-    let roble = text.lines().any(|line| {
-        line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
-    });
-    assert!(roble, "no metric of roble's:\n{text}");
-    server.close().unwrap();
-    follower.close().unwrap();
-}
-
-/// The start refuses TLS and authentication, which the server doesn't
-/// support yet, rather than serve without them, before it writes anything.
-/// The ports serve TLS with the options of each, and the public one checks
-/// the token of each call, as Go's servers do: a client of TLS calls the
-/// health service of both, a call without a token is refused, and a client
-/// without TLS can't call.
-#[test]
-fn test_server_start_serves_tls_and_authentication() {
-    let _ports = ports();
-    let dir = DataDir::new("security");
-    let files = dir.0.join("security");
-    fs::create_dir_all(&files).unwrap();
-    let write = |name: &str, contents: String| {
-        let path = files.join(name);
-        fs::write(&path, contents).unwrap();
-        path.to_str().unwrap().to_owned()
-    };
-    let key = rcgen::KeyPair::generate().unwrap();
-    let params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    let tls = TlsOptions {
-        cert_file: write("cert.pem", params.self_signed(&key).unwrap().pem()),
-        key_file: write("key.pem", key.serialize_pem()),
-        ..TlsOptions::default()
-    };
-    let token_key = write(
-        "token-key.pem",
-        rcgen::KeyPair::generate().unwrap().public_key_pem(),
-    );
-    let params = serde_json::json!({
-        "issuers": {"https://issuer.example.com": {"allowedAudiences": "oxia", "staticKeyFile": token_key}},
-    });
-    let mut options = options(2, &dir);
-    options.server.public.tls = tls.clone();
-    options.server.public.auth = AuthOptions {
-        provider: "oidc".to_owned(),
-        provider_params: params.to_string(),
-        ..AuthOptions::default()
-    };
-    options.server.internal.tls = tls;
-    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
-    let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    Runtime::block_on_compio(|runtime| async move {
-        let client = TlsOptions {
-            enabled: Some(true),
-            insecure_skip_verify: true,
-            ..TlsOptions::default()
-        };
-        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
-        let plain = ClientPool::new(&runtime, None, None);
-        let check = |pool: &ClientPool, port: u16| {
-            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
-            async move {
-                let timeout = Some(Duration::from_secs(10));
-                let request = Bytes::new();
-                connection
-                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
-                    .await
-            }
-        };
-
-        let status = check(&pool, public_port).await.unwrap_err();
-        assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
-        assert_eq!(status.message(), "unauthenticated: empty token");
-
-        let response = check(&pool, internal_port).await.unwrap();
-        assert_eq!(response, health(ServingStatus::SERVING));
-
-        for port in [public_port, internal_port] {
-            let status = check(&plain, port).await.unwrap_err();
-            assert_eq!(status.code(), Code::Unavailable, "{status:?}");
-        }
-        pool.close();
-        plain.close();
-    })
-    .unwrap();
-    server.close().unwrap();
-}
-
-/// A provider of authentication that the server doesn't have fails the start,
-/// on either port, as Go's `StartGrpcServer` refuses it, and releases what it
-/// started.
-#[test]
-fn test_server_start_rejects_unsupported_auth_provider() {
-    let _ports = ports();
-    let dir = DataDir::new("auth-provider");
-    /// What a case sets in the options.
-    type Set = fn(&mut Options);
-    let cases: [Set; 2] = [
-        |o| o.server.public.auth.provider = "ldap".to_owned(),
-        |o| o.server.internal.auth.enabled = Some(true),
-    ];
-    for set in cases {
-        let mut options = options(1, &dir);
-        set(&mut options);
-
-        let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
-
-        assert!(
-            matches!(error, StartError::Auth(ProviderError::NotImplemented)),
-            "{error}"
-        );
-    }
-    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
-    server.close().unwrap();
-}
-
-/// The TLS of the replication that can't be configured fails the start, as
-/// Go's `NewReplicationRpcProvider` does.
-#[test]
-fn test_server_new_rejects_invalid_replication_tls() {
-    let dir = DataDir::new("replication-tls");
-    let mut options = options(1, &dir);
-    options.replication.tls = TlsOptions {
-        enabled: Some(true),
-        min_version: 0x0301,
-        ..TlsOptions::default()
-    };
-
-    let error = Server::new(options).unwrap_err();
-
-    assert!(
-        matches!(
-            error,
-            StartError::Tls(TlsError::MinVersionBelowTls12(0x0301))
-        ),
-        "{error}"
-    );
-}
-
-/// As Go's, but from the level `error`, and back to it: the logger is the
-/// process's, which the other tests log to.
-#[test]
-fn test_server_reconfigures_log_level() {
-    let _ports = ports();
-    let dir = DataDir::new("reconfigure");
-    let options = options(1, &dir);
-    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
-    let (publish, watch) = tokio::sync::watch::channel(options.clone());
-    let server = Server::new_with_options_watch(watch).unwrap();
-    assert!(!tracing::enabled!(tracing::Level::DEBUG));
-    let publish_log_level = |level: &str| {
-        let mut updated = options.clone();
-        level.clone_into(&mut updated.observability.log.level);
-        publish.send(updated).unwrap();
-    };
-    let eventually = |enabled: bool| {
-        for _ in 0..1000 {
-            if tracing::enabled!(tracing::Level::DEBUG) == enabled {
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the level of the logs didn't change");
-    };
-
-    publish_log_level("debug");
-    eventually(true);
-    publish_log_level("DEBUG");
-    thread::sleep(Duration::from_millis(100));
-    assert!(tracing::enabled!(tracing::Level::DEBUG));
-    publish_log_level("error");
-    eventually(false);
-    server.close().unwrap();
-}
-
-/// The start fails when a core panics as it starts, once the cores that
-/// started have ended.
-#[test]
-fn test_server_start_fails_when_a_core_panics() {
-    let _ports = ports();
-    let dir = DataDir::new("panic");
-    let new_shards =
-        |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
-    let error = Server::start(options(2, &dir), new_shards).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "oxia-core-0 panicked: the shards of a core"
-    );
-}
-
-/// The start fails once the process may open no more files: compio doesn't
-/// start on the control thread. It runs in a process of its own, whose limit
-/// of files it lowers.
-#[test]
-fn test_server_start_fails_when_compio_fails() {
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let dir = DataDir::new("compio");
-        let _files = exhaust_files();
-        let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
-        let failed = io::Error::from(Errno::MFILE);
-        let expected = format!("failed to start compio on oxia-control: {failed}");
-        assert_eq!(error.to_string(), expected);
-        return;
-    }
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::test_server_start_fails_when_compio_fails");
-    let output = output(
-        Command::new(std::env::current_exe().unwrap())
-            .args([name.as_str(), "--exact"])
-            .env(CHILD, "1"),
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
-}
-
-const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
-const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
-const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
-const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
-const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
-const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAssignments";
-const WATCH: &str = "/grpc.health.v1.Health/Watch";
-const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
-const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
-const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
-const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
-const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
-const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
-const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
-
-/// The features that the terms of a split pin, and that its servers support.
-const SPLIT_FEATURES: [Feature; 2] = [
-    Feature::FEATURE_DB_CHECKSUM,
-    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
-];
-const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
-
-/// The id of the instance that the tests bind the servers to, as a call of the
-/// cluster carries it.
-const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
-
-/// The options of a server of `cores` on ports that the system picks, with its
-/// database in `dir`, and its WAL in a directory of it.
-fn options(cores: usize, dir: &DataDir) -> Options {
-    let mut options = Options::default();
-    options.server.cores = cores;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir.clone_from(&dir.0);
-    options.storage.wal.dir = dir.0.join("wal");
-    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    options
-}
-
-/// What makes shards that hold each call that they get, and tell `held` of
-/// it. Their close waits at `barrier` twice, for the test to see it and then
-/// to let it go on, and ends the calls that they hold.
-fn holding_calls(
-    held: UnboundedSender<i64>,
-    barrier: Arc<Barrier>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let calls = Rc::new(RefCell::new(Vec::<ShardEnd>::new()));
-    let hold = Rc::clone(&calls);
-    let serve = move |shard: Rc<FakeShard>, end| {
-        hold.borrow_mut().push(end);
-        held.send(shard.id).unwrap();
-    };
-    serving_and_closing(serve, move |_| {
-        let (calls, barrier) = (Rc::clone(&calls), Arc::clone(&barrier));
-        Box::pin(async move {
-            barrier.wait().await;
-            barrier.wait().await;
-            for end in calls.take() {
-                end.close(closed_calls());
-            }
-        })
-    })
-}
-
-/// What makes shards that keep each call that they get past their close, and
-/// tell `held` of it: the call ends once `release` has a permit for it.
-fn keeping_calls(
-    held: UnboundedSender<()>,
-    release: Arc<Semaphore>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let runtime = Runtime::compio();
-    serving(move |_, end| {
-        let release = Arc::clone(&release);
-        let ended = async move {
-            release.acquire().await.unwrap().forget();
-            end.close(closed_calls());
-        };
-        runtime.spawn(ended).detach();
-        held.send(()).unwrap();
-    })
-}
-
-/// Tells its receiver once dropped.
-struct Dropped(UnboundedSender<()>);
-
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.send(()).unwrap();
-    }
-}
-
-/// The status that the shards of [`holding_calls`] and [`keeping_calls`] end
-/// their calls with.
-fn closed_calls() -> Status {
-    Status::new(Code::Unavailable, "the shard closed")
-}
-
-/// Writes the shard 0 of the default namespace of the server in `dir`, before
-/// it starts: its log holds the writes of `entries`, of term 1, and its
-/// database applied those up to `applied`, as a trimming of the log leaves
-/// them. Each write puts `key-<offset>`. The server is bound to [`INSTANCE`].
-fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i64) {
-    Runtime::block_on_compio(|runtime| async move {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("cluster-a").await.unwrap();
-        let (db, wal) = open_shard(&runtime, dir, Encoder::Hierarchical).await;
-        let mut previous_crc = Some(1);
-        for offset in 0..=entries.end().max(&applied).to_owned() {
-            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
-            if entries.contains(&offset) {
-                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
-            }
-            if offset <= applied {
-                let bytes = entry.encode_to_vec();
-                let view = LogEntryView::decode_view(&bytes).unwrap();
-                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
-                    .await
-                    .unwrap();
-            }
-        }
-        wal.sync().await.unwrap();
-        wal.close().await.unwrap();
-        db.close().await.unwrap();
-    })
-    .unwrap();
-}
-
-/// Opens the database and the log of the shard 0 of the default namespace of
-/// the server in `dir`, as the server does.
-async fn open_shard(
-    runtime: &Runtime,
-    dir: &DataDir,
-    encoder: Encoder,
-) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(FileFs, runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: dir.0.clone(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
-    let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, 0, Some(encoder))
-        .await
-        .unwrap();
-    let wal_factory = wal::Factory::new(
-        FileFs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: dir.0.join("wal"),
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let wal = wal_factory
-        .new_wal(DEFAULT_NAMESPACE, 0, NoTrimming)
-        .await
-        .unwrap();
-    (db, wal)
-}
-
-/// The commit offset of a log that the test writes, which nothing trims.
-struct NoTrimming;
-
-impl CommitOffsetProvider for NoTrimming {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-}
-
-/// Binds the server of `dir` to the instance of [`INSTANCE`], before it
-/// starts, without any shard.
-fn bind_instance(dir: &DataDir) {
-    Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("cluster-a").await.unwrap();
-    })
-    .unwrap();
 }
 
 /// The `NewTerm` of `shard` of the default namespace for `term`, which pins
@@ -1567,222 +1822,11 @@ fn split_term(shard: i64, term: i64) -> NewTermRequest {
     }
 }
 
-fn hash_range(min: u32, max: u32) -> Int32HashRange {
-    Int32HashRange {
-        min_hash_inclusive: min,
-        max_hash_inclusive: max,
-        ..Int32HashRange::default()
-    }
-}
-
-/// The `NewTerm` of the shard 0 of the default namespace for `term`.
-fn new_term_request(term: i64) -> NewTermRequest {
-    NewTermRequest {
-        namespace: DEFAULT_NAMESPACE.into(),
-        shard: 0,
-        term,
-        ..NewTermRequest::default()
-    }
-}
-
-/// Calls `path` of the coordination service through `client` with `request`,
-/// as the coordinator of [`INSTANCE`], and returns its answer, which must be
-/// `Ok`.
-async fn coordinate<Res: Message + Default>(
-    client: &SendRequest<Bytes>,
-    path: &str,
-    request: &impl Message,
-) -> Res {
-    let (call, _send) = start(client, path, &INSTANCE, &[&request.encode_to_vec()]).await;
-    let (messages, (code, message, _)) = answer(call).await;
-    assert_eq!(code, "0", "{path}: {message}");
-    Res::decode_from_slice(&messages[0]).unwrap()
-}
-/// The request of `NewTerm` for `shard`.
-fn new_term(shard: u8) -> [u8; 2] {
-    [0x10, shard]
-}
-
-/// The message of the health service that says `status`.
-fn health(status: ServingStatus) -> Bytes {
-    let response = HealthCheckResponse {
-        status: status.into(),
-        ..Default::default()
-    };
-    Bytes::from(response.encode_to_vec())
-}
-
-/// Binds the server of `client` to the instance of [`INSTANCE`].
-async fn bind(client: &SendRequest<Bytes>) {
-    let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
-    let (_, (code, ..)) = answer(call).await;
-    assert_eq!(code, "0");
-}
-
-/// A client of h2's, on the runtime of compio's of the test, to `port` of
-/// 127.0.0.1.
-async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
-    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap();
-    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
-    let (client, connection) = h2::client::handshake(io).await.unwrap();
-    runtime
-        .spawn(async move {
-            let _ = connection.await;
-        })
-        .detach();
-    client
-}
-
-/// The messages of a call, as they come.
-struct Messages {
-    body: RecvStream,
-    deframer: MessageDeframer,
-}
-
-impl Messages {
-    /// The messages of the answer to `call`.
-    async fn of(call: ResponseFuture) -> Self {
-        Messages {
-            body: call.await.unwrap().into_body(),
-            deframer: MessageDeframer::new(usize::MAX),
-        }
-    }
-
-    /// The next message, or None once the call has no more.
-    async fn next(&mut self) -> Option<Bytes> {
-        loop {
-            if let Some(message) = self.deframer.take_message().unwrap() {
-                return Some(message);
-            }
-            let data = self.body.data().await?.unwrap();
-            let flow_control = self.body.flow_control();
-            flow_control.release_capacity(data.len()).unwrap();
-            self.deframer.push(data);
-        }
-    }
-
-    /// The code of the status that the call ends with, after its messages.
-    async fn end(mut self) -> String {
-        let trailers = self.body.trailers().await.unwrap().unwrap();
-        let code = trailers.get("grpc-status").unwrap();
-        code.to_str().unwrap().to_owned()
-    }
-}
-
-/// A TCP connection with tokio's traits of IO, which h2 takes, as the
-/// transport has it.
-struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
-
-impl AsyncRead for TcpIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let stream = &mut self.0;
-        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
-        let len = available.len().min(buf.remaining());
-        buf.put_slice(&available[..len]);
-        stream.as_mut().consume(len);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for TcpIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
-    }
-}
-
-/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
-fn get_metrics(port: u16) -> String {
-    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
-    let mut response = String::new();
-    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
-    response
-}
-
-/// Held by each test that binds ports, while it runs, as Go runs the tests of
-/// a package one at a time: a port that a test frees stays free until it
-/// binds it again.
-fn ports() -> MutexGuard<'static, ()> {
-    static PORTS: Mutex<()> = Mutex::new(());
-    PORTS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A directory of a test, which it doesn't have yet, and which goes once
-/// dropped.
-struct DataDir(PathBuf, Option<OnDisk>);
-
-impl DataDir {
-    fn new(name: &str) -> Self {
-        let mut dir = Self::for_child(name);
-        dir.1 = Some(OnDisk::new());
-        dir
-    }
-
-    /// One for a process of the test, which has no store on disk in this one.
-    fn for_child(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        DataDir(dir, None)
-    }
-}
-
-impl Drop for DataDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Lowers the limit of files of the process, and opens files until it may
-/// open no more.
-fn exhaust_files() -> Vec<File> {
-    let limit = getrlimit(Resource::Nofile);
-    let lowered = Rlimit {
-        current: Some(64),
-        maximum: limit.maximum,
-    };
-    setrlimit(Resource::Nofile, lowered).unwrap();
-    let mut files = Vec::new();
-    loop {
-        match File::open(Path::new("/dev/null")) {
-            Ok(file) => files.push(file),
-            Err(error) => {
-                assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
-                return files;
-            }
-        }
-    }
-}
-
-/// The value of the series of the metric `name` in `text`, as the endpoint
-/// of the metrics gives it, whose labels have each of `labels`, written
-/// `key="value"`.
-fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
-    text.lines().find_map(|line| {
-        let series = line.strip_prefix(name)?;
-        if !series.starts_with(['{', ' ']) {
-            return None;
-        }
-        let (series, value) = series.rsplit_once(' ')?;
-        let matches = labels.iter().all(|label| series.contains(label));
-        matches.then(|| value.parse().unwrap())
-    })
-}
+const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+const SPLIT_FEATURES: [Feature; 2] = [
+    Feature::FEATURE_DB_CHECKSUM,
+    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
+];

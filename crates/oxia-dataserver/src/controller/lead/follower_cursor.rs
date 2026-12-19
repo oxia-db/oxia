@@ -466,12 +466,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 .await?;
         }
         if self.should_send_snapshot() {
-            let timer = self.snapshot_metrics.transfer_time.timer(&self.runtime);
+            let timer = self.snapshot_metrics.transfer_time.timer();
             if let Err(error) = self.send_snapshot().await {
+                timer.discard();
                 self.snapshot_metrics.failed.inc();
                 return Err(error);
             }
-            timer.done();
+            timer.stop();
         }
         if seeding && self.offsets.ack_offset.get() == INVALID_OFFSET {
             return Err(CursorError::SnapshotWithoutEntry);

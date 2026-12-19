@@ -17,7 +17,6 @@
 //! leaders of other servers. The router has answered the others.
 
 use buffa::{Message, MessageView};
-use bytes::Bytes;
 use oxia_common::constant::METADATA_NAMESPACE;
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
@@ -30,6 +29,7 @@ use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::shards_director::{DirectorError, ShardDirector};
+use crate::public_rpc_server::{decode_error, ok, request, respond};
 use crate::router::metadata::{read_split_hash_range, read_split_parent_hash_range};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -191,7 +191,6 @@ async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return stream.close(error.into());
         }
     };
-    // The child filters its snapshot, and its entries, to the range
     if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
         return stream.close(status);
     }
@@ -212,8 +211,6 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-/// Makes `follower` a member of a split child if the headers of `stream` have
-/// the split hash range, as Go's `setSplitHashRange`.
 async fn set_split_hash_range<F: Fs + 'static>(
     follower: &FollowerController<F>,
     stream: &ShardEnd,
@@ -331,39 +328,6 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .get_leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     respond(stream, leader.get_status().await.encode_to_vec()).await
-}
-
-pub(crate) fn cancelled() -> Status {
-    Status::new(Code::Canceled, "context canceled")
-}
-
-/// The request message of a unary call, or none if the client went away
-/// before it sent it.
-pub(crate) async fn request(stream: &ShardEnd) -> Option<Bytes> {
-    stream.grant(1);
-    match stream.next().await {
-        ToShard::Message(message) => Some(message),
-        ToShard::HalfClose | ToShard::Cancel => None,
-    }
-}
-
-/// Sends the response message of a unary call.
-pub(crate) async fn respond(stream: &ShardEnd, message: Vec<u8>) -> Result<(), Status> {
-    stream
-        .send(Bytes::from(message))
-        .await
-        .map_err(|_| cancelled())
-}
-
-pub(crate) fn decode_error(error: buffa::DecodeError) -> Status {
-    Status::new(
-        Code::Internal,
-        format!("error decoding the request message: {error}"),
-    )
-}
-
-pub(crate) fn ok() -> Status {
-    Status::new(Code::Ok, "")
 }
 
 #[cfg(test)]

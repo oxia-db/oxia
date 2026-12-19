@@ -31,6 +31,7 @@ use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_
 use crate::controller::lead::delete_entries;
 use crate::controller::lead::session_manager::delete_shadow_key;
 
+/// The key of the record of the [`SplitFilter`] of a split child.
 pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 
 /// The filter commits its deletions in chunks of at most this many operations,

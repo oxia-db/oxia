@@ -46,14 +46,17 @@ one way in rather than the only one ([architecture](2-architecture.md) §6).
 | Pebble, one store per shard. | roble, one store per shard, the same files (D1). |
 | A shard's state behind mutexes, with goroutines for the log's sync, the replication to each follower, the apply loop, each write stream and each timer. | A shard's state owned by one thread, as tasks on its event loop (D2). |
 | Any goroutine serves any shard: the Go scheduler spreads the work over the cores. | A shard is placed on a core when it opens and stays there until the process stops (D11). A hot shard has one core. |
-| gRPC-go, which reads a connection and runs its handlers on goroutines. | HTTP/2 on the core that accepted the connection, with `h2` (D44), and a hop to the shard's core, both tried by the spikes of phase 0 ([implementation plan](implementation-plan.md) §5). |
+| gRPC-go, which reads a connection and runs its handlers on goroutines. | HTTP/2 on the core that accepted the connection, with `h2` (D44), and a hop to the shard's core, both tried by the spikes of phase 0 ([implementation plan](implementation-plan.md) §5). The gRPC layer is Oxia's own, held to grpc-go by gRPC's interop tests. |
+| go-oidc and go-jose. | `jsonwebtoken`, by the standard checks of a token ([compatibility](4-compatibility.md) §1). |
+| cenkalti/backoff. | `backon`, with Go's intervals ([compatibility](4-compatibility.md) §1). |
 | The write-ahead log maps its segment files in memory. | The same segment files ([compatibility](4-compatibility.md) §2), read and written through the disk seam. |
-| OpenTelemetry's Go SDK. | [nanometer](https://docs.rs/nanometer) over OpenTelemetry, as in roble. Oxia's own metrics keep their names, and the store's are roble's (D21). |
+| OpenTelemetry's Go SDK. | [nanometer](https://docs.rs/nanometer) over OpenTelemetry, as in roble. Oxia's own metrics keep their names, but for the latencies, in seconds (D47), and the store's are roble's (D21). `/metrics` is written by OpenTelemetry's Prometheus exporter, `opentelemetry-prometheus` ([compatibility](4-compatibility.md) §4). |
 | One block cache shared by every shard of the process. | roble's caches belong to a thread, so there is one per core. The configured size is split evenly among them at first, and from phase 4 is a budget that moves between the cores ([architecture](2-architecture.md) §5). |
 | Failpoints compiled in by a build tag. | The same failpoint names, compiled in for tests ([testing](5-testing.md) §4). |
 
 What does not change: the protocol, the formats, the clients, the configuration files
-and their flags, the names of Oxia's own metrics, and what the coordinator stores.
+and their flags, the names of Oxia's own metrics but the latencies' (D47), and what the
+coordinator stores.
 
 ## 4. Scope and order
 

@@ -132,8 +132,8 @@ TestNewGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK ref
 TestNewGaugePanicsOnRegisterFailure = { not_applicable = "Go panics when the SDK refuses to register the callback. nanometer keeps the callbacks itself, with no error to return." }
 TestNewSyncGaugePanicsOnInvalidName = { not_applicable = "Go panics when the SDK refuses the name of an instrument. The names are Go's literals, and nanometer has no error to return." }
 TestSyncGaugeRecord = { ported = "oxia_common::metric::gauge::tests::test_sync_gauge_record" }
-TestElapsedMicrosMatchesMonotonicClock = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer reads the clock of the core's runtime (docs/rust/2-architecture.md), virtual in the tests: test_timer_records_elapsed_time." }
-TestCalibrateReturnsZeroWithoutTicks = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer reads the clock of the core's runtime." }
+TestElapsedMicrosMatchesMonotonicClock = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer is nanometer's, which reads the CPU's counter and calibrates it through quanta (D47): test_timer_records_elapsed_time." }
+TestCalibrateReturnsZeroWithoutTicks = { not_applicable = "Go's timers read the CPU's counter, which clock.go calibrates. A Rust timer is nanometer's, which calibrates the CPU's counter through quanta (D47)." }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
@@ -311,6 +311,7 @@ TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dataserver::p
 # Owed: TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesError, for a waiter or a stream that fails, which needs a fake leader: the public server serves the leader controller itself. oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done checks the end of the stream with its client, and oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates_not_leader the refusal.
 TestPublicRpcServerCloseSessionError = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_close_session_error" }
 # Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
+# Owed: TestPublicRpcServerGetSequenceUpdatesSendError, TestPublicRpcServerGetSequenceUpdatesError, for a waiter or a stream that fails, which needs a fake leader: the public server serves the leader controller itself. oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_get_sequence_updates_stream_done checks the end of the stream with its client, and oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates_not_leader the refusal.
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_get_info_accepts_matching_instance_id" }
 TestInternalHandshakeBindsInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_handshake_binds_instance_id" }
@@ -430,9 +431,6 @@ TestFollowerControllerAppendEntriesReplacesStaleStream = { ported = "oxia_datase
 TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_append_entries_keeps_stream_of_current_term" }
 TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_reject_gap_on_empty_wal" }
 TestFollowerController_DeleteShard = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard" }
-TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard_wrong_term" }
-TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_closed" }
-TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_get_status" }
 TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_handle_snapshot_with_wrong_term" }
 TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollower_SplitHashRangeFiltering = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_filtering" }
@@ -441,6 +439,9 @@ TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dataserver::con
 TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_ends_at_new_term" }
 TestFollower_SplitDeferredFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_deferred_filter" }
 TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_deferred_filter_notifications" }
+TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_shard_wrong_term" }
+TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_closed" }
+TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_get_status" }
 # Owed: TestFollower_CrashAfterWalTrim, for the crash of a follower after its log's trimming, which comes with a test of the trimming through the follower.
 TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_rejected_write" }
 TestFollower_CumulativeAcks = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_cumulative_acks" }
@@ -608,9 +609,9 @@ TestSessionManagerReopening = { ported = "oxia_dataserver::controller::lead::ses
 TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_close_deletes_ephemeral_records" }
 TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_ephemeral_record" }
 TestSession_PutWithExpiredSession = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_update_operation_callback_on_put" }
-TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
 TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_split_child_session_created_during_catch_up" }
 TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_split_child_record_internal_keys_follow_partition_key" }
+TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
 TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading" }
 TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_reopening_key_sorting" }
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_initialize_skips_malformed_sessions" }
@@ -785,6 +786,8 @@ TestDBDeleteRangeErrorClosesIterator = { ported = "oxia_dataserver::db::tests::t
 TestDBDeleteRangeInvertedRange = { ported = "oxia_dataserver::db::tests::test_db_delete_range_inverted_range" }
 TestDB_RejectedWrite = { ported = "oxia_dataserver::db::tests::test_db_rejected_write" }
 TestDB_FailedWriteIsNotRejected = { ported = "oxia_dataserver::db::tests::test_db_failed_write_is_not_rejected" }
+TestDb_SetSplitFilter = { ported = "oxia_dataserver::db::tests::test_db_set_split_filter" }
+TestDB_ResetChecksumKeepsFeatureEnabled = { ported = "oxia_dataserver::db::tests::test_db_reset_checksum_keeps_feature_enabled" }
 TestDB_ReadCommitOffset = { ported = "oxia_dataserver::db::tests::test_db_read_commit_offset" }
 TestDB_EnabledFeaturePersistence = { ported = "oxia_dataserver::db::tests::test_db_enabled_feature_persistence" }
 TestDB_OrderedWrites = { ported = "oxia_dataserver::db::tests::test_db_ordered_writes" }
@@ -813,8 +816,6 @@ TestDBGetSequenceUpdatesAboveMaxInt64 = { ported = "oxia_dataserver::db::tests::
 TestDB_OverrideVersionId = { ported = "oxia_dataserver::db::tests::test_db_override_version_id" }
 TestDB_ChecksumPersistence = { ported = "oxia_dataserver::db::tests::test_db_checksum_persistence" }
 TestDB_ChecksumUpdatesOnWrite = { ported = "oxia_dataserver::db::tests::test_db_checksum_updates_on_write" }
-TestDB_ResetChecksumKeepsFeatureEnabled = { ported = "oxia_dataserver::db::tests::test_db_reset_checksum_keeps_feature_enabled" }
-TestDb_SetSplitFilter = { ported = "oxia_dataserver::db::tests::test_db_set_split_filter" }
 TestFilterDBForSplit_UserKeys = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_user_keys" }
 TestFilterDBForSplit_PartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_partition_key" }
 TestFilterDBForSplit_EmptyPartitionKey = { ported = "oxia_dataserver::db::split_filter::tests::test_filter_db_for_split_empty_partition_key" }

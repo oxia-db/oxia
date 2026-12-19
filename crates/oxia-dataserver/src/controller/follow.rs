@@ -14,10 +14,9 @@
 
 //! The follower of a shard, as `oxiad/dataserver/controller/follow` is in Go:
 //! [`follower_controller::FollowerController`], which appends what the leader
-//! replicates, applies what it commits, and installs its snapshots.
-//!
-//! The buffer of the entries that it appended and hasn't applied yet,
-//! [`appended_entries::AppendedEntries`].
+//! replicates, takes the terms that the coordinator gives it and truncates its
+//! log to the head of the leader, and the buffer of the entries that it appended
+//! and hasn't applied yet, [`appended_entries::AppendedEntries`].
 
 pub mod appended_entries;
 pub mod follower_controller;

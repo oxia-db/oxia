@@ -58,7 +58,7 @@ fn test_checksum_scheduler_record_checksums() {
         runtime.sleep(INTERVAL).await;
         assert_eq!(head(&with).await, with_head + 2);
         assert_eq!(head(&without).await, without_head);
-        shards.close_running().await;
+        close(&shards, &[1, 2]).await;
     });
 }
 
@@ -68,7 +68,7 @@ fn test_checksum_scheduler_skips_closed_leaders() {
     simulate(async |runtime, director, shards| {
         lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         assert_eq!(director.get_all_leaders().len(), 1);
-        shards.close_running().await;
+        close(&shards, &[1]).await;
         assert!(director.get_all_leaders().is_empty());
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         scheduler.record_checksums(&director);
@@ -91,7 +91,7 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
         std::thread::sleep(interval * 5 / 2);
         runtime.sleep(interval / 4).await;
         assert_eq!(head(&leader).await, start + 1);
-        shards.close_running().await;
+        close(&shards, &[1]).await;
     })
     .unwrap();
 }
@@ -204,4 +204,10 @@ async fn lead(
 
 async fn head(leader: &Leader) -> i64 {
     leader.get_status().await.head_offset
+}
+
+async fn close(shards: &Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>, ids: &[i64]) {
+    for id in ids {
+        shards.running(*id).unwrap().close_controller().await;
+    }
 }

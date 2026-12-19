@@ -178,7 +178,6 @@ impl Metrics {
         self.wal_checksum.record(i64::from(entry_crc));
     }
 }
-
 #[derive(Debug)]
 struct State {
     status: ServingStatus,
@@ -477,13 +476,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             new_sync_gauge(
                 "oxia_server_leader_head_offset",
                 "The current head offset",
-                Unit("offset"),
+                Unit::NONE,
                 &labels,
             ),
             new_sync_gauge(
                 "oxia_server_leader_commit_offset",
                 "The current commit offset",
-                Unit("offset"),
+                Unit::NONE,
                 &labels,
             ),
         );
@@ -703,6 +702,37 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         })
     }
 
+    /// Writes the request that `request` gives for the offset of its entry,
+    /// for `sessions`, and waits for it to be applied, as Go's `writeBlock`.
+    /// It fails with [`LeaderError::NotLeader`] once `sessions` is stopped,
+    /// which a new term or the close of the shard does with the gate held:
+    /// no write of a stopped manager is appended.
+    pub(super) async fn write_block(
+        &self,
+        sessions: &Sessions,
+        request: impl FnOnce(i64) -> WriteRequest,
+    ) -> Result<WriteResponse, LeaderError> {
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            if sessions.is_stopped() {
+                return Err(LeaderError::NotLeader);
+            }
+            let shard = self.shard;
+            let value = |offset| {
+                write_entry_value(WriteRequest {
+                    shard: Some(shard),
+                    ..request(offset)
+                })
+            };
+            self.propose(value, Some(answer)).await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+    }
+
     /// Proposes a `RecordChecksumRequest`, as Go's `ProposeRecordChecksum`:
     /// each replica that applies it has the checksum of its database at the
     /// same offset. It logs whether the entry was applied, and fails no
@@ -746,37 +776,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
             .map(drop)
-    }
-
-    /// Writes the request that `request` gives for the offset of its entry,
-    /// for `sessions`, and waits for it to be applied, as Go's `writeBlock`.
-    /// It fails with [`LeaderError::NotLeader`] once `sessions` is stopped,
-    /// which a new term or the close of the shard does with the gate held:
-    /// no write of a stopped manager is appended.
-    pub(super) async fn write_block(
-        &self,
-        sessions: &Sessions,
-        request: impl FnOnce(i64) -> WriteRequest,
-    ) -> Result<WriteResponse, LeaderError> {
-        let (answer, answered) = oneshot::channel();
-        let offset = {
-            let _role = self.role.read().await;
-            if sessions.is_stopped() {
-                return Err(LeaderError::NotLeader);
-            }
-            let shard = self.shard;
-            let value = |offset| {
-                write_entry_value(WriteRequest {
-                    shard: Some(shard),
-                    ..request(offset)
-                })
-            };
-            self.propose(value, Some(answer)).await?
-        };
-        self.sync().await?;
-        answered
-            .await
-            .unwrap_or(Err(LeaderError::NotApplied { offset }))
     }
 
     /// Appends the entry of the value that `value` gives for its offset to
@@ -830,13 +829,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .inspect_err(|_| record_latency())?;
         // Only once appended: an entry that fails to append takes no offset
         let offset = tracker.next_offset();
-        let proposal = Proposal {
+        proposals.push(Proposal {
             entry,
             crc,
             proposed_at,
             answer,
-        };
-        proposals.push(proposal);
+        });
         Ok(offset)
     }
 
@@ -1384,67 +1382,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         })
     }
 
-    /// Creates a session, as Go's `CreateSession`: its key, which holds its
-    /// metadata, is written in the entry whose offset is its id, and it
-    /// expires unless it gets a keep-alive within its timeout.
-    ///
-    /// # Errors
-    ///
-    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
-    ///   ended.
-    /// - [`LeaderError::Session`] with [`SessionError::InvalidSessionTimeout`]:
-    ///   the timeout is out of bounds.
-    /// - Those of [`write`](Self::write).
-    pub async fn create_session(
-        &self,
-        request: &CreateSessionRequestView<'_>,
-    ) -> Result<CreateSessionResponse, LeaderError> {
-        let sessions = self.current_session_manager().await?;
-        sessions.create_session(self, request).await
-    }
-
-    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
-    ///
-    /// # Errors
-    ///
-    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
-    /// - [`LeaderError::Session`]: the session isn't live, or the term ended.
-    pub async fn keep_alive(&self, session_id: i64) -> Result<(), LeaderError> {
-        let sessions = self.current_session_manager().await?;
-        Ok(sessions.keep_alive(session_id)?)
-    }
-
-    /// Closes a session, as Go's `CloseSession`: its key is deleted, which
-    /// deletes its ephemeral records.
-    ///
-    /// # Errors
-    ///
-    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
-    ///   ended.
-    /// - [`LeaderError::Session`]: the session isn't live.
-    /// - Those of [`write`](Self::write).
-    pub async fn close_session(
-        &self,
-        request: &CloseSessionRequestView<'_>,
-    ) -> Result<CloseSessionResponse, LeaderError> {
-        let sessions = self.current_session_manager().await?;
-        sessions.close_session(self, request).await
-    }
-
-    /// The sessions of the term, as Go's `currentSessionManager`. The calls
-    /// use them once the gate is released: their writes pass it again, and
-    /// fail once a new term stopped them.
-    async fn current_session_manager(&self) -> Result<Rc<Sessions>, LeaderError> {
-        let _role = self.role.read().await;
-        let state = self.state.borrow();
-        state
-            .leading
-            .as_ref()
-            .filter(|_| state.status == ServingStatus::LEADER)
-            .map(|leading| Rc::clone(&leading.sessions))
-            .ok_or(LeaderError::NotLeader)
-    }
-
     /// The status of the shard, as Go's `GetStatus`, with the statistics of
     /// its database while it has one.
     pub async fn get_status(&self) -> GetStatusResponse {
@@ -1593,6 +1530,75 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         Ok(wal?)
     }
 
+    /// Creates a session, as Go's `CreateSession`: its key, which holds its
+    /// metadata, is written in the entry whose offset is its id, and it
+    /// expires unless it gets a keep-alive within its timeout.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
+    ///   ended.
+    /// - [`LeaderError::Session`] with [`SessionError::InvalidSessionTimeout`]:
+    ///   the timeout is out of bounds.
+    /// - Those of [`write`](Self::write).
+    pub async fn create_session(
+        &self,
+        request: &CreateSessionRequestView<'_>,
+    ) -> Result<CreateSessionResponse, LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        sessions.create_session(self, request).await
+    }
+
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::Session`]: the session isn't live, or the term ended.
+    pub async fn keep_alive(&self, session_id: i64) -> Result<(), LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        Ok(sessions.keep_alive(session_id)?)
+    }
+
+    /// Closes a session, as Go's `CloseSession`: its key is deleted, which
+    /// deletes its ephemeral records.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
+    ///   ended.
+    /// - [`LeaderError::Session`]: the session isn't live.
+    /// - Those of [`write`](Self::write).
+    pub async fn close_session(
+        &self,
+        request: &CloseSessionRequestView<'_>,
+    ) -> Result<CloseSessionResponse, LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        sessions.close_session(self, request).await
+    }
+
+    /// The sessions of the term, as Go's `currentSessionManager`. The calls
+    /// use them once the gate is released: their writes pass it again, and
+    /// fail once a new term stopped them.
+    async fn current_session_manager(&self) -> Result<Rc<Sessions>, LeaderError> {
+        let _role = self.role.read().await;
+        let state = self.state.borrow();
+        state
+            .leading
+            .as_ref()
+            .filter(|_| state.status == ServingStatus::LEADER)
+            .map(|leading| Rc::clone(&leading.sessions))
+            .ok_or(LeaderError::NotLeader)
+    }
+
+    /// Whether the database enabled `feature`.
+    pub fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db
+            .borrow()
+            .as_ref()
+            .is_some_and(|db| db.features().contains(feature))
+    }
+
     /// The offset of the last entry applied to the database, as Go's
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
@@ -1648,8 +1654,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         self.db.borrow().clone().ok_or(LeaderError::NotLeader)
     }
 
-    /// The gauge `name` of the ack offset of the cursor of `follower`, under
-    /// Go's labels: the shard, and the follower, without the namespace.
     fn ack_offset_gauge(&self, name: &'static str, follower: String) -> SyncGauge {
         let labels = [
             KeyValue::new("shard", self.shard),
@@ -1662,212 +1666,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
     }
-}
-
-type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
-
-#[derive(Debug)]
-struct Proposal {
-    entry: LogEntry,
-    /// The CRC of the record of the entry in the log.
-    crc: u32,
-    /// When the entry was proposed, which its write latency runs from.
-    proposed_at: Instant,
-    answer: Option<Answer>,
-}
-
-#[derive(Debug, Default)]
-struct Proposals {
-    queue: RefCell<VecDeque<Proposal>>,
-    waker: RefCell<Option<Waker>>,
-    closed: Cell<bool>,
-}
-
-impl Proposals {
-    fn push(&self, proposal: Proposal) {
-        self.queue.borrow_mut().push_back(proposal);
-        self.wake();
-    }
-
-    fn close(&self) {
-        self.closed.set(true);
-        self.wake();
-    }
-
-    fn wake(&self) {
-        if let Some(waker) = self.waker.borrow_mut().take() {
-            waker.wake();
-        }
-    }
-
-    async fn closed(&self) {
-        poll_fn(|cx| {
-            if self.closed.get() {
-                return Poll::Ready(());
-            }
-            *self.waker.borrow_mut() = Some(cx.waker().clone());
-            Poll::Pending
-        })
-        .await;
-    }
-
-    async fn next(&self) -> Option<Proposal> {
-        poll_fn(|cx| {
-            if let Some(proposal) = self.queue.borrow_mut().pop_front() {
-                return Poll::Ready(Some(proposal));
-            }
-            if self.closed.get() {
-                return Poll::Ready(None);
-            }
-            *self.waker.borrow_mut() = Some(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
-    }
-}
-
-struct Applying<F: Fs> {
-    namespace: String,
-    shard: i64,
-    term: i64,
-    runtime: Runtime,
-    wal: Rc<Wal<F>>,
-    db: Rc<Db<F>>,
-    proposals: Rc<Proposals>,
-    waiter: ProgressWaiter,
-    applied_offset: Rc<Cell<i64>>,
-    metrics: Rc<Metrics>,
-}
-
-/// Applies the committed entries of the term, one at a time and in the order
-/// of their offsets, as Go's `applyCommitted`. A failure that doesn't reject
-/// the request, like a storage error, is retried until the entry is applied:
-/// moving on would apply the next entries without it. Once the term ends, the
-/// entries left fail, and the next leader applies them from the log.
-async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
-    let mut callback = WrapperUpdateCallback::default();
-    let mut ended = false;
-    while let Some(proposal) = applying.proposals.next().await {
-        let offset = proposal.entry.offset;
-        let result = if ended
-            || applying
-                .waiter
-                .wait_for_commit_offset(offset)
-                .await
-                .is_err()
-        {
-            ended = true;
-            Err(LeaderError::NotApplied { offset })
-        } else {
-            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
-            if !is_applied(&result) {
-                result = applying.retry_apply(offset, result, &mut callback).await;
-            }
-            if is_applied(&result) {
-                applying.applied_offset.set(offset);
-                if let Ok(ApplyResponse {
-                    checksum: Some(checksum),
-                    ..
-                }) = result
-                {
-                    applying.metrics.record_checksums(checksum, proposal.crc);
-                }
-            } else {
-                ended = true;
-            }
-            result.map(|response| response.write_response)
-        };
-        if ended {
-            applying.proposals.close();
-        }
-        let latency = applying.runtime.now() - proposal.proposed_at;
-        applying.metrics.write_latency.record(latency);
-        if let Some(answer) = proposal.answer {
-            let _ = answer.send(result);
-        }
-    }
-}
-
-/// Whether the apply of an entry that returned `result` is complete, as Go's
-/// `isApplied`: a rejected request has no effect, but its entry is applied.
-fn is_applied(result: &Result<ApplyResponse, LeaderError>) -> bool {
-    matches!(
-        result,
-        Ok(_) | Err(LeaderError::Db(DbError::WriteRejected(_)))
-    )
-}
-
-impl<F: Fs> Applying<F> {
-    /// Applies again the entry at `offset`, which failed to apply with
-    /// `result`, until it's applied or rejected, or the term ends, as Go's
-    /// `retryApply`.
-    async fn retry_apply(
-        &self,
-        offset: i64,
-        mut result: Result<ApplyResponse, LeaderError>,
-        callback: &mut WrapperUpdateCallback,
-    ) -> Result<ApplyResponse, LeaderError> {
-        let mut backoff = new_back_off(&self.runtime);
-        while let Err(error) = &result
-            && !is_applied(&result)
-        {
-            if self.proposals.closed.get() {
-                return Err(LeaderError::NotApplied { offset });
-            }
-            let retry_after = backoff.next().unwrap_or_default();
-            tracing::error!(
-                namespace = self.namespace,
-                shard = self.shard,
-                term = self.term,
-                offset,
-                %error,
-                ?retry_after,
-                "Failed to apply a committed entry, retrying"
-            );
-            let mut sleep = pin!(self.runtime.sleep(retry_after));
-            let mut closed = pin!(self.proposals.closed());
-            let slept = poll_fn(|cx| {
-                if sleep.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(true);
-                }
-                closed.as_mut().poll(cx).map(|()| false)
-            })
-            .await;
-            if slept {
-                // The failed apply can have modified the request, like the key
-                // of a sequential put: apply the entry as it was appended to
-                // the log
-                result = self.apply_from_wal(offset, callback).await;
-            }
-        }
-        result
-    }
-
-    /// Applies the entry at `offset`, as the log has it, as Go's
-    /// `applyFromWal`.
-    async fn apply_from_wal(
-        &self,
-        offset: i64,
-        callback: &mut WrapperUpdateCallback,
-    ) -> Result<ApplyResponse, LeaderError> {
-        let mut reader = self.wal.reader(offset - 1)?;
-        let mut buf = Vec::new();
-        let record = reader.read_next(&mut buf).await?;
-        let entry =
-            LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
-        apply(&self.db, &entry, callback).await
-    }
-}
-
-/// Applies `entry` as the proposal that it holds: a rejected write is a
-/// database error, as the clients get it.
-async fn apply<F: Fs>(
-    db: &Db<F>,
-    entry: &LogEntry,
-    callback: &mut WrapperUpdateCallback,
-) -> Result<ApplyResponse, LeaderError> {
-    let proposal = LogProposal::from_log_entry(entry)?;
-    Ok(proposal.apply(db, callback).await?)
 }
 
 /// The reads in flight, which the close of the shard waits for, as Go's
@@ -1930,14 +1728,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
         self.reads.count.set(self.reads.count.get() + 1);
         Ok(ReadGuard(&self.reads))
-    }
-
-    /// Whether the database enabled `feature`.
-    pub fn is_feature_enabled(&self, feature: Feature) -> bool {
-        self.db
-            .borrow()
-            .as_ref()
-            .is_some_and(|db| db.features().contains(feature))
     }
 
     /// Reads the records of the gets of `request`, in their order, as Go's
@@ -2154,6 +1944,212 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 }
 
+type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
+
+#[derive(Debug)]
+struct Proposal {
+    entry: LogEntry,
+    /// The CRC of the record of the entry in the log.
+    crc: u32,
+    /// When the entry was proposed, which its write latency runs from.
+    proposed_at: Instant,
+    answer: Option<Answer>,
+}
+
+#[derive(Debug, Default)]
+struct Proposals {
+    queue: RefCell<VecDeque<Proposal>>,
+    waker: RefCell<Option<Waker>>,
+    closed: Cell<bool>,
+}
+
+impl Proposals {
+    fn push(&self, proposal: Proposal) {
+        self.queue.borrow_mut().push_back(proposal);
+        self.wake();
+    }
+
+    fn close(&self) {
+        self.closed.set(true);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+
+    async fn closed(&self) {
+        poll_fn(|cx| {
+            if self.closed.get() {
+                return Poll::Ready(());
+            }
+            *self.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+
+    async fn next(&self) -> Option<Proposal> {
+        poll_fn(|cx| {
+            if let Some(proposal) = self.queue.borrow_mut().pop_front() {
+                return Poll::Ready(Some(proposal));
+            }
+            if self.closed.get() {
+                return Poll::Ready(None);
+            }
+            *self.waker.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+struct Applying<F: Fs> {
+    namespace: String,
+    shard: i64,
+    term: i64,
+    runtime: Runtime,
+    wal: Rc<Wal<F>>,
+    db: Rc<Db<F>>,
+    proposals: Rc<Proposals>,
+    waiter: ProgressWaiter,
+    applied_offset: Rc<Cell<i64>>,
+    metrics: Rc<Metrics>,
+}
+
+/// Applies the committed entries of the term, one at a time and in the order
+/// of their offsets, as Go's `applyCommitted`. A failure that doesn't reject
+/// the request, like a storage error, is retried until the entry is applied:
+/// moving on would apply the next entries without it. Once the term ends, the
+/// entries left fail, and the next leader applies them from the log.
+async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
+    let mut callback = WrapperUpdateCallback::default();
+    let mut ended = false;
+    while let Some(proposal) = applying.proposals.next().await {
+        let offset = proposal.entry.offset;
+        let result = if ended
+            || applying
+                .waiter
+                .wait_for_commit_offset(offset)
+                .await
+                .is_err()
+        {
+            ended = true;
+            Err(LeaderError::NotApplied { offset })
+        } else {
+            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
+            if !is_applied(&result) {
+                result = applying.retry_apply(offset, result, &mut callback).await;
+            }
+            if is_applied(&result) {
+                applying.applied_offset.set(offset);
+                if let Ok(ApplyResponse {
+                    checksum: Some(checksum),
+                    ..
+                }) = result
+                {
+                    applying.metrics.record_checksums(checksum, proposal.crc);
+                }
+            } else {
+                ended = true;
+            }
+            result.map(|response| response.write_response)
+        };
+        if ended {
+            applying.proposals.close();
+        }
+        let latency = applying.runtime.now() - proposal.proposed_at;
+        applying.metrics.write_latency.record(latency);
+        if let Some(answer) = proposal.answer {
+            let _ = answer.send(result);
+        }
+    }
+}
+
+/// Whether the apply of an entry that returned `result` is complete, as Go's
+/// `isApplied`: a rejected request has no effect, but its entry is applied.
+fn is_applied(result: &Result<ApplyResponse, LeaderError>) -> bool {
+    matches!(
+        result,
+        Ok(_) | Err(LeaderError::Db(DbError::WriteRejected(_)))
+    )
+}
+
+impl<F: Fs> Applying<F> {
+    /// Applies again the entry at `offset`, which failed to apply with
+    /// `result`, until it's applied or rejected, or the term ends, as Go's
+    /// `retryApply`.
+    async fn retry_apply(
+        &self,
+        offset: i64,
+        mut result: Result<ApplyResponse, LeaderError>,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<ApplyResponse, LeaderError> {
+        let mut backoff = new_back_off(&self.runtime);
+        while let Err(error) = &result
+            && !is_applied(&result)
+        {
+            if self.proposals.closed.get() {
+                return Err(LeaderError::NotApplied { offset });
+            }
+            let retry_after = backoff.next().unwrap_or_default();
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term = self.term,
+                offset,
+                %error,
+                ?retry_after,
+                "Failed to apply a committed entry, retrying"
+            );
+            let mut sleep = pin!(self.runtime.sleep(retry_after));
+            let mut closed = pin!(self.proposals.closed());
+            let slept = poll_fn(|cx| {
+                if sleep.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(true);
+                }
+                closed.as_mut().poll(cx).map(|()| false)
+            })
+            .await;
+            if slept {
+                // The failed apply can have modified the request, like the key
+                // of a sequential put: apply the entry as it was appended to
+                // the log
+                result = self.apply_from_wal(offset, callback).await;
+            }
+        }
+        result
+    }
+
+    /// Applies the entry at `offset`, as the log has it, as Go's
+    /// `applyFromWal`.
+    async fn apply_from_wal(
+        &self,
+        offset: i64,
+        callback: &mut WrapperUpdateCallback,
+    ) -> Result<ApplyResponse, LeaderError> {
+        let mut reader = self.wal.reader(offset - 1)?;
+        let mut buf = Vec::new();
+        let record = reader.read_next(&mut buf).await?;
+        let entry =
+            LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
+        apply(&self.db, &entry, callback).await
+    }
+}
+
+/// Applies `entry` as the proposal that it holds: a rejected write is a
+/// database error, as the clients get it.
+async fn apply<F: Fs>(
+    db: &Db<F>,
+    entry: &LogEntry,
+    callback: &mut WrapperUpdateCallback,
+) -> Result<ApplyResponse, LeaderError> {
+    let proposal = LogProposal::from_log_entry(entry)?;
+    Ok(proposal.apply(db, callback).await?)
+}
+
 /// The id of the last entry that the log synced, or the invalid one if it holds
 /// none, as Go's `getLastEntryIdInWal`.
 async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
@@ -2220,18 +2216,6 @@ async fn get_highest_entry_of_term<F: Fs>(wal: &Wal<F>, term: i64) -> Result<Ent
     Ok(invalid_entry_id())
 }
 
-fn write_entry_value(request: WriteRequest) -> Vec<u8> {
-    LogEntryValue {
-        value: WriteRequests {
-            writes: vec![request],
-            ..WriteRequests::default()
-        }
-        .into(),
-        ..LogEntryValue::default()
-    }
-    .encode_to_vec()
-}
-
 /// The id of no entry, as Go's `InvalidEntryId`.
 fn invalid_entry_id() -> EntryId {
     EntryId {
@@ -2251,6 +2235,18 @@ fn entry_id(view: &EntryIdView<'_>) -> EntryId {
 
 fn entry_id_of(view: Option<&EntryIdView<'_>>) -> EntryId {
     view.map(entry_id).unwrap_or_default()
+}
+
+fn write_entry_value(request: WriteRequest) -> Vec<u8> {
+    LogEntryValue {
+        value: WriteRequests {
+            writes: vec![request],
+            ..WriteRequests::default()
+        }
+        .into(),
+        ..LogEntryValue::default()
+    }
+    .encode_to_vec()
 }
 
 /// What the log asks of its shard: the offset of the last entry applied to
@@ -2399,12 +2395,12 @@ pub enum LeaderError {
     /// The shard is closed, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
-    /// A call to the sessions failed.
-    #[error("{0}")]
-    Session(#[from] SessionError),
     /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
     #[error("{}", ProtocolError::NotificationsNotEnabled)]
     NotificationsNotEnabled,
+    /// A call to the sessions failed.
+    #[error("{0}")]
+    Session(#[from] SessionError),
     /// The database of the shard was replaced since a checkpoint, as Go's
     /// wrapped `ErrUnavailable`.
     #[error("the database of the shard was replaced: unavailable")]
@@ -2433,9 +2429,9 @@ impl From<LeaderError> for Status {
                 ProtocolError::ResourceUnavailable
             }
             LeaderError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
+            LeaderError::Session(error) => return error.into(),
             LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
             LeaderError::Rpc(status) => return status,
-            LeaderError::Session(error) => return error.into(),
             LeaderError::Cancelled => return Status::new(Code::Canceled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
