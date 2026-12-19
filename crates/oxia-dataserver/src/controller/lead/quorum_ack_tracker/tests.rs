@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -20,8 +22,12 @@ use oxia_alloc_counter::allocations;
 use oxia_common::metric::{KeyValue, Unit, gather, new_sync_gauge};
 
 use super::*;
+use crate::controller::lead::leader_controller::LeaderError;
+use crate::controller::lead::leader_controller::tests::{
+    Env as LeaderEnv, Lc, become_leader, new_term, simulate as leader_simulate,
+};
 use crate::db::INVALID_OFFSET;
-use crate::db::tests::{WakeCounter, poll_now};
+use crate::db::tests::{WakeCounter, get, get_value, poll_now, put, puts};
 
 #[test]
 fn test_quorum_ack_tracker_no_follower() {
@@ -477,6 +483,72 @@ fn test_cursor_acker_ack_wakes_each_waiter_once() {
     );
 }
 
+#[test]
+fn test_quorum_ack_tracker_callbacks_off_the_ack_path() {
+    for n in 1..=30 {
+        leader_simulate(async |env| {
+            let lc = cold_leader(&env).await;
+            env.fs.pause_at(n);
+            let first = lc.propose_write(puts(vec![put("k", "1")])).await.unwrap();
+            let second = lc.propose_write(puts(vec![put("k", "2")])).await.unwrap();
+            let second = second.await.unwrap();
+            let first = first.await.unwrap();
+
+            let first = first.puts[0].version.as_option().unwrap();
+            let second = second.puts[0].version.as_option().unwrap();
+            assert_eq!(second.version_id, first.version_id + 1, "{n}");
+            assert_eq!(first.modifications_count, 1, "{n}");
+            assert_eq!(second.modifications_count, 2, "{n}");
+            assert_eq!(lc.value_of(b"k").await.as_deref(), Some(&b"2"[..]), "{n}");
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_quorum_ack_tracker_close_waits_for_in_flight_callback() {
+    let mut in_flight = 0;
+    for n in 1..=30 {
+        leader_simulate(async |env| {
+            let lc = cold_leader(&env).await;
+            let ops = env.fs.ops();
+            env.fs.pause_at(n);
+            let done = Rc::new(Cell::new(false));
+            let written = env.runtime.spawn({
+                let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
+                async move {
+                    let written = lc.write(puts(vec![put("k", "1")])).await;
+                    done.set(true);
+                    written
+                }
+            });
+            while env.fs.ops() - ops + 1 < n && !done.get() {
+                yield_now().await;
+            }
+            let closing = !done.get();
+            lc.close().await.unwrap();
+            let written = written.await;
+            let db = env.open_db().await;
+            let stored = get(&db, &get_value("k")).await.unwrap().value;
+            db.close().await.unwrap();
+            match written {
+                Ok(_) => {
+                    assert_eq!(stored.as_deref(), Some(&b"1"[..]), "{n}");
+                    in_flight += usize::from(closing);
+                }
+                Err(err) => {
+                    assert!(
+                        matches!(err, LeaderError::NotApplied { .. } | LeaderError::NotLeader),
+                        "{n}: {err}"
+                    );
+                    assert_eq!(stored.as_deref(), Some(&b"0"[..]), "{n}");
+                }
+            }
+        });
+    }
+    assert!(in_flight > 0);
+}
+
 /// The acks are cumulative: one ack confirms every entry up to its offset, so
 /// that a follower acknowledges what a sync of its log wrote with one message.
 #[test]
@@ -724,4 +796,30 @@ fn test_quorum_ack_tracker_report_offsets_no_follower() {
     let text = gather();
     assert!(text.contains(&format!("{} 3\n", series("test_tracker_head_offset"))));
     assert!(text.contains(&format!("{} 3\n", series("test_tracker_commit_offset"))));
+}
+
+async fn cold_leader(env: &LeaderEnv) -> Rc<Lc> {
+    let lc = env.open().await;
+    new_term(&lc, 1).await.unwrap();
+    become_leader(&lc, 1, 1, &[]).await.unwrap();
+    lc.write(puts(vec![put("k", "0")])).await.unwrap();
+    lc.flush_db().await;
+    lc.close().await.unwrap();
+    let lc = env.open_cold().await;
+    new_term(&lc, 2).await.unwrap();
+    become_leader(&lc, 2, 1, &[]).await.unwrap();
+    lc
+}
+
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
 }

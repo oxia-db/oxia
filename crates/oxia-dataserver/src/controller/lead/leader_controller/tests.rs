@@ -3418,7 +3418,7 @@ impl Env {
         .unwrap()
     }
 
-    async fn open_cold(&self) -> Rc<Lc> {
+    pub(crate) async fn open_cold(&self) -> Rc<Lc> {
         let kv = Factory::new(
             StoreEnv::new(self.fs.clone(), self.runtime.clone()),
             FactoryOptions {
@@ -3459,6 +3459,21 @@ impl Env {
 
     pub(crate) async fn open_db(&self) -> Db<SimFs> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn open_cold_db(&self) -> Db<SimFs> {
+        let kv = Factory::new(
+            StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        Db::open(&kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
     }
@@ -4115,6 +4130,10 @@ fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
+    pub(in crate::controller::lead) async fn flush_db(&self) {
+        self.db().unwrap().flush().await.unwrap();
+    }
+
     /// The sessions of the term that the shard leads.
     pub(in crate::controller::lead) fn leading_sessions(&self) -> Rc<Sessions> {
         Rc::clone(&self.state.borrow().leading.as_ref().unwrap().sessions)
