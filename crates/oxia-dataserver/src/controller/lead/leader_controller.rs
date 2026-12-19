@@ -815,6 +815,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 Rc::clone(&leading.proposals),
             )
         };
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = entry.term,
+            offset = entry.offset,
+            timestamp = entry.timestamp,
+            "Appending proposal to WAL"
+        );
         let (size, max) = (entry.encoded_len() as usize, self.wal.max_entry_size());
         if size > max {
             return Err(LeaderError::EntryTooLarge { size, max });
@@ -1740,6 +1748,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
         let _read = self.start_read()?;
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term(),
+            "Received read request"
+        );
         let mut buf = GetBuf::new();
         let mut index_buf = IndexGetBuf::default();
         let mut response = GetResponse::default();
@@ -1826,6 +1840,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 {
                     continue;
                 }
+                tracing::debug!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    term = self.term(),
+                    list_size = batches.len(),
+                    "Got a new list of notification batches"
+                );
                 for (offset, batch) in batches.iter() {
                     on_next(offset, batch).await?;
                 }
@@ -1891,6 +1912,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
         let _read = self.start_read()?;
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term(),
+            start_inclusive = %request.start_inclusive.escape_ascii(),
+            end_exclusive = %request.end_exclusive.escape_ascii(),
+            "Received list request"
+        );
         if request.secondary_index_name.is_some() {
             let mut it = secondary_index_list(&*self.db()?, request).await?;
             while it.is_valid() {
@@ -1920,6 +1949,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
         let _read = self.start_read()?;
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term(),
+            start_inclusive = %request.start_inclusive.escape_ascii(),
+            end_exclusive = %request.end_exclusive.escape_ascii(),
+            "Received range-scan request"
+        );
         if request.secondary_index_name.is_some() {
             let mut it = secondary_index_range_scan(&*self.db()?, request).await?;
             while it.is_valid() {
