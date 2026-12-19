@@ -751,6 +751,13 @@ impl Echo {
 }
 
 impl Service for Echo {
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        mut server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router {
+        server.add_service(crate::rpc::grpc_server::Named::<T, EchoName>::new(service))
+    }
+
     async fn call<'a>(&'a self, call: Call<'a>) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
@@ -961,11 +968,12 @@ pub(super) async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
         Err(error) => panic!("{error}"),
     };
     let status = trailers.as_ref().unwrap_or(&head.headers);
-    let (code, message) = (&status[GRPC_STATUS], &status[GRPC_MESSAGE]);
-    (
-        messages,
-        format!("grpc-status={code:?} grpc-message={message:?}"),
-    )
+    let code = &status[GRPC_STATUS];
+    // grpc-compio leaves out an empty message, where grpc-go sends one
+    let message = status
+        .get(GRPC_MESSAGE)
+        .map_or_else(String::new, |message| format!(" grpc-message={message:?}"));
+    (messages, format!("grpc-status={code:?}{message}"))
 }
 
 /// A connection of h2's client to a server of `service`.
@@ -1095,3 +1103,5 @@ fn simulate<F: Future>(seed: u64, test: impl FnOnce(Runtime) -> F) -> F::Output 
     let simulation = Simulation::new(seed);
     simulation.block_on(test(simulation.runtime()))
 }
+
+crate::grpc_service_names!(EchoName = "test.Echo",);

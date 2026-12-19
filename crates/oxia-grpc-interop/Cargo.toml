@@ -30,6 +30,7 @@ buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+grpc-compio.workspace = true
 base64.workspace = true
 bytes.workspace = true
 http.workspace = true

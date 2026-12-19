@@ -123,6 +123,17 @@ impl GrpcServer {
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> GrpcServer {
         let address = socket.local_addr().expect("a bound socket has an address");
+        if tls.is_none() {
+            let auth = authentication
+                .map(|provider| GrpcAuthenticationDelegator::new(runtime.clone(), provider));
+            return match auth {
+                None => GrpcServer::on_grpc_compio(runtime, name, socket, address, service),
+                Some(delegator) => {
+                    let service = Rc::new(Authenticated { delegator, service });
+                    GrpcServer::on_grpc_compio(runtime, name, socket, address, service)
+                }
+            };
+        }
         // compio's drivers of Unix keep no state of a socket: they only make it
         // non-blocking, where they poll
         let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
@@ -147,6 +158,47 @@ impl GrpcServer {
         L::Stream: AsyncRead + AsyncWrite + Unpin,
     {
         GrpcServer::accepting(runtime, name, listener, service, Plain, authentication)
+    }
+
+    /// Serves `service` on `socket` with grpc-compio, which accepts its
+    /// connections, as grpc-go's server does, with h2's windows of 65,535
+    /// bytes, and stops as [`close`](Self::close) says.
+    fn on_grpc_compio<S: Service>(
+        runtime: &Runtime,
+        name: &str,
+        socket: std::net::TcpListener,
+        address: SocketAddr,
+        service: Rc<S>,
+    ) -> GrpcServer {
+        let service = Rc::new(OnRuntime {
+            runtime: runtime.clone(),
+            service,
+        });
+        let listener =
+            grpc_compio::transport::Listener::from_std(socket).expect("a socket that listens");
+        let server = grpc_compio::transport::Server::builder()
+            .initial_stream_window_size(65_535)
+            .initial_connection_window_size(65_535)
+            .handshake_timeout(HANDSHAKE_TIMEOUT)
+            .observer(super::on_grpc_compio::GoMetrics);
+        let router = S::grpc_compio_router(&service, server);
+        let closing = Rc::<Closing>::default();
+        let waiter = Closing::waiter(&closing);
+        let server_name = name.to_owned();
+        let accepting = runtime.spawn(async move {
+            let closed = async { waiter.closed().await };
+            if let Err(error) = router.serve_with_listener(listener, closed).await {
+                tracing::warn!(grpc_server = %server_name, %error, "Grpc server failed");
+            }
+            drop(waiter);
+        });
+        tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
+        GrpcServer {
+            name: name.to_owned(),
+            address,
+            closing,
+            accepting,
+        }
     }
 
     fn accepting<S, L, H>(
@@ -421,6 +473,30 @@ fn log_failure(peer: SocketAddr, served: Result<(), ConnectionError>) {
     }
 }
 
+/// A service whose calls grpc-compio runs, as tasks of `runtime`: the panic of
+/// one stops the core, as that of any of its tasks does.
+struct OnRuntime<S> {
+    runtime: Runtime,
+    service: Rc<S>,
+}
+
+impl<S: Service> Service for OnRuntime<S> {
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router {
+        S::grpc_compio_router(service, server)
+    }
+
+    async fn call<'a>(&'a self, call: Call<'a>) -> Status {
+        self.runtime.record_panics(self.service.call(call)).await
+    }
+
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        self.service.rpc_type(method)
+    }
+}
+
 /// A service whose calls are checked by an interceptor of the authentication
 /// first, as grpc-go chains Go's.
 struct Authenticated<S> {
@@ -429,6 +505,13 @@ struct Authenticated<S> {
 }
 
 impl<S: Service> Service for Authenticated<S> {
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router {
+        S::grpc_compio_router(service, server)
+    }
+
     async fn call<'a>(&'a self, call: Call<'a>) -> Status {
         let intercepted = self.delegator.intercept(call.metadata(), call.peer());
         if let Err(status) = intercepted.await {

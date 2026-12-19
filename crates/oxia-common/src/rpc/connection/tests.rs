@@ -1539,6 +1539,17 @@ impl Fake {
 }
 
 impl Service for Fake {
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        mut server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router {
+        server
+            .add_service(crate::rpc::grpc_server::Named::<T, FakeName>::new(service))
+            .add_service(crate::rpc::grpc_server::Named::<T, HealthName>::new(
+                service,
+            ))
+    }
+
     async fn call<'a>(&'a self, call: Call<'a>) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
@@ -1844,3 +1855,5 @@ impl Dialer for MemoryDialer {
         Box::pin(async move { Ok(Box::new(client) as Box<dyn Io>) })
     }
 }
+
+crate::grpc_service_names!(FakeName = "test.Fake", HealthName = "grpc.health.v1.Health");

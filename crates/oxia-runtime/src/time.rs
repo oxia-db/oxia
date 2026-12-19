@@ -27,7 +27,8 @@ pub struct Instant(Duration);
 static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
 impl Instant {
-    pub(crate) fn from_std(instant: std::time::Instant) -> Self {
+    /// The instant of production that `instant` of std is.
+    pub fn from_std(instant: std::time::Instant) -> Self {
         Instant(instant.saturating_duration_since(*EPOCH))
     }
 

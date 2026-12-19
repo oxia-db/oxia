@@ -63,6 +63,9 @@ crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
+# gRPC on compio: the servers and clients of the TCP ports (no TLS). Pinned
+# to a commit of main: its API is not stable before 1.0.
+grpc-compio = { git = "https://github.com/mattisonchao/grpc-compio", rev = "f054528d9e3c5c8c093bd71a686b43ae062adc57", default-features = false, features = ["client", "server", "io-uring", "polling"] }
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,

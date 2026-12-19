@@ -373,6 +373,13 @@ struct TestService {
 }
 
 impl Service for TestService {
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        mut server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router {
+        server.add_service(oxia_common::rpc::grpc_server::Named::<T, TestServiceName>::new(service))
+    }
+
     async fn call<'a>(&'a self, call: Call<'a>) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
@@ -733,3 +740,5 @@ impl Drop for GoServer {
         let _ = self.child.wait();
     }
 }
+
+oxia_common::grpc_service_names!(TestServiceName = "grpc.testing.TestService",);

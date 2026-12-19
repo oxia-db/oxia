@@ -63,11 +63,13 @@ use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 
 mod head;
 mod listener;
+mod on_grpc_compio;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use listener::Backoff;
 pub use listener::{GrpcServer, Listener, StartError, bind};
+pub use on_grpc_compio::{Name, Named};
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -85,6 +87,20 @@ pub trait Service: 'static {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         let _ = method;
         None
+    }
+
+    /// The router of `service`, which serves this one's calls, for a server of
+    /// grpc-compio: under the names of this one's gRPC services, Oxia's by
+    /// default, as grpc-compio routes a call by the name of its service. A call
+    /// to a service that it doesn't name ends with `Unimplemented`.
+    fn grpc_compio_router<T: Service>(
+        service: &Rc<T>,
+        server: grpc_compio::transport::Server,
+    ) -> grpc_compio::transport::Router
+    where
+        Self: Sized,
+    {
+        on_grpc_compio::oxia_services(service, server)
     }
 }
 
@@ -146,7 +162,13 @@ impl Call<'_> {
 /// The messages of the request of a call.
 #[derive(Debug)]
 pub struct Requests<'a> {
-    call: &'a RefCell<CallState>,
+    inner: RequestsInner<'a>,
+}
+
+#[derive(Debug)]
+enum RequestsInner<'a> {
+    H2(&'a RefCell<CallState>),
+    Compio(grpc_compio::server::Requests),
 }
 
 impl Requests<'_> {
@@ -157,8 +179,14 @@ impl Requests<'_> {
     /// message longer than the limit, a compressed one, or one that the end of
     /// the request cuts short.
     pub async fn next(&mut self) -> Result<Option<Bytes>, Status> {
-        let next = poll_fn(|cx| self.call.borrow_mut().poll_next(cx)).await;
-        if let (Ok(Some(_)), Some(metrics)) = (&next, &self.call.borrow().metrics) {
+        let call = match &mut self.inner {
+            RequestsInner::H2(call) => *call,
+            RequestsInner::Compio(requests) => {
+                return requests.next().await.map_err(Status::from_compio);
+            }
+        };
+        let next = poll_fn(|cx| call.borrow_mut().poll_next(cx)).await;
+        if let (Ok(Some(_)), Some(metrics)) = (&next, &call.borrow().metrics) {
             metrics.received();
         }
         next
@@ -168,6 +196,9 @@ impl Requests<'_> {
     /// grpc-go, it waits for the end of the request, and ends the call with
     /// `Internal` when the request has no message or more than one.
     pub async fn single(&mut self) -> Result<Bytes, Status> {
+        if let RequestsInner::Compio(requests) = &mut self.inner {
+            return requests.single().await.map_err(Status::from_compio);
+        }
         let Some(message) = self.next().await? else {
             return Err(self.fail("no request message, where the method takes one"));
         };
@@ -178,16 +209,24 @@ impl Requests<'_> {
     }
 
     fn fail(&self, message: &str) -> Status {
-        self.call
-            .borrow_mut()
-            .fail(Status::new(Code::Internal, message))
+        let status = Status::new(Code::Internal, message);
+        match &self.inner {
+            RequestsInner::H2(call) => call.borrow_mut().fail(status),
+            RequestsInner::Compio(_) => status,
+        }
     }
 }
 
 /// The messages of the response of a call.
 #[derive(Debug)]
 pub struct Responses<'a> {
-    call: &'a RefCell<CallState>,
+    inner: ResponsesInner<'a>,
+}
+
+#[derive(Debug)]
+enum ResponsesInner<'a> {
+    H2(&'a RefCell<CallState>),
+    Compio(grpc_compio::server::Responses),
 }
 
 impl Responses<'_> {
@@ -198,10 +237,16 @@ impl Responses<'_> {
     /// An error ends the call with its status at once, as in grpc-go: a
     /// message longer than [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
     pub async fn send(&mut self, message: Bytes) -> Result<(), Status> {
-        let chunk = Chunk::new(message).map_err(|status| self.call.borrow_mut().fail(status))?;
+        let call = match &mut self.inner {
+            ResponsesInner::H2(call) => *call,
+            ResponsesInner::Compio(responses) => {
+                return responses.send(message).await.map_err(Status::from_compio);
+            }
+        };
+        let chunk = Chunk::new(message).map_err(|status| call.borrow_mut().fail(status))?;
         let mut chunk = Some(chunk);
-        poll_fn(|cx| self.call.borrow_mut().poll_send(cx, &mut chunk)).await;
-        if let Some(metrics) = &self.call.borrow().metrics {
+        poll_fn(|cx| call.borrow_mut().poll_send(cx, &mut chunk)).await;
+        if let Some(metrics) = &call.borrow().metrics {
             metrics.sent();
         }
         Ok(())
@@ -378,8 +423,12 @@ async fn run_call<S: Service>(
             head,
             peer,
             deadline,
-            requests: Requests { call: &state },
-            responses: Responses { call: &state },
+            requests: Requests {
+                inner: RequestsInner::H2(&state),
+            },
+            responses: Responses {
+                inner: ResponsesInner::H2(&state),
+            },
         };
         let mut handler = pin!(service.call(call));
         let mut expiry = pin!(deadline.map(|deadline| runtime.sleep_until(deadline)));
