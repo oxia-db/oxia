@@ -323,7 +323,7 @@ impl Connection {
             if let Some(timeout) = timeout {
                 request.set_timeout(timeout);
             }
-            let cancel = RefCell::new(Some(request.cancellation_handle()));
+            let cancel = request.cancellation_handle();
             let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
             let stream = stream.map_err(Status::from_compio)?;
             return Ok(ClientStream {
@@ -903,9 +903,9 @@ enum StreamInner {
 /// A [`ClientStream`] through grpc-compio.
 struct CompioStream {
     stream: grpc_compio::client::ClientStream,
-    /// Resets the call, once, when Oxia fails it: on a message that doesn't
-    /// decode.
-    cancel: RefCell<Option<grpc_compio::CancellationHandle>>,
+    /// Resets the call when Oxia fails it: on a message that doesn't decode.
+    /// A call that it reset already stays as it is.
+    cancel: grpc_compio::CancellationHandle,
     /// The status that Oxia failed the call with, which every later send and
     /// receive returns, as grpc-go's `finish`.
     failed: RefCell<Option<Status>>,
@@ -1004,9 +1004,8 @@ impl ClientStream {
                 .finish(status, Some(Reason::CANCEL)),
             StreamInner::Compio(compio) => {
                 let failed = compio.failed.borrow_mut().get_or_insert(status).clone();
-                if let Some(cancel) = compio.cancel.take() {
-                    cancel.cancel();
-                }
+                // A clone: cancelling takes the handle
+                compio.cancel.clone().cancel();
                 failed
             }
         }

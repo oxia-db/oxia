@@ -181,23 +181,21 @@ impl Requests<'_> {
     /// grpc-go, it waits for the end of the request, and ends the call with
     /// `Internal` when the request has no message or more than one.
     pub async fn single(&mut self) -> Result<Bytes, Status> {
-        if let RequestsInner::Compio(requests) = &mut self.inner {
-            return requests.single().await.map_err(Status::from_compio);
-        }
+        let call = match &mut self.inner {
+            RequestsInner::H2(call) => *call,
+            RequestsInner::Compio(requests) => {
+                return requests.single().await.map_err(Status::from_compio);
+            }
+        };
+        let fail = |message: &str| call.borrow_mut().fail(Status::new(Code::Internal, message));
         let Some(message) = self.next().await? else {
-            return Err(self.fail("no request message, where the method takes one"));
+            return Err(fail("no request message, where the method takes one"));
         };
         match self.next().await? {
             None => Ok(message),
-            Some(_) => Err(self.fail("more than one request message, where the method takes one")),
-        }
-    }
-
-    fn fail(&self, message: &str) -> Status {
-        let status = Status::new(Code::Internal, message);
-        match &self.inner {
-            RequestsInner::H2(call) => call.borrow_mut().fail(status),
-            RequestsInner::Compio(_) => status,
+            Some(_) => Err(fail(
+                "more than one request message, where the method takes one",
+            )),
         }
     }
 }
