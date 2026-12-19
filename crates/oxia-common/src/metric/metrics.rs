@@ -33,7 +33,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::metrics::SdkMeterProvider;
+use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use oxia_runtime::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
@@ -49,6 +49,8 @@ const THREAD_STOPPED: &str = "the metrics thread stopped";
 
 /// The content type of the text format of Prometheus, as promhttp gives it.
 const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+const CARDINALITY_LIMIT: usize = 1 << 16;
 
 /// The provider that Oxia's metrics, and roble's, are recorded through, as Go's
 /// global meter provider: one per process.
@@ -95,6 +97,12 @@ static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
     let provider = SdkMeterProvider::builder()
         .with_reader(exporter)
         .with_resource(resource())
+        .with_view(|_: &Instrument| {
+            Stream::builder()
+                .with_cardinality_limit(CARDINALITY_LIMIT)
+                .build()
+                .ok()
+        })
         .build();
     Collection {
         provider,
