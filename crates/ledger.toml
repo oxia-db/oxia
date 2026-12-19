@@ -69,10 +69,15 @@ TestCmdPrintsText = { ported = "oxia_rs::version::tests::test_cmd_prints_text" }
 TestCmdPrintsJSON = { ported = "oxia_rs::version::tests::test_cmd_prints_json" }
 TestCmdRejectsUnknownOutput = { ported = "oxia_rs::version::tests::test_cmd_rejects_unknown_output" }
 
+["common/cache"]
+TestMemoize = { not_applicable = "Go's Memoize caches the result of Pebble's db.Metrics() for 5 seconds, which every Pebble gauge reads. The Rust store exports roble's own metrics through the meter's observers (D21), which read roble's counters at each export: no snapshot to cache." }
+
 ["common/channel"]
 TestOverrideChannel = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_the_last_key" }
 TestOverrideChannelReceiveContextCanceled = { not_applicable = "Go's Receive waits until a value comes or its context is canceled. The receive of a SequenceWaiter, which keeps the last key in place of Go's OverrideChannel, has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_sequences_wait_tracker drops each receive that waits, and the next one gets the key." }
 TestOverrideChannelClose = { ported = "oxia_dataserver::db::sequences::waiters::tests::test_sequence_waiter_receives_its_key_once_ended" }
+TestPushNoBlock = { not_applicable = "Go's PushNoBlock sends on a buffered channel unless it is full, which its Future and WaitGroup use to keep the first result. The Rust tasks answer through tokio's oneshot, whose single send can't block, and the readers of the notifications and the sequences are woken through their wakers (db::notifications, db::sequences::waiters)." }
+TestReadAll = { not_applicable = "Go's ReadAll collects a channel of values or errors until it closes or its context ends, which the clients use. No code of the Go data server calls it, and the Rust one streams its results to callbacks that return their errors." }
 
 ["common/codec"]
 TestReadConf_Success = { ported = "oxia_common::codec::tests::test_read_yaml" }
@@ -108,6 +113,34 @@ TestEncoderNaturalDecodeDoesNotMutateInput = { not_applicable = "Decode takes th
 TestGetEncoder = { ported = "oxia_common::compare::tests::test_get_encoder" }
 TestEncodeGolden = { ported = "oxia_common::compare::tests::test_encode_golden" }
 
+["common/concurrent"]
+TestBatcher_FlushByCounter = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_range_scan" }
+TestBatcher_FlushByBytes = { ported = "oxia_dataserver::public_rpc_server::tests::test_public_rpc_server_read" }
+TestBatcher_FlushError = { not_applicable = "Rust has no Batcher type: Read, List and RangeScan fill their responses inline and send each one that is full, whose failure, the client gone, ends the call through its ? as LeaderError::Cancelled. test_public_rpc_server_call_cancelled_after_its_request checks that a call ends once its client leaves." }
+TestCondCancelContext = { not_applicable = "Go's ConditionContext is a condition variable with a context, for the goroutines of the quorum ack tracker and the notifications tracker. The Rust trackers run on the single-threaded core of their shard and keep the wakers of their waiters (quorum_ack_tracker, db::notifications): a wait is cancelled by dropping its future, which test_progress_waiter_wait_dropped_while_pending checks." }
+TestCondContextWithTimeout = { not_applicable = "As TestCondCancelContext: a wait with a deadline is a future under Runtime::timeout, which drops it when the time is up." }
+TestCondSignal = { not_applicable = "As TestCondCancelContext: no condition variable, the trackers wake the wakers of their waiters." }
+TestCondSignalWithoutWaiterKeepsOnePendingWakeup = { not_applicable = "As TestCondCancelContext: no condition variable, a waiter checks the state of its tracker before it waits, so no wakeup is kept for it." }
+TestCondSignalGenerations = { not_applicable = "As TestCondCancelContext: no condition variable, the trackers wake the wakers of their waiters." }
+TestCondBroadcast = { not_applicable = "As TestCondCancelContext: no condition variable, the trackers wake every waiter, in the order they came." }
+TestRace = { not_applicable = "As TestCondCancelContext: the race of goroutines on a mutex that the test checks has no counterpart on a single-threaded core." }
+TestCondSignalStealing = { not_applicable = "As TestCondCancelContext: the race of a Broadcast with a new waiter has no counterpart on a single-threaded core." }
+TestFuture = { not_applicable = "Go's Future, a value or an error that a goroutine waits for, is the Go coordinator's. The Rust data server answers its waiters through tokio's oneshot, e.g. the writes of the leader controller." }
+TestFutureKeepsTheFirstValue = { not_applicable = "As TestFuture: tokio's oneshot sender is consumed by its one send." }
+TestFutureWaitPrefersTheValueOverADoneContext = { not_applicable = "As TestFuture: a Rust wait has no context, it is cancelled by dropping its future." }
+TestFuture_Cancel = { not_applicable = "As TestFuture: a Rust wait has no context, it is cancelled by dropping its future." }
+TestFuture_Timeout = { not_applicable = "As TestFuture: a wait with a deadline is a future under Runtime::timeout." }
+Test_Once_Complete_Concurrent = { not_applicable = "Go's Once calls one of its two callbacks once, for the results that goroutines report. The Rust calls return their result, a Result, from an async function: there is one, by construction." }
+Test_Once_Complete = { not_applicable = "As Test_Once_Complete_Concurrent: the result is the Ok of the call." }
+Test_Once_Complete_Error = { not_applicable = "As Test_Once_Complete_Concurrent: the error is the Err of the call." }
+Test_Once_Stream_CompleteConcurrent = { not_applicable = "Go's StreamOnce gives the notifications to a callback and ends the stream once. The Rust leader calls an async callback for each batch, and get_notifications returns once, which test_public_rpc_server_get_notifications checks." }
+Test_Once_Stream_ReadFromStreamCallback = { not_applicable = "ReadFromStreamCallback turns a stream callback into a channel, for the clients. No code of the Go data server calls it, and the Rust one has no channel of results to read." }
+Test_Once_Stream_ReadFromStreamCallback_Error = { not_applicable = "As Test_Once_Stream_ReadFromStreamCallback." }
+TestWaitGroup = { not_applicable = "Go's WaitGroup waits for the results of goroutines, or the first error, which the WAL's Sync uses for the result of its sync goroutine. The Rust WAL syncs on its core and returns the result of the sync from an async function, and the server joins its threads (server.rs)." }
+TestWaitGroup_Cancel = { not_applicable = "As TestWaitGroup: a Rust wait has no context, it is cancelled by dropping its future." }
+TestWaitGroup_Timeout = { not_applicable = "As TestWaitGroup: a wait with a deadline is a future under Runtime::timeout." }
+TestWaitGroup_ExtraDoneIsIgnored = { not_applicable = "As TestWaitGroup: no group of parties to count." }
+
 ["common/constant"]
 TestWithLeaderHint = { ported = "oxia_common::constant::errors::tests::test_status_with_leader_hint" }
 TestWithCoordinatorLeaderHint = { not_applicable = "The hint of the coordinator's leader, which Go's coordinator gives and the clients read. The data server does neither." }
@@ -142,7 +175,15 @@ TestDisableRemovesTheValue = { ported = "oxia_common::failpoint::tests::test_dis
 TestEvalWithoutValue = { ported = "oxia_common::failpoint::tests::test_eval_without_value" }
 TestEvalWithValueOfAnotherType = { ported = "oxia_common::failpoint::tests::test_eval_with_value_of_another_type" }
 TestEvalWhileEnabling = { not_applicable = "Go's registry is the process's, which a goroutine can change while another reads it. The Rust one is the thread's: no other thread reads or changes it, as test_points_of_another_thread checks." }
-# Owed: TestFailpointsTriggerDisabled, TestFailpointsFailDisabled, TestFailpointsTriggerRunsHook, TestFailpointsTriggerWithoutHook, TestFailpointsTriggerNil, TestFailpointsFailReplacesResult, TestFailpointsFailKeepsResult, TestFailpointsFailNil, for the hooks of a component, which come with the first point that needs one. TestEvalDisabled, for the registry compiled out, which only a build without the failpoints feature has.
+TestFailpointsTriggerDisabled = { not_applicable = "Go's Failpoints, the hooks that a component gets from its test, which Trigger and Fail run at a named point. The Rust failure injection has no hooks: the code reads a value at a point from the registry (eval, test_enable_sets_the_value), and the storage fails through roble's SimFs, whose faults the tests of the WAL, the kvstore and the manifests inject." }
+TestFailpointsFailDisabled = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks to compile out." }
+TestFailpointsTriggerRunsHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks." }
+TestFailpointsTriggerWithoutHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks. A point without a value is test_eval_without_value." }
+TestFailpointsTriggerNil = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks, and no nil component to hold them." }
+TestFailpointsFailReplacesResult = { not_applicable = "As TestFailpointsTriggerDisabled: a call fails through roble's SimFs, not a hook that replaces its result." }
+TestFailpointsFailKeepsResult = { not_applicable = "As TestFailpointsFailReplacesResult." }
+TestFailpointsFailNil = { not_applicable = "As TestFailpointsTriggerNil." }
+TestEvalDisabled = { not_applicable = "Without the failpoints feature, eval is a function that returns None and holds nothing. No test build has it: the data server's tests, which share the build of the workspace, enable the feature." }
 
 ["common/hash"]
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
@@ -171,6 +212,16 @@ TestCalibrateReturnsZeroWithoutTicks = { not_applicable = "Go's timers read the 
 
 ["common/object"]
 TestRefCount = { not_applicable = "Go counts the holders of a read-only segment by hand, and closes it when the last one closes its RefCount. Rust's Rc counts them, and the segment's file closes when the last Rc drops: test_read_only_segments_trim_keeps_held_segment_readable holds a segment past its eviction." }
+
+["common/process"]
+TestRunProfilingEnablesContentionProfiles = { not_applicable = "Go's pprof server and the contention profiles of the Go runtime. Rust has neither: oxia-rs accepts --profile, and ignores it." }
+TestRunProfilingDisabledDoesNotStartServer = { not_applicable = "As TestRunProfilingEnablesContentionProfiles." }
+TestRunProfilingLogsListenFailure = { not_applicable = "As TestRunProfilingEnablesContentionProfiles." }
+TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's RunProcess also stops when the context of its Cobra command ends, which only a test cancels. The commands of oxia-rs stop on a signal, which test_server_stops_on_sigterm checks." }
+TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
+TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_rs::server::tests::test_catch_signals_keeps_the_signals_caught_during_the_start" }
+TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
+TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_dataserver::server::tests::test_server_close_reports_the_panic_of_a_task" }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_proto::tests::test_stored_messages_golden" }
@@ -282,7 +333,7 @@ TestTryIntoServerTLSConf_ClientAuthTrust = { ported = "oxia_common::security::te
 ["common/time"]
 TestConcurrentBackOff_RetryNotifyStopsWaitingOnCancel = { not_applicable = "Go shares a backoff between goroutines behind a mutex, and RetryNotify stops its wait through the context. The Rust backoff belongs to the task of a single-threaded core, which stops by being dropped, its wait with it." }
 TestConcurrentBackOff_Context = { not_applicable = "Go exposes the context of the shared backoff to RetryNotify. The Rust backoff has no context: its task stops by being dropped." }
-# Owed: TestJitter, for the jitter, which comes with its first caller.
+TestJitter = { ported = "oxia_common::time::jitter::tests::test_jitter" }
 
 ["common/validation"]
 TestValidateNamespace = { ported = "oxia_common::validation::tests::test_validate_namespace" }
