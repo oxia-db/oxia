@@ -67,7 +67,7 @@ pub fn new_count_histogram(
     description: &'static str,
     labels: &[KeyValue],
 ) -> Histogram {
-    new_histogram(name, Unit::DIMENSIONLESS, description, labels)
+    new_histogram(name, Unit::NONE, description, labels)
 }
 
 /// A histogram of sizes in bytes named `name`, of the series of `labels`, as
@@ -157,9 +157,8 @@ impl Timer<'_> {
     }
 }
 
-/// Exports the histograms through a reader of the SDK, as Go's
-/// `HistogramProducer`: nanometer's, with Oxia's latencies, which are kept in
-/// microseconds, in milliseconds.
+/// nanometer's histograms, as Go's `HistogramProducer` gives them: with Oxia's
+/// latencies, which are kept in microseconds, in milliseconds.
 #[derive(Debug, Default)]
 pub struct HistogramProducer(nanometer::Producer);
 

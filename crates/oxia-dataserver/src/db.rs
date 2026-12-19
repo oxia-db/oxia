@@ -332,7 +332,7 @@ impl<F: Fs> Db<F> {
             .await?
             .unwrap_or(INVALID_OFFSET);
         let labels = labels_for_shard(namespace, shard);
-        let counter = |name, description| new_counter(name, description, Unit("count"), &labels);
+        let counter = |name, description| new_counter(name, description, Unit::NONE, &labels);
         let kv = Rc::new(kv);
         let scratch = Rc::default();
         let notifications_tracker = Rc::new(Tracker::new(
@@ -378,29 +378,32 @@ impl<F: Fs> Db<F> {
                 "The time it takes to read a list from the db",
                 &labels,
             )),
-            put_counter: counter("oxia_server_db_puts", "The total number of put operations"),
+            put_counter: counter(
+                "oxia_server_db_puts_count",
+                "The total number of put operations",
+            ),
             delete_counter: counter(
-                "oxia_server_db_deletes",
+                "oxia_server_db_deletes_count",
                 "The total number of delete operations",
             ),
             delete_ranges_counter: counter(
-                "oxia_server_db_delete_ranges",
+                "oxia_server_db_delete_ranges_count",
                 "The total number of delete ranges operations",
             ),
             get_counter: Rc::new(counter(
-                "oxia_server_db_gets",
+                "oxia_server_db_gets_count",
                 "The total number of get operations",
             )),
             get_sequence_updates_counter: counter(
-                "oxia_server_db_get_sequence_updates",
+                "oxia_server_db_get_sequence_updates_count",
                 "The total number of get sequence updates operations",
             ),
             list_counter: counter(
-                "oxia_server_db_lists",
+                "oxia_server_db_lists_count",
                 "The total number of list operations",
             ),
             range_scan_counter: counter(
-                "oxia_server_db_range_scans",
+                "oxia_server_db_range_scans_count",
                 "The total number of range-scan operations",
             ),
         })

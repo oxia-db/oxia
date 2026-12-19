@@ -518,15 +518,23 @@ What the ported tests define (D5). The parts that no file or message shows:
   options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
-  and `oxia_dataserver_`, and the gRPC counters. The text format is the one of Go's
-  exporter: the unit and `_total` in the names, the scope's labels, `target_info`, and
-  the series sorted. They are served on `observability.metric.bindAddress`, over HTTP
-  or TLS, as Go's `PrometheusMetrics` serves them, with a 404 for any other path, and an
-  accept that fails for a while is retried as Go's `http.Server` retries it. Where the
-  endpoint differs, because it is hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone,
-  where Go's offers HTTP/2 over TLS too; it doesn't compress, where promhttp compresses
-  for a scraper that asks for it; and it gives a request's head no deadline, where Go
-  gives it 1 s. These change, with the first release:
+  and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them
+  (since 0.16.2, whose OpenTelemetry exporter puts `count` in the names, as
+  `oxia_server_db_puts_count_total`). The text format is the one of OpenTelemetry's
+  Rust exporter, `opentelemetry-prometheus`: the unit and `_total` in the names,
+  `otel_scope_name`, `target_info`, and the series sorted. As Prometheus keeps them,
+  the samples are Go's, but for the bounds of the buckets from 1,000,000 up, which are
+  written as `le="1000000"` where Go writes `le="1e+06"`: a Prometheus before 3.0
+  keeps them as other series than Go's. The text differs from Go's otherwise only in
+  what Prometheus doesn't keep: the order of the labels, and `otel_scope_version` and
+  `otel_scope_schema_url`, which are empty. They are served on
+  `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
+  serves them, with a 404 for any other path, and an accept that fails for a while is
+  retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
+  hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers HTTP/2 over TLS
+  too; it doesn't compress, where promhttp compresses for a scraper that asks for it;
+  and it gives a request's head no deadline, where Go gives it 1 s. These change, with
+  the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.

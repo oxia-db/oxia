@@ -69,6 +69,8 @@ impl RpcType {
 /// The codes that a call ends with, from `OK` to `Unauthenticated`.
 const NUM_CODES: usize = Code::Unauthenticated as usize + 1;
 
+/// The names of the counters of a side, without `_total`, which the exporter
+/// adds, and their help.
 struct SideNames {
     started: &'static str,
     handled: &'static str,
@@ -81,24 +83,24 @@ struct SideNames {
 }
 
 static SERVER_NAMES: SideNames = SideNames {
-    started: "grpc_server_started_total",
+    started: "grpc_server_started",
     started_help: "Total number of RPCs started on the server.",
-    handled: "grpc_server_handled_total",
+    handled: "grpc_server_handled",
     handled_help: "Total number of RPCs completed on the server, regardless of success or failure.",
-    msg_received: "grpc_server_msg_received_total",
+    msg_received: "grpc_server_msg_received",
     received_help: "Total number of RPC stream messages received on the server.",
-    msg_sent: "grpc_server_msg_sent_total",
+    msg_sent: "grpc_server_msg_sent",
     sent_help: "Total number of gRPC stream messages sent by the server.",
 };
 
 static CLIENT_NAMES: SideNames = SideNames {
-    started: "grpc_client_started_total",
+    started: "grpc_client_started",
     started_help: "Total number of RPCs started on the client.",
-    handled: "grpc_client_handled_total",
+    handled: "grpc_client_handled",
     handled_help: "Total number of RPCs completed by the client, regardless of success or failure.",
-    msg_received: "grpc_client_msg_received_total",
+    msg_received: "grpc_client_msg_received",
     received_help: "Total number of RPC stream messages received by the client.",
-    msg_sent: "grpc_client_msg_sent_total",
+    msg_sent: "grpc_client_msg_sent",
     sent_help: "Total number of gRPC stream messages sent by the client.",
 };
 
@@ -132,7 +134,7 @@ impl MethodMetrics {
             KeyValue::new("grpc_service", service.to_owned()),
             KeyValue::new("grpc_method", method.to_owned()),
         ];
-        let counter = |name, help| metric::new_counter(name, help, Unit::DIMENSIONLESS, &labels);
+        let counter = |name, help| metric::new_counter(name, help, Unit::NONE, &labels);
         MethodMetrics {
             started: counter(names.started, names.started_help),
             received: counter(names.msg_received, names.received_help),
@@ -172,12 +174,7 @@ impl MethodMetrics {
             let mut labels = self.labels.to_vec();
             labels.push(KeyValue::new("grpc_code", code.to_string()));
             let names = self.names;
-            metric::new_counter(
-                names.handled,
-                names.handled_help,
-                Unit::DIMENSIONLESS,
-                &labels,
-            )
+            metric::new_counter(names.handled, names.handled_help, Unit::NONE, &labels)
         })
     }
 }
