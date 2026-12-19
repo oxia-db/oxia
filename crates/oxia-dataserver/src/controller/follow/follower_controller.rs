@@ -19,7 +19,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use buffa::{DecodeError, EnumValue};
+use buffa::{DecodeError, EnumValue, Message, MessageView};
+use bytes::Bytes;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
@@ -28,7 +29,7 @@ use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
     GetStatusResponse, KeySortingType, NewTermOptionsView, NewTermRequestView, NewTermResponse,
-    ServingStatus, TruncateRequestView, TruncateResponse,
+    ServingStatus, SnapshotChunkView, SnapshotResponse, TruncateRequestView, TruncateResponse,
 };
 use oxia_runtime::Runtime;
 use roble::Fs;
@@ -38,13 +39,14 @@ use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
 use crate::controller::lead::leader_controller::get_log_state;
 use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
-use crate::router::stream::ShardEnd;
+use crate::router::stream::{ShardEnd, ToShard};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
 /// The follower of a shard, as Go's `followerController`: it appends to its
 /// log what the leader of its term replicates to it, and acknowledges what it
-/// synced. It takes the terms that the coordinator gives it, and truncates its
-/// log to the head the leader of the term chose.
+/// synced. It takes the terms that the coordinator gives it, truncates its log
+/// to the head the leader of the term chose, and installs the snapshots that a
+/// leader sends it in place of the entries it trimmed.
 ///
 /// Its gate, as Go's lock, is the read-write lock that the changes of term,
 /// of log and of database close.
@@ -64,7 +66,7 @@ pub struct FollowerController<F: Fs> {
     /// The offset of the last entry appended, and not synced yet maybe.
     last_appended_offset: Rc<Cell<i64>>,
     wal: Rc<Wal<F>>,
-    /// None once closed.
+    /// None while a snapshot replaces it, or once closed.
     db: RefCell<Option<Rc<Db<F>>>>,
     log_synchronizer: RefCell<Option<Rc<LogSynchronizer<F>>>>,
     state_applier_cond: Rc<Notify>,
@@ -586,6 +588,205 @@ impl<F: Fs + 'static> FollowerController<F> {
         })
     }
 
+    /// Installs the snapshot that a leader sends on `stream`, as Go's
+    /// `InstallSnapshot`: it replaces the log and the database, answers the
+    /// commit offset of the snapshot, and makes the node a follower. The
+    /// stream ends with its status.
+    ///
+    /// The log and the database are replaced from the first chunk on, even if
+    /// the install fails: the database is then opened again from what is on
+    /// disk.
+    ///
+    /// # Errors
+    ///
+    /// - [`FollowerError::Closed`]: the follower is closed.
+    /// - [`FollowerError::Replicating`]: a replication stream is open.
+    /// - [`FollowerError::InvalidTerm`]: the snapshot's term isn't the
+    ///   follower's.
+    /// - [`FollowerError::Unavailable`]: the stream, the log, the database, or
+    ///   the snapshot's files failed.
+    pub async fn install_snapshot(&self, stream: ShardEnd) -> Result<(), FollowerError> {
+        let result = self.install_snapshot0(&stream).await;
+        stream.close(match &result {
+            Ok(()) => Status::new(Code::Ok, ""),
+            Err(error) => error.status(),
+        });
+        if let Err(error) = &result {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                %error,
+                "Follower controller installed snapshot with error"
+            );
+        }
+        result
+    }
+
+    async fn install_snapshot0(&self, stream: &ShardEnd) -> Result<(), FollowerError> {
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term.get(),
+            "Installing snapshot..."
+        );
+        let _lock = self.rw_mutex.write().await;
+        if self.closed.get() {
+            return Err(FollowerError::Closed);
+        }
+        if self.log_synchronizer_is_valid() {
+            return Err(FollowerError::Replicating);
+        }
+
+        stream.grant(1);
+        let term = self.term.get();
+        let Some(first_chunk) = next_chunk(stream, "failed to read first snapshot chunk").await?
+        else {
+            return Ok(());
+        };
+        let first = decode_chunk(&first_chunk)?;
+        if term != INVALID_TERM && first.term != INVALID_TERM && term != first.term {
+            return Err(FollowerError::InvalidTerm {
+                term: first.term,
+                current: term,
+            });
+        }
+
+        self.wal
+            .clear()
+            .await
+            .map_err(|e| unavailable("failed to clear WAL", e))?;
+        self.last_appended_offset.set(INVALID_OFFSET);
+        self.commit_offset.set(INVALID_OFFSET);
+        self.advertised_commit_offset.set(INVALID_OFFSET);
+
+        let result = self.replace_database(stream, &first).await;
+        if result.is_err() && self.db.borrow().is_none() {
+            self.recover_database().await;
+        }
+        result
+    }
+
+    async fn replace_database(
+        &self,
+        stream: &ShardEnd,
+        first: &SnapshotChunkView<'_>,
+    ) -> Result<(), FollowerError> {
+        let old_db = self.db.borrow_mut().take();
+        close_db(old_db)
+            .await
+            .map_err(|e| unavailable("failed to close Database", e))?;
+        let mut loader = self
+            .kv_factory
+            .new_snapshot_loader(&self.namespace, self.shard)
+            .await
+            .map_err(|e| unavailable("failed to create snapshot loader", e))?;
+        let loaded = self.load_snapshot_chunks(&mut loader, first, stream).await;
+        let total_size = match loaded {
+            Ok(total_size) => total_size,
+            Err(error) => {
+                let _ = loader.close().await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = loader.complete().await {
+            let _ = loader.close().await;
+            return Err(unavailable("failed to complete snapshot", error));
+        }
+        let _ = loader.close().await;
+
+        let (raw_term, raw_commit_offset, db) =
+            init_database(&self.kv_factory, &self.namespace, self.shard, None)
+                .await
+                .map_err(|e| unavailable("failed to initialize database", e))?;
+        *self.db.borrow_mut() = Some(Rc::new(db));
+        self.term.set(raw_term);
+        self.commit_offset.set(raw_commit_offset);
+        self.last_appended_offset.set(raw_commit_offset);
+        self.advertised_commit_offset.set(raw_commit_offset);
+
+        let response = SnapshotResponse {
+            ack_offset: raw_commit_offset,
+            ..SnapshotResponse::default()
+        };
+        stream
+            .send(Bytes::from(response.encode_to_vec()))
+            .await
+            .map_err(|_| {
+                unavailable("failed to send snapshot response", FollowerError::Canceled)
+            })?;
+        self.status.set(ServingStatus::FOLLOWER);
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = raw_term,
+            snapshot_size = total_size,
+            commit_offset = raw_commit_offset,
+            "Successfully installed snapshot"
+        );
+        Ok(())
+    }
+
+    async fn recover_database(&self) {
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            "Recovering database after failed snapshot install"
+        );
+        match init_database(&self.kv_factory, &self.namespace, self.shard, None).await {
+            Ok((_, commit_offset, db)) => {
+                *self.db.borrow_mut() = Some(Rc::new(db));
+                self.last_appended_offset.set(commit_offset);
+                self.commit_offset.set(commit_offset);
+                self.advertised_commit_offset.set(commit_offset);
+            }
+            Err(error) => tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                %error,
+                "Failed to recover database, follower is in a broken state"
+            ),
+        }
+    }
+
+    async fn load_snapshot_chunks(
+        &self,
+        loader: &mut kvstore::SnapshotLoader<F>,
+        first: &SnapshotChunkView<'_>,
+        stream: &ShardEnd,
+    ) -> Result<i64, FollowerError> {
+        self.add_chunk(loader, first).await?;
+        let mut total_size = first.content.len() as i64;
+        while let Some(chunk) = next_chunk(stream, "failed to read snapshot chunk").await? {
+            let chunk = decode_chunk(&chunk)?;
+            self.add_chunk(loader, &chunk).await?;
+            total_size += chunk.content.len() as i64;
+        }
+        Ok(total_size)
+    }
+
+    async fn add_chunk(
+        &self,
+        loader: &mut kvstore::SnapshotLoader<F>,
+        chunk: &SnapshotChunkView<'_>,
+    ) -> Result<(), FollowerError> {
+        let name = String::from_utf8_lossy(chunk.name);
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            chunk_name = %name,
+            chunk_size = chunk.content.len(),
+            chunk_progress = format!("{}/{}", chunk.chunk_index, chunk.chunk_count),
+            "Applying snapshot chunk"
+        );
+        loader
+            .add_chunk(&name, chunk.chunk_index, chunk.chunk_count, chunk.content)
+            .await
+            .map_err(|e| unavailable("failed to add snapshot chunk", e))
+    }
+
     /// The status of the follower, as Go's `GetStatus`.
     ///
     /// # Errors
@@ -724,6 +925,24 @@ fn unavailable(context: impl Into<String>, source: impl Into<FollowerError>) -> 
     }
 }
 
+async fn next_chunk(
+    stream: &ShardEnd,
+    context: &'static str,
+) -> Result<Option<Bytes>, FollowerError> {
+    match stream.next().await {
+        ToShard::Message(chunk) => {
+            stream.grant(1);
+            Ok(Some(chunk))
+        }
+        ToShard::HalfClose => Ok(None),
+        ToShard::Cancel => Err(unavailable(context, FollowerError::Canceled)),
+    }
+}
+
+fn decode_chunk(chunk: &Bytes) -> Result<SnapshotChunkView<'_>, FollowerError> {
+    SnapshotChunkView::decode_view(chunk).map_err(FollowerError::InvalidMessage)
+}
+
 struct DbProvider<F: Fs> {
     commit_offset: Rc<Cell<i64>>,
     controller: Rc<OnceCell<Weak<FollowerController<F>>>>,
@@ -814,7 +1033,7 @@ pub enum FollowerError {
         /// The offset of the last entry appended.
         last: i64,
     },
-    /// The log or the database failed, as Go's wrapped
+    /// The log, the database or a stream failed, as Go's wrapped
     /// `ErrResourceUnavailable`.
     #[error("{context}: {}; {source}", ProtocolError::ResourceUnavailable)]
     Unavailable {

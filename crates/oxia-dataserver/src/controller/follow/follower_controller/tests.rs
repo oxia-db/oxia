@@ -23,10 +23,11 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
-    NewTermRequest, TruncateRequest,
+    NewTermRequest, SnapshotChunk, TruncateRequest,
 };
 use oxia_runtime::{JoinHandle, Simulation};
 use roble::sim::SimFs;
+use roble::{Access, Disk, ReadBuf};
 
 use super::*;
 use crate::controller::statemachine::apply_log_entry;
@@ -42,6 +43,7 @@ use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_o
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 0;
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
 #[test]
 fn test_follower_restore_commit_offset() {
@@ -173,6 +175,311 @@ fn test_follower_reject_truncate_invalid_term() {
         }
         fc.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_follower_handle_snapshot() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        stream.end().await.unwrap();
+
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+
+        let status = get_status(&fc).unwrap();
+        assert_eq!(status.status.as_known(), Some(ServingStatus::FOLLOWER));
+        assert_eq!(status.term, 1);
+        assert_eq!(status.head_offset, 99);
+        assert_eq!(status.commit_offset, 99);
+
+        assert_eq!(read_value(&fc, "a").await, None);
+        assert_eq!(read_value(&fc, "b").await, None);
+        for i in 0..100 {
+            let value = read_value(&fc, &format!("key-{i}")).await;
+            assert_eq!(value, Some(format!("value-{i}")));
+        }
+        assert_eq!(fc.wal.last_offset(), INVALID_OFFSET);
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        let status = get_status(&fc).unwrap();
+        assert_eq!(status.status.as_known(), Some(ServingStatus::FENCED));
+        assert_eq!(status.term, 1);
+        assert_eq!(status.head_offset, 99);
+        assert_eq!(status.commit_offset, 99);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_snapshot_recovery_from_not_member() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.term(), INVALID_TERM);
+
+        let chunks = env.snapshot_chunks(5).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.term(), 5);
+        assert_eq!(fc.commit_offset(), 99);
+        for i in 0..100 {
+            assert!(read_value(&fc, &format!("key-{i}")).await.is_some());
+        }
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_new_term_after_snapshot() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&res), (INVALID_TERM, 99));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_failed_snapshot_install() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        let status = get_status(&fc).unwrap();
+        assert_eq!((status.head_offset, status.commit_offset), (99, 99));
+
+        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let install = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { fc.install_snapshot(end).await })
+        };
+        caller.credit().await;
+        caller.send(Bytes::from(chunks[0].encode_to_vec()));
+        env.eventually(|| {
+            let status = get_status(&fc).unwrap();
+            status.head_offset == INVALID_OFFSET && status.commit_offset == INVALID_OFFSET
+        })
+        .await;
+        drop(caller);
+        let err = install.await.unwrap_err();
+        assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
+
+        let status = get_status(&fc).unwrap();
+        assert_eq!(status.head_offset, INVALID_OFFSET);
+        assert_eq!(status.commit_offset, INVALID_OFFSET);
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&res), (INVALID_TERM, INVALID_OFFSET));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_handle_snapshot_with_wrong_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        stream.end().await.unwrap();
+
+        let chunks = env.snapshot_chunks(2).await;
+        let (err, status) = env.install_snapshot_with_status(&fc, &chunks).await;
+        let err = err.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FollowerError::InvalidTerm {
+                    term: 2,
+                    current: 1
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(status.code(), Code::FailedPrecondition);
+
+        let request = NewTermRequest {
+            term: 5,
+            options: NewTermOptions {
+                enable_notifications: true,
+                key_sorting: KeySortingType::UNKNOWN.into(),
+                ..NewTermOptions::default()
+            }
+            .into(),
+            ..NewTermRequest::default()
+        };
+        new_term_with(&fc, &request).await.unwrap();
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.term(), 5);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (result, status) = env.install_snapshot_with_status(&fc, &[]).await;
+        result.unwrap();
+        assert_eq!(status.code(), Code::Ok);
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.term(), 1);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let install = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { fc.install_snapshot(end).await })
+        };
+        caller.credit().await;
+        caller.send(Bytes::from_static(&[0xff]));
+        let err = install.await.unwrap_err();
+        assert!(matches!(err, FollowerError::InvalidMessage(_)), "{err}");
+        assert!(
+            matches!(caller.next().await, ToCaller::Close(status) if status.code() == Code::Internal)
+        );
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_recovers_from_failures() {
+    let mut contexts = Vec::new();
+    for with_records in [false, true] {
+        for n in 1.. {
+            let failed = simulate(async |env| {
+                let fc = if with_records {
+                    let fc = env.follower_with_records().await;
+                    apply(&fc.db().unwrap(), &entry(1, 2)).await;
+                    fc
+                } else {
+                    let fc = env.open().await;
+                    new_term(&fc, 1).await.unwrap();
+                    fc
+                };
+                let chunks = env.snapshot_chunks(1).await;
+                env.fs.fail_at(n);
+                let result = env.install_snapshot(&fc, &chunks).await;
+                env.fs.stop_failing();
+                if result.is_err() {
+                    env.install_snapshot(&fc, &chunks).await.unwrap();
+                    assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+                    assert_eq!(fc.commit_offset(), 99);
+                    assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                    assert_eq!(read_value(&fc, "a").await, None);
+                }
+                fc.close().await.unwrap();
+                result.err()
+            });
+            match failed {
+                Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
+                Some(err) => panic!("{n}: {err}"),
+                None => break,
+            }
+        }
+    }
+    for context in [
+        "failed to close Database",
+        "failed to clear WAL",
+        "failed to create snapshot loader",
+        "failed to add snapshot chunk",
+        "failed to complete snapshot",
+        "failed to initialize database",
+    ] {
+        assert!(
+            contexts.iter().any(|c| c == context),
+            "{context}: {contexts:?}"
+        );
+    }
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_fails_to_recover_database() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let kv = env.leader_kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
+        let mut batch = kv.write_batch();
+        batch.put(b"__oxia/term", &[0xff, 0xff]).unwrap();
+        batch.commit().await.unwrap();
+        kv.close().await.unwrap();
+        let chunks = env.leader_chunks(1).await;
+
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(
+            matches!(&err, FollowerError::Unavailable { context, .. } if context == "failed to initialize database"),
+            "{err}"
+        );
+        assert!(fc.db.borrow().is_none());
+        delete(&fc, 1).await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
+    let mut failed = false;
+    for (k, n) in (3..=8).flat_map(|k| (1..=20).map(move |n| (k, n))) {
+        failed |= simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let chunks = env.snapshot_chunks(1).await;
+            let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+            let handler = {
+                let fc = Rc::clone(&fc);
+                env.runtime
+                    .spawn(async move { fc.install_snapshot(end).await })
+            };
+            for chunk in chunks {
+                caller.credit().await;
+                caller.send(Bytes::from(chunk.encode_to_vec()));
+            }
+            caller.credit().await;
+            caller.half_close();
+            for _ in 0..k {
+                yield_now().await;
+            }
+            env.fs.pause_at(n);
+            yield_now().await;
+            drop(caller);
+            let result = handler.await;
+            let unanswered = matches!(
+                result,
+                Err(FollowerError::Unavailable { context, .. }) if context == "failed to send snapshot response"
+            );
+            if unanswered {
+                assert_eq!(fc.commit_offset(), 99);
+            }
+            fc.close().await.unwrap();
+            unanswered
+        });
+    }
+    assert!(failed);
 }
 
 #[test]
@@ -566,6 +873,9 @@ fn test_follower_controller_rejects_requests_once_closed() {
 
         let stream = env.append_entries(&fc, 1);
         assert!(matches!(stream.end().await, Err(FollowerError::Closed)));
+        let (err, status) = env.install_snapshot_with_status(&fc, &[]).await;
+        assert!(matches!(err, Err(FollowerError::Closed)), "{err:?}");
+        assert_eq!(status.code(), Code::FailedPrecondition);
         assert!(matches!(get_status(&fc), Err(FollowerError::Closed)));
         assert!(matches!(delete(&fc, 1).await, Err(FollowerError::Closed)));
     });
@@ -573,19 +883,21 @@ fn test_follower_controller_rejects_requests_once_closed() {
 
 #[test]
 fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
-    for call in 0..3 {
+    for call in 0..4 {
         simulate(async |env| {
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
             let lock = fc.rw_mutex.read().await;
             let result = {
                 let fc = Rc::clone(&fc);
-                let (_caller, end) = env.open_stream(REPLICATE, 1);
+                let (_caller, end) =
+                    env.open_stream(if call == 3 { SEND_SNAPSHOT } else { REPLICATE }, 1);
                 env.runtime.spawn(async move {
                     match call {
                         0 => fc.append_entries(end, 1).await,
                         1 => new_term(&fc, 2).await.map(|_| ()),
-                        _ => truncate(&fc, 1, 1, 0).await.map(|_| ()),
+                        2 => truncate(&fc, 1, 1, 0).await.map(|_| ()),
+                        _ => fc.install_snapshot(end).await,
                     }
                 })
             };
@@ -1096,6 +1408,8 @@ fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
 
         let err = truncate(&fc, 1, 1, 0).await.unwrap_err();
         assert!(matches!(err, FollowerError::Replicating), "{err}");
+        let (err, _) = env.install_snapshot_with_status(&fc, &[]).await;
+        assert!(matches!(err, Err(FollowerError::Replicating)), "{err:?}");
         assert!(matches!(
             stream.cancel().await,
             Err(FollowerError::Canceled)
@@ -1197,6 +1511,7 @@ fn test_follower_controller_error_statuses() {
 
 struct Env<F: Fs = SimFs> {
     kv: Rc<Factory<F>>,
+    leader_kv: Factory<F>,
     wal: wal::Factory<F>,
     runtime: Runtime,
     fs: F,
@@ -1206,15 +1521,20 @@ struct Env<F: Fs = SimFs> {
 
 impl<F: Fs + 'static> Env<F> {
     fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
+        let kv_options = |data_dir: &str| FactoryOptions {
+            data_dir: base_dir.join(data_dir),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        };
         let kv = Rc::new(Factory::new(
             StoreEnv::new(fs.clone(), runtime.clone()),
-            FactoryOptions {
-                data_dir: base_dir.join("data"),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
+            kv_options("data"),
         ));
+        let leader_kv = Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            kv_options("leader"),
+        );
         let wal = wal::Factory::new(
             fs.clone(),
             runtime.clone(),
@@ -1231,6 +1551,7 @@ impl<F: Fs + 'static> Env<F> {
         let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             kv,
+            leader_kv,
             wal,
             runtime,
             fs,
@@ -1301,6 +1622,105 @@ impl<F: Fs + 'static> Env<F> {
             .runtime
             .spawn(async move { fc.append_entries(end, term).await });
         ReplicateStream { caller, handler }
+    }
+
+    async fn install_snapshot(
+        &self,
+        fc: &Rc<FollowerController<SimFs>>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), FollowerError> {
+        let (result, status) = self.install_snapshot_with_status(fc, chunks).await;
+        if result.is_ok() {
+            assert_eq!(status.code(), Code::Ok);
+        }
+        result
+    }
+
+    async fn install_snapshot_with_status(
+        &self,
+        fc: &Rc<FollowerController<SimFs>>,
+        chunks: &[SnapshotChunk],
+    ) -> (Result<(), FollowerError>, Status) {
+        let (caller, end) = self.open_stream(SEND_SNAPSHOT, 1);
+        let handler = {
+            let fc = Rc::clone(fc);
+            self.runtime
+                .spawn(async move { fc.install_snapshot(end).await })
+        };
+        let caller = Rc::new(caller);
+        let sender = {
+            let caller = Rc::clone(&caller);
+            let chunks = chunks.to_vec();
+            self.runtime.spawn(async move {
+                for chunk in chunks {
+                    caller.credit().await;
+                    caller.send(Bytes::from(chunk.encode_to_vec()));
+                }
+                caller.half_close();
+            })
+        };
+        let result = handler.await;
+        drop(sender);
+        loop {
+            match caller.next().await {
+                ToCaller::Message(message) => {
+                    let response = SnapshotResponse::decode_from_slice(&message).unwrap();
+                    assert_eq!(response.ack_offset, fc.commit_offset());
+                }
+                ToCaller::Close(status) => return (result, status),
+                ToCaller::NotHere(_) => unreachable!("one core"),
+            }
+        }
+    }
+
+    async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        let db = Db::open(
+            &self.leader_kv,
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap();
+        for i in 0..100 {
+            let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
+            apply(&db, &entry).await;
+        }
+        db.update_term(term, &TermOptions::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
+    async fn leader_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        let dir = self.leader_kv.database_dir(NAMESPACE, SHARD);
+        let mut chunks = Vec::new();
+        for entry in self.fs.list(&dir).await.unwrap() {
+            if entry.name == Path::new("LOCK") {
+                continue;
+            }
+            let disk = self
+                .fs
+                .open(&dir.join(&entry.name), Access::ReadOnly)
+                .await
+                .unwrap();
+            let len = disk.len().await.unwrap();
+            let (read, buf) = disk
+                .read(ReadBuf::with_len(len as usize), 0, Default::default())
+                .await;
+            read.unwrap();
+            disk.close().await.unwrap();
+            chunks.push(SnapshotChunk {
+                term,
+                name: entry.name.to_string_lossy().into_owned().into(),
+                content: buf.into_vec(),
+                chunk_index: 0,
+                chunk_count: 1,
+                ..SnapshotChunk::default()
+            });
+        }
+        chunks
     }
 
     async fn eventually(&self, condition: impl Fn() -> bool) {
@@ -1526,4 +1946,17 @@ fn natural_term(term: i64) -> NewTermRequest {
         .into(),
         ..NewTermRequest::default()
     }
+}
+
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await
 }
