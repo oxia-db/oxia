@@ -35,12 +35,14 @@ use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::db::kvstore;
-use crate::router::shards::Entry;
+use crate::router::shards::{Entry, Shard};
+use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal;
+use crate::{public_rpc_server, wal};
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their
@@ -51,6 +53,7 @@ pub struct ShardsDirector<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     wal_factory: wal::Factory<F>,
     rpc: Rc<R>,
+    assignments: Rc<ShardAssignmentsDispatcher>,
     /// The leaders of the core's shards, by shard, as Go's director's
     /// `leaders`: each shard's slot keeps its own entry.
     leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
@@ -63,18 +66,21 @@ pub struct ShardsDirector<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, on `runtime`, and whose leaders call their followers
-    /// through `rpc`.
+    /// through `rpc`. The public calls that reach a shard it doesn't lead get
+    /// the leader that the core's `assignments` name, as Go's `resolveLeader`.
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
         wal_factory: wal::Factory<F>,
         rpc: Rc<R>,
+        assignments: Rc<ShardAssignmentsDispatcher>,
     ) -> Rc<Self> {
         Rc::new(ShardsDirector {
             runtime,
             kv_factory,
             wal_factory,
             rpc,
+            assignments,
             leaders: RefCell::default(),
             leaders_count: new_up_down_counter(
                 "oxia_server_leaders_count",
@@ -157,6 +163,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The runtime of the shard's core.
     pub fn runtime(&self) -> &Runtime {
         &self.director.runtime
+    }
+
+    /// The core's copy of the assignments.
+    pub fn assignments(&self) -> &ShardAssignmentsDispatcher {
+        &self.director.assignments
     }
 
     /// The leader of the shard, as Go's `GetLeader`.
@@ -428,6 +439,21 @@ fn key_sorting(options: &NewTermOptionsView<'_>) -> Option<Encoder> {
         Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
         Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
         _ => None,
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R> {
+    fn open(self: Rc<Self>, stream: ShardEnd) {
+        let runtime = self.director.runtime.clone();
+        runtime
+            .spawn(async move {
+                public_rpc_server::serve(&self, stream).await;
+            })
+            .detach();
+    }
+
+    async fn close(self: Rc<Self>) {
+        self.close_controller().await;
     }
 }
 
