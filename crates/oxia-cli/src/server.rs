@@ -17,8 +17,8 @@ use std::time::Duration;
 use std::{fs, io, thread};
 
 use clap::Args;
-use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
+use oxia_dataserver_option::Options;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tokio::sync::watch;

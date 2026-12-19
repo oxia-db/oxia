@@ -34,11 +34,18 @@ clap.workspace = true
 clap_complete.workspace = true
 http.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
-oxia-common.workspace = true
+oxia-constant.workspace = true
 oxia-dataserver.workspace = true
+oxia-dataserver-option.workspace = true
+oxia-grpc.workspace = true
+oxia-logging.workspace = true
+oxia-metric.workspace = true
+oxia-option.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
+oxia-rpc.workspace = true
+oxia-security.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # SIGINT and SIGTERM, which shut the data server down

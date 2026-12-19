@@ -16,13 +16,47 @@
 [workspace]
 members = [
     "crates/oxia-alloc-counter",
+    "crates/oxia-auth",
+    "crates/oxia-authority",
+    "crates/oxia-checksum-scheduler",
     "crates/oxia-cli",
-    "crates/oxia-common",
+    "crates/oxia-codec",
+    "crates/oxia-compare",
+    "crates/oxia-constant",
+    "crates/oxia-crc",
     "crates/oxia-dataserver",
+    "crates/oxia-dataserver-option",
+    "crates/oxia-db",
+    "crates/oxia-failpoint",
+    "crates/oxia-feature",
+    "crates/oxia-follow",
+    "crates/oxia-grpc",
     "crates/oxia-grpc-interop",
+    "crates/oxia-hash",
+    "crates/oxia-instance-id",
+    "crates/oxia-lead",
+    "crates/oxia-logging",
+    "crates/oxia-maelstrom",
+    "crates/oxia-manifest",
+    "crates/oxia-metric",
+    "crates/oxia-option",
     "crates/oxia-proto",
+    "crates/oxia-quorum",
+    "crates/oxia-router",
+    "crates/oxia-rpc",
+    "crates/oxia-rpc-provider",
     "crates/oxia-runtime",
-    "crates/oxia-testing",
+    "crates/oxia-security",
+    "crates/oxia-sharding",
+    "crates/oxia-shards-director",
+    "crates/oxia-sim",
+    "crates/oxia-statemachine",
+    "crates/oxia-tcp",
+    "crates/oxia-test-util",
+    "crates/oxia-time",
+    "crates/oxia-url",
+    "crates/oxia-validation",
+    "crates/oxia-wal",
 ]
 resolver = "3"
 
@@ -104,10 +138,43 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_producer",
 ] }
 oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
-oxia-common = { path = "crates/oxia-common" }
+oxia-auth = { path = "crates/oxia-auth" }
+oxia-authority = { path = "crates/oxia-authority" }
+oxia-checksum-scheduler = { path = "crates/oxia-checksum-scheduler" }
+oxia-codec = { path = "crates/oxia-codec" }
+oxia-compare = { path = "crates/oxia-compare" }
+oxia-constant = { path = "crates/oxia-constant" }
+oxia-crc = { path = "crates/oxia-crc" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
+oxia-dataserver-option = { path = "crates/oxia-dataserver-option" }
+oxia-db = { path = "crates/oxia-db" }
+oxia-failpoint = { path = "crates/oxia-failpoint" }
+oxia-feature = { path = "crates/oxia-feature" }
+oxia-follow = { path = "crates/oxia-follow" }
+oxia-grpc = { path = "crates/oxia-grpc" }
+oxia-hash = { path = "crates/oxia-hash" }
+oxia-instance-id = { path = "crates/oxia-instance-id" }
+oxia-lead = { path = "crates/oxia-lead" }
+oxia-logging = { path = "crates/oxia-logging" }
+oxia-manifest = { path = "crates/oxia-manifest" }
+oxia-metric = { path = "crates/oxia-metric" }
+oxia-option = { path = "crates/oxia-option" }
 oxia-proto = { path = "crates/oxia-proto" }
+oxia-quorum = { path = "crates/oxia-quorum" }
+oxia-router = { path = "crates/oxia-router" }
+oxia-rpc = { path = "crates/oxia-rpc" }
+oxia-rpc-provider = { path = "crates/oxia-rpc-provider" }
 oxia-runtime = { path = "crates/oxia-runtime" }
+oxia-security = { path = "crates/oxia-security" }
+oxia-sharding = { path = "crates/oxia-sharding" }
+oxia-shards-director = { path = "crates/oxia-shards-director" }
+oxia-statemachine = { path = "crates/oxia-statemachine" }
+oxia-tcp = { path = "crates/oxia-tcp" }
+oxia-test-util = { path = "crates/oxia-test-util" }
+oxia-time = { path = "crates/oxia-time" }
+oxia-url = { path = "crates/oxia-url" }
+oxia-validation = { path = "crates/oxia-validation" }
+oxia-wal = { path = "crates/oxia-wal" }
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.
 prometheus = { version = "0.14", default-features = false }

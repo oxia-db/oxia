@@ -20,14 +20,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use buffa::{EnumValue, Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::compare::Encoder;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::auth::{
-    AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX,
-};
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::security::TlsOptions;
+use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
+use oxia_compare::Encoder;
+use oxia_constant::ProtocolError;
+use oxia_grpc::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::{
@@ -36,14 +32,17 @@ use oxia_proto::io::oxia::proto::v1::{
     SecondaryIndex, SessionHeartbeat, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
+use oxia_rpc::client_pool::ClientPool;
 use oxia_runtime::Runtime;
+use oxia_security::TlsOptions;
 use roble::FileFs;
 
 use super::*;
-use crate::db::kvstore::{self, StoreEnv};
-use crate::db::{Db, NoOpCallback, TermOptions};
-use crate::tests::OnDisk;
-use crate::wal::codec::Codec;
+use crate::server::tests::ports;
+use oxia_db::kvstore::{self, StoreEnv};
+use oxia_db::{Db, NoOpCallback, TermOptions};
+use oxia_test_util::OnDisk;
+use oxia_wal::codec::Codec;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -52,6 +51,7 @@ const READINESS: &str = "oxia-readiness";
 
 #[test]
 fn test_standalone_secondary_index_name_validation() {
+    let _ports = ports();
     let dir = TestDir::new("index-name");
     let standalone = Standalone::new(dir.config()).unwrap();
     let response = write(
@@ -79,6 +79,7 @@ fn test_standalone_secondary_index_name_validation() {
 
 #[test]
 fn test_standalone_sequence_key_validation() {
+    let _ports = ports();
     let dir = TestDir::new("sequence-key");
     let standalone = Standalone::new(dir.config()).unwrap();
     let port = standalone.public_port();
@@ -116,6 +117,7 @@ fn test_standalone_sequence_key_validation() {
 
 #[test]
 fn test_standalone_rejects_same_wal_and_data_dir() {
+    let _ports = ports();
     let dir = TestDir::new("same-dirs");
     let same = dir.0.join("data");
     let mut config = dir.config();
@@ -137,6 +139,7 @@ fn test_standalone_rejects_same_wal_and_data_dir() {
 
 #[test]
 fn test_standalone_corrupted_committed_wal_entry() {
+    let _ports = ports();
     let dir = TestDir::new("corrupted");
     let standalone = Standalone::new(dir.config()).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
@@ -160,6 +163,7 @@ fn test_standalone_corrupted_committed_wal_entry() {
 
 #[test]
 fn test_new_standalone_releases_what_it_started_on_error() {
+    let _ports = ports();
     let dir = TestDir::new("release");
     let public = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let public_address = public.local_addr().unwrap().to_string();
@@ -176,6 +180,7 @@ fn test_new_standalone_releases_what_it_started_on_error() {
 
 #[test]
 fn test_new_standalone_fails_when_data_dir_is_file() {
+    let _ports = ports();
     let dir = TestDir::new("data-file");
     let config = dir.config();
     fs::create_dir_all(&dir.0).unwrap();
@@ -190,6 +195,7 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
 
 #[test]
 fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
+    let _ports = ports();
     let dir = TestDir::new("feature");
     let config = dir.config();
     Standalone::new(config.clone()).unwrap().close().unwrap();
@@ -223,6 +229,7 @@ fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
 
 #[test]
 fn test_new_standalone_fails_when_shard_is_at_last_term() {
+    let _ports = ports();
     let dir = TestDir::new("last-term");
     let config = dir.config();
     with_db(&config, async |db| {
@@ -240,6 +247,7 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
 
 #[test]
 fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
+    let _ports = ports();
     let dir = TestDir::new("one-fails");
     let mut config = dir.config();
     config.num_shards = 2;
@@ -264,6 +272,7 @@ fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
 
 #[test]
 fn test_new_standalone_fails_when_tls_cert_is_missing() {
+    let _ports = ports();
     let dir = TestDir::new("tls");
     let missing = dir.0.join("missing");
     let tls = TlsOptions {
@@ -294,6 +303,7 @@ fn test_new_standalone_fails_when_tls_cert_is_missing() {
 
 #[test]
 fn test_new_standalone_authenticates_public_requests() {
+    let _ports = ports();
     let dir = TestDir::new("authentication");
     fs::create_dir_all(&dir.0).unwrap();
     let issuer = "https://issuer.example.com";
@@ -338,6 +348,7 @@ fn test_new_standalone_authenticates_public_requests() {
 
 #[test]
 fn test_new_standalone_fails_when_metrics_port_is_in_use() {
+    let _ports = ports();
     let dir = TestDir::new("metrics-port");
     let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let metrics_address = metrics.local_addr().unwrap().to_string();
@@ -355,6 +366,7 @@ fn test_new_standalone_fails_when_metrics_port_is_in_use() {
 
 #[test]
 fn test_public_health_check() {
+    let _ports = ports();
     let dir = TestDir::new("health");
     let standalone = Standalone::new(dir.config()).unwrap();
     let request = HealthCheckRequest {
@@ -380,6 +392,7 @@ fn test_public_health_check() {
 
 #[test]
 fn test_standalone_leads_every_shard_on_every_core() {
+    let _ports = ports();
     let dir = TestDir::new("shards");
     let mut config = dir.config();
     config.num_shards = 4;
@@ -419,6 +432,7 @@ fn test_standalone_leads_every_shard_on_every_core() {
 
 #[test]
 fn test_compat_public_rpc_server() {
+    let _ports = ports();
     let dir = TestDir::new("compat");
     let standalone = Standalone::new(dir.config()).unwrap();
     let port = standalone.public_port();
@@ -496,6 +510,7 @@ fn test_compat_public_rpc_server() {
 }
 #[test]
 fn test_standalone_config_default() {
+    let _ports = ports();
     let config = StandaloneConfig::default();
     assert_eq!(config.num_shards, 1);
     assert!(config.notifications_enabled);

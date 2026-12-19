@@ -12,22 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go. The modules follow
-//! the Go packages.
+//! The Oxia data server, as `oxiad/dataserver` is in Go: the server, which
+//! runs the shards that the coordinator assigns it, and the standalone
+//! server, which leads its own.
 
-pub mod assignment;
-mod checksum_scheduler;
-pub mod controller;
-pub mod db;
-mod internal_rpc_server;
-pub mod manifest;
-pub mod option;
-mod public_rpc_server;
-pub mod router;
-pub mod rpc;
 pub mod server;
 pub mod standalone;
-pub mod wal;
-
-#[cfg(test)]
-mod tests;

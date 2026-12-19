@@ -44,28 +44,49 @@ the [README](README.md) §2.
 ## 2. Workspace
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
-crates in `crates`, where no Go directory is. It is where the workspace ends up once
-the Go code is gone:
+crates in `crates`, where no Go directory is. The crates are small and flat, as
+[Google's Rust style guide](https://google.github.io/styleguide/rustguide.html) has them:
+a crate is one abstraction, or a few that can't be apart; its sources are in one
+directory, `src`, beside the tests of each file (`src/<module>/tests.rs`); a module is
+named after its main item; and `lib.rs` only declares the modules and re-exports their
+items. It is where the workspace ends up once the Go code is gone:
 
 | Crate | Contents | Shipped |
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto`, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
 | `oxia-runtime` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
-| `oxia-common` | What both servers use, as `common` and `oxiad/common` are in Go. The `rpc` module: gRPC over HTTP/2 on compio, both sides, with TLS, authentication, keep-alive and the frames of [routing](3-routing.md) §4. Metrics, failpoints, options. The admin client, which lives in this repository (D33); this crate is proposed for it ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
-| `oxia-dataserver` | The data server. The `wal` module, a shard's log ([architecture](2-architecture.md) §4). The `db` module, a shard's database on roble ([architecture](2-architecture.md) §5). Shards with their leader and follower roles, sessions, the cores and their queues, the router, the control thread, the assignments, health, and the standalone server. A library that a host process embeds (D3). | Yes |
+| `oxia-codec`, `oxia-crc`, `oxia-failpoint`, `oxia-feature`, `oxia-hash`, `oxia-quorum`, `oxia-sharding`, `oxia-url`, `oxia-validation`, `oxia-time` | What both servers use, one package of `common` each, as Go has them: the serde helpers of the options, the checksums, the failpoints (with the `failpoints` feature that only the tests enable), the features of the protocol, the hash of the keys, the majority, the hash ranges, the escaping of keys, the validation of names, the backoff and the jitter. | Yes |
+| `oxia-grpc`, `oxia-constant`, `oxia-compare` | The status, the codes and the frames of gRPC; the constants and the errors of the protocol (`common/constant`); the key sortings and their encodings (`common/compare`). | Yes |
+| `oxia-security`, `oxia-option`, `oxia-logging` | The TLS options, the options that the servers share, and the logger. | Yes |
+| `oxia-tcp`, `oxia-metric`, `oxia-auth`, `oxia-rpc`, `oxia-authority`, `oxia-instance-id` | The transport: the sockets of TCP and their binding, the metrics and their endpoint, the authentication and OIDC, and gRPC over HTTP/2 on compio, both sides, with TLS, keep-alive and the frames of [routing](3-routing.md) §4; the authorities and the id of an instance. | Yes |
+| `oxia-wal` | A shard's log ([architecture](2-architecture.md) §4). | Yes |
+| `oxia-db` | A shard's database on roble, with its key-value store ([architecture](2-architecture.md) §5). | Yes |
+| `oxia-statemachine`, `oxia-lead`, `oxia-follow` | The application of the log to the database, and a shard's leader, with its sessions, and its follower. | Yes |
+| `oxia-router` | The router, the cores' queues, health, and the assignments ([routing](3-routing.md)). | Yes |
+| `oxia-rpc-provider`, `oxia-shards-director`, `oxia-checksum-scheduler`, `oxia-manifest`, `oxia-dataserver-option` | The replication's clients, a core's shards with the gRPC servers of their calls, the checksums of the databases, the manifest of the data directory, and the options of the data server. | Yes |
+| `oxia-dataserver` | The data server, with its control thread, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
-| `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
-| `oxia-grpc-interop` | gRPC's interop tests, run between the `rpc` module and grpc-go both ways, over TCP and TLS, with the Go side in a module of its own beside the crate. | No |
+| `oxia-sim` | The simulated cluster and its checkers ([testing](5-testing.md) §5). | No |
+| `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+| `oxia-grpc-interop` | gRPC's interop tests, run between `oxia-rpc` and grpc-go both ways, over TCP and TLS, with the Go side in a module of its own beside the crate. | No |
 | `oxia-alloc-counter` | The allocator of the tests, which counts the allocations of each thread, for the tests of the data path (D39). A crate of its own, which the others take as a dev-dependency, so that nothing that ships links it. | No |
+| `oxia-test-util` | What the tests of the data server's crates share: their logs, and the lock between the stores on disk and the processes that the tests start. A dev-dependency too. | No |
 
-The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
-`oxiad/coordinator`, `cmd`), and inside a crate the modules follow the Go packages, which
-keeps the port and the tests' ledger simple. The data server and the coordinator are
-apart because neither needs the other's code, only the protocol, and their dependencies
-differ: roble on one side, raft and the calls to Kubernetes on the other. A module
-becomes a crate of its own only when something asks for it: a user outside its crate,
-build times, or a decision to publish it alone.
+A crate's dependencies on the others form no cycle, so what can't be apart is one crate:
+the router and the assignments, which use each other; the shards' director and the gRPC
+servers of their calls, which call the director back; the server and the standalone
+server, which leads its shard through the server; the database and its key-value store,
+whose errors are the database's. The keys of the secondary indexes and the shadow keys
+of the sessions are the database's (`oxia-db`), which reads and deletes them, and the
+leader writes them. A crate whose tests share helpers with the tests of other crates
+builds them with its `test-util` feature, which only dev-dependencies turn on.
+
+The crates follow the packages of the Go tree (`common`, `oxiad/dataserver`,
+`oxiad/coordinator`, `cmd`), which keeps the port and the tests' ledger simple. The data
+server and the coordinator are apart because neither needs the other's code, only the
+protocol, and their dependencies differ: roble on one side, raft and the calls to
+Kubernetes on the other.
 
 **The runtime is a crate of its own, shared** (D36). Each core's clock, random numbers
 and tasks (§3), on compio in production and simulated on one thread in tests, depend on
@@ -150,7 +171,7 @@ three checkpoints are met. What is met, and what isn't:
   the other. The coordinator, the probes and the load are Go's. Maelstrom's `lin-kv`
   workload passes in CI with partitions on Rust data servers under Go's coordinator
   node (`Maelstrom (rust)`, PR #2129, with the fix of terms of PR #2131), not yet with
-  Go and Rust data servers in one run. `oxia-testing` simulates a cluster of Rust data
+  Go and Rust data servers in one run. `oxia-sim` simulates a cluster of Rust data
   servers on one thread, over a simulated network, driven as Go's coordinator does
   (PR #2108, PR #2112, PR #2115, PR #2126, PR #2127, PR #2128). The checks of the
   properties of `tlaplus/OxiaReplication.tla` on that simulation, and its scenario of
@@ -230,7 +251,7 @@ need only a standalone server pass, with the Rust client and the server in one p
 - The follower role, the leader's replication to its followers, the quorum, terms and
   fencing, truncation.
 - The connections a shard opens, per core ([routing](3-routing.md) §10).
-- The simulation and the Maelstrom node, in `oxia-testing`.
+- The simulation and the Maelstrom node, in `oxia-sim` and `oxia-maelstrom`.
 
 **Checkpoint.** A cluster with a Go leader and Rust followers, and one with a Rust
 leader and Go followers, pass the cluster tests, and their checksums agree. Maelstrom's

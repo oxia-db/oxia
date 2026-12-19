@@ -24,13 +24,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::connection::{Connection, GenericClientStream};
-use oxia_common::rpc::grpc::{Code, Status, code_of};
-use oxia_common::rpc::grpc_server::{Call, GrpcServer, Responses, Service};
-use oxia_common::rpc::grpcmetrics::RpcType;
-use oxia_common::security::TlsOptions;
+use oxia_grpc::{Code, Status, code_of};
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::connection::{Connection, GenericClientStream};
+use oxia_rpc::grpc_server::{Call, GrpcServer, Responses, Service};
+use oxia_rpc::grpcmetrics::RpcType;
 use oxia_runtime::Runtime;
+use oxia_security::TlsOptions;
 
 use crate::grpc::testing::{
     EchoStatus, Empty, Payload, PayloadType, ResponseParameters, SimpleRequest, SimpleResponse,
@@ -546,7 +546,7 @@ async fn connection_stream(
     connection: &Rc<Connection>,
     method: &str,
     timeout: Option<Duration>,
-) -> Result<oxia_common::rpc::connection::ClientStream, Status> {
+) -> Result<oxia_rpc::connection::ClientStream, Status> {
     let method = format!("{TEST_SERVICE}{method}");
     connection
         .new_stream(&method, rpc_type(&method), HeaderMap::new(), timeout)

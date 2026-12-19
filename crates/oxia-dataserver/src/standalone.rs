@@ -27,15 +27,15 @@ use std::future::pending;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::DEFAULT_NAMESPACE;
+use oxia_constant::DEFAULT_NAMESPACE;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, Feature, KeySortingType, NewTermOptions,
     NewTermOptionsView, NewTermRequest, NewTermRequestView,
 };
 
-use crate::controller::shards_director::DirectorError;
-use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
+use oxia_dataserver_option::Options;
+use oxia_shards_director::DirectorError;
 
 #[cfg(test)]
 mod tests;

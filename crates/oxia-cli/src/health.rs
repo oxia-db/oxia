@@ -18,13 +18,13 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use clap::{ArgAction, Args};
 use http::HeaderMap;
-use oxia_common::constant::DEFAULT_INTERNAL_PORT;
-use oxia_common::option::Duration;
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::security::TlsOptions;
+use oxia_constant::DEFAULT_INTERNAL_PORT;
+use oxia_option::Duration;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
+use oxia_rpc::client_pool::ClientPool;
 use oxia_runtime::Runtime;
+use oxia_security::TlsOptions;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
@@ -143,8 +143,8 @@ mod tests {
     use std::thread;
 
     use clap::Parser;
-    use oxia_common::rpc::grpc::{Code, Status};
-    use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
+    use oxia_grpc::{Code, Status};
+    use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
     use tokio::sync::oneshot;
 
     use super::*;

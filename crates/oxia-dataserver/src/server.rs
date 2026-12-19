@@ -50,41 +50,41 @@ use std::task::Poll;
 use std::time::Duration;
 use std::{io, iter, mem, thread};
 
-use oxia_common::logging::reconfigure_logger;
-use oxia_common::metric::{self, PrometheusMetrics};
-use oxia_common::option::MetricOptions;
-use oxia_common::rpc::auth::oidc::http::HttpClient;
-use oxia_common::rpc::auth::{
+use oxia_auth::http::HttpClient;
+use oxia_auth::{
     AuthOptions, AuthenticationProvider, ProviderError, SendProvider, new_authentication_provider,
 };
-use oxia_common::rpc::connection::{Dialer, TcpDialer};
-use oxia_common::rpc::grpc::Status;
-use oxia_common::rpc::grpc_server::{self, GrpcServer, Listener};
-use oxia_common::security::TlsError;
-use oxia_common::security::rustls::ServerConfig;
+use oxia_grpc::Status;
+use oxia_logging::reconfigure_logger;
+use oxia_metric::{self as metric, PrometheusMetrics};
+use oxia_option::MetricOptions;
 use oxia_proto::replication::{KeySortingType, NewTermOptions};
+use oxia_rpc::connection::{Dialer, TcpDialer};
+use oxia_rpc::grpc_server::{self, GrpcServer, Listener};
 use oxia_runtime::{JoinHandle, Runtime, panic_message};
+use oxia_security::TlsError;
+use oxia_security::rustls::ServerConfig;
 use roble::{FileFs, Fs};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{oneshot, watch};
 
-use crate::assignment::ShardAssignmentsDispatcher;
-use crate::checksum_scheduler::ChecksumScheduler;
-use crate::controller::shards_director::{ShardDirector, ShardsDirector};
-use crate::db::kvstore::{self, StoreEnv};
-use crate::manifest::{Manifest, ManifestError};
-use crate::option::{Options, OptionsError, ServerOptions, StorageOptions};
-use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
-use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
-use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
-use crate::router::shards::{Entry, Place, Shard, Shards};
-use crate::router::stream::{CoreId, Streams};
-use crate::router::table::{ShardTable, ToControl};
-use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use crate::wal::{self, TrimmerOptions};
+use oxia_checksum_scheduler::ChecksumScheduler;
+use oxia_dataserver_option::{Options, OptionsError, ServerOptions, StorageOptions};
+use oxia_db::kvstore::{self, StoreEnv};
+use oxia_manifest::{Manifest, ManifestError};
+use oxia_router::assignment::ShardAssignmentsDispatcher;
+use oxia_router::inbox::{Inbox, Sender, ToCore, inbox};
+use oxia_router::no_shard::{CoordinatorRequest, serve_coordinator};
+use oxia_router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
+use oxia_router::shards::{Entry, Place, Shard, Shards};
+use oxia_router::stream::{CoreId, Streams};
+use oxia_router::table::{ShardTable, ToControl};
+use oxia_rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_shards_director::{ShardDirector, ShardsDirector};
+use oxia_wal::{self as wal, TrimmerOptions};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A data server, which serves until it is closed.
 ///

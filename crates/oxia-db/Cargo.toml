@@ -1,0 +1,71 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-db"
+description = "A shard's database on roble, as oxiad/dataserver/database is in Go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+buffa.workspace = true
+bytes.workspace = true
+compio = { workspace = true, optional = true, features = ["net"] }
+nanometer.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk = { workspace = true, optional = true }
+oxia-alloc-counter = { workspace = true, optional = true }
+oxia-compare.workspace = true
+oxia-constant.workspace = true
+oxia-crc.workspace = true
+oxia-failpoint.workspace = true
+oxia-feature.workspace = true
+oxia-hash.workspace = true
+oxia-metric.workspace = true
+oxia-proto.workspace = true
+oxia-runtime.workspace = true
+oxia-test-util = { workspace = true, optional = true }
+oxia-url.workspace = true
+oxia-validation.workspace = true
+roble.workspace = true
+rustix = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+compio = { workspace = true, features = ["net"] }
+opentelemetry_sdk.workspace = true
+oxia-alloc-counter.workspace = true
+oxia-failpoint = { workspace = true, features = ["failpoints"] }
+oxia-test-util.workspace = true
+oxia-url.workspace = true
+roble = { workspace = true, features = ["sim"] }
+rustix.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+# The helpers of the tests that the tests of other crates share.
+test-util = ["roble/sim", "dep:compio", "dep:opentelemetry_sdk", "dep:oxia-alloc-counter", "dep:oxia-test-util", "dep:rustix", "dep:tracing-subscriber"]
+
+[lints]
+workspace = true

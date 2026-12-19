@@ -33,8 +33,10 @@ protox.workspace = true
 base64.workspace = true
 bytes.workspace = true
 http.workspace = true
-oxia-common.workspace = true
+oxia-grpc.workspace = true
+oxia-rpc.workspace = true
 oxia-runtime.workspace = true
+oxia-security.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [lints]

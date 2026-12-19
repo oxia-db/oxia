@@ -1,0 +1,66 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-follow"
+description = "The follower of a shard, as oxiad/dataserver/controller/follow is in Go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+buffa.workspace = true
+bytes.workspace = true
+http = { workspace = true, optional = true }
+oxia-compare.workspace = true
+oxia-constant.workspace = true
+oxia-crc.workspace = true
+oxia-db.workspace = true
+oxia-feature.workspace = true
+oxia-grpc.workspace = true
+oxia-lead.workspace = true
+oxia-metric.workspace = true
+oxia-proto.workspace = true
+oxia-router.workspace = true
+oxia-rpc-provider = { workspace = true, optional = true, features = ["test-util"] }
+oxia-runtime.workspace = true
+oxia-statemachine.workspace = true
+oxia-test-util = { workspace = true, optional = true }
+oxia-wal.workspace = true
+roble.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+http.workspace = true
+oxia-db = { workspace = true, features = ["test-util"] }
+oxia-lead = { workspace = true, features = ["test-util"] }
+oxia-rpc-provider = { workspace = true, features = ["test-util"] }
+oxia-statemachine = { workspace = true, features = ["test-util"] }
+oxia-test-util.workspace = true
+oxia-wal = { workspace = true, features = ["test-util"] }
+roble = { workspace = true, features = ["sim"] }
+tracing-subscriber.workspace = true
+
+[features]
+# The helpers of the tests that the tests of other crates share.
+test-util = ["roble/sim", "oxia-wal/test-util", "oxia-statemachine/test-util", "oxia-lead/test-util", "oxia-db/test-util", "dep:http", "dep:oxia-rpc-provider", "dep:oxia-test-util", "dep:tracing-subscriber"]
+
+[lints]
+workspace = true

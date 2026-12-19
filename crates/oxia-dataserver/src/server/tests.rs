@@ -36,14 +36,11 @@ use futures_io::AsyncBufRead;
 use h2::RecvStream;
 use h2::client::{ResponseFuture, SendRequest};
 use http::HeaderMap;
-use oxia_common::compare::Encoder;
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::hash::xxh332;
-use oxia_common::rpc::auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::connection::{Dialed, Io};
-use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
-use oxia_common::security::{ClientTlsConfig, TlsError, TlsOptions};
+use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
+use oxia_compare::Encoder;
+use oxia_constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_grpc::{Code, MessageDeframer, Status};
+use oxia_hash::xxh332;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
@@ -58,7 +55,10 @@ use oxia_proto::replication::{
     HandshakeResponse, HandshakeStatus, LogEntryView, NewTermOptions, NewTermRequest,
     NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::connection::{Dialed, Io};
 use oxia_runtime::{Node, Simulation};
+use oxia_security::{ClientTlsConfig, TlsError, TlsOptions};
 use roble::sim::SimFs;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -67,19 +67,19 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
 use super::*;
-use crate::controller::statemachine::apply_log_entry;
-use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::GetBuf;
-use crate::db::tests::{put, puts};
-use crate::db::{Db, NoOpCallback};
-use crate::router::no_shard::tests::ok;
-use crate::router::service::tests::{
+use oxia_db::kvstore::GetBuf;
+use oxia_db::tests::{put, puts};
+use oxia_db::{Db, NoOpCallback};
+use oxia_router::no_shard::tests::ok;
+use oxia_router::service::tests::{
     FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
 };
-use crate::router::stream::ShardEnd;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::tests::{OnDisk, output};
-use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
+use oxia_router::stream::ShardEnd;
+use oxia_rpc_provider::tests::FakeReplicationRpc;
+use oxia_statemachine::apply_log_entry;
+use oxia_statemachine::tests::write_entry;
+use oxia_test_util::{OnDisk, output};
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 /// The close goes in Go's order, each step on every core before the next one:
 /// the health checks say NOT_SERVING and end; the table closes, and the ports,
@@ -460,7 +460,7 @@ fn test_server_new_without_the_checksums() {
     let _ports = ports();
     let dir = DataDir::new("no-checksums");
     let mut options = options(1, &dir);
-    options.scheduler.checksum.interval = oxia_common::option::Duration::from_secs(-1);
+    options.scheduler.checksum.interval = oxia_option::Duration::from_secs(-1);
     let server = Server::new(options).unwrap();
     server.close().unwrap();
 }
@@ -469,6 +469,7 @@ fn test_server_new_without_the_checksums() {
 /// made under a file.
 #[test]
 fn test_server_start_fails_without_its_manifest() {
+    let _ports = ports();
     let dir = DataDir::new("file");
     fs::create_dir_all(&dir.0).unwrap();
     let file = dir.0.join("file");
@@ -481,6 +482,7 @@ fn test_server_start_fails_without_its_manifest() {
 
 #[test]
 fn test_server_start_on_runs_on_its_host() {
+    let _ports = ports();
     let simulation = Simulation::new(1);
     let runtime = simulation.runtime();
     let network = Rc::new(Network::default());
@@ -569,6 +571,7 @@ fn test_server_start_on_runs_on_its_host() {
 
 #[test]
 fn test_server_start_on_refuses_authentication_on_a_port() {
+    let _ports = ports();
     let simulation = Simulation::new(1);
     let network = Rc::new(Network::default());
     let host = TestHost::new(&network, simulation.node());
@@ -586,6 +589,7 @@ fn test_server_start_on_refuses_authentication_on_a_port() {
 
 #[test]
 fn test_server_start_on_fails_as_its_host() {
+    let _ports = ports();
     let simulation = Simulation::new(1);
     let network = Rc::new(Network::default());
     let host = TestHost::new(&network, simulation.node());
@@ -606,6 +610,7 @@ fn test_server_start_on_fails_as_its_host() {
 
 #[test]
 fn test_server_start_on_fails_when_its_cores_crash() {
+    let _ports = ports();
     let simulation = Simulation::new(1);
     let network = Rc::new(Network::default());
     let mut host = TestHost::new(&network, simulation.node());
@@ -624,6 +629,7 @@ fn test_server_start_on_fails_when_its_cores_crash() {
 /// directory.
 #[test]
 fn test_server_start_fills_the_defaults() {
+    let _ports = ports();
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let mut options = Options::default();
@@ -655,6 +661,7 @@ fn test_server_start_fills_the_defaults() {
 /// writes anything, the `MANIFEST` included.
 #[test]
 fn test_server_start_rejects_same_wal_and_data_dir() {
+    let _ports = ports();
     let dir = DataDir::new("same-dir");
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
@@ -1591,7 +1598,7 @@ fn test_server_reconfigures_log_level() {
     let _ports = ports();
     let dir = DataDir::new("reconfigure");
     let options = options(1, &dir);
-    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
+    oxia_logging::configure_logger(tracing::Level::ERROR, false);
     let (publish, watch) = tokio::sync::watch::channel(options.clone());
     let server = Server::new_with_options_watch(watch).unwrap();
     assert!(!tracing::enabled!(tracing::Level::DEBUG));
@@ -1640,6 +1647,7 @@ fn test_server_start_fails_when_a_core_panics() {
 /// of files it lowers.
 #[test]
 fn test_server_start_fails_when_compio_fails() {
+    let _ports = ports();
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let dir = DataDir::new("compio");
@@ -2015,10 +2023,11 @@ fn get_metrics(port: u16) -> String {
     response
 }
 
-/// Held by each test that binds ports, while it runs, as Go runs the tests of
-/// a package one at a time: a port that a test frees stays free until it
-/// binds it again.
-fn ports() -> MutexGuard<'static, ()> {
+/// Held by each test that binds ports or starts a server, while it runs, as Go
+/// runs the tests of a package one at a time: a port that a test frees stays
+/// free until it binds it again, and the metrics, which are the process's, are
+/// those of one test's servers.
+pub(crate) fn ports() -> MutexGuard<'static, ()> {
     static PORTS: Mutex<()> = Mutex::new(());
     PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }

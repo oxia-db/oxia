@@ -1,0 +1,335 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::poll_fn;
+use std::net::{IpAddr, Ipv4Addr};
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
+
+use buffa::{Message, MessageField};
+use bytes::Bytes;
+use http::HeaderMap;
+use oxia_constant::{DEFAULT_NAMESPACE, METADATA_INSTANCE_ID};
+use oxia_grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::{
+    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
+};
+use oxia_proto::replication::{
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, GetStatusRequest, GetStatusResponse,
+    HandshakeRequest, NewTermRequest, NewTermResponse, ServingStatus,
+};
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::grpcmetrics::RpcType;
+
+use super::cluster::Cluster;
+
+#[cfg(test)]
+mod tests;
+
+/// The shard of the default namespace that the coordinator drives.
+pub const SHARD: i64 = 0;
+
+const INSTANCE: &str = "simulation";
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+const QUORUM_FENCING_GRACE_PERIOD: Duration = Duration::from_millis(100);
+
+/// What Go's coordinator does to the data servers of a [`Cluster`] for one
+/// shard, whose ensemble is every server: it elects a leader as
+/// `election_default.go` does, and fences and adds the followers that missed
+/// the election, as its `fenceNewTermAndAddFollower`.
+///
+/// Its state, the term and the leader, stays in memory: it doesn't crash.
+pub struct Coordinator<'c> {
+    cluster: &'c Cluster,
+    pool: ClientPool,
+    term: Cell<i64>,
+    leader: Cell<Option<usize>>,
+    elected: RefCell<Vec<(i64, usize)>>,
+}
+
+impl<'c> Coordinator<'c> {
+    /// The coordinator of `cluster`, on a machine of its own.
+    pub fn new(cluster: &'c Cluster) -> Self {
+        let dialer = cluster
+            .network()
+            .dialer(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 254)));
+        let instance =
+            Rc::new(|| HashMap::from([(METADATA_INSTANCE_ID.to_owned(), INSTANCE.to_owned())]));
+        let pool = ClientPool::new(cluster.runtime(), None, Some(instance)).with_dialer(dialer);
+        Coordinator {
+            cluster,
+            pool,
+            term: Cell::new(0),
+            leader: Cell::new(None),
+            elected: RefCell::default(),
+        }
+    }
+
+    /// The term of the last election.
+    pub fn term(&self) -> i64 {
+        self.term.get()
+    }
+
+    /// The server that the last election that succeeded made the leader.
+    pub fn leader(&self) -> Option<usize> {
+        self.leader.get()
+    }
+
+    /// Each leader that it elected, with its term, in their order.
+    pub fn elected(&self) -> Vec<(i64, usize)> {
+        self.elected.borrow().clone()
+    }
+
+    /// Elects a leader in a new term, as Go's `election.Start`: fences every
+    /// server with `NewTerm`, and once a majority is fenced, makes the one
+    /// with the highest head entry the leader, with the others fenced as its
+    /// followers, and tells every server.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when less than a majority is fenced, or the status that
+    /// `BecomeLeader` failed with.
+    pub async fn elect(&self) -> Result<usize, Status> {
+        self.leader.set(None);
+        let term = self.term.get() + 1;
+        self.term.set(term);
+        let heads = self.fence_quorum(term).await;
+        if heads.len() < self.cluster.len() / 2 + 1 {
+            let message = format!(
+                "quorum not reached: {} of {}",
+                heads.len(),
+                self.cluster.len()
+            );
+            return Err(Status::new(Code::Unavailable, message));
+        }
+        let head = |response: &NewTermResponse| {
+            let head = response
+                .head_entry_id
+                .as_option()
+                .cloned()
+                .unwrap_or_default();
+            (head.term, head.offset)
+        };
+        let (leader, _) = heads
+            .iter()
+            .max_by_key(|(i, response)| (head(response), std::cmp::Reverse(*i)))
+            .expect("checked: a majority");
+        let leader = *leader;
+        let followers = heads.iter().filter(|(i, _)| *i != leader);
+        let request = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: SHARD,
+            term,
+            replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
+            follower_maps: followers
+                .clone()
+                .map(|(i, response)| (self.cluster.internal_address(*i), entry(response)))
+                .collect(),
+            follower_commit_offsets: followers
+                .filter_map(|(i, response)| {
+                    Some((self.cluster.internal_address(*i), response.commit_offset?))
+                })
+                .collect(),
+            ..BecomeLeaderRequest::default()
+        };
+        self.call(leader, "BecomeLeader", &request).await?;
+        self.leader.set(Some(leader));
+        self.elected.borrow_mut().push((term, leader));
+        for i in 0..self.cluster.len() {
+            let _ = self.push_assignments(i, leader).await;
+        }
+        Ok(leader)
+    }
+
+    /// Fences server `i` in the current term and adds it to the leader's
+    /// followers, as Go's `fenceNewTermAndAddFollower`, unless it follows the
+    /// leader already.
+    ///
+    /// # Errors
+    ///
+    /// `FailedPrecondition` when no leader is elected, or the status of the
+    /// call that failed.
+    pub async fn add_follower(&self, i: usize) -> Result<(), Status> {
+        let Some(leader) = self.leader.get() else {
+            return Err(Status::new(Code::FailedPrecondition, "no leader"));
+        };
+        let term = self.term.get();
+        let following = self
+            .status(i)
+            .await
+            .is_ok_and(|status| status.term == term && status.status == ServingStatus::FOLLOWER);
+        if following {
+            return Ok(());
+        }
+        let response = self.fence(i, term).await?;
+        let request = AddFollowerRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: SHARD,
+            term,
+            follower_name: self.cluster.internal_address(i).into(),
+            follower_head_entry_id: MessageField::some(entry(&response)),
+            follower_commit_offset: response.commit_offset,
+            ..AddFollowerRequest::default()
+        };
+        self.call(leader, "AddFollower", &request).await?;
+        Ok(())
+    }
+
+    /// Whether the leader still leads in the current term.
+    pub async fn leader_serves(&self) -> bool {
+        let Some(leader) = self.leader.get() else {
+            return false;
+        };
+        let status = self.status(leader).await;
+        status.is_ok_and(|status| {
+            status.term == self.term.get() && status.status == ServingStatus::LEADER
+        })
+    }
+
+    /// The status of server `i` for the shard.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with.
+    pub async fn status(&self, i: usize) -> Result<GetStatusResponse, Status> {
+        let request = GetStatusRequest {
+            shard: SHARD,
+            ..GetStatusRequest::default()
+        };
+        let response = self.call(i, "GetStatus", &request).await?;
+        decode(&response)
+    }
+
+    async fn fence_quorum(&self, term: i64) -> Vec<(usize, NewTermResponse)> {
+        let count = self.cluster.len();
+        let majority = count / 2 + 1;
+        let mut fences: Vec<_> = (0..count).map(|i| Box::pin(self.fence(i, term))).collect();
+        let mut done = vec![false; count];
+        let mut heads = Vec::new();
+        let mut grace = None;
+        poll_fn(|cx| {
+            for (i, fence) in fences.iter_mut().enumerate() {
+                if !done[i]
+                    && let Poll::Ready(fenced) = fence.as_mut().poll(cx)
+                {
+                    done[i] = true;
+                    heads.extend(fenced.ok().map(|head| (i, head)));
+                }
+            }
+            if done.iter().all(|done| *done) {
+                return Poll::Ready(());
+            }
+            if heads.len() >= majority {
+                let runtime = self.cluster.runtime();
+                let grace = grace
+                    .get_or_insert_with(|| Box::pin(runtime.sleep(QUORUM_FENCING_GRACE_PERIOD)));
+                return grace.as_mut().poll(cx);
+            }
+            Poll::Pending
+        })
+        .await;
+        heads.sort_by_key(|(i, _)| *i);
+        heads
+    }
+
+    async fn fence(&self, i: usize, term: i64) -> Result<NewTermResponse, Status> {
+        let handshake = HandshakeRequest {
+            instance_id: INSTANCE.into(),
+            ..HandshakeRequest::default()
+        };
+        self.call(i, "Handshake", &handshake).await?;
+        let request = NewTermRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: SHARD,
+            term,
+            ..NewTermRequest::default()
+        };
+        decode(&self.call(i, "NewTerm", &request).await?)
+    }
+
+    async fn push_assignments(&self, i: usize, leader: usize) -> Result<(), Status> {
+        let assignment = ShardAssignment {
+            shard: SHARD,
+            leader: self.cluster.public_address(leader).into_bytes(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![assignment],
+            ..NamespaceShardsAssignment::default()
+        };
+        let assignments = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            allowed_authorities: (0..self.cluster.len())
+                .map(|i| self.cluster.public_address(i).into_bytes())
+                .collect(),
+            ..ShardAssignments::default()
+        };
+        let connection = self
+            .pool
+            .get_replication_rpc(&self.cluster.internal_address(i))?;
+        let method = "/replication.OxiaCoordination/PushShardAssignments";
+        let stream = connection
+            .new_stream(
+                method,
+                RpcType::ClientStream,
+                HeaderMap::new(),
+                Some(RPC_TIMEOUT),
+            )
+            .await?;
+        stream.send_msg(assignments.encode_to_bytes()).await?;
+        stream.close_send();
+        while stream.recv_msg().await?.is_some() {}
+        Ok(())
+    }
+
+    async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
+        let connection = self
+            .pool
+            .get_replication_rpc(&self.cluster.internal_address(i))?;
+        let method = format!("/replication.OxiaCoordination/{method}");
+        let request = request.encode_to_bytes();
+        let timeout = Some(RPC_TIMEOUT);
+        connection
+            .invoke(&method, request, HeaderMap::new(), timeout)
+            .await
+    }
+}
+
+impl std::fmt::Debug for Coordinator<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Coordinator")
+            .field("term", &self.term.get())
+            .field("leader", &self.leader.get())
+            .finish_non_exhaustive()
+    }
+}
+
+fn entry(response: &NewTermResponse) -> EntryId {
+    response
+        .head_entry_id
+        .as_option()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M, Status> {
+    M::decode_from_slice(bytes).map_err(|error| Status::new(Code::Internal, error.to_string()))
+}

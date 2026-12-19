@@ -1,0 +1,232 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Oxia's errors, as Go's `common/constant/errors.go`. The status of each has
+//! its code, and a `google.rpc.ErrorInfo` of the domain `oxia.io` with its
+//! reason, which the clients act on, and the hint of a shard's leader
+//! (docs/rust/4-compatibility.md §1).
+//!
+//! The data server answers with these statuses, and reads those of its
+//! followers. Go's `IsRetryable` and the getters of the metadata are the
+//! clients', and the hint of the coordinator's leader is the coordinator's.
+
+use buffa::Message;
+use buffa_types::google::protobuf::Any;
+use oxia_proto::google::rpc::ErrorInfo;
+
+use oxia_grpc::{Code, Status};
+
+#[cfg(test)]
+mod tests;
+
+/// The domain of the `ErrorInfo` of Oxia's errors.
+const DOMAIN: &str = "oxia.io";
+
+/// The reason that Go gives a gRPC status that a call passes on.
+const REASON_UNKNOWN: &str = "UNKNOWN";
+
+/// One of Oxia's protocol errors, as Go's `ErrXxx` of `common/constant`: the
+/// errors that a client tells apart, by the reason in the status of a call.
+/// Their text, and the code and the reason of their status, are Go's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ProtocolError {
+    /// `ErrAborted`.
+    #[error("oxia: operation was aborted")]
+    Aborted,
+    /// `ErrInvalidSessionTimeout`.
+    #[error("oxia: invalid session timeout")]
+    InvalidSessionTimeout,
+    /// `ErrSessionNotFound`.
+    #[error("oxia: session not found")]
+    SessionNotFound,
+    /// `ErrNamespaceNotFound`.
+    #[error("oxia: namespace not found")]
+    NamespaceNotFound,
+    /// `ErrShardNotFound`.
+    #[error("oxia: shard not found")]
+    ShardNotFound,
+    /// `ErrInvalidTerm`.
+    #[error("oxia: invalid term")]
+    InvalidTerm,
+    /// `ErrInvalidStatus`.
+    #[error("oxia: invalid status")]
+    InvalidStatus,
+    /// `ErrNotificationsNotEnabled`.
+    #[error("oxia: notifications not enabled on namespace")]
+    NotificationsNotEnabled,
+    /// `ErrNodeIsNotMember`.
+    #[error("oxia: node is not a member")]
+    NodeIsNotMember,
+    /// `ErrNodeIsNotLeader`.
+    #[error("oxia: node is not leader")]
+    NodeIsNotLeader,
+    /// `ErrNotInitialized`.
+    #[error("oxia: server not initialized yet")]
+    NotInitialized,
+    /// `ErrResourceConflict`.
+    #[error("oxia: resource conflict")]
+    ResourceConflict,
+    /// `ErrResourceUnavailable`.
+    #[error("oxia: resource unavailable")]
+    ResourceUnavailable,
+    /// `ErrUnsupportedFeatures`.
+    #[error("oxia: unsupported features")]
+    UnsupportedFeatures,
+}
+
+impl ProtocolError {
+    const ALL: [ProtocolError; 14] = [
+        ProtocolError::Aborted,
+        ProtocolError::InvalidSessionTimeout,
+        ProtocolError::SessionNotFound,
+        ProtocolError::NamespaceNotFound,
+        ProtocolError::ShardNotFound,
+        ProtocolError::InvalidTerm,
+        ProtocolError::InvalidStatus,
+        ProtocolError::NotificationsNotEnabled,
+        ProtocolError::NodeIsNotMember,
+        ProtocolError::NodeIsNotLeader,
+        ProtocolError::NotInitialized,
+        ProtocolError::ResourceConflict,
+        ProtocolError::ResourceUnavailable,
+        ProtocolError::UnsupportedFeatures,
+    ];
+
+    /// The status of an error that is this one, or wraps it, whose text is
+    /// `message`, as Go's `IntoGrpcStatusError` gives it: this error's code,
+    /// and an `ErrorInfo` with its reason and the leader's hint, if any.
+    pub fn status(self, message: impl Into<String>, leader_hint: Option<LeaderHint<'_>>) -> Status {
+        with_error_info(
+            Status::new(self.code(), message),
+            self.reason(),
+            leader_hint,
+        )
+    }
+
+    /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
+    /// of the first `ErrorInfo` of Oxia's in its details. None if it has none,
+    /// or if that one's reason is none of these errors', as `UNKNOWN` is.
+    pub fn from_status(status: &Status) -> Option<ProtocolError> {
+        let info = status
+            .details()
+            .iter()
+            .filter_map(error_info)
+            .find(|info| info.domain == DOMAIN)?;
+        ProtocolError::ALL
+            .into_iter()
+            .find(|error| error.reason() == info.reason)
+    }
+
+    fn code(self) -> Code {
+        match self {
+            ProtocolError::Aborted
+            | ProtocolError::NodeIsNotMember
+            | ProtocolError::NodeIsNotLeader => Code::Aborted,
+            ProtocolError::InvalidSessionTimeout => Code::InvalidArgument,
+            ProtocolError::SessionNotFound
+            | ProtocolError::NamespaceNotFound
+            | ProtocolError::ShardNotFound => Code::NotFound,
+            ProtocolError::InvalidTerm
+            | ProtocolError::InvalidStatus
+            | ProtocolError::NotificationsNotEnabled
+            | ProtocolError::ResourceConflict
+            | ProtocolError::UnsupportedFeatures => Code::FailedPrecondition,
+            ProtocolError::NotInitialized | ProtocolError::ResourceUnavailable => Code::Unavailable,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            ProtocolError::Aborted => "ABORTED",
+            ProtocolError::InvalidSessionTimeout => "INVALID_SESSION_TIMEOUT",
+            ProtocolError::SessionNotFound => "SESSION_NOT_FOUND",
+            ProtocolError::NamespaceNotFound => "NAMESPACE_NOT_FOUND",
+            ProtocolError::ShardNotFound => "SHARD_NOT_FOUND",
+            ProtocolError::InvalidTerm => "INVALID_TERM",
+            ProtocolError::InvalidStatus => "INVALID_STATUS",
+            ProtocolError::NotificationsNotEnabled => "NOTIFICATIONS_NOT_ENABLED",
+            ProtocolError::NodeIsNotMember => "NODE_IS_NOT_MEMBER",
+            ProtocolError::NodeIsNotLeader => "NODE_IS_NOT_LEADER",
+            ProtocolError::NotInitialized => "NOT_INITIALIZED",
+            ProtocolError::ResourceConflict => "RESOURCE_CONFLICT",
+            ProtocolError::ResourceUnavailable => "RESOURCE_UNAVAILABLE",
+            ProtocolError::UnsupportedFeatures => "UNSUPPORTED_FEATURES",
+        }
+    }
+}
+
+/// The status of the error, with its own text.
+impl From<ProtocolError> for Status {
+    fn from(error: ProtocolError) -> Self {
+        error.status(error.to_string(), None)
+    }
+}
+
+/// The leader of a shard, which a status tells the client to go to, as Go's
+/// `WithLeaderHint`.
+#[derive(Debug, Clone, Copy)]
+pub struct LeaderHint<'a> {
+    /// The shard.
+    pub shard: i64,
+    /// The address of its leader, as the assignments name it. The status
+    /// carries no hint when it is empty, as when they name none.
+    pub leader: &'a str,
+}
+
+/// `status` as Go's `IntoGrpcStatusError` gives a gRPC status that a call
+/// passes on, such as the error of a stream: with an `ErrorInfo` of the reason
+/// `UNKNOWN` after its details, unless its code is `Code::Ok`. The statuses of
+/// the server's own checks, such as of a request without a shard id, have no
+/// details: Go doesn't pass them through it.
+#[must_use]
+pub fn with_unknown_reason(status: Status) -> Status {
+    with_error_info(status, REASON_UNKNOWN, None)
+}
+
+/// `status` with an `ErrorInfo` of Oxia's after its details, as Go's
+/// `withErrorInfoDetails` adds it: `reason`, and the leader's hint, if any.
+fn with_error_info(status: Status, reason: &str, leader_hint: Option<LeaderHint<'_>>) -> Status {
+    let mut info = ErrorInfo {
+        reason: reason.to_owned(),
+        domain: DOMAIN.to_owned(),
+        ..Default::default()
+    };
+    if let Some(LeaderHint { shard, leader }) = leader_hint
+        && !leader.is_empty()
+    {
+        info.metadata.insert("shard".to_owned(), shard.to_string());
+        info.metadata.insert("leader".to_owned(), leader.to_owned());
+    }
+    status.with_detail(Any {
+        type_url: ErrorInfo::TYPE_URL.to_owned(),
+        value: info.encode_to_bytes(),
+        ..Default::default()
+    })
+}
+
+/// The `ErrorInfo` in `detail`, which grpc-go recognizes by the name after the
+/// last `/` of the URL of its type. None if it holds another message, or one
+/// that doesn't decode.
+fn error_info(detail: &Any) -> Option<ErrorInfo> {
+    if type_name(&detail.type_url) != type_name(ErrorInfo::TYPE_URL) {
+        return None;
+    }
+    ErrorInfo::decode_from_slice(&detail.value).ok()
+}
+
+/// The name of the message in the URL of a type, as Go's `FindMessageByURL`
+/// takes it: what follows the last `/`.
+fn type_name(url: &str) -> &str {
+    url.rsplit_once('/').map_or(url, |(_, name)| name)
+}
