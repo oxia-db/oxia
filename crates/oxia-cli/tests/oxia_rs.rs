@@ -238,6 +238,45 @@ fn test_standalone_returns_its_errors() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_health_checks_the_readiness_of_a_standalone_server() {
+    let dir = TempDir::new("health");
+    let wal = dir.path("wal");
+    let data = dir.path("db");
+    let server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &wal,
+        "--data-dir",
+        &data,
+    ]);
+    server.wait_for("Started the standalone server");
+    let port = format!("--port={}", server.public_port());
+    let health =
+        |args: &[&str]| oxia_rs(&[&["health", "--host=127.0.0.1", &port][..], args].concat());
+
+    let out = health(&["--service=oxia-readiness"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let out = health(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let out = health(&["--service=missing"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.starts_with("Error: ") && stderr.contains("unknown service"),
+        "{stderr}"
+    );
+    server.stop("TERM");
+
+    let out = health(&[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
 /// A process of `oxia-rs`, whose output is collected as it comes.
 #[cfg(target_os = "linux")]
 struct RunningServer {
