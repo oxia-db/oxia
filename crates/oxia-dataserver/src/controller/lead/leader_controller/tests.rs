@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, KeyComparisonType, Status,
+    DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
+    PutRequest, ReadRequest, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::replication::{
@@ -22,12 +24,13 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use std::time::Duration;
 
 use super::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, put, puts};
+use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
 use crate::db::{NoOpCallback, Rejection};
 
 const NAMESPACE: &str = "default";
@@ -42,6 +45,8 @@ fn test_leader_controller_not_initialized() {
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         assert_eq!(err.to_string(), "oxia: node is not leader");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.sync().await.unwrap();
         lc.close().await.unwrap();
     });
@@ -88,9 +93,10 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(version.version_id, 0);
         assert_ne!(version.created_timestamp, 0);
         assert_eq!(version.created_timestamp, version.modified_timestamp);
-        let found = get(&lc.db().unwrap(), "a").await;
-        assert_eq!(found.status, Status::OK);
-        assert_eq!(found.value.as_deref(), Some(&b"value-a"[..]));
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
         assert_eq!(lc.commit_offset(), 0);
 
         let response = new_term(&lc, 2).await.unwrap();
@@ -98,6 +104,8 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(lc.term(), 2);
         assert_eq!(lc.status(), ServingStatus::FENCED);
         let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.close().await.unwrap();
     });
@@ -343,9 +351,10 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(lc.applied_offset.get(), 3);
         assert_eq!(next_offset(&lc), 4);
         for key in ["key-0", "key-1", "key-2"] {
-            let found = get(&lc.db().unwrap(), key).await;
-            assert_eq!(found.status, Status::OK, "{key}");
-            assert_eq!(found.value.as_deref(), Some(&b"v"[..]));
+            let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].status, Status::OK, "{key}");
+            assert_eq!(results[0].value.as_deref(), Some(&b"v"[..]));
         }
 
         let response = new_term(&lc, 3).await.unwrap();
@@ -491,9 +500,10 @@ fn test_leader_controller_write() {
             assert_eq!(version.created_timestamp, version.modified_timestamp);
         }
         for key in ["a", "b"] {
-            let found = get(&lc.db().unwrap(), key).await;
-            assert_eq!(found.status, Status::OK, "{key}");
-            assert_eq!(found.value.as_deref(), Some(key.as_bytes()));
+            let found = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].status, Status::OK, "{key}");
+            assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
         }
         assert_eq!(lc.applied_offset.get(), 1);
 
@@ -528,17 +538,16 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        let db = lc.db().unwrap();
-        let found = get(&db, "b").await;
-        assert_eq!(found.status, Status::OK);
-        assert_eq!(found.value.as_deref(), Some(&b"b"[..]));
         let higher = GetRequest {
             key: "s-".into(),
             comparison_type: KeyComparisonType::HIGHER.into(),
             ..GetRequest::default()
         };
+        let results = read_all(&lc, vec![get_value("b"), higher]).await.unwrap();
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"b"[..]));
         assert_eq!(
-            get_with(&db, &higher).await.key.as_deref(),
+            results[1].key.as_deref(),
             Some(&b"s-00000000000000000001-00000000000000000001"[..])
         );
 
@@ -550,10 +559,9 @@ fn test_leader_controller_rejected_write() {
             ),
             "{err}"
         );
-        assert_eq!(db.read_commit_offset().await.unwrap(), 4);
+        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
         assert_eq!(lc.applied_offset.get(), 4);
         write(&lc, "c").await.unwrap();
-        drop(db);
         lc.close().await.unwrap();
     });
 }
@@ -579,11 +587,19 @@ fn test_leader_controller_write_larger_than_wal_segment() {
             );
             assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
         }
-        let db = lc.db().unwrap();
-        assert_eq!(get(&db, "large").await.status, Status::KEY_NOT_FOUND);
-        assert_eq!(get(&db, "a").await.value.as_deref(), Some(&b"a"[..]));
-        assert_eq!(get(&db, "b").await.value.as_deref(), Some(&b"b"[..]));
-        drop(db);
+        let gets = vec![
+            GetRequest {
+                key: "large".into(),
+                ..GetRequest::default()
+            },
+            get_value("a"),
+            get_value("b"),
+        ];
+        let results = read_all(&lc, gets).await.unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].status, Status::KEY_NOT_FOUND);
+        assert_eq!(results[1].value.as_deref(), Some(&b"a"[..]));
+        assert_eq!(results[2].value.as_deref(), Some(&b"b"[..]));
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
@@ -966,6 +982,193 @@ fn test_leader_controller_logs() {
 }
 
 #[test]
+fn test_leader_controller_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        assert_eq!(list(&lc, "/a", "/c", false).await, ["/a", "/b"]);
+        assert!(list(&lc, "/y", "/z", false).await.is_empty());
+        assert_eq!(list(&lc, "/a", "/c", true).await, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let keys = ["/a", "/b", "/c", "/d"];
+        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+            .await
+            .unwrap();
+
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", false).await);
+        assert_eq!(results, ["/a", "/b"]);
+        assert!(range_scan(&lc, "/y", "/z", false).await.is_empty());
+        let results = scanned_keys(range_scan(&lc, "/a", "/c", true).await);
+        assert_eq!(results, ["/a", "/b", "/c"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_close_waits_for_inflight_read() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let (first_started, release_first, first) = blocked_read(&env, &lc);
+        let (second_started, release_second, second) = blocked_read(&env, &lc);
+        first_started.await.unwrap();
+        second_started.await.unwrap();
+        let closed = Rc::new(Cell::new(false));
+        let close = env.runtime.spawn({
+            let (lc, closed) = (Rc::clone(&lc), Rc::clone(&closed));
+            async move {
+                let result = lc.close().await;
+                closed.set(true);
+                result
+            }
+        });
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !closed.get(),
+            "close returned while two reads were in flight"
+        );
+
+        release_first.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), 2);
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!closed.get(), "close returned while a read was in flight");
+
+        release_second.send(()).unwrap();
+        close.await.unwrap();
+        assert_eq!(second.await.unwrap(), 2);
+    });
+}
+
+#[test]
+fn test_secondary_indices_list() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        assert_eq!(index_list(&lc, "my-idx", "1", "3").await, ["/b", "/c"]);
+        assert!(index_list(&lc, "wrong-idx", "/a", "/d").await.is_empty());
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = index_list(&lc, "my-idx", "0", "99999").await;
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        assert_eq!(index_list(&lc, "my-idx", "0", "99999").await, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_range_scan() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+
+        let results = index_range_scan(&lc, "my-idx", "1", "3").await;
+        let records: Vec<_> = results
+            .iter()
+            .map(|r| {
+                (
+                    r.key.clone(),
+                    r.value.clone(),
+                    r.secondary_index_key.clone(),
+                )
+            })
+            .collect();
+        let record = |key: &str, value: &str| {
+            let value = Some(value.as_bytes().to_vec());
+            (Some(key.as_bytes().to_vec()), value.clone(), value)
+        };
+        assert_eq!(records, [record("/b", "1"), record("/c", "2")]);
+        assert!(
+            index_range_scan(&lc, "wrong-idx", "/a", "/d")
+                .await
+                .is_empty()
+        );
+
+        lc.write(delete("/b")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/a", "/c", "/d", "/e"]);
+
+        lc.write(delete_range("/a", "/d")).await.unwrap();
+        let keys = scanned_keys(index_range_scan(&lc, "my-idx", "0", "99999").await);
+        assert_eq!(keys, ["/d", "/e"]);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_secondary_indices_get() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(indexed_puts()).await.unwrap();
+        let get = GetRequest {
+            key: b"2".to_vec(),
+            include_value: true,
+            secondary_index_name: Some(b"my-idx".to_vec()),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get]).await.unwrap();
+        assert_eq!(results[0].key.as_deref(), Some(&b"/c"[..]));
+        assert_eq!(results[0].value.as_deref(), Some(&b"2"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_error_status() {
+    let status = GrpcStatus::from(LeaderError::InvalidTerm {
+        term: 1,
+        current: 2,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidTerm)
+    );
+    let status = GrpcStatus::from(LeaderError::UnsupportedFeatures {
+        term: 1,
+        features: vec![EnumValue::from(999)],
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::UnsupportedFeatures)
+    );
+    let status = GrpcStatus::from(LeaderError::NotLeader);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::NodeIsNotLeader)
+    );
+    let status = GrpcStatus::from(LeaderError::InvalidStatus {
+        status: ServingStatus::FENCED,
+    });
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::InvalidStatus)
+    );
+    let status = GrpcStatus::from(LeaderError::Closed);
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::ResourceUnavailable)
+    );
+    let status = GrpcStatus::from(LeaderError::Replication {
+        replication_factor: 2,
+    });
+    assert_eq!(status.code(), Code::Unknown);
+}
+
+#[test]
 fn test_db_provider() {
     simulate(async |env| {
         let db = Rc::new(env.open_db().await);
@@ -1208,6 +1411,165 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 
 async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, LeaderError> {
     lc.write(puts(vec![put(key, key)])).await
+}
+
+async fn read_all(lc: &Lc, gets: Vec<GetRequest>) -> Result<Vec<GetResponse>, LeaderError> {
+    let request = ReadRequest {
+        shard: Some(SHARD),
+        gets,
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut results = Vec::new();
+    lc.read(&view, async |response: &GetResponse| {
+        results.push(response.clone());
+        Ok(())
+    })
+    .await?;
+    Ok(results)
+}
+
+type BlockedRead = (
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    JoinHandle<Result<usize, LeaderError>>,
+);
+
+fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
+    let (started, read_started) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let read = env.runtime.spawn({
+        let lc = Rc::clone(lc);
+        async move {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: vec![get_value("a"), get_value("a")],
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let (mut started, mut released) = (Some(started), Some(released));
+            let mut count = 0;
+            lc.read(&view, async |_: &GetResponse| {
+                count += 1;
+                if let Some(started) = started.take() {
+                    started.send(()).unwrap();
+                    released.take().unwrap().await.unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .map(|()| count)
+        }
+    });
+    (read_started, release, read)
+}
+
+async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn range_scan(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn index_list(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+async fn index_range_scan(lc: &Lc, index: &str, start: &str, end: &str) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        secondary_index_name: Some(index.as_bytes()),
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+async fn range_scan_with(lc: &Lc, request: &RangeScanRequestView<'_>) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.range_scan(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
+}
+
+fn indexed_puts() -> WriteRequest {
+    let indexed = ["/a", "/b", "/c", "/d", "/e"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| PutRequest {
+            secondary_indexes: vec![SecondaryIndex {
+                index_name: b"my-idx".to_vec(),
+                secondary_key: i.to_string().into_bytes(),
+                ..SecondaryIndex::default()
+            }],
+            ..put(key, i.to_string())
+        })
+        .collect();
+    puts(indexed)
+}
+
+fn delete(key: &str) -> WriteRequest {
+    WriteRequest {
+        deletes: vec![DeleteRequest {
+            key: key.as_bytes().to_vec(),
+            ..DeleteRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+fn delete_range(start: &str, end: &str) -> WriteRequest {
+    WriteRequest {
+        delete_ranges: vec![DeleteRangeRequest {
+            start_inclusive: start.as_bytes().to_vec(),
+            end_exclusive: end.as_bytes().to_vec(),
+            ..DeleteRangeRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
 }
 
 async fn entries(lc: &Lc) -> Vec<LogEntry> {

@@ -14,11 +14,12 @@
 
 //! The leader of a shard, as `leader_controller.go` is in Go: here its life,
 //! from opening the shard to leading it with no followers, and closing it,
-//! and its writes.
+//! and its writes and reads.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 use std::time::UNIX_EPOCH;
@@ -27,7 +28,11 @@ use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_common::rpc::grpc::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::{
+    GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest,
+    WriteResponse,
+};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::{
     BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature, LogEntry, LogEntryView,
@@ -35,12 +40,16 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, Notify, RwLock, oneshot};
 
 use super::WrapperUpdateCallback;
 use super::quorum_ack_tracker::{ProgressWaiter, QuorumAckError, QuorumAckTracker};
+use super::secondary_indexes::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
+use crate::db::kvstore::GetBuf;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
@@ -63,10 +72,10 @@ const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 /// entries, in their order, with no other proposal in between. The writer then
 /// syncs the log, and waits for its entry to be applied.
 ///
-/// Not ported yet: the followers and the observers, the reads, the sessions,
-/// the retries of an entry that fails to apply, the notifications and the
-/// sequences, the freeze and the splits, the checkpoints, the record of the
-/// checksums, the status, and the metrics.
+/// Not ported yet: the followers and the observers, the sessions, the retries
+/// of an entry that fails to apply, the notifications and the sequences, the
+/// freeze and the splits, the checkpoints, the record of the checksums, the
+/// status, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs> {
     namespace: String,
@@ -83,6 +92,8 @@ pub struct LeaderController<F: Fs> {
     /// The turn of the proposals, which take their offsets and are appended to
     /// the log one at a time, as Go's `proposeMu`.
     proposing: Mutex<()>,
+    /// The reads in flight, which the close waits for.
+    reads: Reads,
     /// What the changes of term and of role change. No borrow of it is held
     /// across a wait.
     state: RefCell<State>,
@@ -157,6 +168,7 @@ impl<F: Fs + 'static> LeaderController<F> {
             applied_offset,
             role: RwLock::new(()),
             proposing: Mutex::new(()),
+            reads: Reads::default(),
             state: RefCell::new(State {
                 status,
                 term,
@@ -598,6 +610,7 @@ impl<F: Fs + 'static> LeaderController<F> {
     async fn shut_down(&self, delete: bool) -> Result<(), LeaderError> {
         self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
         self.stop_leading().await;
+        self.reads.wait_idle().await;
         let Some(db) = self.db.borrow_mut().take() else {
             return Ok(());
         };
@@ -607,7 +620,7 @@ impl<F: Fs + 'static> LeaderController<F> {
             self.wal.close().await
         };
         // The log's trimming held the database only weakly, and it ended
-        // with the log; the applier ended before
+        // with the log; the applier and the reads ended before
         if let Some(db) = Rc::into_inner(db) {
             if delete {
                 db.delete().await?;
@@ -637,6 +650,139 @@ impl<F: Fs + 'static> LeaderController<F> {
     fn now_millis(&self) -> u64 {
         let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+/// The reads in flight, which the close of the shard waits for, as Go's
+/// `waitGroup`.
+#[derive(Debug, Default)]
+struct Reads {
+    count: Cell<usize>,
+    idle: Notify,
+}
+
+impl Reads {
+    async fn wait_idle(&self) {
+        loop {
+            let idle = pin!(self.idle.notified());
+            if self.count.get() == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+struct ReadGuard<'a>(&'a Reads);
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        let count = self.0.count.get() - 1;
+        self.0.count.set(count);
+        if count == 0 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl<F: Fs + 'static> LeaderController<F> {
+    fn start_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
+        if self.state.borrow().status != ServingStatus::LEADER {
+            return Err(LeaderError::NotLeader);
+        }
+        self.reads.count.set(self.reads.count.get() + 1);
+        Ok(ReadGuard(&self.reads))
+    }
+
+    /// Reads the records of the gets of `request`, in their order, as Go's
+    /// `Read`: each goes to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the read.
+    pub async fn read(
+        &self,
+        request: &ReadRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        let mut buf = GetBuf::new();
+        let mut index_buf = IndexGetBuf::default();
+        let mut response = GetResponse::default();
+        for get in request.gets.iter() {
+            response = GetResponse::default();
+            if get.secondary_index_name.is_some() {
+                secondary_index_get(&*self.db()?, get, &mut index_buf, &mut response).await?;
+            } else {
+                self.db()?.get(get, &mut buf, &mut response).await?;
+            }
+            on_next(&response).await?;
+        }
+        drop(response);
+        Ok(())
+    }
+
+    /// Lists the keys of `request`, in their order, as Go's `List`: each goes
+    /// to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the list.
+    pub async fn list(
+        &self,
+        request: &ListRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        if request.secondary_index_name.is_some() {
+            let mut it = secondary_index_list(&*self.db()?, request).await?;
+            while it.is_valid() {
+                on_next(it.key()).await?;
+                it.next().await?;
+            }
+        } else {
+            let mut it = self.db()?.list(request).await?;
+            while it.is_valid() {
+                on_next(it.key()).await?;
+                it.next().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Scans the records of `request`, in their order, as Go's `RangeScan`:
+    /// each goes to `on_next`, through its index if it names one.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - Those of the database, and those of `on_next`, which end the scan.
+    pub async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
+    ) -> Result<(), LeaderError> {
+        let _read = self.start_read()?;
+        if request.secondary_index_name.is_some() {
+            let mut it = secondary_index_range_scan(&*self.db()?, request).await?;
+            while it.is_valid() {
+                on_next(it.record()).await?;
+                it.next().await?;
+            }
+        } else {
+            let mut it = self.db()?.range_scan(request).await?;
+            let mut response = GetResponse::default();
+            while it.is_valid() {
+                response = GetResponse::default();
+                it.record(&mut response)?;
+                on_next(&response).await?;
+                it.next().await?;
+            }
+            drop(response);
+        }
+        Ok(())
     }
 }
 
@@ -936,6 +1082,32 @@ pub enum LeaderError {
     /// The shard is closed, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
+}
+
+/// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
+/// and the reason of its protocol error, or `Unknown` with its text.
+impl From<LeaderError> for Status {
+    fn from(error: LeaderError) -> Self {
+        let message = error.to_string();
+        let protocol = match error {
+            LeaderError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
+            LeaderError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
+            LeaderError::UnsupportedFeatures { .. } | LeaderError::MissingFeatures { .. } => {
+                ProtocolError::UnsupportedFeatures
+            }
+            LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
+            LeaderError::NotApplied { .. } | LeaderError::Closed => {
+                ProtocolError::ResourceUnavailable
+            }
+            LeaderError::EntryTooLarge { .. }
+            | LeaderError::Replication { .. }
+            | LeaderError::Wal(_)
+            | LeaderError::Db(_)
+            | LeaderError::Apply(_)
+            | LeaderError::Tracker(_) => return Status::new(Code::Unknown, message),
+        };
+        protocol.status(message, None)
+    }
 }
 
 #[cfg(test)]
