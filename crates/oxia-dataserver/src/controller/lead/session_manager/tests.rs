@@ -25,13 +25,16 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::io::oxia::proto::v1::{HashRange, Status, WriteResponse};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
-use oxia_proto::replication::{DeleteShardRequest, DeleteShardRequestView, LogEntryView};
+use oxia_proto::replication::{
+    DeleteShardRequest, DeleteShardRequestView, LogEntryView, ServingStatus,
+};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env as LeaderEnv, Lc, become_leader, new_term, simulate as leader_simulate,
+    Env as LeaderEnv, Lc, become_leader, capture_logs as leader_capture_logs, new_term,
+    simulate as leader_simulate,
 };
 use crate::controller::lead::tests::{
     Write, assert_writes, count_read_failures, index_key_of, keys, new_kv, put_records, session_of,
@@ -1586,6 +1589,62 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         }
         lc.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_session_manager_initialize_fails_when_reads_fail() {
+    let mut failures = 0;
+    let logs = leader_capture_logs(|| {
+        failures = leader_simulate(async |env| {
+            let large = "x".repeat(20 * 1024);
+            let lc = leader(&env, Encoder::Hierarchical, &[]).await;
+            let request = CreateSessionRequest {
+                shard: 1,
+                session_timeout_ms: 60_000,
+                client_identity: large.clone().into(),
+                ..CreateSessionRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
+            let id = lc.create_session(&view).await.unwrap().session_id;
+            lc.write(puts(vec![put(shadow_of(99, b"orphan"), "")]))
+                .await
+                .unwrap();
+            lc.flush_db().await;
+            lc.close().await.unwrap();
+            drop(lc);
+
+            let mut failures = 0;
+            for n in 1.. {
+                let lc = env.open_cold().await;
+                new_term(&lc, 1).await.unwrap();
+                let ops = env.fs.ops();
+                env.fs.fail_at(n);
+                let led = become_leader(&lc, 1, 1, &[]).await;
+                env.fs.stop_failing();
+                let failed = env.fs.ops() - ops >= n;
+                match led {
+                    Ok(()) => lc.keep_alive(id).await.unwrap(),
+                    Err(err) => {
+                        assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                        assert_eq!(lc.status(), ServingStatus::FENCED, "{n}");
+                        failures += 1;
+                    }
+                }
+                let _ = lc.close().await;
+                if !failed {
+                    break;
+                }
+            }
+            failures
+        });
+    });
+    let initialize = logs
+        .iter()
+        .filter(|line| line.contains("Failed to initialize session manager"))
+        .count();
+    assert!(initialize > 0, "{logs:?}");
+    assert!(failures >= initialize, "{failures}");
 }
 
 #[test]

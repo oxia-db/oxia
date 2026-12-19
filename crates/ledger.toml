@@ -110,6 +110,14 @@ TestIntoGrpcStatusErrorOkStatus = { ported = "oxia_common::constant::errors::tes
 TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_common::constant::errors::tests::test_from_status_skips_foreign_error_info" }
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
+["common/failpoint"]
+TestEnableSetsTheValue = { ported = "oxia_common::failpoint::tests::test_enable_sets_the_value" }
+TestDisableRemovesTheValue = { ported = "oxia_common::failpoint::tests::test_disable_removes_the_value" }
+TestEvalWithoutValue = { ported = "oxia_common::failpoint::tests::test_eval_without_value" }
+TestEvalWithValueOfAnotherType = { ported = "oxia_common::failpoint::tests::test_eval_with_value_of_another_type" }
+TestEvalWhileEnabling = { not_applicable = "Go's registry is the process's, which a goroutine can change while another reads it. The Rust one is the thread's: no other thread reads or changes it, as test_points_of_another_thread checks." }
+# Owed: TestFailpointsTriggerDisabled, TestFailpointsFailDisabled, TestFailpointsTriggerRunsHook, TestFailpointsTriggerWithoutHook, TestFailpointsTriggerNil, TestFailpointsFailReplacesResult, TestFailpointsFailKeepsResult, TestFailpointsFailNil, for the hooks of a component, which come with the first point that needs one. TestEvalDisabled, for the registry compiled out, which only a build without the failpoints feature has.
+
 ["common/hash"]
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
 
@@ -516,7 +524,7 @@ TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete = { ported = "oxia_datas
 TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
 TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_new_follower_cursor_fails_without_room_in_the_tracker" }
 TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_restarts_when_the_follower_is_not_a_member" }
-# Owed: TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed, for its cases of the reader that fails to open and to read, which need the failpoints of the log. oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed checks the sends that fail, and those cancelled.
+TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed" }
 TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
 TestFollowerCursorKeepsStreamingWhenTheAcksEnd = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_keeps_streaming_when_the_acks_end" }
 TestFollowerCursorLogsTheEntriesAtDebugLevel = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_logs_the_entries_at_debug_level" }
@@ -527,7 +535,8 @@ TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dataserv
 TestFollowerCursor_SplitMetadata = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_split_metadata" }
 TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_observer_follower_cursor_advertises_commit_offset_at_head" }
 TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_observer_follower_cursor_seeds_child_with_an_entry" }
-# Owed: TestFollowerCursorHoldsBackTheCommitAdvertisement, TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry, for the failpoint that holds back the advertisement of the commit offset, which comes with the failpoints.
+TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_holds_back_the_commit_advertisement" }
+TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
 TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_no_follower" }
@@ -542,9 +551,9 @@ TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dataserver::controller
 TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_adding_cursors_rf5" }
 TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_no_op_cursor_acker_does_not_affect_quorum" }
 TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_clear_pending" }
-# Owed: TestQuorumAckTracker_CallbacksOffTheAckPath, for the applies of the committed entries, one at a time and in the order of their offsets, which come with the leader's task that applies them: Go's tracker queues the callbacks that apply them, the Rust one only wakes its waiters. test_cursor_acker_ack_wakes_each_waiter_once checks that the acks that commit entries wake the waiters, and run none of them.
+TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
 TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_out_of_order_wait" }
-# Owed: TestQuorumAckTracker_CloseWaitsForInFlightCallback, for the close of a term, which doesn't close the database while an entry is applied, which comes with the leader's task that applies the entries: Go's tracker runs the applies, and its close waits for the one in flight.
+TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
 TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack" }
 TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
 TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
@@ -614,7 +623,7 @@ TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close wait
 TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_session_calls_on_node_not_leading" }
 TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_reopening_key_sorting" }
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_initialize_skips_malformed_sessions" }
-# Owed: TestSessionManagerInitializeFailsWhenReadsFail, for the election that fails, which needs the failpoints of the database in the leader's tests. test_read_sessions_fails_when_reads_fail checks that the read of the sessions fails when the list of their keys or the read of an orphaned record fails.
+TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_initialize_fails_when_reads_fail" }
 TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_is_session_key" }
 TestSessionManager_ActiveSessionsMetric = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_manager_active_sessions_metric" }
@@ -670,15 +679,17 @@ TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controll
 TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter_waits_for_quorum" }
 TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter" }
 TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_session_delete_deferred_split_filter_notifications" }
-# Owed: TestSecondaryIndexes_DeferredSplitFilterRacingLastStep, for its FLOOR get, which comes with a hook of the database that runs the step after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step checks the list.
+TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step" }
+# TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
 TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_replaced_record" }
-# Owed: TestSecondaryIndexesDeferredSplitFilterRacingWrites, for its get, which comes with a hook of the database that writes after the get made its iterator. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes checks the list and the range scan.
-# Owed: TestSecondaryIndexes_DeferredSplitFilterQueryEnd, for the count of the checks of the entries and of the reads, which comes with a hook of the database. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_query_end checks the results of the list and of the gets.
+TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes" }
+# TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes_get.
+TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_query_end" }
 TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_without_feature" }
 TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
 TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter" }
 # TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter_frozen.
-# Owed: TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails, for a check of an entry that fails, which comes with a hook of the database.
+TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
 TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf2" }
 TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower" }
 TestLeaderController_AddFollowerRepeated = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_repeated" }

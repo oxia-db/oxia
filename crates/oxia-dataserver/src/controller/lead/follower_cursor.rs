@@ -30,6 +30,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use backon::ExponentialBackoff;
 use buffa::Message;
@@ -37,6 +38,7 @@ use oxia_common::constant::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, ProtocolError,
 };
+use oxia_common::failpoint;
 use oxia_common::metric::{
     Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
@@ -55,6 +57,13 @@ use crate::db::kvstore::Snapshot;
 use crate::db::{Db, DbError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::wal::{INVALID_OFFSET, Reader, Wal, WalError};
+
+/// The failpoint that holds back, for its [`Duration`], the advertisement of a
+/// commit offset to a follower at the head of the log, as Go's
+/// `followerCursor.holdBackCommitAdvertisement`: a new entry ends the wait
+/// and carries the commit offset. A test sets it to see a follower behind on
+/// the commit offset.
+pub const HOLD_BACK_COMMIT_ADVERTISEMENT: &str = "followerCursor.holdBackCommitAdvertisement";
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
 /// sends the entries of the log to the follower, from the last one that the
@@ -708,6 +717,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         waiter
             .wait_for_head_offset_or_commit_advance(current_offset + 1, last_sent_commit_offset)
             .await?;
+        if let Some(delay) = failpoint::eval::<Duration>(HOLD_BACK_COMMIT_ADVERTISEMENT) {
+            let next_entry = waiter.wait_for_head_offset(current_offset + 1);
+            if let Ok(result) = self.runtime.timeout(delay, next_entry).await {
+                result?;
+            }
+        }
         let commit_offset = self.tracker.commit_offset();
         if commit_offset <= last_sent_commit_offset || reader.has_next() {
             return Ok(last_sent_commit_offset);
