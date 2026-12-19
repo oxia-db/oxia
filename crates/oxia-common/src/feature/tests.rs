@@ -42,6 +42,16 @@ fn test_unsupported() {
     );
 }
 
+#[test]
+fn test_missing() {
+    let checksum: EnumValue<Feature> = Feature::FEATURE_DB_CHECKSUM.into();
+    assert!(missing([], &[]).is_empty());
+    assert!(missing([], &[checksum]).is_empty());
+    assert!(missing([checksum], &[checksum, UNKNOWN]).is_empty());
+    assert_eq!(missing([checksum], &[]), [checksum]);
+    assert_eq!(missing([checksum, UNKNOWN], &[checksum]), [UNKNOWN]);
+}
+
 /// Every supported feature has a bit of its own in a set, which keeps it in
 /// the order of the feature numbers.
 #[test]

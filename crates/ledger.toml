@@ -201,6 +201,21 @@ TestChecksum_LargeData = { ported = "oxia_common::crc::tests::test_checksum_larg
 ["oxiad/common/feature"]
 TestIsSupported = { ported = "oxia_common::feature::tests::test_is_supported" }
 TestUnsupported = { ported = "oxia_common::feature::tests::test_unsupported" }
+TestMissing = { ported = "oxia_common::feature::tests::test_missing" }
+TestNegotiateEmptyInput = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateSingleNode = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateAllNodesSupport = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiatePartialSupport = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateIgnoresUnknownFeature = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateHandlesDuplicates = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateNoCommonFeatures = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateOldNodeWithNoFeatures = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateNilNodeFeatures = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateMissingFeatureInfo = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateMixedVersionsRollingUpgrade = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNegotiateSecondaryIndexValidationRequiresFullUpgrade = { not_applicable = "Coordinator-side, phase 5: only the coordinator negotiates the features of an ensemble, at elections and splits; the data server never calls Negotiate, and the coordinator ports it with its tests." }
+TestNoOpSupplierReturnsNoFeatures = { not_applicable = "Coordinator-side, phase 5: NoOpSupplier is the default supplier of the data servers' features to the coordinator's split and election controllers; the data server never calls it." }
+TestEnabledErrorMatchesFeaturesChanged = { not_applicable = "Coordinator-side, phase 5: only the coordinator's election returns EnabledError, when a shard enabled features that its term did not pin; the data server reports the missing features with LeaderError instead." }
 
 ["oxiad/common/logging"]
 TestReconfigureLogger_DynamicLevelChange = { ported = "oxia_common::logging::tests::test_reconfigure_logger_dynamic_level_change" }
