@@ -152,9 +152,9 @@ TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::t
 TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::test_connection_close_stops_health_ping_in_flight" }
 
 ["common/rpc/grpcmetrics"]
-# Owed: TestUnary, for the counts of unary calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
-# Owed: TestServerStream, for the counts of server-streaming calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
-# Owed: TestBidiStream, for the counts of bidi-streaming calls on both sides, which come with the wiring of the metrics into the gRPC server and the client connection. test_method_metrics_count_a_call checks the counters that the wiring drives.
+TestUnary = { ported = "oxia_common::rpc::grpcmetrics::tests::test_unary" }
+TestServerStream = { ported = "oxia_common::rpc::grpcmetrics::tests::test_server_stream" }
+TestBidiStream = { ported = "oxia_common::rpc::grpcmetrics::tests::test_bidi_stream" }
 TestRegisterPreInitializesSeries = { ported = "oxia_common::rpc::grpcmetrics::tests::test_register_pre_initializes_series" }
 TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and code_of reads an unknown number as Unknown." }
 TestSplitMethodNameWithoutService = { ported = "oxia_common::rpc::grpcmetrics::tests::test_split_method_name_without_service" }
