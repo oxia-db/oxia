@@ -116,7 +116,6 @@ fn test_leader_controller_apply_deferred_split_filter() {
             let (failed, failure) = oneshot::channel();
             lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
             lc.sync().await.unwrap();
-            failure.await.unwrap().unwrap_err();
 
             let stopped = Rc::new(Cell::new(false));
             let deletion = {
@@ -130,6 +129,8 @@ fn test_leader_controller_apply_deferred_split_filter() {
             assert!(!stopped.get(), "the deletion stopped while the shard leads");
             new_term(&lc, 3).await.unwrap();
             deletion.await;
+            let err = failure.await.unwrap().unwrap_err();
+            assert!(matches!(err, LeaderError::NotApplied { .. }), "{err}");
 
             assert!(stopped.get());
             assert!(lc.db().unwrap().deferred_split_filter().is_some());
@@ -142,7 +143,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             line.contains("Failed to delete records outside the hash range of the shard, retrying")
         })
         .count();
-    assert!(retries >= 2, "{logs:#?}");
+    assert!(retries >= 1, "{logs:#?}");
     assert!(
         logs.iter().any(|line| line
             .contains("Stopped deleting the records outside the hash range of the shard")),
