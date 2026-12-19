@@ -22,6 +22,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# jemalloc as the global allocator, rather than the system's. A build without
+# it: `--no-default-features`. Its background threads, on Linux, give the freed
+# pages back to the system while the server is idle: without them, jemalloc only
+# returns them when it allocates again.
+default = ["jemalloc"]
+jemalloc = ["dep:tikv-jemallocator"]
+
 [[bin]]
 name = "oxia-rs"
 path = "src/main.rs"
@@ -43,6 +51,7 @@ serde.workspace = true
 serde_json.workspace = true
 # SIGINT and SIGTERM, which shut the data server down
 signal-hook.workspace = true
+tikv-jemallocator = { workspace = true, optional = true, features = ["background_threads"] }
 tracing.workspace = true
 # The changes of the options of --sconfig, which the data server applies
 tokio = { workspace = true, features = ["sync"] }

@@ -166,6 +166,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # The format of the logs (D23), which only the tests read yet. Its default
 # features add the colours, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+# The global allocator of oxia-rs: musl's, which the image links, is slow and
+# contends across the threads of the cores.
+tikv-jemallocator = "0.8.0"
 # The hash of the keys that places them in the shards, as Go's `xxh3` truncated
 # to 32 bits: only the 64-bit XXH3.
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
