@@ -37,19 +37,23 @@ use h2::client::{ResponseFuture, SendRequest};
 use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_common::hash::xxh332;
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
 use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, GetRequest, GetRequestView, GetResponse, NamespaceShardsAssignment,
-    ShardAssignment, ShardAssignments, ShardAssignmentsRequest, WriteRequest as PbWriteRequest,
+    CreateSessionRequest, GetRequest, GetRequestView, GetResponse, Int32HashRange,
+    NamespaceShardsAssignment, ReadRequest as PbReadRequest, ReadResponse, ShardAssignment,
+    ShardAssignments, ShardAssignmentsRequest, Status as PbStatus, WriteRequest as PbWriteRequest,
     WriteResponse,
 };
 use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderResponse, Feature, GetStatusRequest, GetStatusResponse,
-    LogEntryView, NewTermRequest, NewTermResponse,
+    AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
+    Feature, FreezeShardRequest, FreezeShardResponse, GetStatusRequest, GetStatusResponse,
+    LogEntryView, NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest,
+    RemoveObserverResponse,
 };
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -627,6 +631,303 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
     }
 }
 
+/// A split as Go's coordinator drives it (`shard_split_controller.go`): the
+/// children are fenced in the term of the parent, and their members observe
+/// the parent's leader, which seeds them with a snapshot and streams them its
+/// entries, filtered to their hash range; the parent is frozen once its writes
+/// are accepted, the children apply its last entry, the observers go, the
+/// parent is fenced, and the children are elected in a term of their own. The
+/// term of the parent pins FEATURE_SPLIT_DEFERRED_FILTER: the children hold
+/// all the records of their parent until their leader deletes those of the
+/// other child. Each child serves its records, from the snapshot and from the
+/// entries, and none of the other child's.
+#[test]
+fn test_server_split_as_the_coordinator_drives_it() {
+    const PARENT: i64 = 0;
+    const CHILDREN: [i64; 2] = [1, 2];
+    let _ports = ports();
+    let dirs = ["split-parent", "split-left", "split-right"].map(DataDir::new);
+    seed_shard(&dirs[0], 0..=9, 9);
+    for dir in &dirs[1..] {
+        bind_instance(dir);
+    }
+    let servers = dirs.each_ref().map(|dir| {
+        let mut options = options(1, dir);
+        options.feature_flags.authority_validation = Some(false);
+        Server::new(options).unwrap()
+    });
+    let internal = servers.each_ref().map(Server::internal_port);
+    let public = servers.each_ref().map(Server::public_port);
+    let metrics_port = servers[0].metrics.as_ref().unwrap().port();
+    let middle = u32::MAX / 2;
+    let ranges = [(0, middle), (middle + 1, u32::MAX)];
+    let records: Vec<String> = (0..10)
+        .map(|offset| format!("key-{offset}"))
+        .chain((0..10).map(|i| format!("written-{i}")))
+        .collect();
+
+    let all_records = records.clone();
+    Runtime::block_on_compio(|runtime| async move {
+        let mut coordinators = Vec::new();
+        for port in internal {
+            coordinators.push(connect(&runtime, port).await);
+        }
+        let writer = connect(&runtime, public[0]).await;
+
+        let _: NewTermResponse =
+            coordinate(&coordinators[0], NEW_TERM, &split_term(PARENT, 1)).await;
+        let become_leader = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: PARENT,
+            term: 1,
+            replication_factor: 1,
+            features_supported: SPLIT_FEATURES.map(Into::into).to_vec(),
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse =
+            coordinate(&coordinators[0], BECOME_LEADER, &become_leader).await;
+
+        for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
+            let _: NewTermResponse = coordinate(coordinator, NEW_TERM, &split_term(child, 1)).await;
+        }
+        for ((child, port), (min, max)) in CHILDREN.into_iter().zip(&internal[1..]).zip(ranges) {
+            let observer = AddFollowerRequest {
+                namespace: DEFAULT_NAMESPACE.into(),
+                shard: PARENT,
+                term: 1,
+                follower_name: format!("127.0.0.1:{port}").into(),
+                follower_head_entry_id: EntryId {
+                    term: -1,
+                    offset: -1,
+                    ..EntryId::default()
+                }
+                .into(),
+                observer: true,
+                target_shard: Some(child),
+                split_hash_range: hash_range(min, max).into(),
+                split_parent_hash_range: hash_range(0, u32::MAX).into(),
+                ..AddFollowerRequest::default()
+            };
+            let _: AddFollowerResponse =
+                coordinate(&coordinators[0], ADD_FOLLOWER, &observer).await;
+        }
+
+        for key in &records[10..] {
+            let write = PbWriteRequest {
+                shard: Some(PARENT),
+                puts: vec![put(key, format!("value-{key}"))],
+                ..PbWriteRequest::default()
+            };
+            let (call, _send) = start(&writer, WRITE, &[], &[&write.encode_to_vec()]).await;
+            let (_, (code, message, _)) = answer(call).await;
+            assert_eq!(code, "0", "{message}");
+        }
+
+        let freeze = FreezeShardRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: PARENT,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let frozen: FreezeShardResponse = coordinate(&coordinators[0], FREEZE_SHARD, &freeze).await;
+        assert!(frozen.head_offset >= 10, "{frozen:?}");
+        for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
+            let status = GetStatusRequest {
+                shard: child,
+                ..GetStatusRequest::default()
+            };
+            let mut caught_up = false;
+            for _ in 0..1000 {
+                let response: GetStatusResponse =
+                    coordinate(coordinator, GET_STATUS, &status).await;
+                if response.commit_offset >= frozen.head_offset {
+                    caught_up = true;
+                    break;
+                }
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+            assert!(caught_up, "the child {child} never applied the last entry");
+        }
+
+        let observed = |text: &str| {
+            CHILDREN
+                .into_iter()
+                .zip(&internal[1..])
+                .all(|(child, port)| {
+                    let observer_key = format!("follower=\"127.0.0.1:{port}:{child}\"");
+                    let labels = [observer_key.as_str(), "shard=\"0\""];
+                    let acked = value(text, "oxia_server_observer_ack_offset_count", &labels);
+                    let (follower, shard) = (
+                        format!("follower=\"127.0.0.1:{port}\""),
+                        format!("shard=\"{child}\""),
+                    );
+                    let labels = [follower.as_str(), shard.as_str()];
+                    let completed = value(
+                        text,
+                        "oxia_server_observer_snapshots_completed_count_total",
+                        &labels,
+                    );
+                    acked.is_some() && completed.is_some_and(|completed| completed >= 1.0)
+                })
+        };
+        let mut text = String::new();
+        for _ in 0..1000 {
+            let response = get_metrics(metrics_port);
+            text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+            if observed(&text) {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(observed(&text), "{text}");
+
+        for (child, port) in CHILDREN.into_iter().zip(&internal[1..]) {
+            let remove = RemoveObserverRequest {
+                namespace: DEFAULT_NAMESPACE.into(),
+                shard: PARENT,
+                term: 1,
+                follower_name: format!("127.0.0.1:{port}").into(),
+                target_shard: child,
+                ..RemoveObserverRequest::default()
+            };
+            let _: RemoveObserverResponse =
+                coordinate(&coordinators[0], REMOVE_OBSERVER, &remove).await;
+        }
+        let _: NewTermResponse =
+            coordinate(&coordinators[0], NEW_TERM, &split_term(PARENT, 2)).await;
+        for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
+            let _: NewTermResponse = coordinate(coordinator, NEW_TERM, &split_term(child, 2)).await;
+            let become_leader = BecomeLeaderRequest {
+                namespace: DEFAULT_NAMESPACE.into(),
+                shard: child,
+                term: 2,
+                replication_factor: 1,
+                features_supported: SPLIT_FEATURES.map(Into::into).to_vec(),
+                ..BecomeLeaderRequest::default()
+            };
+            let _: BecomeLeaderResponse =
+                coordinate(coordinator, BECOME_LEADER, &become_leader).await;
+        }
+
+        for ((child, port), (min, max)) in CHILDREN.into_iter().zip(&public[1..]).zip(ranges) {
+            let reader = connect(&runtime, *port).await;
+            let read = PbReadRequest {
+                shard: Some(child),
+                gets: records
+                    .iter()
+                    .map(|key| GetRequest {
+                        key: key.clone().into_bytes(),
+                        include_value: true,
+                        ..GetRequest::default()
+                    })
+                    .collect(),
+                ..PbReadRequest::default()
+            };
+            let (call, _send) = start(&reader, READ, &[], &[&read.encode_to_vec()]).await;
+            let (messages, (code, message, _)) = answer(call).await;
+            assert_eq!(code, "0", "{message}");
+            let gets: Vec<GetResponse> = messages
+                .iter()
+                .flat_map(|message| ReadResponse::decode_from_slice(message).unwrap().gets)
+                .collect();
+            assert_eq!(gets.len(), records.len());
+            for (key, get) in records.iter().zip(&gets) {
+                let in_range = (min..=max).contains(&xxh332(key.as_bytes()));
+                assert_eq!(
+                    get.status.as_known() == Some(PbStatus::OK),
+                    in_range,
+                    "{child} {key}"
+                );
+                if in_range {
+                    let value = if key.starts_with("key-") {
+                        "value".to_owned()
+                    } else {
+                        format!("value-{key}")
+                    };
+                    assert_eq!(
+                        get.value.as_deref(),
+                        Some(value.as_bytes()),
+                        "{child} {key}"
+                    );
+                }
+            }
+        }
+
+        for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
+            let status = GetStatusRequest {
+                shard: child,
+                ..GetStatusRequest::default()
+            };
+            let mut deleted = false;
+            for _ in 0..1000 {
+                let response: GetStatusResponse =
+                    coordinate(coordinator, GET_STATUS, &status).await;
+                if !response.shard_stats.split_filter_pending {
+                    deleted = true;
+                    break;
+                }
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                deleted,
+                "the child {child} kept the records of the other child"
+            );
+        }
+    })
+    .unwrap();
+    for server in servers {
+        server.close().unwrap();
+    }
+
+    for ((dir, child), (min, max)) in dirs[1..].iter().zip(CHILDREN).zip(ranges) {
+        let records = all_records.clone();
+        Runtime::block_on_compio(|runtime| async move {
+            let kv_factory = kvstore::Factory::new(
+                StoreEnv::new(FileFs, runtime.clone()),
+                kvstore::FactoryOptions {
+                    data_dir: dir.0.clone(),
+                    cache_size_mb: 1,
+                    use_wal: false,
+                    sync_data: false,
+                },
+            );
+            let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, child, None)
+                .await
+                .unwrap();
+            assert!(db.deferred_split_filter().is_none());
+            let mut buf = GetBuf::new();
+            let inherited = db
+                .raw_kv()
+                .get(
+                    b"__oxia/split-notifications",
+                    kvstore::Comparison::Equal,
+                    kvstore::IteratorOpts::NO_INTERNAL_KEYS,
+                    &mut buf,
+                )
+                .await
+                .unwrap();
+            assert!(inherited, "{child}");
+            for key in &records {
+                let in_range = (min..=max).contains(&xxh332(key.as_bytes()));
+                let mut buf = GetBuf::new();
+                let stored = db
+                    .raw_kv()
+                    .get(
+                        key.as_bytes(),
+                        kvstore::Comparison::Equal,
+                        kvstore::IteratorOpts::NO_INTERNAL_KEYS,
+                        &mut buf,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(stored, in_range, "{child} {key}");
+            }
+            db.close().await.unwrap();
+        })
+        .unwrap();
+    }
+}
 /// A server that leads a shard, with a follower behind the first entry of its
 /// log, and takes a write and a session through its public port, serves Go's
 /// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
@@ -1042,8 +1343,18 @@ const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const PUSH_SHARD_ASSIGNMENTS: &str = "/replication.OxiaCoordination/PushShardAssignments";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
 const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
+const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+
+/// The features that the terms of a split pin, and that its servers support.
+const SPLIT_FEATURES: [Feature; 2] = [
+    Feature::FEATURE_DB_CHECKSUM,
+    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
+];
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// The id of the instance that the tests bind the servers to, as a call of the
@@ -1206,6 +1517,31 @@ fn bind_instance(dir: &DataDir) {
         manifest.set_instance_id("cluster-a").await.unwrap();
     })
     .unwrap();
+}
+
+/// The `NewTerm` of `shard` of the default namespace for `term`, which pins
+/// [`SPLIT_FEATURES`] and the notifications, as the coordinator's split does.
+fn split_term(shard: i64, term: i64) -> NewTermRequest {
+    NewTermRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard,
+        term,
+        options: NewTermOptions {
+            enable_notifications: true,
+            features: SPLIT_FEATURES.map(Into::into).to_vec(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..NewTermRequest::default()
+    }
+}
+
+fn hash_range(min: u32, max: u32) -> Int32HashRange {
+    Int32HashRange {
+        min_hash_inclusive: min,
+        max_hash_inclusive: max,
+        ..Int32HashRange::default()
+    }
 }
 
 /// The `NewTerm` of the shard 0 of the default namespace for `term`.

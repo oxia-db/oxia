@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, Lc, SHARD, add_follower, become_leader, capture_logs, new_term, read_all, simulate,
+    Env, Lc, SHARD, add_follower, become_leader, capture_logs, freeze, new_term, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
@@ -540,6 +540,49 @@ fn test_leader_controller_apply_deferred_split_filter() {
             .contains("Stopped deleting the records outside the hash range of the shard")),
         "{logs:#?}"
     );
+}
+
+#[test]
+fn test_leader_controller_apply_deferred_split_filter_frozen() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        new_split_child_db(&env, &split_child_records(5, &left, &right))
+            .await
+            .close()
+            .await
+            .unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
+            .await
+            .unwrap();
+        let last_offset = lc.wal.last_offset();
+
+        freeze(&lc, 2, true).await.unwrap();
+        let err = lc.propose_split_filter_step(2).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let stopped = Rc::new(Cell::new(false));
+        let deletion = {
+            let (lc, stopped) = (Rc::clone(&lc), Rc::clone(&stopped));
+            env.runtime.spawn(async move {
+                lc.apply_deferred_split_filter(2).await;
+                stopped.set(true);
+            })
+        };
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert!(!stopped.get(), "the deletion stopped while the shard leads");
+        new_term(&lc, 3).await.unwrap();
+        deletion.await;
+
+        assert!(stopped.get());
+        assert_eq!(
+            lc.wal.last_offset(),
+            last_offset,
+            "a step of the filter was proposed"
+        );
+        assert!(lc.db().unwrap().deferred_split_filter().is_some());
+        lc.close().await.unwrap();
+    });
 }
 
 fn child_range() -> HashRange {

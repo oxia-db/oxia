@@ -4012,7 +4012,11 @@ async fn add_observer(
         .await
 }
 
-async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<FreezeShardResponse, LeaderError> {
+pub(crate) async fn freeze(
+    lc: &Lc,
+    term: i64,
+    frozen: bool,
+) -> Result<FreezeShardResponse, LeaderError> {
     let request = FreezeShardRequest {
         shard: SHARD,
         term,
