@@ -53,7 +53,7 @@ use crate::proto::replication::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";

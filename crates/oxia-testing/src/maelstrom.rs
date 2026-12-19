@@ -18,5 +18,7 @@
 //! in place of gRPC ([`messages`]).
 
 pub mod assignments;
+pub mod dispatcher;
 pub mod grpc_provider;
 pub mod messages;
+pub mod replication_rpc_provider;

@@ -1854,6 +1854,8 @@ dependencies = [
  "bytes",
  "http",
  "oxia-common",
+ "oxia-dataserver",
+ "oxia-proto",
  "oxia-runtime",
  "protox",
  "serde",
