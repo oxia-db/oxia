@@ -1147,9 +1147,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb6585373d33b1de4e0ab53f2bc6f1f66fab551fe97ce43fd7aa19e064db75ae"
+checksum = "42c319ce947938208ab5153e18b4a42ec2decfe6859f88059d311f5f85a39307"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1162,6 +1162,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "rustls",
+ "rustls-native-certs",
  "serde_json",
  "socket2",
  "thiserror",
