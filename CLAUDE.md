@@ -69,6 +69,20 @@ Key components:
   non-obvious decisions and invariants; don't restate the code or narrate the history of a change, and keep them short
 - Check the APIs in this checkout: an older release, or another project, may not match the code here
 
+## Rust Style
+
+The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
+[Google Rust style guide](https://google.github.io/styleguide/rustguide.html):
+
+- Format with `cargo fmt --all`; CI checks the format with stable rustfmt. The guide's unstable rustfmt
+  options are reviewed by convention, not enforced: one `use` per module (`imports_granularity = "Module"`),
+  lowercase hex literals (`hex_literal_case = "Lower"`), and formatted macro matchers
+  (`format_macro_matchers = true`).
+- The rules that clippy can check are lints in `[workspace.lints.clippy]` (`Cargo.toml`) and `clippy.toml`;
+  CI runs clippy with `-D warnings`.
+- The other rules of the guide are checked in review: e.g. borrow rather than clone, prefer named fields to
+  tuples and an `enum` to a `bool` parameter, and don't abbreviate.
+
 ## Changes
 
 - **Keep changes focused**: one concern per pull request. Open a separate pull request for an unrelated issue found
