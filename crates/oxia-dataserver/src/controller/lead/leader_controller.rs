@@ -594,16 +594,34 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   applies it.
     /// - Those of the log.
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
+        self.propose_write(request).await?.await
+    }
+
+    /// Appends `request` to the log, as [`write`](Self::write) does, and
+    /// returns what waits for it to be applied: the writes proposed one after
+    /// the other are applied, and answered, in that order, as Go's write
+    /// stream answers them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](Self::write), when it appends, and then when it
+    /// waits.
+    pub async fn propose_write(
+        &self,
+        request: WriteRequest,
+    ) -> Result<impl Future<Output = Result<WriteResponse, LeaderError>> + '_, LeaderError> {
         let value = write_entry_value(request);
         let (answer, answered) = oneshot::channel();
         let offset = {
             let _role = self.role.read().await;
             self.propose(|_| value, Some(answer)).await?
         };
-        self.sync().await?;
-        answered
-            .await
-            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        Ok(async move {
+            self.sync().await?;
+            answered
+                .await
+                .unwrap_or(Err(LeaderError::NotApplied { offset }))
+        })
     }
 
     /// Writes the request that `request` gives for the offset of its entry,
@@ -1208,6 +1226,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .ok_or(LeaderError::NotLeader)
     }
 
+    /// Whether the database enabled `feature`.
+    pub fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db
+            .borrow()
+            .as_ref()
+            .is_some_and(|db| db.features().contains(feature))
+    }
+
     /// The offset of the last entry applied to the database, as Go's
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
@@ -1392,6 +1418,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
         };
         self.reads.until_closed(dispatch).await
+    }
+
+    /// Runs `call` until the shard closes, as Go's calls that monitor the
+    /// context of the leader.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaderError::Closed`]: the shard closed first.
+    pub async fn until_closed<T>(&self, call: impl Future<Output = T>) -> Result<T, LeaderError> {
+        self.reads.until_closed(async { Ok(call.await) }).await
     }
 
     /// A waiter of the last key of the sequence of `request`, as Go's

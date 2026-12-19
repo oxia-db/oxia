@@ -2891,10 +2891,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .unwrap();
         (response.status == Status::OK).then(|| response.value.unwrap_or_default())
     }
-
-    pub(crate) fn is_feature_enabled(&self, feature: Feature) -> bool {
-        self.db().unwrap().features().contains(feature)
-    }
 }
 
 /// A subscription to the notifications of a leader: its task, which dropping

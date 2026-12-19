@@ -545,6 +545,7 @@ pub(crate) struct Env {
     pub(crate) fs: SimFs,
     pub(crate) shards: Rc<Shards<Sd>>,
     pub(crate) director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
+    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl Env {
@@ -579,8 +580,9 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
             ..wal::FactoryOptions::default()
         },
     );
+    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(runtime, kv, wal, rpc);
+    let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
     let (control, _inbox) = inbox();
     let shards = Shards::new(CoreId(1), control, {
         let director = Rc::clone(&director);
@@ -591,6 +593,7 @@ pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
             fs,
             shards,
             director,
+            assignments,
         }))
     });
 }
