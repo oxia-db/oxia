@@ -299,7 +299,9 @@ fn test_connection_reconnects_to_restarted_server() {
             GrpcServer::start(&runtime, "test", &target, Rc::clone(&fake), None, None).await;
         let server = server.unwrap();
         let mut answered = false;
-        for _ in 0..100 {
+        // About 3 s: the redial waits for gRPC's connection backoff, 1 s with
+        // a jitter of 20%
+        for _ in 0..300 {
             if invoke(&connection, UNARY).await.is_ok() {
                 answered = true;
                 break;
