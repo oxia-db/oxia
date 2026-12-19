@@ -114,6 +114,9 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   no exception for Google's `accounts.google.com`. Any asymmetric algorithm that
   `jsonwebtoken` supports is taken, whatever `id_token_signing_alg_values_supported`
   lists, and the key's type must match it.
+- Each core of a data server makes its own provider at the start, so the discovery
+  document of an issuer is fetched once per core and port, where Go fetches it once
+  per port.
 - The keys are fetched by each core, on its first token, and again when a token names
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.

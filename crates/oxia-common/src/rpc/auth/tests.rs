@@ -29,6 +29,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::*;
 use crate::rpc::tcp::{TcpIo, TlsIo};
+use crate::security::tests::TempDir;
 
 #[test]
 fn test_auth_options_is_enabled() {
@@ -51,6 +52,65 @@ fn test_auth_options_is_enabled() {
     for (name, options, expected) in cases {
         assert_eq!(options.is_enabled(), expected, "{name}");
     }
+}
+
+#[test]
+fn test_new_authentication_provider_rejects_unsupported_provider() {
+    run(|runtime| async move {
+        for provider in ["ldap", ""] {
+            let options = AuthOptions {
+                enabled: Some(true),
+                provider: provider.to_owned(),
+                ..AuthOptions::default()
+            };
+
+            let error = new_authentication_provider(&runtime, &HttpClient::system(), &options)
+                .await
+                .err()
+                .unwrap();
+
+            assert!(matches!(error, ProviderError::NotImplemented), "{error}");
+            assert_eq!(
+                error.to_string(),
+                "not implemented: authentication provider"
+            );
+        }
+    });
+}
+
+#[test]
+fn test_new_authentication_provider_makes_the_oidc_provider() {
+    run(|runtime| async move {
+        let dir = TempDir::new("auth-provider-oidc");
+        let key = SigningKey::new(RSA_1);
+        let public = rcgen::KeyPair::from_pem(RSA_1).unwrap().public_key_pem();
+        let path = dir.write("key.pem", &public);
+        let issuer = "https://issuer.example.com";
+        let params =
+            json!({"issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": path}}});
+        let options = |params: String| AuthOptions {
+            provider: PROVIDER_OIDC.to_owned(),
+            provider_params: params,
+            ..AuthOptions::default()
+        };
+        let client = HttpClient::system();
+
+        let provider = new_authentication_provider(&runtime, &client, &options(params.to_string()))
+            .await
+            .unwrap();
+        let claims = json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": unix(HOUR)});
+        let user_name = provider.authenticate(&runtime, &key.sign(&claims)).await;
+        assert_eq!(user_name.unwrap(), "user");
+
+        let error = new_authentication_provider(&runtime, &client, &options("{}".to_owned()))
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error, ProviderError::Oidc(OidcError::InvalidArgument(_))),
+            "{error}"
+        );
+    });
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.

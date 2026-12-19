@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, ready};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
@@ -38,6 +38,7 @@ use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
 use oxia_common::hash::xxh332;
+use oxia_common::rpc::auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
 use oxia_common::security::{TlsError, TlsOptions};
@@ -1197,40 +1198,118 @@ fn test_server_start_serves_tls() {
     server.close().unwrap();
 }
 
-/// The start refuses the authentication, which the server doesn't support
-/// yet, rather than serve without it, before it writes anything.
+/// The ports check the token of each call with the provider of their options,
+/// as Go's `TestNewStandaloneAuthenticatesPublicRequests`: the public port
+/// refuses a call without a token, or with one that its issuer didn't sign,
+/// and serves one with a valid token; the internal port, without
+/// authentication, serves a call without one.
 #[test]
-fn test_server_start_refuses_authentication() {
+fn test_server_start_authenticates_public_requests() {
+    let _ports = ports();
+    let dir = DataDir::new("authentication");
+    fs::create_dir_all(&dir.0).unwrap();
+    let issuer = "https://issuer.example.com";
+    let generate = || rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let signing = generate();
+    let key_file = dir.0.join("token-key.pem");
+    fs::write(&key_file, signing.public_key_pem()).unwrap();
+    let params = serde_json::json!({
+        "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
+    });
+    let mut options = options(2, &dir);
+    options.server.public.auth = AuthOptions {
+        provider: PROVIDER_OIDC.to_owned(),
+        provider_params: params.to_string(),
+        ..AuthOptions::default()
+    };
+    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
+    let sign = |key: &rcgen::KeyPair| {
+        let expiry = SystemTime::now() + Duration::from_secs(3600);
+        let expiry = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let claims =
+            serde_json::json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": expiry});
+        let key = jsonwebtoken::EncodingKey::from_ed_pem(key.serialize_pem().as_bytes()).unwrap();
+        let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+        jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    };
+    let valid = sign(&signing);
+    let forged = sign(&generate());
+    Runtime::block_on_compio(|runtime| async move {
+        let pool = ClientPool::new(&runtime, None, None);
+        let check = |port: u16, token: Option<&str>| {
+            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            let mut metadata = HeaderMap::new();
+            if let Some(token) = token {
+                let value = format!("{TOKEN_PREFIX}{token}").parse().unwrap();
+                metadata.insert(METADATA_AUTHORIZATION_KEY, value);
+            }
+            async move {
+                let timeout = Some(Duration::from_secs(10));
+                connection
+                    .invoke(HEALTH_CHECK, Bytes::new(), metadata, timeout)
+                    .await
+            }
+        };
+
+        let status = check(public_port, None).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+        assert_eq!(status.message(), "unauthenticated: empty token");
+        let status = check(public_port, Some(&forged)).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+        let response = check(public_port, Some(&valid)).await.unwrap();
+        assert_eq!(response, health(ServingStatus::SERVING));
+        let response = check(internal_port, None).await.unwrap();
+        assert_eq!(response, health(ServingStatus::SERVING));
+        pool.close();
+    })
+    .unwrap();
+    server.close().unwrap();
+}
+
+/// The authentication of a port that can't be configured fails the start, on
+/// either port, as Go's `StartGrpcServer` refuses it: a provider that Oxia
+/// doesn't have, or none, and OIDC parameters that are refused. What the
+/// start started has ended, and its ports are free.
+#[test]
+fn test_server_start_rejects_invalid_auth_options() {
+    let _ports = ports();
+    let dir = DataDir::new("auth-options");
     /// What a case sets in the options.
     type Set = fn(&mut Options);
-    let dir = DataDir::new("unsupported");
-    let cases: [(Set, &str); 2] = [
-        (
-            |o| o.server.public.auth.provider = "oidc".to_owned(),
-            "authentication on the public port",
-        ),
-        (
-            |o| o.server.internal.auth.enabled = Some(true),
-            "authentication on the internal port",
-        ),
+    let not_implemented: [Set; 2] = [
+        |o| o.server.public.auth.provider = "ldap".to_owned(),
+        |o| o.server.internal.auth.enabled = Some(true),
     ];
-    for (set, expected) in cases {
+    for set in not_implemented {
         let mut options = options(1, &dir);
         set(&mut options);
 
-        let started = Server::start(options.clone(), |_: &Runtime| serving(drop_call));
-        for error in [started.unwrap_err(), Server::new(options).unwrap_err()] {
-            assert!(
-                matches!(error, StartError::Unsupported(what) if what == expected),
-                "{error}"
-            );
-            assert_eq!(
-                error.to_string(),
-                format!("{expected} is not supported yet")
-            );
-        }
-        assert!(!dir.0.exists());
+        let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
+
+        assert!(
+            matches!(error, StartError::Auth(ProviderError::NotImplemented)),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "not implemented: authentication provider"
+        );
+        let error = Server::new(options).unwrap_err();
+        assert!(matches!(error, StartError::Auth(_)), "{error}");
     }
+    let mut oidc = options(1, &dir);
+    oidc.server.public.auth.provider = PROVIDER_OIDC.to_owned();
+    oidc.server.public.auth.provider_params = "{}".to_owned();
+    let error = Server::start(oidc, |_: &Runtime| serving(drop_call)).unwrap_err();
+    assert!(
+        matches!(error, StartError::Auth(ProviderError::Oidc(_))),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), "empty issuer URL: invalid argument");
+
+    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    server.close().unwrap();
 }
 
 /// The TLS of the replication that can't be configured fails the start, as

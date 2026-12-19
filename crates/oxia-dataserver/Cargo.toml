@@ -46,6 +46,7 @@ compio = { workspace = true, features = ["net"] }
 compio-io = { workspace = true, features = ["compat"] }
 futures-io.workspace = true
 h2.workspace = true
+jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-alloc-counter.workspace = true

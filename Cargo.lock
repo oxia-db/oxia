@@ -1782,6 +1782,7 @@ dependencies = [
  "futures-io",
  "h2",
  "http",
+ "jsonwebtoken",
  "nanometer",
  "num_cpus",
  "opentelemetry",
