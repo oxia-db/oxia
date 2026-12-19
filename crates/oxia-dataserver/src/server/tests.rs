@@ -246,8 +246,11 @@ fn test_server_close_reports_the_panic_of_a_task() {
         let client = connect(&runtime, internal_port).await;
         bind(&client).await;
         let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        // The connection ends with the core
-        assert!(call.await.is_err());
+        // The call ends UNKNOWN, then the core stops (grpc-compio's
+        // HandlerPanics::Propagate): a client never sees it succeed
+        let (messages, (status, _, _)) = answer(call).await;
+        assert!(messages.is_empty());
+        assert_eq!(status, "2");
     })
     .unwrap();
     let stopped = server.close().unwrap_err();

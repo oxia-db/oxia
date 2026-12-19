@@ -244,10 +244,7 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
         runtime.sleep(Duration::from_millis(20)).await;
         service.open();
         let answered = gated.await;
-        assert_eq!(
-            answered,
-            (vec![Bytes::from("opened")], OK.to_owned())
-        );
+        assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
         server.close().await;
     });
 }
@@ -356,10 +353,7 @@ fn test_grpc_server_close_waits_for_the_calls() {
         assert!(!closed.get(), "close ended before the call");
         service.open();
         let answered = gated.await;
-        assert_eq!(
-            answered,
-            (vec![Bytes::from("opened")], OK.to_owned())
-        );
+        assert_eq!(answered, (vec![Bytes::from("opened")], OK.to_owned()));
         closing.await;
         assert!(closed.get());
     });
@@ -623,10 +617,7 @@ fn retries_temporary_errors() {
             files.truncate(files.len() - 4);
             let requests = handshake(&runtime, stream).await;
             let answered = call(&requests, unary(), b"accepted").await;
-            assert_eq!(
-                answered,
-                (vec![Bytes::from("accepted")], OK.to_owned())
-            );
+            assert_eq!(answered, (vec![Bytes::from("accepted")], OK.to_owned()));
 
             // The next accept that fails waits 5 ms again
             let before = logs.retries().len();
