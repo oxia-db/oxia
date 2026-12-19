@@ -36,6 +36,10 @@ use tracing::Level;
 
 use crate::common::version::Info;
 
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "oxia-rs",
