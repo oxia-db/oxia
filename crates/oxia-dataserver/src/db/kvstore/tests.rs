@@ -683,6 +683,23 @@ fn test_kv_get_floor_of_internal_key() {
     });
 }
 
+#[test]
+fn test_kv_compacts_l0_from_two_sublevels_as_pebble() {
+    simulate(async |factory, _fs| {
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        put_all(&kv, &[b"a", b"c"]).await;
+        kv.flush().await.unwrap();
+        assert_eq!(kv.db.levels().unwrap()[0].sublevels, 1);
+        put_all(&kv, &[b"b", b"c"]).await;
+        kv.flush().await.unwrap();
+        let levels = kv.db.levels().unwrap();
+        assert!(levels[0].tables.is_empty());
+        assert_eq!(levels.iter().map(|l| l.tables.len()).sum::<usize>(), 1);
+        assert_eq!(get(&kv, b"c", Equal).await, found("c", "v-c"));
+        kv.close().await.unwrap();
+    });
+}
+
 /// The exact match of a floor read doesn't read the keys below it: "e", in
 /// the memtable, is found without an operation of the filesystem, where the
 /// tables of "b", and of "c" and "d", are. Go makes the table of "c" and "d"
