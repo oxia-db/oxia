@@ -33,6 +33,8 @@ use oxia_proto::replication::{
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
 
+use oxia_common::rpc::connection::TcpDialer;
+
 use super::*;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::lead::leader_controller::tests::NoProvider;
@@ -1089,7 +1091,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 
 fn simulate(test: impl AsyncFnOnce(Env)) {
     simulate_with(
-        |runtime| ReplicationRpcProvider::new(runtime, None, String::new),
+        |runtime| ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new),
         test,
     );
 }
