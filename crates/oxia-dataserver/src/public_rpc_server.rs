@@ -99,17 +99,22 @@ async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let (pending, mut responses) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
     let receiving = async move {
         loop {
-            stream.grant(1);
-            let message = match stream.next().await {
+            let (slot, frame) = reserve(&pending, stream).await?;
+            let frame = match frame {
+                Some(frame) => frame,
+                None => {
+                    stream.grant(1);
+                    stream.next().await
+                }
+            };
+            let message = match frame {
                 ToShard::Message(message) => message,
                 ToShard::HalfClose => return Ok(()),
                 ToShard::Cancel => return Err(cancelled()),
             };
             let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
             validate_keys(&request)?;
-            let written = leader.propose_write(request).await?;
-            let sent = pending.send(written).await;
-            sent.expect("the responses are sent while the requests are received");
+            slot.send(leader.propose_write(request).await?);
         }
     };
     let sending = async {
@@ -137,6 +142,35 @@ async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .until_closed(streaming)
         .await
         .map_err(|_| Status::from(LeaderError::NotLeader))?
+}
+
+/// A slot of `pending` for the next write of `stream`, taken before the
+/// client gets the credit of its request, as Go's write stream takes one
+/// before it writes: a client whose responses are not read stops sending.
+/// Meanwhile the client can still close its side, which is the frame
+/// returned, or cancel the call, which fails the wait as Go's stream context.
+async fn reserve<'a, T>(
+    pending: &'a mpsc::Sender<T>,
+    stream: &ShardEnd,
+) -> Result<(mpsc::Permit<'a, T>, Option<ToShard>), Status> {
+    let mut reserved = pin!(pending.reserve());
+    let mut frame = None;
+    poll_fn(|cx| {
+        if let Poll::Ready(slot) = reserved.as_mut().poll(cx) {
+            let slot = slot.expect("the responses are sent while the requests are received");
+            return Poll::Ready(Ok((slot, frame.take())));
+        }
+        if frame.is_none()
+            && let Poll::Ready(next) = pin!(stream.next()).poll(cx)
+        {
+            if next == ToShard::Cancel {
+                return Poll::Ready(Err(cancelled()));
+            }
+            frame = Some(next);
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
@@ -341,10 +375,19 @@ async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-/// The status of `error`, which is logged, as Go's `complain`.
+/// The status of `error`, which is logged, as Go's `complain`: not at all
+/// for a call that its client cancelled, and at debug level for the
+/// failures that redirect the client to another node.
 fn complain(message: &str, error: LeaderError) -> Status {
+    let cancelled = matches!(error, LeaderError::Cancelled);
     let status = Status::from(error);
-    tracing::warn!(error = %status.message(), "{message}");
+    match ProtocolError::from_status(&status) {
+        _ if cancelled => {}
+        Some(ProtocolError::NodeIsNotLeader | ProtocolError::ResourceUnavailable) => {
+            tracing::debug!(error = %status.message(), "{message}");
+        }
+        _ => tracing::warn!(error = %status.message(), "{message}"),
+    }
     status
 }
 

@@ -301,6 +301,65 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
 }
 
 #[test]
+fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
+    simulate(async |env| {
+        let led = lead_with(&env, &[], 2).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let mut sent = 0;
+        while within(&led, caller.credit()).await {
+            caller.send(message(&puts(vec![put(format!("k-{sent}"), "v")])));
+            sent += 1;
+        }
+        assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+
+        drop(caller);
+        assert!(within(&led, served).await);
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        let mut sent = 0;
+        while within(&led, caller.credit()).await {
+            let keys = (0..64).map(|j| put(format!("k-{sent}-{j}"), "v"));
+            caller.send(message(&puts(keys.collect())));
+            sent += 1;
+        }
+        assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
+
+        caller.half_close();
+        let (responses, status) = finish(&caller).await;
+        assert_eq!(responses.len(), sent);
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        served.await;
+        Shard::close(led).await;
+    });
+}
+
+#[test]
+fn test_log_failure() {
+    let logs = capture_logs(|| {
+        complain("Failed", LeaderError::DatabaseReplaced);
+        complain("Redirected", LeaderError::NotLeader);
+        complain("Unavailable", LeaderError::Closed);
+        complain("Cancelled", LeaderError::Cancelled);
+    });
+    assert_eq!(logs.len(), 3, "{logs:?}");
+    assert!(logs[0].contains("WARN"), "{logs:?}");
+    assert!(logs[0].contains("Failed error="), "{logs:?}");
+    assert!(logs[1].contains("DEBUG"), "{logs:?}");
+    assert!(logs[1].contains("Redirected"), "{logs:?}");
+    assert!(logs[2].contains("DEBUG"), "{logs:?}");
+    assert!(logs[2].contains("Unavailable"), "{logs:?}");
+}
+
+#[test]
 fn test_public_rpc_server_read() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
@@ -918,6 +977,10 @@ const SHARD: i64 = 1;
 /// The director of [`SHARD`], whose leader leads term 1 alone, with
 /// `features`.
 async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
+    lead_with(env, features, 1).await
+}
+
+async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Rc<Sd> {
     let director = env.shard(SHARD);
     let leader = director
         .get_or_create_leader(DEFAULT_NAMESPACE, None)
@@ -936,7 +999,7 @@ async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
     let become_leader = BecomeLeaderRequest {
         shard: SHARD,
         term: 1,
-        replication_factor: 1,
+        replication_factor,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..BecomeLeaderRequest::default()
     };
@@ -949,6 +1012,22 @@ async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
         .await
         .unwrap();
     director
+}
+
+async fn settle(director: &Sd) {
+    director.runtime().sleep(Duration::from_secs(1)).await;
+}
+
+async fn within(director: &Sd, call: impl Future<Output = ()>) -> bool {
+    let mut call = pin!(call);
+    let mut settled = pin!(settle(director));
+    poll_fn(|cx| {
+        if call.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(true);
+        }
+        settled.as_mut().poll(cx).map(|()| false)
+    })
+    .await
 }
 
 /// The keys, from "a", that take two responses of a List and of a RangeScan.
