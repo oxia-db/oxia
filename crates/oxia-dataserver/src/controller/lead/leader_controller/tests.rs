@@ -18,6 +18,7 @@ use oxia_common::constant::{
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
     MIN_SESSION_TIMEOUT,
 };
+use oxia_common::failpoint;
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_common::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
@@ -35,6 +36,7 @@ use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::future::{pending, ready};
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -45,12 +47,14 @@ use crate::controller::lead::secondary_indexes::tests::{
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
 use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::db::kvstore::BATCH_GET_NEW_ITER;
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, index, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::wal::READ_NEXT;
 use crate::wal::codec::Codec;
 
 pub(crate) const NAMESPACE: &str = "default";
@@ -943,6 +947,86 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
         let _ = Rc::into_inner(lc).unwrap().close().await;
         (failed, written.is_ok())
     });
+}
+
+#[test]
+fn test_leader_controller_retries_failed_apply_past_wal_retention() {
+    simulate(async |env| {
+        let options = wal::FactoryOptions {
+            base_dir: "wal".into(),
+            log: wal::Options {
+                segment_size: 128 * 1024,
+                sync_data: true,
+            },
+            trimmer: wal::TrimmerOptions {
+                retention: Duration::from_secs(3600),
+                check_interval: Duration::from_millis(10),
+            },
+        };
+        let env = Env {
+            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), options),
+            ..env
+        };
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+
+        let failing = Failing::enable(BATCH_GET_NEW_ITER);
+        let c = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { write(&lc, "c").await }
+        });
+        let d = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { write(&lc, "d").await }
+        });
+        env.eventually(|| quorum_commit_offset(&lc) == 3).await;
+
+        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
+        env.eventually(|| lc.wal.first_offset() > 0).await;
+        assert_eq!(lc.wal.first_offset(), 1);
+        assert_eq!(lc.commit_offset(), 1);
+
+        drop(failing);
+        c.await.unwrap();
+        d.await.unwrap();
+        assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
+        assert_eq!(read_value(&lc, "d").await, Some(b"d".to_vec()));
+
+        env.eventually(|| lc.wal.first_offset() == 3).await;
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            let unreadable = Failing::enable(READ_NEXT);
+            let failing = Failing::enable(BATCH_GET_NEW_ITER);
+            let written = env.runtime.spawn({
+                let lc = Rc::clone(&lc);
+                async move { write(&lc, "a").await }
+            });
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            drop(failing);
+            env.runtime.sleep(Duration::from_secs(1)).await;
+            assert_eq!(lc.commit_offset(), INVALID_OFFSET);
+
+            drop(unreadable);
+            written.await.unwrap();
+            assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+            lc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(
+            |line| line.contains("Failed to apply a committed entry, retrying")
+                && line.contains("failed to read wal entry")
+        ),
+        "{logs:#?}"
+    );
 }
 
 fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
@@ -5332,4 +5416,29 @@ fn assert_proposal_error(err: &LeaderError) {
         matches!(err, LeaderError::NotLeader | LeaderError::NotApplied { .. }),
         "{err}"
     );
+}
+
+fn quorum_commit_offset(lc: &Lc) -> i64 {
+    lc.state
+        .borrow()
+        .leading
+        .as_ref()
+        .unwrap()
+        .tracker
+        .commit_offset()
+}
+
+struct Failing(&'static str);
+
+impl Failing {
+    fn enable(name: &'static str) -> Self {
+        failpoint::enable(name, io::ErrorKind::UnexpectedEof);
+        Failing(name)
+    }
+}
+
+impl Drop for Failing {
+    fn drop(&mut self) {
+        failpoint::disable(self.0);
+    }
 }
