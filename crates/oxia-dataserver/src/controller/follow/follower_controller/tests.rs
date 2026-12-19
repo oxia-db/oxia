@@ -202,6 +202,10 @@ fn test_follower_restore_commit_offset() {
         assert_eq!(fc.status(), ServingStatus::FENCED);
         assert_eq!(fc.term(), 6);
         assert_eq!(fc.commit_offset(), 9);
+        assert_eq!(get_status(&fc).unwrap().head_offset, 9);
+        let res = new_term(&fc, 7).await.unwrap();
+        assert_eq!(head(&res), (INVALID_TERM, 9));
+        assert_eq!(res.commit_offset, Some(9));
         fc.close().await.unwrap();
     });
 }
@@ -965,6 +969,7 @@ fn test_follower_controller_closed() {
         let fc = env.open().await;
         assert_eq!(fc.term(), INVALID_TERM);
         assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert!(format!("{fc:?}").starts_with("FollowerController {"));
         fc.close().await.unwrap();
 
         let err = new_term(&fc, 2).await.unwrap_err();
@@ -1335,6 +1340,22 @@ fn test_follower_controller_new_term_wakes_the_state_applier() {
 fn test_follower_controller_error_statuses() {
     let errors = [
         (FollowerError::Busy, Code::FailedPrecondition),
+        (FollowerError::Closed, Code::FailedPrecondition),
+        (FollowerError::Replicating, Code::FailedPrecondition),
+        (
+            FollowerError::TruncateBelowCommitOffset {
+                offset: 0,
+                commit_offset: 1,
+            },
+            Code::FailedPrecondition,
+        ),
+        (
+            FollowerError::InvalidTerm {
+                term: 1,
+                current: 2,
+            },
+            Code::FailedPrecondition,
+        ),
         (FollowerError::NotMember, Code::Aborted),
         (
             FollowerError::UnsupportedFeatures {
@@ -1351,6 +1372,14 @@ fn test_follower_controller_error_statuses() {
         ),
         (FollowerError::Canceled, Code::Unknown),
         (unavailable("x", FollowerError::Canceled), Code::Unavailable),
+        (
+            unavailable("x", FollowerError::Wal(WalError::Closed)),
+            Code::Unavailable,
+        ),
+        (
+            FollowerError::InvalidNextOffset { offset: 5, last: 3 },
+            Code::Unknown,
+        ),
         (FollowerError::Wal(WalError::Closed), Code::Unknown),
         (FollowerError::Db(DbError::Closed), Code::Unknown),
         (
@@ -1379,6 +1408,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
     for (key_sorting, encoder) in [
         (KeySortingType::NATURAL, Encoder::Natural),
         (KeySortingType::HIERARCHICAL, Encoder::Hierarchical),
+        (KeySortingType::UNKNOWN, Encoder::Hierarchical),
     ] {
         simulate(async |env| {
             let options = NewTermOptions {
@@ -2969,4 +2999,110 @@ async fn yield_now() {
         std::task::Poll::Pending
     })
     .await
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_fails_to_recover_database() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let kv = env.leader_kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
+        let mut batch = kv.write_batch();
+        batch.put(b"__oxia/term", &[0xff, 0xff]).unwrap();
+        batch.commit().await.unwrap();
+        kv.close().await.unwrap();
+        let chunks = env.leader_chunks(1).await;
+
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(
+            matches!(&err, FollowerError::Unavailable { context, .. } if context == "failed to initialize database"),
+            "{err}"
+        );
+        assert!(fc.db.borrow().is_none());
+        delete(&fc, 1).await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let install = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { fc.install_snapshot(end).await })
+        };
+        caller.credit().await;
+        caller.send(Bytes::from_static(&[0xff]));
+        let err = install.await.unwrap_err();
+        assert!(matches!(err, FollowerError::InvalidMessage(_)), "{err}");
+        assert!(
+            matches!(caller.next().await, ToCaller::Close(status) if status.code() == Code::Internal)
+        );
+        assert_eq!(fc.status(), ServingStatus::FENCED);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
+    for key in [&b"__oxia/term"[..], b"__oxia/commit-offset"] {
+        simulate(async |env| {
+            let kv = env.kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
+            let mut batch = kv.write_batch();
+            batch.put(key, &[0xff, 0xff]).unwrap();
+            batch.commit().await.unwrap();
+            kv.close().await.unwrap();
+
+            let err = FollowerController::new(
+                Rc::clone(&env.kv),
+                &env.wal,
+                env.runtime.clone(),
+                NAMESPACE,
+                SHARD,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, FollowerError::Db(_)), "{err}");
+
+            let kv = env.kv.new_kv(NAMESPACE, SHARD, None).await.unwrap();
+            kv.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn test_follower_new_term_returns_the_head_of_the_log() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        append(&fc, 1, 0..3).await;
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&res), (1, 2));
+        assert_eq!(res.commit_offset, Some(INVALID_OFFSET));
+        fc.close().await.unwrap();
+    });
+}
+
+async fn append<F: Fs + 'static>(
+    fc: &FollowerController<F>,
+    term: i64,
+    offsets: std::ops::Range<i64>,
+) {
+    for offset in offsets {
+        fc.wal
+            .append_async(&entry(term, offset), None)
+            .await
+            .unwrap();
+    }
+    fc.wal.sync().await.unwrap();
+}
+
+fn entry(term: i64, offset: i64) -> LogEntry {
+    let mut entry = write_entry(offset, puts(vec![put("a", offset.to_string())]));
+    entry.term = term;
+    entry
 }

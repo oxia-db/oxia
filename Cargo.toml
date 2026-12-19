@@ -64,15 +64,16 @@ futures-io = "0.3"
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
-# as Go's net/http does, and the client of the OIDC provider, which fetches
-# the discovery document and the keys of an issuer, as go-oidc does with Go's
-# client, on the transport's TCP and TLS, and the body of their messages.
+# as Go's net/http does, on the transport's TCP and TLS, and the body of its
+# responses; and its client, which fetches the discovery document and the keys
+# of an OIDC issuer.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
-# RustCrypto, as the crate has no ring backend, and without its PEM keys.
-jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+# RustCrypto, as the crate has no ring backend, and its PEM keys, which the
+# static key files of the issuers hold.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # The requests and responses that h2 takes and returns.
 http = "1"
 # The numbers of the errors of an accept that grpc-go retries.
@@ -90,6 +91,9 @@ num_cpus = "1.17"
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
 # logs.
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics"] }
+# The exporter that gives the metrics in the text format of Prometheus, through
+# a registry of `prometheus`, at the version of the SDK.
+opentelemetry-prometheus = "=0.33.1"
 # The SDK, whose manual reader the tests collect the metrics with, and which
 # takes nanometer's producer: the features add both to the metrics. Its default
 # features add traces and logs.
@@ -102,6 +106,9 @@ oxia-common = { path = "crates/oxia-common" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-proto = { path = "crates/oxia-proto" }
 oxia-runtime = { path = "crates/oxia-runtime" }
+# The registry and the text encoder that the exporter fills. Its default
+# features add protobuf, which the text format doesn't need.
+prometheus = { version = "0.14", default-features = false }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
 # The output of `oxia-rs version -o json`, the options of a shard's term,

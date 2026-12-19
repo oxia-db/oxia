@@ -41,11 +41,13 @@ jsonwebtoken.workspace = true
 libc.workspace = true
 nanometer.workspace = true
 opentelemetry.workspace = true
+opentelemetry-prometheus.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
 pem.workspace = true
 rustix = { workspace = true, features = ["param"] }
+prometheus.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

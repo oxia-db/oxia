@@ -12,15 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use compio::net::TcpListener;
+use compio_tls::TlsAcceptor;
+use oxia_runtime::JoinHandle;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::*;
+use crate::rpc::tcp::{TcpIo, TlsIo};
 
 #[test]
 fn test_auth_options_is_enabled() {
@@ -53,17 +61,16 @@ fn test_new_authentication_provider_rejects_unsupported_provider() {
     };
 
     let provider = Runtime::block_on_compio(|runtime| async move {
-        new_authentication_provider(&runtime, &options).await
+        new_authentication_provider(&runtime, &HttpClient::system(), &options).await
     })
     .unwrap();
 
     let error = provider.unwrap_err();
-    assert!(matches!(error, AuthError::NotImplemented), "{error}");
+    assert!(matches!(error, ProviderError::NotImplemented), "{error}");
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.
 pub(crate) const RSA_1: &str = include_str!("testdata/rsa-1.pem");
-pub(crate) const RSA_2: &str = include_str!("testdata/rsa-2.pem");
 
 /// An RSA key that signs tokens.
 pub(crate) struct SigningKey(RsaKeyPair);
@@ -101,21 +108,6 @@ impl SigningKey {
         self.0.public().as_ref().to_vec()
     }
 
-    /// The public key, as a `SubjectPublicKeyInfo` in DER.
-    pub(crate) fn pkix(&self) -> Vec<u8> {
-        const RSA_ENCRYPTION: &[u8] = &[
-            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
-        ];
-        let algorithm = der(0x30, RSA_ENCRYPTION);
-        let key = der(0x03, &[&[0][..], &self.pkcs1()].concat());
-        der(0x30, &[algorithm, key].concat())
-    }
-
-    /// The public key, in PEM, as Go's tests write it.
-    pub(crate) fn public_pem(&self) -> String {
-        pem::encode(&pem::Pem::new("PUBLIC KEY", self.pkix()))
-    }
-
     /// The public key as a JWK of `kid`.
     pub(crate) fn jwk(&self, kid: &str) -> Value {
         let public = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(self.0.public());
@@ -137,31 +129,6 @@ pub(crate) fn token(header: &Value, payload: &[u8], sign: impl Fn(&[u8]) -> Vec<
     format!("{input}.{}", b64(&signature))
 }
 
-/// An RSA key of `kid`, as Go's `rsaJWK`.
-pub(crate) fn rsa_jwk(kid: &str, n: &[u8], e: &[u8]) -> Value {
-    json!({
-        "kty": "RSA",
-        "alg": "RS256",
-        "use": "sig",
-        "kid": kid,
-        "n": b64(n),
-        "e": b64(e),
-    })
-}
-
-/// A DER element of `tag`.
-pub(crate) fn der(tag: u8, contents: &[u8]) -> Vec<u8> {
-    let len = contents.len();
-    let mut element = vec![tag];
-    match len {
-        0..0x80 => element.push(len as u8),
-        0x80..0x100 => element.extend([0x81, len as u8]),
-        _ => element.extend([0x82, (len >> 8) as u8, len as u8]),
-    }
-    element.extend_from_slice(contents);
-    element
-}
-
 /// `bytes` in base64 of URLs, without padding.
 pub(crate) fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -175,3 +142,115 @@ pub(crate) fn unix(offset: i64) -> i64 {
 
 /// An hour, in seconds.
 pub(crate) const HOUR: i64 = Duration::from_secs(3600).as_secs() as i64;
+
+/// What a path of an [`HttpServer`] answers: a status and a body, nothing
+/// ever, or the end of the connection.
+#[derive(Debug, Clone)]
+pub(crate) enum Route {
+    Respond(u16, String),
+    Hang,
+    Close,
+}
+
+/// A local HTTP server, of TLS with an acceptor, that answers each request
+/// by the route of its path, 404 without one, and counts the requests of each
+/// path. It serves until dropped.
+pub(crate) struct HttpServer {
+    pub(crate) url: String,
+    routes: Rc<RefCell<HashMap<String, Route>>>,
+    hits: Rc<RefCell<HashMap<String, usize>>>,
+    _accepting: JoinHandle<()>,
+}
+
+impl HttpServer {
+    pub(crate) async fn start(runtime: &Runtime, tls: Option<TlsAcceptor>) -> HttpServer {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let routes: Rc<RefCell<HashMap<String, Route>>> = Rc::default();
+        let hits: Rc<RefCell<HashMap<String, usize>>> = Rc::default();
+        let accepting = {
+            let (runtime, routes, hits) = (runtime.clone(), Rc::clone(&routes), Rc::clone(&hits));
+            runtime.clone().spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
+                    let tls = tls.clone();
+                    let serving = async move {
+                        match tls {
+                            Some(tls) => {
+                                let stream = tls.accept(stream).await.unwrap();
+                                answer(TlsIo::new(stream), routes, hits).await;
+                            }
+                            None => answer(TcpIo::new(stream), routes, hits).await,
+                        }
+                    };
+                    runtime.spawn(serving).detach();
+                }
+            })
+        };
+        HttpServer {
+            url: format!("{scheme}://127.0.0.1:{port}"),
+            routes,
+            hits,
+            _accepting: accepting,
+        }
+    }
+
+    pub(crate) fn route(&self, path: &str, route: Route) {
+        self.routes.borrow_mut().insert(path.to_owned(), route);
+    }
+
+    pub(crate) fn hits(&self, path: &str) -> usize {
+        self.hits.borrow().get(path).copied().unwrap_or_default()
+    }
+
+    /// Serves the discovery document of the issuer at its URL, and `keys`
+    /// as its JWK set.
+    pub(crate) fn issue(&self, keys: &[Value]) {
+        let discovery = json!({"issuer": self.url, "jwks_uri": format!("{}/keys", self.url)});
+        self.route(DISCOVERY, Route::Respond(200, discovery.to_string()));
+        self.route(
+            "/keys",
+            Route::Respond(200, json!({"keys": keys}).to_string()),
+        );
+    }
+}
+
+/// The path of an issuer's discovery document.
+pub(crate) const DISCOVERY: &str = "/.well-known/openid-configuration";
+
+async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
+    mut io: I,
+    routes: Rc<RefCell<HashMap<String, Route>>>,
+    hits: Rc<RefCell<HashMap<String, usize>>>,
+) {
+    let mut request = Vec::new();
+    let mut buf = [0; 1024];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        let len = io.read(&mut buf).await.unwrap();
+        if len == 0 {
+            return;
+        }
+        request.extend_from_slice(&buf[..len]);
+    }
+    let request = String::from_utf8(request).unwrap();
+    let path = request.split(' ').nth(1).unwrap().to_owned();
+    *hits.borrow_mut().entry(path.clone()).or_default() += 1;
+    let route = routes.borrow().get(&path).cloned();
+    let (status, body) = match route.unwrap_or(Route::Respond(404, String::new())) {
+        Route::Respond(status, body) => (status, body),
+        Route::Hang => return std::future::pending().await,
+        Route::Close => return,
+    };
+    let response = format!(
+        "HTTP/1.1 {status} Status\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    io.write_all(response.as_bytes()).await.unwrap();
+    io.shutdown().await.unwrap();
+}
+
+/// Runs `test` on a runtime of compio.
+pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).unwrap();
+}

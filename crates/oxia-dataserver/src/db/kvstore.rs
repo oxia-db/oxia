@@ -337,9 +337,9 @@ impl<F: Fs> Factory<F> {
                     &labels,
                 ),
                 write_count: new_counter(
-                    "oxia_server_kv_write_ops",
+                    "oxia_server_kv_write_ops_count",
                     "The amount of write operations",
-                    Unit("count"),
+                    Unit::NONE,
                     &labels,
                 ),
                 read_bytes: new_counter(
@@ -349,21 +349,21 @@ impl<F: Fs> Factory<F> {
                     &labels,
                 ),
                 read_count: new_counter(
-                    "oxia_server_kv_read_ops",
+                    "oxia_server_kv_read_ops_count",
                     "The amount of read operations",
-                    Unit("count"),
+                    Unit::NONE,
                     &labels,
                 ),
                 write_errors: new_counter(
-                    "oxia_server_kv_write_errors",
+                    "oxia_server_kv_write_errors_count",
                     "The count of write operations errors",
-                    Unit("count"),
+                    Unit::NONE,
                     &labels,
                 ),
                 read_errors: new_counter(
-                    "oxia_server_kv_read_errors",
+                    "oxia_server_kv_read_errors_count",
                     "The count of read operations errors",
-                    Unit("count"),
+                    Unit::NONE,
                     &labels,
                 ),
                 batch_size_histo: new_bytes_histogram(

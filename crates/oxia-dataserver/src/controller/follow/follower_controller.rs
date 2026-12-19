@@ -140,15 +140,15 @@ impl Metrics {
                 &labels,
             )),
             checksum: new_sync_gauge(
-                "oxia_dataserver_db_checksum",
+                "oxia_dataserver_db_checksum_count",
                 "The current DB checksum value",
-                Unit("count"),
+                Unit::NONE,
                 &labels,
             ),
             wal_checksum: new_sync_gauge(
-                "oxia_dataserver_wal_checksum",
+                "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
-                Unit("count"),
+                Unit::NONE,
                 &labels,
             ),
         }

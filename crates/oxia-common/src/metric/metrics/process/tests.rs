@@ -69,7 +69,7 @@ const FAMILIES: [(&str, &str, &str); 9] = [
 fn test_add_families_as_go() {
     let text = gather();
 
-    let mut values = BTreeMap::new();
+    let mut values = std::collections::BTreeMap::new();
     for (name, kind, help) in FAMILIES {
         let family = format!("# HELP {name} {help}\n# TYPE {name} {kind}\n{name} ");
         let at = text
@@ -95,12 +95,10 @@ fn test_add_families_as_go() {
 }
 
 #[test]
-fn test_add_leaves_out_a_value_not_read() {
-    let mut families = BTreeMap::new();
+fn test_family_leaves_out_a_value_not_read() {
+    let family = family("process_open_fds", "", MetricType::GAUGE, None);
 
-    add(&mut families, "process_open_fds", "", "gauge", None);
-
-    assert!(families.is_empty());
+    assert!(family.is_none());
 }
 
 #[test]

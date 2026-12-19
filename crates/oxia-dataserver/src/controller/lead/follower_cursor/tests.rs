@@ -126,7 +126,9 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
         let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
 
         let fc = env.cursor(&tracker, n - 1, false);
-        assert_eq!(env.next_append().await.entry.offset, n);
+        let first = env.next_append().await;
+        assert_eq!(first.entry.offset, n);
+        assert_eq!(first.previous_entry_crc, Some(1));
         assert_eq!(
             env.provider.snapshots.borrow().len(),
             0,
@@ -894,5 +896,21 @@ fn simulate(test: impl AsyncFnOnce(Env)) {
             wal.close().await.unwrap();
             Rc::into_inner(db).unwrap().close().await.unwrap();
         })
+    });
+}
+
+#[test]
+fn test_follower_cursor_ends_when_the_tracker_closes() {
+    simulate(async |env| {
+        env.append_entries(1).await;
+        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+
+        let fc = env.cursor(&tracker, 0, false);
+        env.eventually(|| env.provider.streams.borrow().len() == 1)
+            .await;
+        tracker.close();
+        env.eventually(|| env.provider.open.get() == 0).await;
+        assert_eq!(env.provider.streams.borrow().len(), 1);
+        fc.close().await;
     });
 }

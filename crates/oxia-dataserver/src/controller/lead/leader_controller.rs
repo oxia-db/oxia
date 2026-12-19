@@ -108,8 +108,6 @@ const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 ///
 /// A split child that holds records outside its hash range deletes them once it
 /// leads (`split_deferred_filter`).
-///
-/// Not ported yet: the status and the deletion of the shard.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs, R> {
     /// The controller itself, which the expiry task of the sessions holds.
@@ -158,15 +156,15 @@ impl Metrics {
                 &labels,
             ),
             checksum: new_sync_gauge(
-                "oxia_dataserver_db_checksum",
+                "oxia_dataserver_db_checksum_count",
                 "The current DB checksum value",
-                Unit("count"),
+                Unit::NONE,
                 &labels,
             ),
             wal_checksum: new_sync_gauge(
-                "oxia_dataserver_wal_checksum",
+                "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
-                Unit("count"),
+                Unit::NONE,
                 &labels,
             ),
         }
@@ -1029,7 +1027,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             "Added follower"
         );
         cursor.report_ack_offset(
-            self.ack_offset_gauge("oxia_server_follower_ack_offset", follower.to_owned()),
+            self.ack_offset_gauge("oxia_server_follower_ack_offset_count", follower.to_owned()),
         );
         state.followers.insert(follower.to_owned(), cursor);
         Ok(())
@@ -1132,9 +1130,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             "Added observer follower"
         );
-        cursor.report_ack_offset(
-            self.ack_offset_gauge("oxia_server_observer_ack_offset", observer_key.clone()),
-        );
+        cursor.report_ack_offset(self.ack_offset_gauge(
+            "oxia_server_observer_ack_offset_count",
+            observer_key.clone(),
+        ));
         self.state
             .borrow_mut()
             .observers
@@ -1655,7 +1654,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             KeyValue::new("shard", self.shard),
             KeyValue::new("follower", follower),
         ];
-        new_sync_gauge(name, "", Unit("count"), &labels)
+        new_sync_gauge(name, "", Unit::NONE, &labels)
     }
 
     fn now_millis(&self) -> u64 {

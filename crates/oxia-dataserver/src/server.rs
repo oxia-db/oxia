@@ -36,6 +36,7 @@ use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::net::TcpListener;
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -46,8 +47,10 @@ use std::{io, iter, mem};
 use oxia_common::logging::reconfigure_logger;
 use oxia_common::metric::{self, PrometheusMetrics};
 use oxia_common::option::MetricOptions;
+use oxia_common::rpc::auth::oidc::OidcProvider;
+use oxia_common::rpc::auth::oidc::http::HttpClient;
 use oxia_common::rpc::auth::{
-    AuthError, AuthOptions, AuthenticationProvider, OidcProvider, new_authentication_provider,
+    AuthOptions, AuthenticationProvider, ProviderError, new_authentication_provider,
 };
 use oxia_common::rpc::grpc_server::{self, GrpcServer};
 use oxia_common::security::TlsError;
@@ -262,7 +265,7 @@ pub enum StartError {
     Tls(#[from] TlsError),
     /// The authentication of a port can't be configured.
     #[error(transparent)]
-    Auth(#[from] AuthError),
+    Auth(#[from] ProviderError),
     /// The `MANIFEST` couldn't be opened.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
@@ -557,10 +560,10 @@ impl Running {
         } = &options.server;
         let count = options.server.cores();
         let internal_tls = internal.tls.try_into_server_tls_conf()?;
-        let internal_auth = authentication_provider(runtime, &internal.auth).await?;
+        let mut internal_auth = authentication_providers(runtime, &internal.auth, count).await?;
         let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
         let public_tls = public.tls.try_into_server_tls_conf()?;
-        let public_auth = authentication_provider(runtime, &public.auth).await?;
+        let mut public_auth = authentication_providers(runtime, &public.auth, count).await?;
         let public = grpc_server::bind("public", &public.bind_address, count).await?;
         let (public_port, internal_port) = (port(&public), port(&internal));
 
@@ -591,10 +594,10 @@ impl Running {
                 new_shards,
                 public,
                 public_tls: public_tls.clone(),
-                public_auth: public_auth.clone(),
+                public_auth: public_auth.pop(),
                 internal,
                 internal_tls: internal_tls.clone(),
-                internal_auth: internal_auth.clone(),
+                internal_auth: internal_auth.pop(),
                 steps: steps_inbox,
                 events: events_sender.clone(),
             };
@@ -739,11 +742,11 @@ struct Core<S> {
     new_shards: Factory<S>,
     public: TcpListener,
     public_tls: Option<Arc<ServerConfig>>,
-    /// The core's copy of the public port's provider.
+    /// The core's own provider of the public port.
     public_auth: Option<OidcProvider>,
     internal: TcpListener,
     internal_tls: Option<Arc<ServerConfig>>,
-    /// The core's copy of the internal port's provider.
+    /// The core's own provider of the internal port.
     internal_auth: Option<OidcProvider>,
     steps: Inbox<Step>,
     events: Sender<Event>,
@@ -870,22 +873,29 @@ async fn take_steps<S: Shard>(
     }
 }
 
-/// The provider of the authentication of `options`, if it's on, as Go's
-/// `StartGrpcServer` makes it.
-async fn authentication_provider(
+/// The providers of the authentication of `options`, one for each of the
+/// `count` cores, none if it's off, as Go's `StartGrpcServer` makes its one:
+/// a provider belongs to the core that verifies the tokens with it.
+async fn authentication_providers(
     runtime: &Runtime,
     options: &AuthOptions,
-) -> Result<Option<OidcProvider>, AuthError> {
+    count: NonZeroUsize,
+) -> Result<Vec<OidcProvider>, ProviderError> {
     if !options.is_enabled() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    match new_authentication_provider(runtime, options).await {
-        Ok(provider) => Ok(Some(provider)),
-        Err(error) => {
-            tracing::error!(?options, %error, "Failed to init authentication provider");
-            Err(error)
+    let client = HttpClient::system();
+    let mut providers = Vec::with_capacity(count.get());
+    for _ in 0..count.get() {
+        match new_authentication_provider(runtime, &client, options).await {
+            Ok(provider) => providers.push(provider),
+            Err(error) => {
+                tracing::error!(?options, %error, "Failed to init authentication provider");
+                return Err(error);
+            }
         }
     }
+    Ok(providers)
 }
 
 fn dyn_provider(provider: OidcProvider) -> Rc<dyn AuthenticationProvider> {

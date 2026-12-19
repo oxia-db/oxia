@@ -27,6 +27,8 @@
 //! connection that can't be dialed or that breaks fails its calls with
 //! `Unavailable`, a deadline that passes with `DeadlineExceeded`, and a
 //! response that isn't gRPC's with the code of its HTTP status (D46).
+//!
+//! Not ported yet: the authentication of the calls.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -239,7 +241,6 @@ impl Connection {
         metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Bytes, Status> {
-        // As Go's interceptor of the unary calls counts them
         let metrics = grpcmetrics::method_metrics(true, RpcType::Unary, method);
         metrics.started();
         metrics.sent();

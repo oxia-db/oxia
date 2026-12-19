@@ -505,23 +505,19 @@ impl Tracker {
     pub(super) fn new(last_offset: i64, trimmed_offset: i64, labels: &[KeyValue]) -> Self {
         Tracker {
             read_counter: new_counter(
-                "oxia_server_notifications_read",
+                "oxia_server_notifications_read_count",
                 "The total number of notifications",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ),
             read_batch_counter: new_counter(
-                "oxia_server_notifications_read_batches",
+                "oxia_server_notifications_read_batches_count",
                 "The total number of notification batches",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ),
-            // Go names it as the count of the notifications, which its unit
-            // tells apart. nanometer keeps one metric per name: under this
-            // one, the exporter gives it the same name, as it doesn't add the
-            // unit twice, `oxia_server_notifications_read_bytes_total`
             read_bytes_counter: new_counter(
-                "oxia_server_notifications_read_bytes",
+                "oxia_server_notifications_read",
                 "The total size in bytes of notifications reads",
                 Unit::BYTES,
                 labels,

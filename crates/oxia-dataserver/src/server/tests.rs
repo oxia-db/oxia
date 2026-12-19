@@ -38,7 +38,7 @@ use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
 use oxia_common::hash::xxh332;
-use oxia_common::rpc::auth::{AuthError, AuthOptions};
+use oxia_common::rpc::auth::{AuthOptions, ProviderError};
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
 use oxia_common::security::{TlsError, TlsOptions};
@@ -1256,7 +1256,7 @@ fn test_server_start_rejects_unsupported_auth_provider() {
         let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
 
         assert!(
-            matches!(error, StartError::Auth(AuthError::NotImplemented)),
+            matches!(error, StartError::Auth(ProviderError::NotImplemented)),
             "{error}"
         );
     }

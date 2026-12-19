@@ -318,7 +318,7 @@ impl<F: Fs> Db<F> {
             .await?
             .unwrap_or(INVALID_OFFSET);
         let labels = labels_for_shard(namespace, shard);
-        let counter = |name, description| new_counter(name, description, Unit("count"), &labels);
+        let counter = |name, description| new_counter(name, description, Unit::NONE, &labels);
         let kv = Rc::new(kv);
         let scratch = Rc::default();
         let notifications_tracker = Rc::new(Tracker::new(
@@ -365,29 +365,32 @@ impl<F: Fs> Db<F> {
                 "The time it takes to read a list from the db",
                 &labels,
             )),
-            put_counter: counter("oxia_server_db_puts", "The total number of put operations"),
+            put_counter: counter(
+                "oxia_server_db_puts_count",
+                "The total number of put operations",
+            ),
             delete_counter: counter(
-                "oxia_server_db_deletes",
+                "oxia_server_db_deletes_count",
                 "The total number of delete operations",
             ),
             delete_ranges_counter: counter(
-                "oxia_server_db_delete_ranges",
+                "oxia_server_db_delete_ranges_count",
                 "The total number of delete ranges operations",
             ),
             get_counter: Rc::new(counter(
-                "oxia_server_db_gets",
+                "oxia_server_db_gets_count",
                 "The total number of get operations",
             )),
             get_sequence_updates_counter: counter(
-                "oxia_server_db_get_sequence_updates",
+                "oxia_server_db_get_sequence_updates_count",
                 "The total number of get sequence updates operations",
             ),
             list_counter: counter(
-                "oxia_server_db_lists",
+                "oxia_server_db_lists_count",
                 "The total number of list operations",
             ),
             range_scan_counter: counter(
-                "oxia_server_db_range_scans",
+                "oxia_server_db_range_scans_count",
                 "The total number of range-scan operations",
             ),
         })
@@ -397,6 +400,28 @@ impl<F: Fs> Db<F> {
     /// flushes the store and closes it.
     pub async fn close(self) -> Result<(), DbError> {
         self.into_kv().await.close().await
+    }
+
+    /// Closes the store and removes its files, as Go's `Delete`.
+    pub async fn delete(self) -> Result<(), DbError> {
+        self.into_kv().await.delete().await
+    }
+
+    async fn into_kv(self) -> Kv<F> {
+        let Db {
+            kv,
+            notifications_trimmer,
+            ..
+        } = self;
+        notifications_trimmer.close().await;
+        Rc::into_inner(kv).expect("only the stopped trimmer borrowed the store")
+    }
+
+    /// Makes the batches committed durable, as Go's `Flush`: the log's
+    /// trimming flushes the database before it removes the entries that the
+    /// database applied.
+    pub async fn flush(&self) -> Result<(), DbError> {
+        self.kv.flush().await
     }
 
     /// The statistics of the shard, as Go's `Stats`: the bytes that the files of
@@ -416,22 +441,6 @@ impl<F: Fs> Db<F> {
             split_filter_pending: self.deferred_split_filter.borrow().is_some(),
             ..ShardStats::default()
         }
-    }
-
-    /// Closes the store and removes its files, as Go's `Delete`.
-    pub async fn delete(self) -> Result<(), DbError> {
-        self.into_kv().await.delete().await
-    }
-
-    /// The store, once the notifications trimmer, which borrows it, stopped.
-    async fn into_kv(self) -> Kv<F> {
-        let Db {
-            kv,
-            notifications_trimmer,
-            ..
-        } = self;
-        notifications_trimmer.close().await;
-        Rc::into_inner(kv).expect("only the stopped trimmer borrowed the store")
     }
 
     /// Enables or disables the notifications, which the writes record, and
@@ -933,13 +942,6 @@ impl<F: Fs> Db<F> {
             it: self.key_prefix_iterator(prefix, end)?,
             timer: self.list_timer(),
         })
-    }
-
-    /// Makes the batches committed durable, as Go's `Flush`: the log's
-    /// trimming flushes the database before it removes the entries that the
-    /// database applied.
-    pub async fn flush(&self) -> Result<(), DbError> {
-        self.kv.flush().await
     }
 
     /// Takes a snapshot of the database's files, which a leader sends to a

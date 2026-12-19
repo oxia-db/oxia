@@ -24,8 +24,9 @@ use std::future::pending;
 use std::time::Duration;
 
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, FollowerFeatures, FreezeShardRequest, NewTermOptions,
-    NewTermRequest, NewTermRequestView, RemoveObserverRequest, TruncateResponse,
+    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FollowerFeatures,
+    FreezeShardRequest, NewTermOptions, NewTermRequest, NewTermRequestView, RemoveObserverRequest,
+    TruncateResponse,
 };
 use oxia_runtime::Simulation;
 use roble::Disk;
@@ -1008,6 +1009,7 @@ fn test_leader_controller_close_leaves_a_database_held_elsewhere() {
         let lc = env.open().await;
         let db = lc.db().unwrap();
         lc.close().await.unwrap();
+        lc.close().await.unwrap();
         Rc::into_inner(db).unwrap().close().await.unwrap();
     });
 }
@@ -1056,7 +1058,13 @@ fn test_leader_controller_logs() {
             become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])
                 .await
                 .unwrap();
-            lc.close().await.unwrap();
+            delete_shard(&lc, 0).await.unwrap_err();
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM])
+                .await
+                .unwrap();
+            delete_shard(&lc, 2).await.unwrap();
         });
     });
     assert_eq!(
@@ -1075,6 +1083,19 @@ fn test_leader_controller_logs() {
              namespace=\"default\" shard=1 term=1 missing=[FEATURE_DB_CHECKSUM]",
             "INFO oxia_dataserver::controller::lead::leader_controller: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
+            "WARN oxia_dataserver::controller::lead::leader_controller: Invalid term when \
+             deleting shard namespace=\"default\" shard=1 term=1 new_term=0",
+            "INFO oxia_dataserver::controller::lead::leader_controller: Closed leader controller \
+             namespace=\"default\" shard=1",
+            "INFO oxia_dataserver::controller::lead::leader_controller: Created leader controller \
+             namespace=\"default\" shard=1 term=1",
+            "INFO oxia_dataserver::controller::lead::leader_controller: Leader successfully \
+             initialized in new term namespace=\"default\" shard=1 term=2 head_term=-1 \
+             head_offset=0 commit_offset=0",
+            "INFO oxia_dataserver::controller::lead::leader_controller: Started leading the shard \
+             namespace=\"default\" shard=1 term=2",
+            "INFO oxia_dataserver::controller::lead::leader_controller: Deleting shard \
+             namespace=\"default\" shard=1 term=2",
             "INFO oxia_dataserver::controller::lead::leader_controller: Closed leader controller \
              namespace=\"default\" shard=1",
         ]
@@ -2225,10 +2246,14 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
+        assert_eq!(err.to_string(), "oxia: resource unavailable");
         let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
     });
 }
 
@@ -3118,4 +3143,129 @@ fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
             ..TruncateResponse::default()
         })
     });
+}
+
+/// A leader that fails to lead, here as the log fails, stops the term it
+/// started and stays fenced: a later call leads it. Not in the Go tests.
+#[test]
+fn test_leader_controller_become_leader_failure_stops_the_term() {
+    let mut failed = 0;
+    for n in 1..=30 {
+        simulate(async |env| {
+            env.append_writes(0..3).await;
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            env.fs.fail_at(n);
+            let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+            env.fs.stop_failing();
+            if led.is_err() {
+                failed += 1;
+                assert_eq!(lc.status(), ServingStatus::FENCED);
+                assert!(lc.state.borrow().leading.is_none());
+            }
+            let _ = lc.close().await;
+        });
+    }
+    assert!(failed > 0);
+}
+
+/// The deletion of the shard removes its log and its database: a leader opened
+/// again starts from nothing. Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        delete_shard(&lc, 1).await.unwrap();
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+
+        let lc = env.open().await;
+        assert_eq!(lc.term(), INVALID_TERM);
+        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
+        assert_eq!(
+            get(&lc.db().unwrap(), "a").await.status,
+            Status::KEY_NOT_FOUND
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion fails when the removal of the database fails, after the log is
+/// gone. Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
+    let mut failed = 0;
+    for n in 1..=20 {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            env.fs.fail_at(n);
+            if delete_shard(&lc, 1).await.is_err() {
+                failed += 1;
+            }
+            env.fs.stop_failing();
+        });
+    }
+    assert!(failed > 0);
+}
+
+/// The deletion of a term before the shard's closes it, and keeps its data.
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard_of_an_earlier_term() {
+    simulate(async |env| {
+        let lc = env.leader(2).await;
+        write(&lc, "a").await.unwrap();
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LeaderError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        let err = new_term(&lc, 3).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Closed), "{err}");
+
+        let lc = env.open().await;
+        assert_eq!(lc.term(), 2);
+        assert_eq!(get(&lc.db().unwrap(), "a").await.status, Status::OK);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The entries that the term ended before applying fail. Not in the Go tests.
+#[test]
+fn test_leader_controller_new_term_fails_the_entries_not_applied() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (answer, answered) = oneshot::channel();
+        let request = write_entry_value(puts(vec![put("a", "0")]));
+        lc.propose(|_| request, Some(answer)).await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        let err = answered.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, LeaderError::NotApplied { offset: 0 }),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
+    let request = DeleteShardRequest {
+        namespace: NAMESPACE.into(),
+        shard: SHARD,
+        term,
+        ..DeleteShardRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
+        .await
 }

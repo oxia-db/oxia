@@ -83,7 +83,9 @@ does; any other error stops the server, which logs it. Where it differs:
 
 **TLS.** Go's options of TLS (`security.TLSOptions`), with the same keys, make the
 configurations of rustls: the key pair is read again at each handshake, and HTTP/2 is
-negotiated with ALPN, as grpc-go does. Where it differs, because of rustls on ring:
+negotiated with ALPN, as grpc-go does. A handshake that fails, or that hasn't ended
+within grpc-go's 120 s, ends its connection, and closing the server ends the handshakes
+in progress. Where it differs, because of rustls on ring:
 
 - The cipher suites are ring's: TLS 1.2's ECDHE with AES-GCM or ChaCha20-Poly1305, of
   which `cipherSuites` keeps the ones it lists, and TLS 1.3's, which aren't
@@ -100,16 +102,31 @@ negotiated with ALPN, as grpc-go does. Where it differs, because of rustls on ri
 OIDC provider before the call reaches its service, and a failure is `UNAUTHENTICATED`,
 with Go's message. A verified token is cached as in Go, up to 10,000 tokens for at most
 a minute, but by each core, where Go shares one cache between its goroutines; each core
-also fetches the keys of an issuer on its own, where Go shares one fetch in flight. An
+has a provider of its own, which fetches the discovery document of each issuer as the
+server starts, and the keys of an issuer, where Go shares one provider. An
 OIDC ID token is verified with `jsonwebtoken`, by the standard checks, without
 go-oidc's exceptions:
 
 - A token signed with ES512 (P-521) is refused: `jsonwebtoken` doesn't support it.
+  Distributed claims aren't resolved.
 - `exp` and `nbf` are checked with a leeway of 60 s, where go-oidc gives `exp` none
   and `nbf` 5 minutes.
+- Only the compact form of a JWT is taken, not the JWS JSON serialization; its parts
+  must be strict unpadded base64url.
+- The issuer of the discovery document must be the configured one exactly: there is
+  no exception for Google's `accounts.google.com`. Any asymmetric algorithm that
+  `jsonwebtoken` supports is taken, whatever `id_token_signing_alg_values_supported`
+  lists, and the key's type must match it.
+- The keys are fetched by each core, on its first token, and again when a token names
+  a key id that they don't have, at most once every 30 s; go-oidc fetches them again
+  whenever a signature fails, without a limit. A key that can't be parsed is skipped.
+- A user name claim must be a string: go-oidc's `null` as an empty name is refused.
+- The documents are fetched over HTTP/1.1 without following redirects, and at most
+  1 MiB of each is read.
 - The keys of the OIDC parameters match exactly, where Go's `encoding/json` ignores
-  their case. The discovery document and the keys of an issuer are fetched over
-  HTTP/1.1, without the proxy of the environment.
+  their case, and the documents are fetched without the proxy of the environment.
+- The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
+  keeps Go's text.
 
 **The gRPC client.** The connections that a server dials, such as to replicate, are
 gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
@@ -121,7 +138,17 @@ comes within 3 s. Calls fail with grpc-go's codes at the points where grpc-go fa
 them: `UNAVAILABLE` for a connection that can't be dialed or that broke,
 `DEADLINE_EXCEEDED` for a deadline that passed, which resets the call with `CANCEL`,
 and the code of its HTTP status for a response that isn't gRPC's. The texts of the
-statuses are the Rust server's own (D46).
+statuses are the Rust server's own (D46). A connection makes unary calls and opens
+client, server and bidirectional streams; a message that doesn't decode ends its call
+with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, and a
+call without a deadline gets 30 s. A connection checks its server's health every 10 s,
+with a deadline of 10 s, and leaves the pool once the server answers that it doesn't
+serve, or after three checks in a row that fail; the next call dials again. A server
+that answers `UNIMPLEMENTED` isn't checked again. As the Go data server's pools, the
+Rust ones send no token. The replication's calls carry the `namespace`, `shard-id`,
+`term` and `instance-id` headers, and the split headers that the caller gives; a
+`Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
+(§1, errors), where Go converts them with `FromGrpcError`.
 
 **Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
@@ -255,6 +282,13 @@ later ones `Features`: a field that is missing reads as its default, and a term 
 options has the default ones. Go's reader also matches the names in any case, and takes
 `null` for a bool or a number, which no release writes: the Rust one ignores a name in
 another case, as it does an unknown one, and refuses those `null`s.
+
+**The split filters.** A split child seeded with all of its parent's data keeps its
+deferred filter in `__oxia/split-deferred-filter`, in the JSON that Go writes (its hash
+range, the parent's term and the cursor of the deletion), until the filter's last step
+deletes it; the Rust server reads and writes it as Go does. The other filter, of a child
+seeded with its parent's data filtered to its hash range, is kept in
+`__oxia/split-filter`, in Go's JSON, which the Rust server reads and writes as Go does.
 
 ### 2.2 The log
 
@@ -491,10 +525,25 @@ What the ported tests define (D5). The parts that no file or message shows:
   options, it skips the null documents before the first one with options.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
-  and `oxia_dataserver_`, and the gRPC counters. So do the nine `process_*` metrics
-  of client_golang's process collector, which `oxia-containers` reads, read from
-  `/proc` as Go reads them. The text format is the one of Go's exporter: the unit and `_total` in the names, the scope's labels, `target_info`, and
-  the series sorted. These change, with the first release:
+  and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them
+  (since 0.16.2, whose OpenTelemetry exporter puts `count` in the names, as
+  `oxia_server_db_puts_count_total`). So are the nine `process_*` metrics of
+  client_golang's process collector, which `oxia-containers` reads: read from `/proc` as
+  Go reads them, under Go's names, help and types, without labels. The text format is the one of OpenTelemetry's
+  Rust exporter, `opentelemetry-prometheus`: the unit and `_total` in the names,
+  `otel_scope_name`, `target_info`, and the series sorted. As Prometheus keeps them,
+  the samples are Go's, but for the bounds of the buckets from 1,000,000 up, which are
+  written as `le="1000000"` where Go writes `le="1e+06"`: a Prometheus before 3.0
+  keeps them as other series than Go's. The text differs from Go's otherwise only in
+  what Prometheus doesn't keep: the order of the labels, and `otel_scope_version` and
+  `otel_scope_schema_url`, which are empty. They are served on
+  `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
+  serves them, with a 404 for any other path, and an accept that fails for a while is
+  retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
+  hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers HTTP/2 over TLS
+  too; it doesn't compress, where promhttp compresses for a scraper that asks for it;
+  and it gives a request's head no deadline, where Go gives it 1 s. These change, with
+  the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
@@ -514,6 +563,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
     Rust SDK sizes each instrument's table to its limit up front. Past it, the series
     of a metric fold into one, `otel.metric.overflow`.
+  - **A unary call that authentication refuses counts no message received**, where Go
+    counts one: Go decodes the request before its interceptors run, and the Rust
+    server checks the token before it reads the message.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
   are logged at start, as the Go server's banner and `oxia version` give them today.

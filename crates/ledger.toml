@@ -247,8 +247,8 @@ TestValidateTokenWithContext = { ported = "oxia_common::rpc::auth::interceptor::
 TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
 TestRedactToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_redact_token" }
 TestOIDCOptions_Validate = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate" }
-TestOIDCOptionsValidateRejectsEmptyIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate_rejects_empty_issuer_key" }
-TestOIDCOptions_WithDefault = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_with_default" }
+TestOIDCOptionsValidateRejectsEmptyIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate" }
+TestOIDCOptions_WithDefault = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
 TestNewOIDCProvider_LegacyConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_legacy_configuration" }
 TestNewOIDCProvider_NewConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
 TestNewOIDCProvider_WithStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_with_static_key_file" }
@@ -256,20 +256,20 @@ TestNewOIDCProviderRejectsInvalidJSON = { ported = "oxia_common::rpc::auth::oidc
 TestNewOIDCProviderRejectsInvalidOptions = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_invalid_options" }
 TestNewOIDCProviderRejectsMissingStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_missing_static_key_file" }
 TestNewOIDCProviderRejectsUnreachableIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_unreachable_issuer" }
-TestOIDCProvider_Authenticate_Legacy = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_legacy" }
-TestOIDCProvider_Authenticate_PerIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_per_issuer" }
+TestOIDCProvider_Authenticate_Legacy = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_legacy_configuration" }
+TestOIDCProvider_Authenticate_PerIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
 TestOIDCProvider_Authenticate_Errors = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
-TestOIDCProviderAuthenticateRejectsUndecodablePayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_undecodable_payload" }
-TestOIDCProviderAuthenticateRejectsNonJSONPayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_json_payload" }
-TestOIDCProviderAuthenticateRejectsNonStringIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_string_issuer" }
-TestOIDCProviderAuthenticateRejectsMissingUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_missing_user_name_claim" }
-TestOIDCProviderAuthenticateRejectsNonStringUserName = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_rejects_non_string_user_name" }
+TestOIDCProviderAuthenticateRejectsUndecodablePayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonJSONPayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonStringIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsMissingUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonStringUserName = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
 TestOIDCProviderAuthenticateReadsUserNameOfVerifiedToken = { not_applicable = "It checks go-jose's JWS JSON serialization; Rust does standard OIDC verification on jsonwebtoken, which takes the compact form only, so such a token is refused." }
-TestOIDCProviderAuthenticateReturnsVerifiedClaimsError = { not_applicable = "Go decodes the claims twice, the second time from the verified token, which can't fail, and reaches the error with a failpoint. Rust decodes the verified claims once, and reads the user name from them: test_oidc_provider_authenticate_reads_user_name_of_verified_token checks that it is the verified one." }
+TestOIDCProviderAuthenticateReturnsVerifiedClaimsError = { not_applicable = "Go decodes the claims a second time from the verified token, an error it reaches only with a failpoint. Rust reads the user name from the claims that jsonwebtoken verified, decoded once." }
 TestOIDCProviderAuthenticateIgnoresUnsupportedIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_ignores_unsupported_issuer_key" }
 TestOIDCProvider_Authenticate_Cache = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_cache" }
 TestLoadPublicKeysFromFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_load_public_keys_from_file" }
-TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_setup_per_issuer_providers_defaults_user_name_claim" }
+TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
 TestTokenCache = { ported = "oxia_common::rpc::auth::token_cache::tests::test_token_cache" }
 
 ["oxiad/common/sharding"]
@@ -434,7 +434,7 @@ TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::cont
 TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_closed" }
 TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_get_status" }
 TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_handle_snapshot_with_wrong_term" }
-# Owed: TestFollower_HandleSnapshotWithFailingDatabaseClose, for a close of the database that fails, which the store's close in the simulation never does, and which comes with a hook of the store. test_follower_controller_install_snapshot_recovers_from_failures checks the install again after the other failures.
+TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollower_SplitHashRangeFiltering = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_hash_range_filtering" }
 TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_snapshot_filter_survives_crash" }
 TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_split_replay_after_crash_keeps_filter" }
@@ -461,7 +461,7 @@ TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserv
 # Owed: TestFollowerControllerNewFollowerControllerAppliesNewTermOptions, for its check that the notifications are disabled, which comes with a read of the notifications that fails while they are. test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting opens a follower with the options of a term.
 TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
 # Owed: TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails, for a hook of the store. test_follower_closes_database_on_wal_failure fails each operation of the open.
-# Owed: TestFollowerControllerNewFollowerControllerFailsOnCorruptState, for a corrupted term in the database, which comes with a port of the scenario.
+TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
 # Owed: TestFollowerControllerCloseReportsWalCloseError, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the close.
 TestFollowerControllerFlushDatabaseFailsWhileBusy = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_flush_database_fails_while_busy" }
 TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_append_entries_rejects_not_member" }
@@ -478,7 +478,7 @@ TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dataserve
 TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
 TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_fails_when_wal_truncate_fails" }
 TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_truncate_refuses_below_the_commit_offset" }
-# Owed: TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset, for the reads of the log that fail while the new term comes, which come with a hook of the log.
+# Owed: TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset, for the reads of the log that fail while the new term comes, which come with a hook of the log. test_follower_controller_new_term_reports_the_advertised_commit_offset checks the commit offset that the new term reports.
 # Owed: TestFollowerControllerNewTermWakesTheStateApplier, for the syncs held until the stream closed, which come with a hook of the log. test_follower_controller_new_term_wakes_the_state_applier checks that the entries up to the commit offset are applied after the new term.
 # Owed: TestFollowerControllerStateApplierRetriesWalReadFailures, for the reads of the log that fail, which come with a hook of the log.
 TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
@@ -488,9 +488,9 @@ TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "
 TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_ends_on_empty_stream" }
 # Owed: TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails, for a stream whose first read fails, which comes with a hook of the stream. test_follower_failed_snapshot_install checks a stream that the leader cancels.
 TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_recovers_from_failures" }
-# Owed: TestFollowerControllerInstallSnapshotFailsToRecoverDatabase, for a recovery of the database that fails too, which comes with a hook of the store.
+TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_fails_to_recover_database" }
 TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
-# Owed: TestFollowerControllerInstallSnapshotFailsWhenResponseFails, for a response that fails to send, which comes with a hook of the stream: the router's credit lets the response go.
+# Owed: TestFollowerControllerInstallSnapshotFailsWhenResponseFails, for a response that fails to send, which comes with a hook of the stream: the router's credit lets the response go. test_follower_controller_install_snapshot_fails_when_the_leader_is_gone checks a response to a leader that is gone.
 # Owed: TestFollowerControllerDeleteFailsWhenCloseFails, for a hook of the log. test_follower_controller_delete_and_close_fail_when_the_files_fail fails each operation of the deletion.
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
 TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::test_follower_controller_state_applier_logs_at_debug_level" }

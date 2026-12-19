@@ -12,15 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use bytes::Bytes;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use oxia_alloc_counter::allocations;
 use oxia_runtime::Runtime;
 
 use super::*;
 use crate::metric::gather;
+use crate::rpc::auth::{AuthError, Authenticated, AuthenticationProvider};
 use crate::rpc::connection::Connection;
-use crate::rpc::connection::tests::run;
+use crate::rpc::connection::tests::{run, until};
 use crate::rpc::grpc::Status;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service};
 
@@ -29,7 +32,10 @@ const EMPTY_CALL: &str = "/grpc.testing.TestService/EmptyCall";
 const UNARY_CALL: &str = "/grpc.testing.TestService/UnaryCall";
 const STREAMING_OUTPUT_CALL: &str = "/grpc.testing.TestService/StreamingOutputCall";
 const FULL_DUPLEX_CALL: &str = "/grpc.testing.TestService/FullDuplexCall";
-const COUNTED_CALL: &str = "/grpc.testing.TestService/CountedCall";
+const HALF_DUPLEX_CALL: &str = "/grpc.testing.TestService/HalfDuplexCall";
+const EXPIRED_CALL: &str = "/grpc.testing.TestService/ExpiredCall";
+const CANCELED_CALL: &str = "/grpc.testing.TestService/CanceledCall";
+const UNOPENED_CALL: &str = "/grpc.testing.TestService/UnopenedCall";
 
 #[test]
 fn test_unary() {
@@ -117,22 +123,97 @@ fn test_bidi_stream() {
 }
 
 #[test]
-fn test_method_metrics_count_a_call() {
-    for client in [false, true] {
-        let metrics = method_metrics(client, RpcType::BidiStream, COUNTED_CALL);
-        metrics.started();
-        for _ in 0..2 {
-            metrics.received();
-        }
-        for _ in 0..3 {
-            metrics.sent();
-        }
-        metrics.handled_with(Code::Aborted);
-    }
+fn test_unauthenticated() {
+    run(|runtime| async move {
+        let provider: Rc<dyn AuthenticationProvider> = Rc::new(RejectingProvider);
+        let service = Rc::new(TestService);
+        let server = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            service,
+            None,
+            Some(provider),
+        );
+        let server = server.await.unwrap();
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {})).unwrap();
 
-    let expected = Expected::new(1, 2, 3, Code::Aborted);
-    assert_metrics("server", RpcType::BidiStream, "CountedCall", expected);
-    assert_metrics("client", RpcType::BidiStream, "CountedCall", expected);
+        let stream = connection
+            .new_stream(
+                HALF_DUPLEX_CALL,
+                RpcType::BidiStream,
+                HeaderMap::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let status = stream.recv_msg().await.unwrap_err();
+        assert_eq!(status.code(), Code::Unauthenticated);
+
+        let expected = Expected::new(1, 0, 0, Code::Unauthenticated);
+        assert_metrics("server", RpcType::BidiStream, "HalfDuplexCall", expected);
+        assert_metrics("client", RpcType::BidiStream, "HalfDuplexCall", expected);
+    });
+}
+
+#[test]
+fn test_stream_that_doesnt_open() {
+    run(|runtime| async move {
+        let connection = Connection::new(&runtime, "127.0.0.1:1", None, None, Rc::new(|_| {}));
+        let connection = connection.unwrap();
+        let timeout = Some(Duration::ZERO);
+        let opened = connection.new_stream(
+            UNOPENED_CALL,
+            RpcType::BidiStream,
+            HeaderMap::new(),
+            timeout,
+        );
+        assert_eq!(opened.await.unwrap_err().code(), Code::DeadlineExceeded);
+
+        let expected = Expected::new(1, 0, 0, Code::DeadlineExceeded);
+        assert_metrics("client", RpcType::BidiStream, "UnopenedCall", expected);
+    });
+}
+
+#[test]
+fn test_stream_that_expires() {
+    run(|runtime| async move {
+        let (_server, connection) = serve(&runtime).await;
+
+        let mut metadata = HeaderMap::new();
+        metadata.insert("grpc-timeout", HeaderValue::from_static("50m"));
+        let stream = connection.new_stream(EXPIRED_CALL, RpcType::BidiStream, metadata, None);
+        let stream = stream.await.unwrap();
+        let status = stream.recv_msg().await.unwrap_err();
+        assert_eq!(status.code(), Code::Canceled);
+
+        let server = Expected::new(1, 0, 0, Code::DeadlineExceeded);
+        assert_metrics("server", RpcType::BidiStream, "ExpiredCall", server);
+        let client = Expected::new(1, 0, 0, Code::Canceled);
+        assert_metrics("client", RpcType::BidiStream, "ExpiredCall", client);
+    });
+}
+
+#[test]
+fn test_stream_that_the_client_cancels() {
+    run(|runtime| async move {
+        let (_server, connection) = serve(&runtime).await;
+
+        let stream =
+            connection.new_stream(CANCELED_CALL, RpcType::BidiStream, HeaderMap::new(), None);
+        let stream = stream.await.unwrap();
+        stream.send_msg(Bytes::new()).await.unwrap();
+        stream.recv_msg().await.unwrap().unwrap();
+        drop(stream);
+        until(&runtime, || {
+            handled("server", "CanceledCall", Code::Canceled)
+        })
+        .await;
+
+        let expected = Expected::new(1, 1, 1, Code::Canceled);
+        assert_metrics("server", RpcType::BidiStream, "CanceledCall", expected);
+    });
 }
 
 #[test]
@@ -277,7 +358,18 @@ fn assert_metrics(side: &str, rpc_type: RpcType, method: &str, expected: Expecte
     assert_eq!(handled, expected.started, "{side} handled");
 }
 
-/// Starts a server of [`TestService`], and a connection to it.
+fn handled(side: &str, method: &str, code: Code) -> bool {
+    let name = format!("grpc_{side}_handled_total{{");
+    let method = format!("grpc_method=\"{method}\"");
+    let code = format!("grpc_code=\"{code}\"");
+    gather().lines().any(|line| {
+        line.starts_with(&name)
+            && line.contains(&method)
+            && line.contains(&code)
+            && line.ends_with(" 1")
+    })
+}
+
 async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
     let service = Rc::new(TestService);
     let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
@@ -287,7 +379,6 @@ async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
     (server, connection)
 }
 
-/// grpc-go's `TestService` of its tests, as Go's tests of the metrics serve it.
 struct TestService;
 
 impl Service for TestService {
@@ -329,8 +420,18 @@ impl Service for TestService {
         match method {
             EMPTY_CALL | UNARY_CALL => Some(RpcType::Unary),
             STREAMING_OUTPUT_CALL => Some(RpcType::ServerStream),
-            FULL_DUPLEX_CALL => Some(RpcType::BidiStream),
+            FULL_DUPLEX_CALL | HALF_DUPLEX_CALL | EXPIRED_CALL | CANCELED_CALL => {
+                Some(RpcType::BidiStream)
+            }
             _ => None,
         }
+    }
+}
+
+struct RejectingProvider;
+
+impl AuthenticationProvider for RejectingProvider {
+    fn authenticate<'a>(&'a self, _: &'a Runtime, _: &'a str) -> Authenticated<'a> {
+        Box::pin(async { Err(AuthError::Unauthenticated("rejected".to_owned())) })
     }
 }

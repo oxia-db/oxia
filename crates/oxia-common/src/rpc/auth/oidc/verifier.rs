@@ -42,9 +42,6 @@ const ALGORITHMS: [Algorithm; 9] = [
     Algorithm::EdDSA,
 ];
 
-/// The error of a token that no key of a verifier verifies.
-pub(super) const NO_KEY: &str = "oidc: no key able to verify the token";
-
 /// The verifier of the ID tokens of an issuer.
 #[derive(Debug, Clone)]
 pub struct IdTokenVerifier {
@@ -93,6 +90,14 @@ impl IdTokenVerifier {
         }
     }
 
+    /// Whether a key may verify a token of `key_id`: one of that key id, or
+    /// one without a key id, or any key for a token without one.
+    pub fn has_key(&self, key_id: Option<&str>) -> bool {
+        self.keys
+            .iter()
+            .any(|(id, _)| id.is_none() || key_id.is_none() || id.as_deref() == key_id)
+    }
+
     /// Verifies `raw`, a JWT in its compact form: its signature with the
     /// key of its `kid`, or with any key when it has none; its issuer; that
     /// one of its audiences is allowed; and its expiry and `nbf`, with
@@ -132,7 +137,9 @@ impl IdTokenVerifier {
                 Err(error) => return Err(verify_error(error)),
             }
         }
-        Err(AuthError::Verify(NO_KEY.to_owned()))
+        Err(AuthError::Verify(
+            "oidc: no key able to verify the token".to_owned(),
+        ))
     }
 }
 

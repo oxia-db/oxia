@@ -12,15 +12,67 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
+//! The metrics of the process, as client_golang's process collector gives
+//! them to Go's `/metrics`: under its names, with its help and types, and no
+//! labels, read from `/proc` as Go reads them.
+
 use std::fs;
 
+use prometheus::core::{Collector, Desc};
+use prometheus::proto::{self, MetricFamily, MetricType};
 use rustix::param::page_size;
 use rustix::process::{Resource, getrlimit};
 
-use super::{Family, Series};
-
 const USER_HZ: f64 = 100.0;
+
+/// The families of the process: name, help and type.
+const FAMILIES: [(&str, &str, MetricType); 9] = [
+    (
+        "process_cpu_seconds_total",
+        "Total user and system CPU time spent in seconds.",
+        MetricType::COUNTER,
+    ),
+    (
+        "process_virtual_memory_bytes",
+        "Virtual memory size in bytes.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_resident_memory_bytes",
+        "Resident memory size in bytes.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_start_time_seconds",
+        "Start time of the process since unix epoch in seconds.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_open_fds",
+        "Number of open file descriptors.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_max_fds",
+        "Maximum number of open file descriptors.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_virtual_memory_max_bytes",
+        "Maximum amount of virtual memory available in bytes.",
+        MetricType::GAUGE,
+    ),
+    (
+        "process_network_receive_bytes_total",
+        "Number of bytes received by the process over the network.",
+        MetricType::COUNTER,
+    ),
+    (
+        "process_network_transmit_bytes_total",
+        "Number of bytes sent by the process over the network.",
+        MetricType::COUNTER,
+    ),
+];
 
 struct Stat {
     cpu_seconds: f64,
@@ -29,7 +81,47 @@ struct Stat {
     resident_pages: f64,
 }
 
-pub(super) fn add_families(families: &mut BTreeMap<String, Family>) {
+/// The collector of the metrics of the process, which reads them at each
+/// collection.
+#[derive(Debug)]
+pub(super) struct ProcessCollector {
+    descs: Vec<Desc>,
+}
+
+impl Default for ProcessCollector {
+    fn default() -> Self {
+        let descs = FAMILIES.iter().map(|(name, help, _)| {
+            let desc = Desc::new(
+                (*name).to_owned(),
+                (*help).to_owned(),
+                Vec::new(),
+                Default::default(),
+            );
+            desc.expect("checked: the names and the help are valid")
+        });
+        ProcessCollector {
+            descs: descs.collect(),
+        }
+    }
+}
+
+impl Collector for ProcessCollector {
+    fn desc(&self) -> Vec<&Desc> {
+        self.descs.iter().collect()
+    }
+
+    fn collect(&self) -> Vec<MetricFamily> {
+        let values = values();
+        FAMILIES
+            .iter()
+            .zip(values)
+            .filter_map(|((name, help, kind), value)| family(name, help, *kind, value))
+            .collect()
+    }
+}
+
+/// The values of [`FAMILIES`], in their order: None for one not read.
+fn values() -> [Option<f64>; 9] {
     let read = |path| fs::read_to_string(path).ok();
     let stat = read("/proc/self/stat").as_deref().and_then(parse_stat);
     let boot = read("/proc/stat").as_deref().and_then(parse_boot_time);
@@ -37,94 +129,41 @@ pub(super) fn add_families(families: &mut BTreeMap<String, Family>) {
         .as_deref()
         .and_then(parse_netstat);
     let open_fds = fs::read_dir("/proc/self/fd").ok();
-    add(
-        families,
-        "process_cpu_seconds_total",
-        "Total user and system CPU time spent in seconds.",
-        "counter",
+    [
         stat.as_ref().map(|stat| stat.cpu_seconds),
-    );
-    add(
-        families,
-        "process_virtual_memory_bytes",
-        "Virtual memory size in bytes.",
-        "gauge",
         stat.as_ref().map(|stat| stat.virtual_bytes),
-    );
-    add(
-        families,
-        "process_resident_memory_bytes",
-        "Resident memory size in bytes.",
-        "gauge",
         stat.as_ref()
             .map(|stat| stat.resident_pages * page_size() as f64),
-    );
-    add(
-        families,
-        "process_start_time_seconds",
-        "Start time of the process since unix epoch in seconds.",
-        "gauge",
         stat.as_ref()
             .zip(boot)
             .map(|(stat, boot)| boot + stat.start_ticks / USER_HZ),
-    );
-    add(
-        families,
-        "process_open_fds",
-        "Number of open file descriptors.",
-        "gauge",
         open_fds.map(|fds| fds.count().saturating_sub(1) as f64),
-    );
-    add(
-        families,
-        "process_max_fds",
-        "Maximum number of open file descriptors.",
-        "gauge",
         Some(soft_limit(Resource::Nofile)),
-    );
-    add(
-        families,
-        "process_virtual_memory_max_bytes",
-        "Maximum amount of virtual memory available in bytes.",
-        "gauge",
         Some(soft_limit(Resource::As)),
-    );
-    add(
-        families,
-        "process_network_receive_bytes_total",
-        "Number of bytes received by the process over the network.",
-        "counter",
         netstat.map(|(received, _)| received),
-    );
-    add(
-        families,
-        "process_network_transmit_bytes_total",
-        "Number of bytes sent by the process over the network.",
-        "counter",
         netstat.map(|(_, sent)| sent),
-    );
+    ]
 }
 
-fn add(
-    families: &mut BTreeMap<String, Family>,
-    name: &str,
-    help: &str,
-    kind: &'static str,
-    value: Option<f64>,
-) {
-    let Some(value) = value else { return };
-    let series = Series {
-        labels: Vec::new(),
-        samples: vec![("", None, value)],
-    };
-    families.insert(
-        name.to_owned(),
-        Family {
-            help: help.to_owned(),
-            kind,
-            series: vec![series],
-        },
-    );
+/// The family of one series without labels, or None without a value.
+fn family(name: &str, help: &str, kind: MetricType, value: Option<f64>) -> Option<MetricFamily> {
+    let value = value?;
+    let mut metric = proto::Metric::default();
+    if kind == MetricType::COUNTER {
+        let mut counter = proto::Counter::default();
+        counter.set_value(value);
+        metric.set_counter(counter);
+    } else {
+        let mut gauge = proto::Gauge::default();
+        gauge.set_value(value);
+        metric.set_gauge(gauge);
+    }
+    let mut family = MetricFamily::default();
+    family.set_name(name.to_owned());
+    family.set_help(help.to_owned());
+    family.set_field_type(kind);
+    family.set_metric(vec![metric]);
+    Some(family)
 }
 
 fn parse_stat(stat: &str) -> Option<Stat> {

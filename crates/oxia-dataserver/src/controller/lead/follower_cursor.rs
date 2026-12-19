@@ -106,7 +106,7 @@ impl SnapshotMetrics {
             KeyValue::new("shard", shard),
             KeyValue::new("follower", follower.to_owned()),
         ];
-        let count = Unit("count");
+        let count = Unit::NONE;
         if observer {
             SnapshotMetrics {
                 transfer_time: new_latency_histogram(
@@ -115,19 +115,19 @@ impl SnapshotMetrics {
                     &labels,
                 ),
                 started: new_counter(
-                    "oxia_server_observer_snapshots_started",
+                    "oxia_server_observer_snapshots_started_count",
                     "The number of DB snapshots started for observers",
                     count,
                     &labels,
                 ),
                 completed: new_counter(
-                    "oxia_server_observer_snapshots_completed",
+                    "oxia_server_observer_snapshots_completed_count",
                     "The number of DB snapshots completed for observers",
                     count,
                     &labels,
                 ),
                 failed: new_counter(
-                    "oxia_server_observer_snapshots_failed",
+                    "oxia_server_observer_snapshots_failed_count",
                     "The number of DB snapshots failed for observers",
                     count,
                     &labels,
@@ -147,19 +147,19 @@ impl SnapshotMetrics {
                     &labels,
                 ),
                 started: new_counter(
-                    "oxia_server_snapshots_started",
+                    "oxia_server_snapshots_started_count",
                     "The number of DB snapshots started",
                     count,
                     &labels,
                 ),
                 completed: new_counter(
-                    "oxia_server_snapshots_completed",
+                    "oxia_server_snapshots_completed_count",
                     "The number of DB snapshots completed",
                     count,
                     &labels,
                 ),
                 failed: new_counter(
-                    "oxia_server_snapshots_failed",
+                    "oxia_server_snapshots_failed_count",
                     "The number of DB snapshots failed",
                     count,
                     &labels,

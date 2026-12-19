@@ -299,8 +299,22 @@ past their retention, in a batch of its own, outside the checksum, while it hold
 database as a write does: a task of the database runs one every tenth of the retention,
 within 500 ms and 5 minutes, from its open to its close. One range deletion that Go
 writes, roble refuses ([architecture](2-architecture.md) §5). The proposals of the
-leader are ported too, and the splits, with the filters of a split child's data and
-notifications.
+leader are ported too, and the filters of a split child's data and notifications, and
+the database's side of the deferred split filter: its record, its steps, and the reads
+and writes that skip the records it hasn't deleted yet. The database records Go's
+`oxia_server_db_*` and `oxia_server_notifications_read*` metrics, and gives the shard's
+statistics. So are the splits, with the leader's side of a split and the non-deferred
+filter.
+
+**The controllers.** The leader is ported with its followers and observers: its life,
+its writes and reads, the retry of an entry that fails to apply, as Go's `retryApply`,
+the sessions, the notifications and the sequences, the freeze and the splits, and the
+cursors that stream its log to the followers, with a snapshot to a follower behind the
+log. So is the follower: its life (a new term, truncation, its status, close and
+delete), its replication stream, which appends the leader's entries to its log, syncs
+them, acknowledges them and applies them to the database up to the commit offset that
+the leader advertises, and its install of the snapshot that a leader sends, in place of
+its log and its database. They run in the server, under the shards director.
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through
@@ -325,6 +339,17 @@ small answer waits about 40 ms on Linux, and to keep the deadline of a call, whi
 neither library reads. Left for phase 1 is the router's credit: the spike kept a window
 only in its own test methods, gave it all back at once after a pause, and never kept
 one while a message larger than the window arrived.
+
+The `rpc` module has grown on `h2` since: the server serves TLS and checks the token of
+each call with an authentication provider, such as the OIDC one, which is ported; the
+client makes unary calls and streams, with grpc-go's keep-alive, from a pool of
+connections that check their servers' health; and the replication's calls go through
+it, as Go's `ReplicationRpcProvider`. The metrics
+are served to Prometheus on `/metrics`, over HTTP or TLS. The client counts its gRPC calls,
+and the server those of a service that gives each method's type, under
+go-grpc-prometheus's names. The data server's services don't give theirs yet, so its
+calls aren't counted, nor exported at zero before the first one
+([compatibility](4-compatibility.md) §1, §4).
 
 **The hop: one inbox per core, and connections aware of the core in phase 4 (D45).**
 The spike ran on compio 0.19.2, on a Linux virtual machine of 6 vCPUs on a Mac (aarch64,
@@ -400,7 +425,7 @@ mapping's `msync` is an `fdatasync` of the range: a flush syncs with `fdatasync`
 roble's `Disk::sync_data`, and whether it writes with `O_DSYNC` is an open
 question of the [architecture](2-architecture.md) §7. The log itself, its group of
 read-only segments, its readers, its trimmer and its factory came next: the `wal`
-module is whole, but for its metrics.
+module is whole, and records Go's `oxia_server_wal_*` metrics.
 
 **On a real disk**, the VM's syncs turn out to have been cheap: its disk sat on the
 host's write-back cache. The same benchmark, built from `main` after the spike merged,

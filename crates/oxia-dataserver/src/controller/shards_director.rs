@@ -86,13 +86,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             leaders_count: new_up_down_counter(
                 "oxia_server_leaders_count",
                 "The number of leader controller in a dataserver",
-                Unit("count"),
+                Unit::NONE,
                 &[],
             ),
             followers_count: new_up_down_counter(
                 "oxia_server_followers_count",
                 "The number of follower controller in a dataserver",
-                Unit("count"),
+                Unit::NONE,
                 &[],
             ),
         })

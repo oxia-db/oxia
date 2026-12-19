@@ -12,232 +12,161 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, UNIX_EPOCH};
 
-use compio::io::{AsyncRead, AsyncWriteExt};
-use compio::net::TcpListener;
-use jsonwebtoken::DecodingKey;
-use oxia_runtime::JoinHandle;
-use ring::signature::RSA_PKCS1_SHA256;
-use serde_json::json;
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use serde_json::{Value, json};
 
 use super::*;
-use crate::rpc::auth::tests::{HOUR, RSA_1, RSA_2, SigningKey, rsa_jwk, unix};
+use crate::rpc::auth::tests::{HOUR, HttpServer, RSA_1, Route, SigningKey, b64, run, token, unix};
 use crate::security::tests::TempDir;
 
 #[test]
 fn test_oidc_options_validate() {
-    let issuer = |config: IssuerConfig| OidcOptions {
-        issuers: HashMap::from([("https://issuer1.com".to_owned(), config)]),
+    let issuer = |audiences: &str| IssuerConfig {
+        allowed_audiences: audiences.to_owned(),
+        ..IssuerConfig::default()
+    };
+    let legacy = |issuers: &str, audiences: &str| OidcOptions {
+        allowed_issue_urls: issuers.to_owned(),
+        allowed_audiences: audiences.to_owned(),
+        ..OidcOptions::default()
+    };
+    let per_issuer = |url: &str, config: IssuerConfig| OidcOptions {
+        issuers: HashMap::from([(url.to_owned(), config)]),
         ..OidcOptions::default()
     };
     let cases = [
         (
-            "valid legacy configuration",
-            OidcOptions {
-                allowed_issue_urls: "https://issuer1.com".to_owned(),
-                allowed_audiences: "audience1".to_owned(),
-                ..OidcOptions::default()
-            },
-            false,
+            OidcOptions::default(),
+            Some("empty issuer URL: invalid argument"),
         ),
         (
-            "valid new configuration",
-            issuer(IssuerConfig {
-                allowed_audiences: "audience1".to_owned(),
-                ..IssuerConfig::default()
-            }),
-            false,
+            legacy("https://a", ""),
+            Some("empty allowed audiences: invalid argument"),
+        ),
+        (legacy("https://a", "audience"), None),
+        (
+            per_issuer("", issuer("audience")),
+            Some("empty issuer URL: invalid argument"),
         ),
         (
-            "valid new configuration with static key file",
-            issuer(IssuerConfig {
-                allowed_audiences: "audience1".to_owned(),
-                static_key_file: "/path/to/key.pem".to_owned(),
-                ..IssuerConfig::default()
-            }),
-            false,
+            per_issuer("https://a", issuer("")),
+            Some("empty allowed audiences for issuer https://a: invalid argument"),
         ),
-        ("empty configuration", OidcOptions::default(), true),
-        (
-            "legacy configuration missing audiences",
-            OidcOptions {
-                allowed_issue_urls: "https://issuer1.com".to_owned(),
-                ..OidcOptions::default()
-            },
-            true,
-        ),
-        (
-            "new configuration missing audiences",
-            issuer(IssuerConfig::default()),
-            true,
-        ),
+        (per_issuer("https://a", issuer("audience")), None),
     ];
-    for (name, options, want_error) in cases {
-        assert_eq!(options.validate().is_err(), want_error, "{name}");
+    for (options, expected) in cases {
+        let result = options.validate().err().map(|error| error.to_string());
+        assert_eq!(result.as_deref(), expected, "{options:?}");
     }
-}
-
-#[test]
-fn test_oidc_options_validate_rejects_empty_issuer_key() {
-    let config = IssuerConfig {
-        allowed_audiences: "audience".to_owned(),
-        ..IssuerConfig::default()
-    };
-    let options = OidcOptions {
-        issuers: HashMap::from([(String::new(), config)]),
-        ..OidcOptions::default()
-    };
-
-    assert!(options.validate().unwrap_err().is_invalid_argument());
-}
-
-#[test]
-fn test_oidc_options_with_default() {
-    let mut options = OidcOptions {
-        allowed_issue_urls: "https://issuer1.com".to_owned(),
-        allowed_audiences: "audience1".to_owned(),
-        ..OidcOptions::default()
-    };
-    options.with_default();
-    assert_eq!(
-        options.user_name_claim, DEFAULT_USER_NAME_CALM,
-        "legacy config"
-    );
-
-    let issuer = |user_name_claim: &str| OidcOptions {
-        issuers: HashMap::from([(
-            "https://issuer1.com".to_owned(),
-            IssuerConfig {
-                allowed_audiences: "audience1".to_owned(),
-                user_name_claim: user_name_claim.to_owned(),
-                ..IssuerConfig::default()
-            },
-        )]),
-        ..OidcOptions::default()
-    };
-    let mut options = issuer("");
-    options.with_default();
-    let claim = &options.issuers["https://issuer1.com"].user_name_claim;
-    assert_eq!(claim, DEFAULT_USER_NAME_CALM, "new config");
-
-    let mut options = issuer("email");
-    options.with_default();
-    let claim = &options.issuers["https://issuer1.com"].user_name_claim;
-    assert_eq!(
-        claim, "email",
-        "preserve existing userNameClaim in new config"
-    );
-}
-
-/// The keys of the file, as Go's json tags name them.
-#[test]
-fn test_oidc_options_deserialize() {
-    let json = r#"{
-        "allowedIssueURLs": "https://a",
-        "allowedAudiences": "aud",
-        "userNameClaim": "email",
-        "issuers": {"https://b": {"allowedAudiences": "x", "userNameClaim": "y", "staticKeyFile": "z"}}
-    }"#;
-
-    let options: OidcOptions = serde_json::from_str(json).unwrap();
-
-    assert_eq!(options.allowed_issue_urls, "https://a");
-    assert_eq!(options.allowed_audiences, "aud");
-    assert_eq!(options.user_name_claim, "email");
-    let expected = IssuerConfig {
-        allowed_audiences: "x".to_owned(),
-        user_name_claim: "y".to_owned(),
-        static_key_file: "z".to_owned(),
-    };
-    assert_eq!(options.issuers["https://b"], expected);
 }
 
 #[test]
 fn test_new_oidc_provider_legacy_configuration() {
     run(|runtime| async move {
-        let issuer = Issuer::start(&runtime, RSA_1).await;
-        let options = OidcOptions {
-            allowed_issue_urls: issuer.url.clone(),
-            allowed_audiences: "test-audience".to_owned(),
-            user_name_claim: "sub".to_owned(),
-            ..OidcOptions::default()
-        };
+        let key = SigningKey::new(RSA_1);
+        let first = HttpServer::start(&runtime, None).await;
+        let second = HttpServer::start(&runtime, None).await;
+        first.issue(&[key.jwk("first")]);
+        second.issue(&[key.jwk("second")]);
+        let params = json!({
+            "allowedIssueURLs": format!("{}, {}", first.url, second.url),
+            "allowedAudiences": "other, audience",
+            "userNameClaim": "email",
+        });
+        let provider = new_provider(&runtime, &params).await.unwrap();
 
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
-
-        assert_eq!(provider.user_name_claim, "sub");
-        assert_eq!(provider.providers.len(), 1);
+        for (server, kid) in [(&first, "first"), (&second, "second")] {
+            let claims =
+                json!({"iss": server.url, "aud": "audience", "email": kid, "exp": unix(HOUR)});
+            let user_name = authenticate(&runtime, &provider, &rs256(&key, kid, &claims)).await;
+            assert_eq!(user_name.unwrap(), kid);
+        }
     });
 }
 
 #[test]
 fn test_new_oidc_provider_new_configuration() {
     run(|runtime| async move {
-        let issuer1 = Issuer::start(&runtime, RSA_1).await;
-        let issuer2 = Issuer::start(&runtime, RSA_2).await;
-        let options = OidcOptions {
-            issuers: HashMap::from([
-                (issuer1.url.clone(), issuer_config("audience1", "sub", "")),
-                (issuer2.url.clone(), issuer_config("audience2", "email", "")),
-            ]),
-            ..OidcOptions::default()
-        };
+        let key = SigningKey::new(RSA_1);
+        let first = HttpServer::start(&runtime, None).await;
+        let second = HttpServer::start(&runtime, None).await;
+        first.issue(&[key.jwk("key")]);
+        second.issue(&[key.jwk("key")]);
+        let params = json!({
+            "allowedIssueURLs": "https://ignored",
+            "allowedAudiences": "ignored",
+            "issuers": {
+                format!(" {} ", first.url): {"allowedAudiences": "first", "userNameClaim": "email"},
+                second.url.clone(): {"allowedAudiences": "second"},
+            },
+        });
+        let provider = new_provider(&runtime, &params).await.unwrap();
+        let claims = |server: &HttpServer, audience: &str| json!({"iss": server.url, "aud": audience, "sub": "subject", "email": "email", "exp": unix(HOUR)});
 
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
+        let first_user = authenticate(
+            &runtime,
+            &provider,
+            &rs256(&key, "key", &claims(&first, "first")),
+        )
+        .await;
+        let second_user = authenticate(
+            &runtime,
+            &provider,
+            &rs256(&key, "key", &claims(&second, "second")),
+        )
+        .await;
+        let forbidden = authenticate(
+            &runtime,
+            &provider,
+            &rs256(&key, "key", &claims(&first, "second")),
+        )
+        .await;
 
-        assert_eq!(provider.providers.len(), 2);
-        let provider1 = &provider.providers[&issuer1.url];
-        assert_eq!(provider1.user_name_claim, "sub");
-        let provider2 = &provider.providers[&issuer2.url];
-        assert_eq!(provider2.user_name_claim, "email");
+        assert_eq!(first_user.unwrap(), "email");
+        assert_eq!(second_user.unwrap(), "subject");
+        assert_eq!(
+            forbidden.unwrap_err().to_string(),
+            "forbidden audience: unauthenticated"
+        );
     });
 }
 
 #[test]
 fn test_new_oidc_provider_with_static_key_file() {
     run(|runtime| async move {
-        let dir = TempDir::new("oidc-static");
+        let dir = TempDir::new("oidc-static-key");
         let key = SigningKey::new(RSA_1);
-        let key_file = dir.write("key.pem", &key.public_pem());
-        let issuer_url = "https://custom-issuer.com";
-        let options = OidcOptions {
-            issuers: HashMap::from([(
-                issuer_url.to_owned(),
-                issuer_config("test-audience", "sub", &key_file),
-            )]),
-            ..OidcOptions::default()
-        };
+        let public = KeyPair::from_pem(RSA_1).unwrap().public_key_pem();
+        let params = static_key_params(&dir.write("key.pem", &public));
+        let provider: Rc<dyn AuthenticationProvider> =
+            Rc::new(new_provider(&runtime, &params).await.unwrap());
+        let claims = json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": unix(HOUR)});
 
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
+        let user_name = provider.authenticate(&runtime, &key.sign(&claims)).await;
 
-        assert_eq!(provider.providers.len(), 1);
-        let verifier = &provider.providers[issuer_url].verifier;
-        assert!(matches!(verifier, KeySet::Static(_)));
+        assert_eq!(user_name.unwrap(), "user");
     });
 }
 
 #[test]
 fn test_new_oidc_provider_rejects_invalid_json() {
     run(|runtime| async move {
-        let error = OidcProvider::new(&runtime, "{not json").await.unwrap_err();
-        assert!(matches!(error, AuthError::Json(_)), "{error}");
+        let error = OidcProvider::new(&runtime, &HttpClient::system(), "{not json").await;
+
+        assert!(matches!(error.unwrap_err(), OidcError::Json(_)));
     });
 }
 
 #[test]
 fn test_new_oidc_provider_rejects_invalid_options() {
     run(|runtime| async move {
-        let error = OidcProvider::new(&runtime, "{}").await.unwrap_err();
-        assert!(error.is_invalid_argument(), "{error}");
+        let error = new_provider(&runtime, &json!({})).await.unwrap_err();
+
+        assert!(matches!(error, OidcError::InvalidArgument(_)), "{error}");
     });
 }
 
@@ -245,582 +174,276 @@ fn test_new_oidc_provider_rejects_invalid_options() {
 fn test_new_oidc_provider_rejects_missing_static_key_file() {
     run(|runtime| async move {
         let dir = TempDir::new("oidc-missing-key");
-        let options = OidcOptions {
-            issuers: HashMap::from([(
-                "https://issuer.example.com".to_owned(),
-                issuer_config("audience", "", &dir.path("missing.pem")),
-            )]),
-            ..OidcOptions::default()
-        };
+        let params = static_key_params(&dir.path("missing.pem"));
 
-        let error = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap_err();
+        let error = new_provider(&runtime, &params).await.unwrap_err();
 
-        let expected = "failed to load static key file for issuer https://issuer.example.com";
-        assert!(error.to_string().contains(expected), "{error}");
+        let expected = format!(
+            "failed to load static key file for issuer {ISSUER}: failed to read key file: "
+        );
+        assert!(error.to_string().starts_with(&expected), "{error}");
     });
 }
 
 #[test]
 fn test_new_oidc_provider_rejects_unreachable_issuer() {
     run(|runtime| async move {
-        let server = HttpServer::start(&runtime).await;
-        let issuer = server.url.clone();
+        let server = HttpServer::start(&runtime, None).await;
         let cases = [
-            (
-                "legacy",
-                OidcOptions {
-                    allowed_issue_urls: issuer.clone(),
-                    allowed_audiences: "audience".to_owned(),
-                    ..OidcOptions::default()
-                },
-            ),
-            (
-                "per issuer",
-                OidcOptions {
-                    issuers: HashMap::from([(issuer.clone(), issuer_config("audience", "", ""))]),
-                    ..OidcOptions::default()
-                },
-            ),
+            json!({"allowedIssueURLs": server.url, "allowedAudiences": "audience"}),
+            json!({"issuers": {server.url.clone(): {"allowedAudiences": "audience"}}}),
         ];
-        for (name, options) in cases {
-            let error = OidcProvider::new(&runtime, &marshal(&options))
-                .await
-                .unwrap_err();
-            let expected = format!("failed to create OIDC provider for issuer {issuer}");
-            assert!(error.to_string().contains(&expected), "{name}: {error}");
+        for params in cases {
+            let error = new_provider(&runtime, &params).await.unwrap_err();
+
+            let expected = format!("failed to create OIDC provider for issuer {}: ", server.url);
+            assert!(error.to_string().starts_with(&expected), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("unexpected status 404 Not Found"),
+                "{error}"
+            );
         }
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_legacy() {
-    run(|runtime| async move {
-        let issuer = Issuer::start(&runtime, RSA_1).await;
-        let options = OidcOptions {
-            allowed_issue_urls: issuer.url.clone(),
-            allowed_audiences: "test-audience".to_owned(),
-            user_name_claim: "sub".to_owned(),
-            ..OidcOptions::default()
-        };
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
-        let token = issuer
-            .key
-            .sign(&claims(&issuer.url, "test-audience", "test-user"));
-
-        let user_name = provider.authenticate(&runtime, &token).await.unwrap();
-
-        assert_eq!(user_name, "test-user");
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_per_issuer() {
-    run(|runtime| async move {
-        let issuer1 = Issuer::start(&runtime, RSA_1).await;
-        let issuer2 = Issuer::start(&runtime, RSA_2).await;
-        let options = OidcOptions {
-            issuers: HashMap::from([
-                (issuer1.url.clone(), issuer_config("audience1", "sub", "")),
-                (issuer2.url.clone(), issuer_config("audience2", "sub", "")),
-            ]),
-            ..OidcOptions::default()
-        };
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
-
-        let token = issuer1
-            .key
-            .sign(&claims(&issuer1.url, "audience1", "user1"));
-        let user_name = provider.authenticate(&runtime, &token).await.unwrap();
-        assert_eq!(user_name, "user1", "authenticate with issuer 1");
-
-        let token = issuer2
-            .key
-            .sign(&claims(&issuer2.url, "audience2", "user2"));
-        let user_name = provider.authenticate(&runtime, &token).await.unwrap();
-        assert_eq!(user_name, "user2", "authenticate with issuer 2");
-
-        let token = issuer1
-            .key
-            .sign(&claims(&issuer1.url, "wrong-audience", "user1"));
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-        assert!(
-            error.is_unauthenticated(),
-            "reject token with wrong audience: {error}"
-        );
     });
 }
 
 #[test]
 fn test_oidc_provider_authenticate_errors() {
     run(|runtime| async move {
-        let issuer = Issuer::start(&runtime, RSA_1).await;
-        let options = OidcOptions {
-            allowed_issue_urls: issuer.url.clone(),
-            allowed_audiences: "test-audience".to_owned(),
-            ..OidcOptions::default()
-        };
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
-
-        let error = provider
-            .authenticate(&runtime, "invalid-token")
-            .await
-            .unwrap_err();
-        assert!(error.is_unauthenticated(), "malformed token: {error}");
-
-        let other = SigningKey::new(RSA_2);
-        let token = other.sign(&claims(
-            "https://unknown-issuer.com",
-            "test-audience",
-            "user",
-        ));
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-        assert!(error.is_unauthenticated(), "unknown issuer: {error}");
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_undecodable_payload() {
-    run(|runtime| async move {
-        let provider = empty_provider();
-        let token = "header.!not-base64!.signature";
-
-        let error = provider.authenticate(&runtime, token).await.unwrap_err();
-
-        assert!(matches!(error, AuthError::Base64(_)), "{error}");
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_non_json_payload() {
-    run(|runtime| async move {
-        let provider = empty_provider();
-        let token = format!("header.{}.signature", BASE64_URL.encode("not json"));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert!(
-            matches!(&error, AuthError::Json(json) if json.is_syntax()),
-            "{error}"
-        );
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_non_string_issuer() {
-    run(|runtime| async move {
-        let provider = empty_provider();
-        let token = format!("header.{}.signature", BASE64_URL.encode(r#"{"iss":1}"#));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert!(
-            matches!(&error, AuthError::Json(json) if json.is_data()),
-            "{error}"
-        );
-    });
-}
-
-/// A token without its issuer, or with a null one, is of no issuer known.
-#[test]
-fn test_oidc_provider_authenticate_rejects_token_without_issuer() {
-    run(|runtime| async move {
-        let provider = empty_provider();
-        for claims in [r#"{}"#, r#"{"iss":null}"#] {
-            let token = format!("header.{}.signature", BASE64_URL.encode(claims));
-
-            let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-            assert!(error.is_unauthenticated(), "{claims}: {error}");
-            assert!(
-                error.to_string().contains("unknown issuer"),
-                "{claims}: {error}"
-            );
+        let dir = TempDir::new("oidc-errors");
+        let key = SigningKey::new(RSA_1);
+        let public = KeyPair::from_pem(RSA_1).unwrap().public_key_pem();
+        let params = static_key_params(&dir.write("key.pem", &public));
+        let provider = new_provider(&runtime, &params).await.unwrap();
+        let signed = |claims: Value| key.sign(&claims);
+        let header = b64(br#"{"alg":"RS256"}"#);
+        let unsigned = |payload: &[u8]| format!("{header}.{}.c2ln", b64(payload));
+        let cases = [
+            (
+                "invalid-token".to_owned(),
+                "malformed token: unauthenticated",
+            ),
+            (
+                format!("{header}.!not-base64!.c2ln"),
+                "malformed token: unauthenticated",
+            ),
+            (unsigned(b"not json"), "malformed token: unauthenticated"),
+            (
+                unsigned(br#"{"iss":1}"#),
+                "malformed token: unauthenticated",
+            ),
+            (
+                unsigned(br#"{"sub":"user"}"#),
+                "unknown issuer: unauthenticated",
+            ),
+            (
+                signed(
+                    json!({"iss": "https://unknown", "aud": "audience", "sub": "user", "exp": unix(HOUR)}),
+                ),
+                "unknown issuer: unauthenticated",
+            ),
+            (
+                signed(json!({"iss": ISSUER, "aud": "audience", "exp": unix(HOUR)})),
+                "username not found: unauthenticated",
+            ),
+            (
+                signed(json!({"iss": ISSUER, "aud": "audience", "sub": 123, "exp": unix(HOUR)})),
+                "username not found: unauthenticated",
+            ),
+            (
+                signed(
+                    json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": unix(-HOUR)}),
+                ),
+                "oidc: ExpiredSignature",
+            ),
+        ];
+        for (token, expected) in cases {
+            let error = authenticate(&runtime, &provider, &token).await.unwrap_err();
+            assert_eq!(error.to_string(), expected, "{token}");
         }
     });
 }
 
-#[test]
-fn test_oidc_provider_authenticate_rejects_missing_user_name_claim() {
-    run(|runtime| async move {
-        let key = SigningKey::new(RSA_1);
-        let provider = static_key_provider(&key, DEFAULT_USER_NAME_CALM);
-        let token = key.sign(&json!({"iss": ISSUER, "aud": "audience", "exp": unix(HOUR)}));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert!(error.is_unauthenticated(), "{error}");
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_non_string_user_name() {
-    run(|runtime| async move {
-        let key = SigningKey::new(RSA_1);
-        let provider = static_key_provider(&key, "email");
-        let token = key.sign(&json!({
-            "iss": ISSUER, "aud": "audience", "sub": "user", "email": 123, "exp": unix(HOUR),
-        }));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert!(
-            matches!(&error, AuthError::Json(json) if json.is_data()),
-            "{error}"
-        );
-    });
-}
-
-/// An issuer can publish a key that go-jose rejects, e.g. an RSA key over
-/// 4096 bits during a rotation, next to the key that signs the tokens.
 #[test]
 fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let mut oversized_modulus = vec![0; 513];
-        oversized_modulus[0] = 1;
-        oversized_modulus[512] = 1;
-        let keys = vec![
-            rsa_jwk("oversized", &oversized_modulus, &[1, 0, 1]),
-            key.jwk("supported"),
-        ];
-        let issuer = HttpServer::issuer(&runtime, keys).await;
-        let options = OidcOptions {
-            issuers: HashMap::from([(issuer.url.clone(), issuer_config("audience", "", ""))]),
-            ..OidcOptions::default()
-        };
-        let provider = OidcProvider::new(&runtime, &marshal(&options))
-            .await
-            .unwrap();
-        let header = json!({"alg": "RS256", "kid": "supported"});
-        let claims = claims(&issuer.url, "audience", "user").to_string();
-        let token = key.sign_with(&RSA_PKCS1_SHA256, &header, claims.as_bytes());
+        let server = HttpServer::start(&runtime, None).await;
+        let mut oversized = vec![0x80];
+        oversized.extend([0; 512]);
+        oversized[512] = 1;
+        let oversized =
+            json!({"kty": "RSA", "kid": "oversized", "n": b64(&oversized), "e": "AQAB"});
+        server.issue(&[oversized, key.jwk("supported")]);
+        let params = json!({"issuers": {server.url.clone(): {"allowedAudiences": "audience"}}});
+        let provider = new_provider(&runtime, &params).await.unwrap();
+        let claims =
+            json!({"iss": server.url, "aud": "audience", "sub": "user", "exp": unix(HOUR)});
 
-        let user_name = provider.authenticate(&runtime, &token).await.unwrap();
+        let user_name = authenticate(&runtime, &provider, &rs256(&key, "supported", &claims)).await;
 
-        assert_eq!(user_name, "user");
+        assert_eq!(user_name.unwrap(), "user");
     });
 }
 
-/// A verified token is not verified again until its cache entry expires, and
-/// a rejected token is not cached. Go counts the checks of the signature; a
-/// provider without its issuer can only answer from the cache.
 #[test]
 fn test_oidc_provider_authenticate_cache() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let provider = static_key_provider(&key, DEFAULT_USER_NAME_CALM);
+        let server = HttpServer::start(&runtime, None).await;
+        server.issue(&[key.jwk("key")]);
+        let params = json!({"issuers": {server.url.clone(): {"allowedAudiences": "audience"}}});
+        let provider = new_provider(&runtime, &params).await.unwrap();
+        let claims = |audience: &str| json!({"iss": server.url, "aud": audience, "sub": "user", "exp": unix(HOUR)});
+        let verified = rs256(&key, "key", &claims("audience"));
+        let rejected = rs256(&key, "key", &claims("other"));
 
-        let token = key.sign(&claims(ISSUER, "audience", "user"));
-        for _ in 0..3 {
-            let user_name = provider.authenticate(&runtime, &token).await.unwrap();
-            assert_eq!(user_name, "user", "verified once");
-        }
-        let cached = OidcProvider {
-            providers: HashMap::new(),
-            ..provider.clone()
-        };
-        let user_name = cached.authenticate(&runtime, &token).await.unwrap();
-        assert_eq!(user_name, "user", "verified once");
+        let user_name = authenticate(&runtime, &provider, &verified).await.unwrap();
+        server.route(
+            "/keys",
+            Route::Respond(200, json!({"keys": []}).to_string()),
+        );
+        let cached = authenticate(&runtime, &provider, &verified).await.unwrap();
+        let error = authenticate(&runtime, &provider, &rejected)
+            .await
+            .unwrap_err();
 
-        let expiry = unix(30);
-        let token =
-            key.sign(&json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": expiry}));
-        provider.authenticate(&runtime, &token).await.unwrap();
+        assert_eq!(user_name, "user");
+        assert_eq!(cached, "user");
+        assert!(error.is_unauthenticated(), "{error}");
         let now = runtime.system_time();
-        let at_expiry = UNIX_EPOCH + Duration::from_secs(expiry as u64);
-        assert!(
-            provider.verified_tokens.get(&token, now).is_some(),
-            "cached until the token expires"
+        assert_eq!(
+            provider.verified_tokens.get(&verified, now).as_deref(),
+            Some("user")
         );
-        assert!(
-            provider.verified_tokens.get(&token, at_expiry).is_none(),
-            "cached until the token expires"
-        );
-
-        let token = key.sign(&claims(ISSUER, "other-audience", "user"));
-        for _ in 0..2 {
-            let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-            assert!(
-                error.is_unauthenticated(),
-                "rejected token not cached: {error}"
-            );
-        }
-        assert!(
-            provider.verified_tokens.get(&token, now).is_none(),
-            "rejected token not cached"
-        );
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_expired_token() {
-    run(|runtime| async move {
-        let key = SigningKey::new(RSA_1);
-        let provider = static_key_provider(&key, DEFAULT_USER_NAME_CALM);
-        let token =
-            key.sign(&json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": unix(-HOUR)}));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert!(
-            error.to_string().contains("oidc: ExpiredSignature"),
-            "{error}"
-        );
-    });
-}
-
-#[test]
-fn test_oidc_provider_authenticate_rejects_token_of_another_key() {
-    run(|runtime| async move {
-        let key = SigningKey::new(RSA_1);
-        let provider = static_key_provider(&key, DEFAULT_USER_NAME_CALM);
-        let token = SigningKey::new(RSA_2).sign(&claims(ISSUER, "audience", "user"));
-
-        let error = provider.authenticate(&runtime, &token).await.unwrap_err();
-
-        assert_eq!(error.to_string(), verifier::NO_KEY);
+        assert_eq!(provider.verified_tokens.get(&rejected, now), None);
+        assert_eq!(server.hits("/keys"), 1);
     });
 }
 
 #[test]
 fn test_load_public_keys_from_file() {
-    let dir = TempDir::new("oidc-keys");
-    let rsa = SigningKey::new(RSA_1);
-    let rsa_key = PublicKey::from_pkcs1(&rsa.pkcs1()).unwrap();
-    let write = |name: &str, blocks: &[(&str, Vec<u8>)]| {
-        let blocks: Vec<pem::Pem> = blocks
-            .iter()
-            .map(|(tag, contents)| pem::Pem::new(*tag, contents.clone()))
-            .collect();
-        dir.write(name, &pem::encode_many(&blocks))
-    };
-
-    let keys =
-        load_public_keys_from_file(&write("rsa.pem", &[("PUBLIC KEY", rsa.pkix())])).unwrap();
-    assert_eq!(keys, std::slice::from_ref(&rsa_key), "load RSA public key");
-
-    let path = write("pkcs1.pem", &[("RSA PUBLIC KEY", rsa.pkcs1())]);
-    let keys = load_public_keys_from_file(&path).unwrap();
-    assert_eq!(
-        keys,
-        std::slice::from_ref(&rsa_key),
-        "load PKCS1 RSA public key"
-    );
-
-    assert!(
-        load_public_keys_from_file("/nonexistent/file.pem").is_err(),
-        "file not found"
-    );
-
-    let ec = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let ec_key = PublicKey::P256(ec.public_key_raw().to_vec());
-    let path = write(
-        "ec.pem",
-        &[(
-            "EC PUBLIC KEY",
-            rcgen::PublicKeyData::subject_public_key_info(&ec),
-        )],
-    );
-    let keys = load_public_keys_from_file(&path).unwrap();
-    assert_eq!(keys, std::slice::from_ref(&ec_key), "EC public key");
-
-    let params = rcgen::CertificateParams::new(vec!["issuer".to_owned()]).unwrap();
-    let certificate = params.self_signed(&ec).unwrap();
-    let path = write("cert.pem", &[("CERTIFICATE", certificate.der().to_vec())]);
-    let keys = load_public_keys_from_file(&path).unwrap();
-    assert_eq!(keys, [ec_key], "certificate");
-
-    let path = write(
-        "skipped.pem",
-        &[
-            ("PRIVATE KEY", b"ignored".to_vec()),
-            ("RSA PUBLIC KEY", rsa.pkcs1()),
-        ],
-    );
-    let keys = load_public_keys_from_file(&path).unwrap();
-    assert_eq!(keys, [rsa_key], "unrecognized blocks skipped");
-
-    for block_type in [
-        "PUBLIC KEY",
+    let dir = TempDir::new("oidc-load-keys");
+    let rsa = KeyPair::from_pem(RSA_1).unwrap();
+    let pkcs1 = pem::encode(&pem::Pem::new(
         "RSA PUBLIC KEY",
+        SigningKey::new(RSA_1).pkcs1(),
+    ));
+    let ec = KeyPair::generate().unwrap();
+    let ec_pem = pem::encode(&pem::Pem::new(
         "EC PUBLIC KEY",
-        "CERTIFICATE",
-    ] {
-        let path = write("invalid.pem", &[(block_type, b"garbage".to_vec())]);
-        let error = load_public_keys_from_file(&path).unwrap_err();
-        let expected = format!("failed to parse {block_type} block");
-        assert!(
-            error.to_string().contains(&expected),
-            "invalid {block_type}: {error}"
-        );
+        pem::parse(ec.public_key_pem()).unwrap().into_contents(),
+    ));
+    let ed = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let certificate = CertificateParams::new(Vec::<String>::new())
+        .unwrap()
+        .self_signed(&ec)
+        .unwrap();
+    let garbage = |tag: &str| pem::encode(&pem::Pem::new(tag, b"garbage".to_vec()));
+    let ignored = pem::encode(&pem::Pem::new("PRIVATE KEY", b"ignored".to_vec()));
+    let cases = [
+        ("pkix", rsa.public_key_pem(), Ok(1)),
+        ("pkcs1", pkcs1, Ok(1)),
+        ("ec", ec_pem, Ok(1)),
+        ("ed", ed.public_key_pem(), Ok(1)),
+        ("certificate", certificate.pem(), Ok(1)),
+        (
+            "several",
+            format!("{ignored}{}{}", rsa.public_key_pem(), ed.public_key_pem()),
+            Ok(2),
+        ),
+        (
+            "pkix-garbage",
+            garbage("PUBLIC KEY"),
+            Err("failed to parse PUBLIC KEY block"),
+        ),
+        (
+            "pkcs1-garbage",
+            garbage("RSA PUBLIC KEY"),
+            Err("failed to parse RSA PUBLIC KEY block"),
+        ),
+        (
+            "ec-garbage",
+            garbage("EC PUBLIC KEY"),
+            Err("failed to parse EC PUBLIC KEY block"),
+        ),
+        (
+            "certificate-garbage",
+            garbage("CERTIFICATE"),
+            Err("failed to parse CERTIFICATE block"),
+        ),
+        ("empty", String::new(), Err("no public keys found in file")),
+        (
+            "not-pem",
+            "-----BEGIN X-----\n!\n-----END X-----\n".to_owned(),
+            Err(""),
+        ),
+    ];
+    for (name, contents, expected) in cases {
+        let keys = load_public_keys_from_file(&dir.write(name, &contents));
+        match expected {
+            Ok(len) => assert_eq!(keys.unwrap().len(), len, "{name}"),
+            Err(expected) => assert!(keys.unwrap_err().starts_with(expected), "{name}"),
+        }
     }
-
-    let error = load_public_keys_from_file(&dir.write("empty.pem", "")).unwrap_err();
-    assert!(error.is_invalid_argument(), "empty file: {error}");
+    let missing = load_public_keys_from_file(&dir.path("missing"));
+    assert!(
+        missing
+            .unwrap_err()
+            .starts_with("failed to read key file: ")
+    );
 }
 
 #[test]
-fn test_setup_per_issuer_providers_defaults_user_name_claim() {
-    run(|runtime| async move {
-        let dir = TempDir::new("oidc-default-claim");
-        let key_file = dir.write("key.pem", &SigningKey::new(RSA_1).public_pem());
-        let mut provider = empty_provider();
-
-        let issuers =
-            HashMap::from([(ISSUER.to_owned(), issuer_config("audience", "", &key_file))]);
-        setup_per_issuer_providers(&runtime, &mut provider, &issuers)
-            .await
+fn test_load_public_keys_from_file_verifies_with_certificate() {
+    let dir = TempDir::new("oidc-certificate");
+    let ec = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let certificate = CertificateParams::new(Vec::<String>::new())
+        .unwrap()
+        .self_signed(&ec)
+        .unwrap();
+    let keys = load_public_keys_from_file(&dir.write("cert.pem", &certificate.pem())).unwrap();
+    let verifier = IdTokenVerifier::with_keys(ISSUER, &["audience".to_owned()], keys);
+    let rng = SystemRandom::new();
+    let signer =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &ec.serialize_der(), &rng)
             .unwrap();
+    let claims = json!({"iss": ISSUER, "aud": "audience", "sub": "user", "exp": unix(HOUR)});
+    let es256 = token(
+        &json!({"alg": "ES256"}),
+        claims.to_string().as_bytes(),
+        |input| signer.sign(&rng, input).unwrap().as_ref().to_vec(),
+    );
 
-        assert_eq!(
-            provider.providers[ISSUER].user_name_claim,
-            DEFAULT_USER_NAME_CALM
-        );
-    });
+    let token = verifier.verify(&es256).unwrap();
+
+    assert_eq!(token.claims["sub"], "user");
 }
 
 const ISSUER: &str = "https://issuer.example.com";
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+async fn new_provider(runtime: &Runtime, params: &Value) -> Result<OidcProvider, OidcError> {
+    OidcProvider::new(runtime, &HttpClient::system(), &params.to_string()).await
 }
 
-fn marshal(options: &OidcOptions) -> String {
-    serde_json::to_string(options).unwrap()
+async fn authenticate(
+    runtime: &Runtime,
+    provider: &OidcProvider,
+    token: &str,
+) -> Result<String, AuthError> {
+    provider.authenticate(runtime, token).await
 }
 
-fn issuer_config(audiences: &str, user_name_claim: &str, static_key_file: &str) -> IssuerConfig {
-    IssuerConfig {
-        allowed_audiences: audiences.to_owned(),
-        user_name_claim: user_name_claim.to_owned(),
-        static_key_file: static_key_file.to_owned(),
-    }
+fn static_key_params(path: &str) -> Value {
+    json!({"issuers": {ISSUER: {"allowedAudiences": "audience", "staticKeyFile": path}}})
 }
 
-fn claims(issuer: &str, audience: &str, subject: &str) -> Value {
-    json!({
-        "aud": [audience],
-        "exp": unix(HOUR),
-        "iss": issuer,
-        "sub": subject,
-        "iat": unix(0),
-    })
-}
-
-fn empty_provider() -> OidcProvider {
-    OidcProvider {
-        user_name_claim: String::new(),
-        providers: HashMap::new(),
-        verified_tokens: TokenCache::default(),
-    }
-}
-
-/// A provider of [`ISSUER`] with the static key of `key`, as Go's
-/// `newStaticKeyOIDCProvider`.
-fn static_key_provider(key: &SigningKey, user_name_claim: &str) -> OidcProvider {
-    let keys = vec![DecodingKey::from_rsa_der(&key.pkcs1())];
-    let audiences = parse_allowed_audiences("audience");
-    let provider = ProviderWithVerifier {
-        verifier: KeySet::Static(IdTokenVerifier::with_keys(ISSUER, &audiences, keys)),
-        user_name_claim: user_name_claim.to_owned(),
-    };
-    OidcProvider {
-        providers: HashMap::from([(ISSUER.to_owned(), provider)]),
-        ..empty_provider()
-    }
-}
-
-/// An issuer that publishes the key that signs its tokens, as mockoidc.
-struct Issuer {
-    url: String,
-    key: SigningKey,
-    _server: HttpServer,
-}
-
-impl Issuer {
-    async fn start(runtime: &Runtime, pem: &str) -> Issuer {
-        let key = SigningKey::new(pem);
-        let server = HttpServer::issuer(runtime, vec![key.jwk("key")]).await;
-        Issuer {
-            url: server.url.clone(),
-            key,
-            _server: server,
-        }
-    }
-}
-
-/// A server of HTTP/1.1 that answers each path with its body, and the others
-/// with 404, as Go's `httptest`.
-struct HttpServer {
-    url: String,
-    routes: Rc<RefCell<HashMap<String, String>>>,
-    _serving: JoinHandle<()>,
-}
-
-impl HttpServer {
-    async fn start(runtime: &Runtime) -> HttpServer {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let routes = Rc::<RefCell<HashMap<String, String>>>::default();
-        let serving = runtime.spawn({
-            let routes = Rc::clone(&routes);
-            let runtime = runtime.clone();
-            async move {
-                loop {
-                    let (stream, _) = listener.accept().await.unwrap();
-                    runtime.spawn(answer(stream, Rc::clone(&routes))).detach();
-                }
-            }
-        });
-        HttpServer {
-            url,
-            routes,
-            _serving: serving,
-        }
-    }
-
-    /// An issuer that publishes `keys`, as Go's `newJWKSIssuer`.
-    async fn issuer(runtime: &Runtime, keys: Vec<Value>) -> HttpServer {
-        let server = HttpServer::start(runtime).await;
-        let discovery = json!({"issuer": server.url, "jwks_uri": format!("{}/keys", server.url)});
-        let mut routes = server.routes.borrow_mut();
-        routes.insert(
-            "/.well-known/openid-configuration".to_owned(),
-            discovery.to_string(),
-        );
-        routes.insert("/keys".to_owned(), json!({"keys": keys}).to_string());
-        drop(routes);
-        server
-    }
-}
-
-async fn answer(mut stream: compio::net::TcpStream, routes: Rc<RefCell<HashMap<String, String>>>) {
-    let mut request = Vec::new();
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        let compio::BufResult(read, buffer) = stream.read(Vec::<u8>::with_capacity(4096)).await;
-        if read.unwrap_or(0) == 0 {
-            return;
-        }
-        request.extend_from_slice(&buffer);
-    }
-    let request = String::from_utf8_lossy(&request);
-    let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
-    let body = routes.borrow().get(&path).cloned();
-    let (status, body) = match body {
-        Some(body) => ("200 OK", body),
-        None => ("404 Not Found", "404 page not found\n".to_owned()),
-    };
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.into_bytes()).await;
+fn rs256(key: &SigningKey, kid: &str, claims: &Value) -> String {
+    let header = json!({"alg": "RS256", "kid": kid});
+    key.sign_with(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &header,
+        claims.to_string().as_bytes(),
+    )
 }

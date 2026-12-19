@@ -56,9 +56,8 @@ pub(crate) fn register_metric(info: &Info) {
             KeyValue::new("commit", info.commit),
             KeyValue::new("rust_version", info.rust_version),
         ];
-        // No unit: the exporter would add it to the name
         let description = "The build of the running oxia binary";
-        metric::new_gauge("oxia_build_info", description, Unit(""), &labels, || 1)
+        metric::new_gauge("oxia_build_info", description, Unit::NONE, &labels, || 1)
     });
 }
 
@@ -113,7 +112,7 @@ mod tests {
         register_metric(&info());
 
         let text = metric::gather();
-        let series = "oxia_build_info{commit=\"5a189b41\",otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",rust_version=\"1.100.1\",version=\"0.18.0\"} 1\n";
+        let series = "oxia_build_info{commit=\"5a189b41\",rust_version=\"1.100.1\",version=\"0.18.0\",otel_scope_name=\"oxia\"} 1\n";
         assert!(text.contains(series), "{text}");
         assert!(text.contains("# TYPE oxia_build_info gauge\n"));
     }
