@@ -284,8 +284,8 @@ TestInternalReplicateFollowerError = { ported = "oxia_dataserver::internal_rpc_s
 TestInternalSendSnapshotFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_replicate_follower_error" }
 TestInternalGetStatusFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_get_status_follower_error" }
 TestInternalGetStatusDirectorError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_get_status_director_error" }
-# Owed: TestInternalRemoveObserver, TestInternalFreezeShardError, for the leader's observers and its freeze, which come with the splits.
-# Owed: TestSetSplitHashRange, for the follower of a split child, which comes with the splits.
+TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_remove_observer" }
+TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::test_public_rpc_server_get_notifications_not_leader" }
 # Owed: TestPublicRpcServerSessionsNotLeader, for the debug log of a heartbeat, which Go writes before it looks up the leader, and which comes with the sessions' handlers. test_public_rpc_server_sessions_not_leader checks the rest: the answers.
 TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::test_write_client_close" }
@@ -313,8 +313,11 @@ TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dataserver::router
 TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::no_shard::tests::test_internal_push_shard_assignments_error" }
 TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_parent_hash_range" }
-# Owed: TestInternalReplicateInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_replicate_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
-# Owed: TestInternalSendSnapshotInvalidMetadata, for the split hash ranges, which the shard's core reads once it opens the follower, which come with the followers. test_internal_send_snapshot_invalid_metadata checks the rest, but for Go's message of a call without metadata, which a call that comes through grpc-go always has.
+TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_internal_replicate_invalid_metadata" }
+# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
+TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::router::tests::test_internal_send_snapshot_invalid_metadata" }
+# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
+TestSetSplitHashRange = { ported = "oxia_dataserver::internal_rpc_server::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_dataserver::router::metadata::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_dataserver::router::metadata::tests::test_read_header_int64" }
 TestReadTerm = { ported = "oxia_dataserver::router::metadata::tests::test_read_term" }

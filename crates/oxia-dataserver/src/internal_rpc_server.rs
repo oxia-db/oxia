@@ -22,13 +22,15 @@ use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
-    DeleteShardRequestView, GetStatusRequestView, NewTermRequestView, TruncateRequestView,
+    DeleteShardRequestView, FreezeShardRequestView, GetStatusRequestView, NewTermRequestView,
+    RemoveObserverRequestView, TruncateRequestView,
 };
 use roble::Fs;
 
-use crate::controller::follow::follower_controller::FollowerError;
+use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::shards_director::{DirectorError, ShardDirector};
 use crate::public_rpc_server::{decode_error, ok, request, respond};
+use crate::router::metadata::{read_split_hash_range, read_split_parent_hash_range};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -46,6 +48,8 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
         "BecomeLeader" => become_leader(director, &stream).await,
         "AddFollower" => add_follower(director, &stream).await,
         "GetStatus" => get_status(director, &stream).await,
+        "RemoveObserver" => remove_observer(director, &stream).await,
+        "FreezeShard" => freeze_shard(director, &stream).await,
         name => Err(Status::new(
             Code::Unimplemented,
             format!("method {name} not implemented"),
@@ -132,7 +136,8 @@ async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-/// Serves `Replicate`: the follower answers the stream and closes it..
+/// Serves `Replicate`: the follower answers the stream and closes it. The
+/// split headers of an observer make the follower a member of a split child.
 async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: ShardEnd,
@@ -154,6 +159,9 @@ async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return stream.close(error.into());
         }
     };
+    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
+        return stream.close(status);
+    }
     if let Err(error) = follower.append_entries(stream, term).await
         && !matches!(error, FollowerError::Canceled)
     {
@@ -183,6 +191,9 @@ async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return stream.close(error.into());
         }
     };
+    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
+        return stream.close(status);
+    }
     if let Err(error) = follower.install_snapshot(stream).await {
         tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
     }
@@ -198,6 +209,22 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
     let response = director.delete_shard(&request).await?;
     respond(stream, response.encode_to_vec()).await
+}
+
+async fn set_split_hash_range<F: Fs + 'static>(
+    follower: &FollowerController<F>,
+    stream: &ShardEnd,
+    term: i64,
+) -> Result<(), Status> {
+    let metadata = &stream.head().metadata;
+    let Some(hash_range) = read_split_hash_range(metadata)? else {
+        return Ok(());
+    };
+    let parent_hash_range = read_split_parent_hash_range(metadata)?;
+    follower
+        .set_split_hash_range(hash_range, parent_hash_range, term)
+        .await;
+    Ok(())
 }
 
 /// The only value of the header `name` of the call, as Go's `readHeader`.
@@ -231,6 +258,54 @@ async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
         tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "AddFollower failed");
     })?;
     respond(stream, AddFollowerResponse::default().encode_to_vec()).await
+}
+
+async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = RemoveObserverRequestView::decode_view(&message).map_err(decode_error)?;
+    let follower = String::from_utf8_lossy(request.follower_name);
+    tracing::info!(
+        shard = request.shard,
+        term = request.term,
+        %follower,
+        target_shard = request.target_shard,
+        "Received RemoveObserver request"
+    );
+    let leader = director.get_leader().inspect_err(|error| {
+        tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
+    })?;
+    let response = leader.remove_observer(&request).await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "RemoveObserver failed");
+    })?;
+    respond(stream, response.encode_to_vec()).await
+}
+
+async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    stream: &ShardEnd,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let request = FreezeShardRequestView::decode_view(&message).map_err(decode_error)?;
+    tracing::info!(
+        shard = request.shard,
+        term = request.term,
+        frozen = request.frozen,
+        "Received FreezeShard request"
+    );
+    let leader = director.get_leader().inspect_err(|error| {
+        tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
+    })?;
+    let response = leader.freeze(&request).await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %error, "FreezeShard failed");
+    })?;
+    respond(stream, response.encode_to_vec()).await
 }
 
 async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
