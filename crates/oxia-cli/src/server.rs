@@ -201,12 +201,11 @@ mod tests {
         thread::sleep(CONFIG_POLL_INTERVAL * 2);
         assert!(!options.has_changed().unwrap());
         replace(&path, &level("debug"));
-        for _ in 0..100 {
-            if options.has_changed().unwrap() {
-                break;
-            }
+        let changed = (0..100).any(|_| {
             thread::sleep(CONFIG_POLL_INTERVAL / 10);
-        }
+            options.has_changed().unwrap()
+        });
+        assert!(changed);
         let current = options.borrow_and_update().clone();
         assert_eq!(current.observability.log.level, "debug");
         thread::sleep(CONFIG_POLL_INTERVAL * 2);
