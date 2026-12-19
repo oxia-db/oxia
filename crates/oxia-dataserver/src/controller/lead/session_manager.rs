@@ -52,6 +52,7 @@ use tokio::sync::Notify;
 
 use crate::db::kvstore::{GetBuf, WriteBatch};
 use crate::db::{self, Db, Notifications, decode_entry, decode_record, push_hex16};
+use crate::rpc::rpc_provider::ReplicationRpc;
 
 use super::leader_controller::{LeaderController, LeaderError};
 use super::secondary_indexes::delete_entries;
@@ -339,9 +340,9 @@ impl Sessions {
         self.wake.notify_one();
     }
 
-    pub(super) async fn create_session<F: Fs + 'static>(
+    pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
         &self,
-        leader: &LeaderController<F>,
+        leader: &LeaderController<F, R>,
         request: &CreateSessionRequestView<'_>,
     ) -> Result<CreateSessionResponse, LeaderError> {
         let timeout_ms = request.session_timeout_ms;
@@ -387,9 +388,9 @@ impl Sessions {
             .keep_alive(session_id, self.runtime.now())
     }
 
-    pub(super) async fn close_session<F: Fs + 'static>(
+    pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
         &self,
-        leader: &LeaderController<F>,
+        leader: &LeaderController<F, R>,
         request: &CloseSessionRequestView<'_>,
     ) -> Result<CloseSessionResponse, LeaderError> {
         self.manager
@@ -403,9 +404,9 @@ impl Sessions {
     /// Deletes the keys of the sessions `ids`, as Go's `deleteSessions`, which
     /// deletes their ephemeral records. The key of a session already deleted
     /// is deleted again: the expiry and the close of a session can both do it.
-    pub(super) async fn delete_sessions<F: Fs + 'static>(
+    pub(super) async fn delete_sessions<F: Fs + 'static, R: ReplicationRpc + 'static>(
         &self,
-        leader: &LeaderController<F>,
+        leader: &LeaderController<F, R>,
         ids: &[i64],
     ) -> Result<(), LeaderError> {
         let deletes = ids

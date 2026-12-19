@@ -19,7 +19,7 @@
 //!
 //! Not ported yet: the wait for a majority of the shard to hold the entries of
 //! the leader before the first step (Go's `waitForSplitFilterQuorum`), which
-//! comes with the followers. A leader without followers holds them alone.
+//! comes in a later change. A leader without followers holds them alone.
 
 use buffa::Message;
 use oxia_common::time::backoff::new_back_off;
@@ -29,6 +29,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::{LeaderController, LeaderError};
+use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// The bounds of a step of the deferred split filter, which every replica of
 /// the shard applies like a write: the records it goes through, and the size of
@@ -36,7 +37,7 @@ use super::{LeaderController, LeaderError};
 const SPLIT_FILTER_STEP_RECORDS: u32 = 1000;
 const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 
-impl<F: Fs + 'static> LeaderController<F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Starts deleting, in a task, the records that the shard holds outside
     /// its hash range since its split, if any, while it leads `term`, as Go's
     /// `startDeferredSplitFilter`. The caller holds the gate.

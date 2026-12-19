@@ -570,10 +570,28 @@ TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::co
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
 # Owed: TestLeaderController_DeferredSplitFilter, for the split that starts again once the records are deleted, which comes with the observers. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter checks the deletion of the records outside the hash range, of their index entries and of their shadow keys, in several steps.
-# Owed: TestLeaderController_DeferredSplitFilterWaitsForQuorum, for the wait for a majority of the shard to hold the entries of the leader, which comes with the followers.
+# Owed: TestLeaderController_DeferredSplitFilterWaitsForQuorum, for the wait for a majority of the shard to hold the entries of the leader, which comes in a later change.
 TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_without_feature" }
-# Owed: TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges, for the wait for a majority of the shard, which comes with the followers.
+# Owed: TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges, for the wait for a majority of the shard, which comes in a later change.
 # Owed: TestLeaderControllerApplyDeferredSplitFilter, for the steps that a frozen shard rejects, which comes with the freeze. oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter checks the stop in another term, and the retries of the steps that fail after an entry failed to apply, until the term ends.
+TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf2" }
+TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower" }
+TestLeaderController_AddFollowerRepeated = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_repeated" }
+TestLeaderController_AddFollower_Truncate = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_truncate" }
+TestLeaderController_AddFollowerCheckTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_check_term" }
+TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_rejects_unsupported_features" }
+TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }
+TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries" }
+TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader" }
+TestLeaderController_RefusesAFollowerWithCommittedEntriesItDoesntHave = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have" }
+TestLeaderControllerBecomeLeaderFailsWhenCanceledBeforeTheWalIsCommitted = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed" }
+TestLeaderControllerBecomeLeaderRejectsAFollowerOfAHigherTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term" }
+TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers" }
+TestLeaderControllerBecomeLeaderRejectsMoreFollowersThanTheReplicationFactor = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor" }
+TestLeaderControllerAddFollowerRejectsWhenNotLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_rejects_when_not_leader" }
+TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_of_an_earlier_term_without_truncation" }
+# Owed: TestLeaderControllerAddFollowerFailsWhenTheTruncationFails, for its observer, which comes with the observers. test_leader_controller_add_follower_fails_when_the_truncation_fails checks the follower, and test_leader_controller_add_follower_rejects_observers the observer refused.
+# Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 
 ["oxiad/dataserver/controller/statemachine"]
 TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::tests::test_apply_log_entry_write_request" }
