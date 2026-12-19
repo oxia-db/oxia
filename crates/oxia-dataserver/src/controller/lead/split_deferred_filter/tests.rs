@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
-    Env, add_follower, become_leader, capture_logs, new_term, read_all, simulate,
+    Env, Lc, SHARD, add_follower, become_leader, capture_logs, new_term, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
@@ -82,6 +82,7 @@ fn test_leader_controller_deferred_split_filter() {
         }
         assert!(stored(&db, &session_of(5)).await);
         drop(db);
+        add_split_observer(&lc, &observer_request()).await.unwrap();
         lc.close().await.unwrap();
     });
 }
@@ -111,6 +112,11 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             "the leader proposed a step of the filter"
         );
         assert!(lc.db().unwrap().deferred_split_filter().is_some());
+
+        let err = add_split_observer(&lc, &observer_request())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LeaderError::SplitFilterPending), "{err}");
 
         let gets = [&left[0], &right[0]]
             .map(|key| GetRequest {
@@ -742,4 +748,35 @@ pub(crate) async fn index_get(
     .await
     .unwrap();
     response
+}
+
+fn observer_request() -> oxia_proto::replication::AddFollowerRequest {
+    oxia_proto::replication::AddFollowerRequest {
+        shard: SHARD,
+        term: 2,
+        follower_name: b"child".to_vec(),
+        follower_head_entry_id: oxia_proto::replication::EntryId {
+            term: -1,
+            offset: -1,
+            ..Default::default()
+        }
+        .into(),
+        observer: true,
+        target_shard: Some(3),
+        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
+            max_hash_inclusive: 10,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+async fn add_split_observer(
+    lc: &Lc,
+    request: &oxia_proto::replication::AddFollowerRequest,
+) -> Result<(), LeaderError> {
+    let bytes = request.encode_to_vec();
+    let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
+    lc.add_follower(&view).await
 }
