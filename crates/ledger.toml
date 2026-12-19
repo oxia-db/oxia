@@ -458,7 +458,7 @@ TestStartServesMetricsOverTLS = { ported = "oxia_common::metric::metrics::tests:
 TestStartRejectsTLSConfigWithoutCertificates = { not_applicable = "Go's tls.Config may have no certificate. A rustls ServerConfig always has its certificate's resolver, which try_into_server_tls_conf builds from the files." }
 TestStartReturnsListenError = { ported = "oxia_common::metric::metrics::tests::test_start_returns_listen_error" }
 TestPrometheusMetricsServeLogsFailure = { not_applicable = "Go's Serve fails when its listener is closed under it. The Rust server's listener is its thread's own, which nothing else closes: close ends the accepts." }
-# Owed: TestNoCardinalityLimit, for more than 2000 series of a metric, which comes with a way to lift the SDK's limit: Go turns it off, where the Rust SDK keeps 2000 series of an instrument, puts the rest in otel_metric_overflow, and sizes each instrument's table to its limit up front. A data server with more than 2000 shards loses series. test_gather_matches_go checks the series of a shard.
+TestNoCardinalityLimit = { ported = "oxia_common::metric::metrics::tests::test_no_cardinality_limit" }
 
 ["oxiad/common/option"]
 TestDurationUnmarshalYAMLParsesDurationString = { ported = "oxia_common::option::duration::tests::test_duration_deserialize" }

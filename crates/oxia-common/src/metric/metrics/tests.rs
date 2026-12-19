@@ -133,6 +133,31 @@ fn test_gather_orders_the_series_of_a_family() {
     assert!(first < second, "{text}");
 }
 
+#[test]
+fn test_no_cardinality_limit() {
+    let counter = meter_provider()
+        .meter("oxia-test")
+        .u64_counter("oxia_test_cardinality")
+        .build();
+    for shard in 0..2500 {
+        counter.add(1, &[KeyValue::new("shard", shard)]);
+    }
+
+    let text = gather();
+
+    let series = text
+        .lines()
+        .filter(|line| line.starts_with("oxia_test_cardinality_total{"))
+        .collect::<Vec<_>>();
+    assert_eq!(series.len(), 2500);
+    assert!(
+        series
+            .iter()
+            .all(|line| !line.contains("otel_metric_overflow")),
+        "{text}"
+    );
+}
+
 /// An executable whose name isn't UTF-8 names the service after it all the
 /// same, as Go does: in a process of its own, of a link to the test binary
 /// under such a name. Only on Linux: macOS's APFS refuses a file name that
