@@ -25,6 +25,7 @@
 //! them: [`meter_provider`] is one per process, [`gather`] gives all of it,
 //! roble's metrics included, and [`PrometheusMetrics`] serves it.
 
+mod collector;
 mod counter;
 mod gauge;
 mod histogram;

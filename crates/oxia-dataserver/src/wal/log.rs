@@ -168,21 +168,21 @@ impl<F: Fs> Wal<F> {
                 labels,
             ),
             trim_ops: new_counter(
-                "oxia_server_wal_trim",
+                "oxia_server_wal_trim_count",
                 "The number of trim operations happening on the WAL",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ),
             read_errors: new_counter(
-                "oxia_server_wal_read_errors",
+                "oxia_server_wal_read_errors_count",
                 "The number of IO errors in the WAL read operations",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ),
             write_errors: new_counter(
-                "oxia_server_wal_write_errors",
+                "oxia_server_wal_write_errors_count",
                 "The number of IO errors in the WAL read operations",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ),
             sync_latency: new_latency_histogram(
@@ -191,9 +191,9 @@ impl<F: Fs> Wal<F> {
                 labels,
             ),
             active_entries: RefCell::new(Some(metric::new_sync_gauge(
-                "oxia_server_wal_entries",
+                "oxia_server_wal_entries_count",
                 "The number of active entries in the wal",
-                Unit("count"),
+                Unit::NONE,
                 labels,
             ))),
         };

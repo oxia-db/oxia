@@ -42,15 +42,15 @@ fn test_histogram_exported_data() {
     });
 
     let text = gather();
-    let prefix = "{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",test=\"exported\"";
+    let prefix = "{test=\"exported\",otel_scope_name=\"oxia\"";
     let expected_counts = [
         "# HELP test_histogram_counts counts",
         "# TYPE test_histogram_counts histogram",
         &format!("test_histogram_counts_bucket{prefix},le=\"1\"}} 0"),
         &format!("test_histogram_counts_bucket{prefix},le=\"5\"}} 1"),
-        &format!("test_histogram_counts_bucket{prefix},le=\"1e+06\"}} 1"),
+        &format!("test_histogram_counts_bucket{prefix},le=\"1000000\"}} 1"),
         &format!("test_histogram_counts_bucket{prefix},le=\"+Inf\"}} 2"),
-        &format!("test_histogram_counts_sum{prefix}}} 1.000004e+06"),
+        &format!("test_histogram_counts_sum{prefix}}} 1000004"),
         &format!("test_histogram_counts_count{prefix}}} 2"),
     ];
     for line in expected_counts {
@@ -60,7 +60,7 @@ fn test_histogram_exported_data() {
         "# TYPE test_histogram_sizes_bytes histogram",
         &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"16\"}} 0"),
         &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"128\"}} 1"),
-        &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"8.388608e+06\"}} 1"),
+        &format!("test_histogram_sizes_bytes_bucket{prefix},le=\"8388608\"}} 1"),
         &format!("test_histogram_sizes_bytes_sum{prefix}}} 100"),
     ];
     for line in expected_sizes {
@@ -100,11 +100,11 @@ fn test_timer_records_elapsed_time() {
 
     let text = gather();
     let prefix = "test_timer_latencies_milliseconds";
-    let labels = "otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",test=\"timer\"";
+    let labels = "test=\"timer\",otel_scope_name=\"oxia\"";
     assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"2\"}} 1\n")));
     assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"50000\"}} 1\n")));
     assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"+Inf\"}} 2\n")));
-    assert!(text.contains(&format!("{prefix}_sum{{{labels}}} 3.600002e+06\n")));
+    assert!(text.contains(&format!("{prefix}_sum{{{labels}}} 3600002\n")));
 }
 
 /// Recording allocates nothing (D39).

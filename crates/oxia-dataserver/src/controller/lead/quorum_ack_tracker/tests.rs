@@ -683,12 +683,8 @@ fn counting_waker() -> (Arc<WakeCounter>, Waker) {
 
 #[test]
 fn test_quorum_ack_tracker_report_offsets() {
-    let gauge = |name| new_sync_gauge(name, "", Unit("count"), &[KeyValue::new("shard", 1_i64)]);
-    let series = |name: &str| {
-        format!(
-            "{name}_count{{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",shard=\"1\"}}"
-        )
-    };
+    let gauge = |name| new_sync_gauge(name, "", Unit::NONE, &[KeyValue::new("shard", 1_i64)]);
+    let series = |name: &str| format!("{name}{{shard=\"1\",otel_scope_name=\"oxia\"}}");
     let head = series("test_tracker_head_offset");
     let commit = series("test_tracker_commit_offset");
 
@@ -716,12 +712,8 @@ fn test_quorum_ack_tracker_report_offsets() {
 
 #[test]
 fn test_quorum_ack_tracker_report_offsets_no_follower() {
-    let gauge = |name| new_sync_gauge(name, "", Unit("count"), &[KeyValue::new("shard", 2_i64)]);
-    let series = |name: &str| {
-        format!(
-            "{name}_count{{otel_scope_name=\"oxia\",otel_scope_schema_url=\"\",otel_scope_version=\"\",shard=\"2\"}}"
-        )
-    };
+    let gauge = |name| new_sync_gauge(name, "", Unit::NONE, &[KeyValue::new("shard", 2_i64)]);
+    let series = |name: &str| format!("{name}{{shard=\"2\",otel_scope_name=\"oxia\"}}");
 
     let tracker = QuorumAckTracker::new(1, 1, INVALID_OFFSET);
     tracker.report_offsets(
