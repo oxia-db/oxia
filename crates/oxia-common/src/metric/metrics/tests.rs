@@ -18,13 +18,9 @@ use std::net::TcpStream;
 use compio_tls::rustls::pki_types::ServerName;
 use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::metrics::MeterProvider;
-use oxia_runtime::Simulation;
 
 use super::*;
-use crate::metric::{
-    METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram,
-    new_latency_histogram,
-};
+use crate::metric::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
@@ -65,11 +61,18 @@ fn test_gather_matches_go() {
         .with_unit("count")
         .build()
         .record(123, &shard);
-    let sim = Simulation::new(1);
-    let runtime = sim.runtime();
-    new_latency_histogram("oxia_server_wal_append_latency", "lat", &shard)
-        .timer(&runtime)
-        .done();
+    // A latency as Go records it, in milliseconds, which Oxia's aren't (D47):
+    // through the SDK, for the text format of a histogram of f64
+    meter
+        .f64_histogram("oxia_server_wal_append_latency")
+        .with_description("lat")
+        .with_unit("ms")
+        .with_boundaries(vec![
+            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0,
+            5000.0, 10000.0, 20000.0, 50000.0,
+        ])
+        .build()
+        .record(0.0, &shard);
     new_bytes_histogram("oxia_server_kv_batch_size", "size", &shard).record(100);
     new_count_histogram("oxia_server_kv_batch_count", "count", &shard).record(3);
     let build = [

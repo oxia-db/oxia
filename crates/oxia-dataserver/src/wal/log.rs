@@ -270,14 +270,13 @@ impl<F: Fs> Wal<F> {
         entry: &LogEntry,
         previous_crc: Option<u32>,
     ) -> Result<u32, WalError> {
-        let timer = self.append_latency.timer(&self.runtime);
+        let _timer = self.append_latency.timer();
         let _writes = self.writes.lock().await;
         let appended = self.append_entry(entry, previous_crc).await;
         match &appended {
             Ok(_) | Err(WalError::Closed) => {}
             Err(_) => self.write_errors.inc(),
         }
-        timer.done();
         appended
     }
 
@@ -328,13 +327,15 @@ impl<F: Fs> Wal<F> {
             let current = state.current.clone().ok_or(WalError::Closed)?;
             (current, state.pending_close.clone(), state.last_appended)
         };
-        let timer = self.sync_latency.timer(&self.runtime);
+        let timer = self.sync_latency.timer();
         let synced = self.sync_segments(current, pending).await;
         if synced.is_err() {
+            // Go records the syncs that succeed only
+            timer.discard();
             self.write_errors.inc();
             return synced;
         }
-        timer.done();
+        timer.stop();
         self.state.borrow_mut().last_synced = last_appended;
         self.record_entries();
         Ok(())
@@ -381,12 +382,11 @@ impl<F: Fs> Wal<F> {
         offset: i64,
         buf: &'b mut Vec<u8>,
     ) -> Result<Record<'b>, WalError> {
-        let timer = self.read_latency.timer(&self.runtime);
+        let _timer = self.read_latency.timer();
         let record = self.read_record(offset, buf).await;
         if let Ok(record) = &record {
             self.read_bytes.add(record.payload.len() as u64);
         }
-        timer.done();
         record
     }
 

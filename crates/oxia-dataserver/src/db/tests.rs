@@ -672,9 +672,9 @@ fn test_db_records_its_metrics() {
             ("oxia_server_db_lists_count_total", 2.0),
             ("oxia_server_db_range_scans_count_total", 1.0),
             ("oxia_server_db_get_sequence_updates_count_total", 1.0),
-            ("oxia_server_db_batch_write_latency_milliseconds_count", 1.0),
-            ("oxia_server_db_get_latency_milliseconds_count", 1.0),
-            ("oxia_server_db_list_latency_milliseconds_count", 3.0),
+            ("oxia_server_db_batch_write_latency_seconds_count", 1.0),
+            ("oxia_server_db_get_latency_seconds_count", 1.0),
+            ("oxia_server_db_list_latency_seconds_count", 3.0),
             ("oxia_server_notifications_read_batches_count_total", 1.0),
             (
                 "oxia_server_notifications_read_count_total",

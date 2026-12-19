@@ -48,7 +48,6 @@ use opentelemetry_sdk::metrics::{
 use oxia_runtime::Runtime;
 use tokio::sync::oneshot;
 
-use super::histogram::HistogramProducer;
 use crate::rpc::grpc_server::{self, Backoff};
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
 
@@ -82,7 +81,7 @@ struct Collection {
 static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
     let reader = Arc::new(
         ManualReader::builder()
-            .with_producer(HistogramProducer::default())
+            .with_producer(nanometer::Producer::new())
             .build(),
     );
     let provider = SdkMeterProvider::builder()

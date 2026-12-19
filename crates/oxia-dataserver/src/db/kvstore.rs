@@ -492,7 +492,7 @@ impl<F: Fs> Kv<F> {
         opts: IteratorOpts,
         buf: &mut GetBuf,
     ) -> Result<bool, DbError> {
-        let timer = self.read_latency.timer(&self.runtime);
+        let _timer = self.read_latency.timer();
         self.read_count.inc();
         let found = self.get_into(key, comparison, opts, buf).await;
         match &found {
@@ -500,7 +500,6 @@ impl<F: Fs> Kv<F> {
             Ok(false) => {}
             Err(_) => self.read_errors.inc(),
         }
-        timer.done();
         found
     }
 
@@ -1252,12 +1251,11 @@ impl<F: Fs> WriteBatch<'_, F> {
         kv.write_bytes.add(size);
         kv.batch_count_histo.record(count);
         kv.batch_size_histo.record(size);
-        let timer = kv.batch_commit_latency.timer(&kv.runtime);
+        let _timer = kv.batch_commit_latency.timer();
         let committed = self.batch.commit().await;
         if committed.is_err() {
             kv.write_errors.inc();
         }
-        timer.done();
         Ok(committed?)
     }
 

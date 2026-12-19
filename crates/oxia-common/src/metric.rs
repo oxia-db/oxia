@@ -14,7 +14,8 @@
 
 //! Oxia's metrics, as `common/metric` and `oxiad/common/metric` are in Go:
 //! counters, gauges and histograms under Go's names, units and labels, and the
-//! endpoint that serves them to Prometheus.
+//! endpoint that serves them to Prometheus. The latencies are the exception:
+//! they are nanometer's, in seconds (D47).
 //!
 //! The handles are nanometer's (docs/rust/1-goals.md): a counter or a histogram
 //! is owned by the thread that records it, a core, and records with a plain
@@ -35,8 +36,7 @@ mod unit;
 pub use counter::{Counter, UpDownCounter, new_counter, new_up_down_counter};
 pub use gauge::{Gauge, SyncGauge, new_gauge, new_sync_gauge};
 pub use histogram::{
-    Histogram, HistogramProducer, LatencyHistogram, Timer, new_bytes_histogram,
-    new_count_histogram, new_latency_histogram,
+    Histogram, LatencyHistogram, new_bytes_histogram, new_count_histogram, new_latency_histogram,
 };
 pub use meters::{METER_NAME, get_meter, labels_for_shard};
 pub use metrics::{PrometheusMetrics, StartError, gather, meter_provider};

@@ -505,6 +505,12 @@ What the ported tests define (D5). The parts that no file or message shows:
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
     Three dashboards of `deploy/dashboards` read them and change with it:
     `oxia-nodes`, `oxia-shards` and `oxia-overview`.
+  - **The latencies are in seconds** (D47), nanometer's: the twelve of the data
+    server, as `oxia_server_wal_append_latency_milliseconds`, which becomes
+    `oxia_server_wal_append_latency_seconds`. Their buckets are nanometer's, 1-2-5
+    from 10 µs to 10 s, in place of Go's, from 0.1 ms to 50 s. Three dashboards of
+    `deploy/dashboards` read them, and their panels' units change with the names:
+    `oxia-nodes`, `oxia-shards` and `oxia-overview`.
   - **The Go runtime's metrics are gone**, and the `oxia-golang` dashboard with them.
   - **`oxia_build_info`** keeps `version` and `commit`. Its third label, `go_version`,
     becomes `rust_version`: no dashboard here, nor the Helm chart, reads it.

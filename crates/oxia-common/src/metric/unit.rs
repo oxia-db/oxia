@@ -22,6 +22,4 @@ impl Unit {
     pub const DIMENSIONLESS: Unit = Unit("1");
     /// Bytes.
     pub const BYTES: Unit = Unit("By");
-    /// Milliseconds.
-    pub const MILLISECONDS: Unit = Unit("ms");
 }
