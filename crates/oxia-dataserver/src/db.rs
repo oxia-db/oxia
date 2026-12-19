@@ -598,6 +598,9 @@ impl<F: Fs> Db<F> {
             commit_offset,
             timestamp,
         );
+        scratch
+            .notifications
+            .set_split_filter(split_filter.cloned());
         scratch.sequence_updates.clear();
         let mut write = Write {
             batch: &mut batch,

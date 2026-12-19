@@ -20,8 +20,8 @@ use buffa::{Message, MessageView};
 use oxia_common::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType,
-    ListRequest, ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView,
-    SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
+    ListRequest, ListRequestView, NotificationType, PutRequest, RangeScanRequest,
+    RangeScanRequestView, SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
@@ -37,7 +37,7 @@ use crate::controller::lead::{
 };
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use crate::db::split_deferred_filter::tests::{control, step_request};
-use crate::db::tests::text;
+use crate::db::tests::{notification_batch, text};
 use crate::db::{Db, DeferredSplitFilter as Filter};
 
 #[test]
@@ -205,6 +205,74 @@ fn test_secondary_indexes_deferred_split_filter() {
 }
 
 #[test]
+fn test_session_delete_deferred_split_filter_notifications() {
+    simulate(async |env| {
+        let (left, right) = split_keys_with("key-{}", 5);
+        let mut write = split_child_records(5, &left, &right);
+        let other_session = 6;
+        let (other_left, other_right) = split_keys_with("other-{}", 1);
+        write.puts.push(PutRequest {
+            key: session_of(other_session),
+            value: session_metadata(),
+            ..PutRequest::default()
+        });
+        for key in [&other_left[0], &other_right[0]] {
+            write.puts.push(PutRequest {
+                key: key.as_bytes().to_vec(),
+                value: b"v".to_vec(),
+                session_id: Some(other_session),
+                ..PutRequest::default()
+            });
+        }
+        let db = new_split_child_db(&env, &write).await;
+        db.enable_notifications(true);
+
+        let end_session = |id| WriteRequest {
+            deletes: vec![DeleteRequest {
+                key: session_of(id),
+                ..DeleteRequest::default()
+            }],
+            ..WriteRequest::default()
+        };
+        apply(&db, &end_session(other_session), 2, true).await;
+        apply(&db, &end_session(5), 3, false).await;
+
+        let deleted = async |offset| {
+            let batch = notification_batch(&db, offset).await.unwrap();
+            let mut keys: Vec<String> = batch
+                .notifications
+                .iter()
+                .inspect(|entry| {
+                    assert_eq!(
+                        entry.value.r#type.as_known(),
+                        Some(NotificationType::KEY_DELETED)
+                    );
+                })
+                .map(|entry| text(entry.key.as_deref().unwrap()))
+                .collect();
+            keys.sort();
+            keys
+        };
+        let mut parent_deleted = vec![other_left[0].clone(), other_right[0].clone()];
+        parent_deleted.sort();
+        assert_eq!(deleted(2).await, parent_deleted);
+        let mut expected: Vec<String> = write
+            .puts
+            .iter()
+            .filter(|put| put.session_id == Some(5) && in_child(&put.key))
+            .map(|put| text(&put.key))
+            .collect();
+        expected.sort();
+        assert_eq!(deleted(3).await, expected);
+
+        for put in write.puts.iter().filter(|put| put.session_id.is_some()) {
+            assert!(!stored(&db, &put.key).await, "{}", text(&put.key));
+        }
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
     simulate(async |env| {
         let (left, right) = split_keys_with("key-{}", 5);
@@ -253,7 +321,7 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
             }],
             ..WriteRequest::default()
         };
-        apply(&db, &replace, 2).await;
+        apply(&db, &replace, 2, false).await;
         let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
         assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
         drop(it);
@@ -292,7 +360,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let bytes = request.encode_to_vec();
                 let view = RangeScanRequestView::decode_view(&bytes).unwrap();
                 let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
-                apply(&db, &race, 2).await;
+                apply(&db, &race, 2, false).await;
                 while it.is_valid() {
                     let record = it.record();
                     let key = text(record.key.as_deref().unwrap());
@@ -313,7 +381,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let bytes = request.encode_to_vec();
                 let view = ListRequestView::decode_view(&bytes).unwrap();
                 let mut it = secondary_index_list(&db, &view).await.unwrap();
-                apply(&db, &race, 2).await;
+                apply(&db, &race, 2, false).await;
                 while it.is_valid() {
                     keys.push(text(it.key()));
                     it.next().await.unwrap();
@@ -560,7 +628,7 @@ pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<Si
     control(&db, &enable, 0, &mut WrapperUpdateCallback::default())
         .await
         .unwrap();
-    apply(&db, write, 1).await;
+    apply(&db, write, 1, false).await;
     db.set_deferred_split_filter(child_filter(), None, 0)
         .await
         .unwrap();
@@ -570,25 +638,27 @@ pub(crate) async fn new_split_child_db(env: &Env, write: &WriteRequest) -> Db<Si
 async fn new_split_child_db_without_feature(env: &Env) {
     let (left, right) = split_keys_with("key-{}", 5);
     let db = env.open_db().await;
-    apply(&db, &split_child_records(5, &left, &right), 1).await;
+    apply(&db, &split_child_records(5, &left, &right), 1, false).await;
     db.set_deferred_split_filter(child_filter(), None, 0)
         .await
         .unwrap();
     db.close().await.unwrap();
 }
 
-async fn apply(db: &Db<SimFs>, request: &WriteRequest, offset: i64) {
+async fn apply(db: &Db<SimFs>, request: &WriteRequest, offset: i64, parent: bool) {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
-    db.process_write(
-        view,
-        offset,
-        0,
-        &mut WrapperUpdateCallback::default(),
-        &mut WriteResponse::default(),
-    )
-    .await
-    .unwrap();
+    let callback = &mut WrapperUpdateCallback::default();
+    let response = &mut WriteResponse::default();
+    if parent {
+        db.process_split_parent_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    } else {
+        db.process_write(view, offset, 0, callback, response)
+            .await
+            .unwrap();
+    }
 }
 
 async fn stored(db: &Db<SimFs>, key: &[u8]) -> bool {
