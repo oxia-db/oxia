@@ -14,9 +14,11 @@
 
 //! The cursor of a follower on the leader's log, from `follower_cursor.go`.
 //!
-//! Not ported yet: the snapshot that Go sends to a follower that is empty, or
-//! behind the first entry of the log, and the cursors of the observers. Such a
-//! follower fails to stream from the log, and the cursor retries it.
+//! A follower that is empty, or behind the first entry of the log, gets a
+//! snapshot of the leader's database first.
+//!
+//! Not ported yet: the cursors of the observers, such as the members of a
+//! split child, and the metrics of the snapshots that a cursor sends.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -30,13 +32,15 @@ use buffa::Message;
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::time::backoff::new_back_off;
-use oxia_proto::replication::{Append, LogEntry};
+use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::quorum_ack_tracker::{CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker};
-use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
+use crate::db::kvstore::Snapshot;
+use crate::db::{Db, DbError};
+use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::wal::{INVALID_OFFSET, Reader, Wal, WalError};
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
@@ -65,7 +69,8 @@ impl FollowerCursor {
     /// Starts the cursor of `follower`, which holds the entries up to
     /// `ack_offset`, for `shard` of `namespace` in `term`, as Go's
     /// `NewFollowerCursor`: it streams the entries of `wal` through
-    /// `provider`, and acknowledges them to `tracker`. With
+    /// `provider`, and acknowledges them to `tracker`. A follower that needs
+    /// one gets a snapshot of `db` first. With
     /// `advertise_commit`, it also sends the advances of the commit offset
     /// once the follower has every entry, as the term pins
     /// `FEATURE_COMMIT_ADVERTISEMENT`.
@@ -84,6 +89,7 @@ impl FollowerCursor {
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
         wal: Rc<Wal<F>>,
+        db: Rc<Db<F>>,
         ack_offset: i64,
         advertise_commit: bool,
     ) -> Result<Self, QuorumAckError> {
@@ -102,16 +108,22 @@ impl FollowerCursor {
             tracker: Rc::clone(tracker),
             acker: RefCell::new(acker),
             wal,
+            db,
             offsets: Rc::clone(&offsets),
             advertise_commit,
             back_off: RefCell::new(new_back_off(runtime)),
+            closing: Cell::new(false),
+            sending_snapshot: Cell::new(false),
         };
         let (close, closed) = oneshot::channel();
         let run = runtime.spawn(async move {
             let mut closed = pin!(closed);
             let mut run = pin!(cursor.run());
             poll_fn(|cx| {
-                if closed.as_mut().poll(cx).is_ready() {
+                if !cursor.closing.get() && closed.as_mut().poll(cx).is_ready() {
+                    cursor.closing.set(true);
+                }
+                if cursor.closing.get() && !cursor.sending_snapshot.get() {
                     return Poll::Ready(());
                 }
                 run.as_mut().poll(cx)
@@ -127,7 +139,8 @@ impl FollowerCursor {
     }
 
     /// Stops the cursor, as Go's `Close`, and waits for its task to end: the
-    /// stream to the follower is cancelled.
+    /// stream to the follower is cancelled, and a snapshot being sent is
+    /// closed, which removes its files.
     pub async fn close(self) {
         let FollowerCursor { close, run, .. } = self;
         drop(close);
@@ -162,16 +175,20 @@ struct Cursor<F: Fs, R> {
     tracker: Rc<QuorumAckTracker>,
     acker: RefCell<CursorAcker>,
     wal: Rc<Wal<F>>,
+    db: Rc<Db<F>>,
     offsets: Rc<Offsets>,
     advertise_commit: bool,
     back_off: RefCell<ExponentialBackoff>,
+    closing: Cell<bool>,
+    sending_snapshot: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn run(&self) {
         loop {
-            let error = match self.stream_entries().await {
+            let error = match self.run_once().await {
                 Ok(()) | Err(CursorError::Tracker(QuorumAckError::Closed)) => return,
+                Err(_) if self.closing.get() => return,
                 Err(error) => error,
             };
             if error.is_not_member() {
@@ -197,6 +214,132 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             );
             self.runtime.sleep(retry_after).await;
         }
+    }
+
+    async fn run_once(&self) -> Result<(), CursorError> {
+        if self.should_send_snapshot() {
+            self.send_snapshot().await?;
+        }
+        self.stream_entries().await
+    }
+
+    fn should_send_snapshot(&self) -> bool {
+        let ack_offset = self.offsets.ack_offset.get();
+        let wal_first_offset = self.wal.first_offset();
+        let commit_offset = self.tracker.commit_offset();
+        if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
+            if wal_first_offset == 0 {
+                return false;
+            }
+            tracing::info!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term = self.term,
+                follower = self.follower,
+                follower_ack_offset = ack_offset,
+                leader_commit_offset = commit_offset,
+                "Sending snapshot to empty follower"
+            );
+            true
+        } else if wal_first_offset > 0 && ack_offset + 1 < wal_first_offset {
+            tracing::info!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term = self.term,
+                follower = self.follower,
+                follower_ack_offset = ack_offset,
+                wal_first_offset,
+                wal_last_offset = self.wal.last_offset(),
+                "The follower is behind the first available entry in the leader WAL"
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn send_snapshot(&self) -> Result<(), CursorError> {
+        let stream = self
+            .provider
+            .send_snapshot(&self.follower, &self.namespace, self.shard, self.term, &[])
+            .await?;
+        self.sending_snapshot.set(true);
+        let result = match self.db.snapshot().await {
+            Ok(mut snapshot) => {
+                let sent = {
+                    let mut send = pin!(self.send_snapshot_chunks(stream, &mut snapshot));
+                    poll_fn(|cx| {
+                        if self.closing.get() {
+                            return Poll::Ready(Err(CursorError::Closed));
+                        }
+                        send.as_mut().poll(cx)
+                    })
+                    .await
+                };
+                let closed = snapshot.close().await;
+                sent.and(closed.map_err(CursorError::from))
+            }
+            Err(error) => Err(error.into()),
+        };
+        self.sending_snapshot.set(false);
+        result
+    }
+
+    async fn send_snapshot_chunks(
+        &self,
+        stream: R::Snapshot,
+        snapshot: &mut Snapshot<F>,
+    ) -> Result<(), CursorError> {
+        let mut chunks_count = 0u64;
+        let mut total_size = 0u64;
+        let start = self.runtime.now();
+        while snapshot.valid() {
+            let chunk = snapshot.chunk().await?;
+            tracing::debug!(
+                namespace = self.namespace,
+                shard = self.shard,
+                follower = self.follower,
+                chunk_name = chunk.name(),
+                chunk_size = chunk.content().len(),
+                "Sending snapshot chunk"
+            );
+            let size = chunk.content().len() as u64;
+            stream
+                .send(&SnapshotChunk {
+                    term: self.term,
+                    name: chunk.name().to_owned().into(),
+                    chunk_index: chunk.index(),
+                    chunk_count: chunk.total_count(),
+                    content: chunk.into_content(),
+                    ..SnapshotChunk::default()
+                })
+                .await?;
+            chunks_count += 1;
+            total_size += size;
+            snapshot.next();
+        }
+        tracing::debug!(
+            namespace = self.namespace,
+            shard = self.shard,
+            follower = self.follower,
+            "Sent the complete snapshot, waiting for response"
+        );
+        let response = stream.close_and_recv().await?;
+        let elapsed = self.runtime.now() - start;
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = self.term,
+            follower = self.follower,
+            chunks_count,
+            total_size,
+            ?elapsed,
+            throughput = format!("{:.0} B/s", total_size as f64 / elapsed.as_secs_f64()),
+            follower_ack_offset = response.ack_offset,
+            "Successfully sent snapshot to follower"
+        );
+        self.offsets.ack_offset.set(response.ack_offset);
+        Ok(())
     }
 
     async fn stream_entries(&self) -> Result<(), CursorError> {
@@ -364,6 +507,12 @@ pub enum CursorError {
     /// The tracker closed: the term ended.
     #[error("{0}")]
     Tracker(#[from] QuorumAckError),
+    /// The database failed to take or read the snapshot.
+    #[error("{0}")]
+    Db(#[from] DbError),
+    /// The cursor closed while it sent a snapshot.
+    #[error("the follower cursor closed")]
+    Closed,
 }
 
 impl CursorError {
