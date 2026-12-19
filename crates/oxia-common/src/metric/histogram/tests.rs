@@ -65,13 +65,12 @@ fn test_histogram_exported_data() {
     let expected_latencies = [
         "# HELP test_histogram_latencies_seconds latencies",
         "# TYPE test_histogram_latencies_seconds histogram",
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00001\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00002\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00005\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0001\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0000001\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00000016\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00000025\"}} 1"),
         &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.001\"}} 1"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.002\"}} 2"),
-        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"10\"}} 2"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0016\"}} 2"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"63\"}} 2"),
         &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"+Inf\"}} 2"),
         &format!("test_histogram_latencies_seconds_count{prefix}}} 2"),
     ];
@@ -104,7 +103,7 @@ fn test_timer_records_elapsed_time() {
 
     latencies.record(Duration::from_secs(3600));
     let text = gather();
-    assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"10\"}} 1\n")));
+    assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"63\"}} 1\n")));
     assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"+Inf\"}} 2\n")));
     let sum = value(&text, &format!("{prefix}_sum{{{labels}}}"));
     assert!((sum - 3600.0).abs() < 60.0, "{sum}");
