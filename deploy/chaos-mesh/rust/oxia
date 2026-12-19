@@ -13,10 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# `oxia server` runs oxia-rs, the Rust data server, with the same flags;
-# every other command is Go's.
+# `oxia server` runs oxia-rs, the Rust data server, with the same flags; every
+# other command is Go's. With OXIA_DATA_SERVERS=mixed, only the pods of odd
+# ordinal (oxia-1, oxia-3...) run oxia-rs, the others Go's data server.
 if [ "$1" = "server" ]; then
-  shift
-  exec /oxia/bin/oxia-rs server "$@"
+  impl=rust
+  if [ "$OXIA_DATA_SERVERS" = mixed ] && [ $(( $(hostname | sed "s/.*-//") % 2 )) -eq 0 ]; then
+    impl=go
+  fi
+  echo "Chaos test: the data server is $impl's" >&2
+  if [ "$impl" = rust ]; then
+    shift
+    exec /oxia/bin/oxia-rs server "$@"
+  fi
 fi
 exec /oxia/bin/oxia "$@"
