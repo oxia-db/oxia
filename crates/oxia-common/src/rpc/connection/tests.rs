@@ -26,7 +26,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 use super::*;
 use crate::constant::ProtocolError;
+use crate::rpc::grpc::decode_timeout;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service, serve_connection};
+use crate::rpc::tcp::TlsIo;
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
@@ -66,13 +68,16 @@ fn test_connection_invoke_returns_the_status_of_the_server() {
 fn test_connection_invoke_fails_without_a_single_response() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        for method in ["/test.Fake/Empty", "/test.Fake/Twice"] {
-            let status = invoke(&connection, method).await.unwrap_err();
-            assert_eq!(status.code(), Code::Internal, "{method}");
-            assert!(
-                status.message().starts_with("cardinality violation"),
-                "{status}"
-            );
+        let target = format!("127.0.0.1:{}", server.0.port());
+        for connection in [connection, connect_in_tree(&runtime, &target)] {
+            for method in ["/test.Fake/Empty", "/test.Fake/Twice"] {
+                let status = invoke(&connection, method).await.unwrap_err();
+                assert_eq!(status.code(), Code::Internal, "{method}");
+                assert!(
+                    status.message().starts_with("cardinality violation"),
+                    "{status}"
+                );
+            }
         }
         server.close().await;
     });
@@ -85,7 +90,8 @@ fn test_connection_invoke_fails_with_unavailable_when_dial_fails() {
         let connection = connect(&runtime, &format!("127.0.0.1:{port}"));
         let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{status}");
-        assert!(status.message().contains("Error while dialing"), "{status}");
+        let target = format!("127.0.0.1:{port}");
+        assert!(status.message().contains(&target), "{status}");
     });
 }
 
@@ -95,7 +101,9 @@ fn test_connection_invoke_fails_with_deadline_exceeded() {
         let (server, connection) = serve(&runtime).await;
         let timeout = Some(Duration::from_millis(100));
         let invoked = connection.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
-        assert_eq!(invoked.await, Err(deadline_exceeded()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = invoked.await.unwrap_err();
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{status}");
         let fake = server_fake(&server);
         until(&runtime, || {
             fake.events().contains(&"hang ended".to_owned())
@@ -111,7 +119,9 @@ fn test_connection_invoke_fails_with_deadline_exceeded_before_it_opens() {
         let (server, connection) = serve(&runtime).await;
         let timeout = Some(Duration::ZERO);
         let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), timeout);
-        assert_eq!(invoked.await, Err(deadline_exceeded()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = invoked.await.unwrap_err();
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{status}");
         server.close().await;
     });
 }
@@ -226,7 +236,7 @@ fn test_connection_invoke_sends_the_metadata() {
             panic!("{events:?}");
         };
         assert!(
-            event == r#"Some("1") Some("instance-1") Some("5")"#,
+            event == r#"Some("1") Some("instance-1") Some(true)"#,
             "{event}"
         );
         server.close().await;
@@ -238,7 +248,14 @@ fn test_connection_invoke_refuses_a_malformed_method() {
     run(|runtime| async move {
         let connection = connect(&runtime, "127.0.0.1:1");
         let status = invoke(&connection, "no slash").await.unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
+        // grpc-go sends the path, and its server refuses it as unimplemented;
+        // grpc-compio refuses it up front, with the same code
+        assert_eq!(status.code(), Code::Unimplemented, "{status}");
+        // The in-tree transport can't make it a path
+        let in_tree = connect_in_tree(&runtime, "127.0.0.1:1");
+        let status = invoke(&in_tree, "no slash").await.unwrap_err();
+        let expected = Status::new(Code::Internal, r#"malformed method name "no slash""#);
+        assert_eq!(status, expected);
         let supplier: MetadataValueSupplier =
             Rc::new(|| HashMap::from([("bad key".to_owned(), String::new())]));
         let connection = Connection::new(
@@ -297,7 +314,9 @@ fn test_connection_reconnects_to_restarted_server() {
             GrpcServer::start(&runtime, "test", &target, Rc::clone(&fake), None, None).await;
         let server = server.unwrap();
         let mut answered = false;
-        for _ in 0..100 {
+        // About 3 s: the redial waits for gRPC's connection backoff, 1 s with
+        // a jitter of 20%
+        for _ in 0..300 {
             if invoke(&connection, UNARY).await.is_ok() {
                 answered = true;
                 break;
@@ -374,7 +393,10 @@ fn test_connection_drop_stops_the_health_checks() {
 #[test]
 fn test_connection_transport_shares_one_dial() {
     run(|runtime| async move {
-        let (server, connection) = serve(&runtime).await;
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = connect_in_tree(&runtime, &target);
         let mut first = pin!(connection.transport());
         let mut second = pin!(connection.transport());
         let (mut one, mut other) = (None, None);
@@ -422,10 +444,17 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
             assert!(queued.len() < 100, "the queue of the listener doesn't fill");
         }
         let connection = connect(&runtime, &address.to_string());
+        // The in-tree transport's dial times out at the same time, as Go's
+        let in_tree = connect_in_tree(&runtime, &address.to_string());
         let started = runtime.now();
+        let in_tree = runtime.spawn(async move { invoke(&in_tree, UNARY).await });
         let status = invoke(&connection, UNARY).await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{status}");
-        assert!(status.message().contains("i/o timeout"), "{status}");
+        assert!(status.message().contains(&address.to_string()), "{status}");
+        let status = in_tree.await.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+        let expected = format!("dial tcp {address}: i/o timeout");
+        assert!(status.message().contains(&expected), "{status}");
         assert!(runtime.now() - started >= MIN_CONNECT_TIMEOUT);
     });
 }
@@ -764,8 +793,20 @@ fn test_connection_close_fails_the_calls() {
             .unwrap();
         connection.close();
         connection.close();
-        assert_eq!(stream.recv_msg().await, Err(client_conn_closing()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = stream.recv_msg().await.unwrap_err();
+        assert_eq!(status.code(), Code::Canceled, "{status}");
         assert_eq!(invoke(&connection, UNARY).await, Err(client_conn_closing()));
+
+        // The in-tree transport gives grpc-go's status, to both
+        let in_tree = connect_in_tree(&runtime, &format!("127.0.0.1:{}", server.0.port()));
+        let stream = in_tree
+            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        in_tree.close();
+        assert_eq!(stream.recv_msg().await, Err(client_conn_closing()));
+        assert_eq!(invoke(&in_tree, UNARY).await, Err(client_conn_closing()));
         server.close().await;
     });
 }
@@ -774,19 +815,52 @@ fn test_connection_close_fails_the_calls() {
 fn test_connection_close_while_dialing_fails_the_call() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        let invoked = invoke(&connection, UNARY);
-        let mut invoked = pin!(invoked);
-        assert!(poll_once(invoked.as_mut()).await.is_pending());
-        connection.close();
-        assert_eq!(invoked.await, Err(client_conn_closing()));
+        let target = format!("127.0.0.1:{}", server.0.port());
+        for connection in [connection, connect_in_tree(&runtime, &target)] {
+            let invoked = invoke(&connection, UNARY);
+            let mut invoked = pin!(invoked);
+            assert!(poll_once(invoked.as_mut()).await.is_pending());
+            connection.close();
+            assert_eq!(invoked.await, Err(client_conn_closing()));
+        }
         server.close().await;
+    });
+}
+
+/// A server name that TLS refuses fails the calls as grpc-go's handshake
+/// does.
+#[test]
+fn test_connection_fails_calls_with_a_server_name_that_tls_refuses() {
+    run(|runtime| async move {
+        let dir = TempDir::new("connection-tls-bad-name");
+        let ca = Authority::new("CA");
+        let fake = Fake::new();
+        let server = tls_server(&runtime, &fake, server_tls(&dir, &ca, "oxia.test")).await;
+        let client = TlsOptions {
+            enabled: Some(true),
+            trusted_ca_file: dir.write("ca.pem", &ca.pem),
+            server_name: "oxia test".to_owned(),
+            ..TlsOptions::default()
+        };
+        let connection = connect_tls(&runtime, &server, client);
+
+        let failed = invoke(&connection, UNARY).await.unwrap_err();
+
+        assert_eq!(failed.code(), Code::Unavailable, "{failed:?}");
+        let expected = "transport: authentication handshake failed: ";
+        assert!(failed.message().contains(expected), "{failed:?}");
+        assert!(failed.message().contains("oxia test"), "{failed:?}");
     });
 }
 
 #[test]
 fn test_connection_drop_while_dialing_completes_the_dial() {
     run(|runtime| async move {
-        let (server, connection) = serve(&runtime).await;
+        // The dial of the in-tree transport, which TCP's dialer doesn't use
+        let fake = Fake::new();
+        let server = ServerOf(start(&runtime, &fake).await, fake);
+        let target = format!("127.0.0.1:{}", server.0.port());
+        let connection = connect_in_tree(&runtime, &target);
         let dial = {
             let invoked = invoke(&connection, UNARY);
             let mut invoked = pin!(invoked);
@@ -807,25 +881,28 @@ fn test_connection_drop_while_dialing_completes_the_dial() {
 fn test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode() {
     run(|runtime| async move {
         let (server, connection) = serve(&runtime).await;
-        let stream = connection
-            .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
-            .await
-            .unwrap();
-        let stream = GenericClientStream::<GetRequest, HealthCheckRequest>::new(stream);
-        let request = GetRequest {
-            key: vec![0xff],
-            ..Default::default()
-        };
-        stream.send(&request).await.unwrap();
-        let status = stream.recv().await.unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
-        assert!(
-            status.message().starts_with("grpc: failed to unmarshal"),
-            "{status}"
-        );
-        assert_eq!(stream.recv().await, Err(status));
-        stream.close_send();
-        assert!(format!("{stream:?}").starts_with("ClientStream"));
+        let target = format!("127.0.0.1:{}", server.0.port());
+        for connection in [connection, connect_in_tree(&runtime, &target)] {
+            let stream = connection
+                .new_stream(BIDI, RpcType::BidiStream, HeaderMap::new(), None)
+                .await
+                .unwrap();
+            let stream = GenericClientStream::<GetRequest, HealthCheckRequest>::new(stream);
+            let request = GetRequest {
+                key: vec![0xff],
+                ..Default::default()
+            };
+            stream.send(&request).await.unwrap();
+            let status = stream.recv().await.unwrap_err();
+            assert_eq!(status.code(), Code::Internal);
+            assert!(
+                status.message().starts_with("grpc: failed to unmarshal"),
+                "{status}"
+            );
+            assert_eq!(stream.recv().await, Err(status));
+            stream.close_send();
+            assert!(format!("{stream:?}").starts_with("ClientStream"));
+        }
         server.close().await;
     });
 }
@@ -1490,7 +1567,12 @@ impl Fake {
             METADATA => {
                 let metadata = call.metadata();
                 let value = |name| metadata.get(name).map(|value| value.to_str().unwrap());
-                let timeout = value("grpc-timeout").map(|timeout| &timeout[..1]);
+                // Whether the timeout decodes, and is at most the 60 s of the call
+                let timeout = value("grpc-timeout")
+                    .map(|timeout| decode_timeout(timeout.as_bytes()))
+                    .map(|timeout| {
+                        timeout.is_some_and(|timeout| timeout <= Duration::from_secs(60))
+                    });
                 let seen = format!(
                     "{:?} {:?} {:?}",
                     value("shard-id"),
@@ -1615,6 +1697,13 @@ fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
     .unwrap()
 }
 
+/// A connection to `target` on the in-tree transport, which a simulation's
+/// dialers use, whose failure does nothing.
+fn connect_in_tree(runtime: &Runtime, target: &str) -> Rc<Connection> {
+    let dialer = Rc::new(InTreeTcp);
+    Connection::new(runtime, target, None, None, Rc::new(|_| {}), dialer).unwrap()
+}
+
 /// Calls `method` of [`Fake`] with an empty request.
 async fn invoke(connection: &Rc<Connection>, method: &str) -> Result<Bytes, Status> {
     connection
@@ -1702,7 +1791,9 @@ async fn open(runtime: &Runtime, http2: &Rc<Http2>, timeout: Option<Duration>) -
     let uri = Uri::from_static("http://a:1/test.Fake/Unary");
     let deadline = timeout.map(|timeout| runtime.now() + timeout);
     let opened = Rc::clone(http2).open(runtime, uri, HeaderMap::new(), deadline, None);
-    opened.await.unwrap()
+    ClientStream {
+        inner: StreamInner::H2(Box::new(opened.await.unwrap())),
+    }
 }
 
 /// A response with `fields`.
@@ -1831,7 +1922,7 @@ impl Dialer for MemoryDialer {
             return Box::pin(async { Err(Status::new(Code::Unavailable, "refused")) });
         }
         if let Some(address) = self.resolved.borrow().as_deref() {
-            return TcpDialer.dial(address, tls);
+            return InTreeTcp.dial(address, tls);
         }
         let (client, server) = duplex(1 << 16);
         let runtime = self.runtime.clone();
@@ -1842,5 +1933,22 @@ impl Dialer for MemoryDialer {
             })
             .detach();
         Box::pin(async move { Ok(Box::new(client) as Box<dyn Io>) })
+    }
+}
+
+/// Plain TCP on the in-tree h2 transport, which a simulation's dialers use:
+/// without grpc-compio's endpoint, and without TLS, as they have none.
+struct InTreeTcp;
+
+impl Dialer for InTreeTcp {
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
+        assert!(tls.is_none(), "the in-tree transport has no TLS");
+        let address = address.to_owned();
+        Box::pin(async move {
+            let stream = compio::net::TcpStream::connect(&address).await;
+            let stream =
+                stream.map_err(|error| Status::new(Code::Unavailable, error.to_string()))?;
+            Ok(Box::new(crate::rpc::tcp::TcpIo::new(stream)) as Box<dyn Io>)
+        })
     }
 }

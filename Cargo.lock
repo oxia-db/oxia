@@ -1146,6 +1146,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "grpc-compio"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42c319ce947938208ab5153e18b4a42ec2decfe6859f88059d311f5f85a39307"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "compio",
+ "compio-io",
+ "futures-core",
+ "futures-io",
+ "h2",
+ "http",
+ "libc",
+ "percent-encoding",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1722,6 +1749,7 @@ dependencies = [
  "compio-tls",
  "crc-fast",
  "futures-io",
+ "grpc-compio",
  "h2",
  "http",
  "http-body-util",
@@ -1795,6 +1823,7 @@ dependencies = [
  "buffa",
  "buffa-build",
  "bytes",
+ "grpc-compio",
  "http",
  "oxia-common",
  "oxia-runtime",
@@ -1931,6 +1960,12 @@ checksum = "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9"
 dependencies = [
  "base64ct",
 ]
+
+[[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
@@ -2832,6 +2867,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2882,7 +2927,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

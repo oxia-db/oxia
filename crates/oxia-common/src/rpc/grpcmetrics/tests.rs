@@ -200,12 +200,24 @@ fn test_stream_that_expires() {
         metadata.insert("grpc-timeout", HeaderValue::from_static("50m"));
         let stream = connection.new_stream(EXPIRED_CALL, RpcType::BidiStream, metadata, None);
         let stream = stream.await.unwrap();
+        // The `grpc-timeout` is the client's deadline too, in grpc-compio
         let status = stream.recv_msg().await.unwrap_err();
-        assert_eq!(status.code(), Code::Canceled);
+        assert_eq!(status.code(), Code::DeadlineExceeded);
+        // The server ends the call at the same deadline, or on the client's
+        // reset, whichever comes first
+        let server_ended = || {
+            handled("server", "ExpiredCall", Code::DeadlineExceeded)
+                || handled("server", "ExpiredCall", Code::Canceled)
+        };
+        for _ in 0..500 {
+            if server_ended() {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(server_ended(), "{}", gather());
 
-        let server = Expected::new(1, 0, 0, Code::DeadlineExceeded);
-        assert_metrics("server", RpcType::BidiStream, "ExpiredCall", server);
-        let client = Expected::new(1, 0, 0, Code::Canceled);
+        let client = Expected::new(1, 0, 0, Code::DeadlineExceeded);
         assert_metrics("client", RpcType::BidiStream, "ExpiredCall", client);
     });
 }

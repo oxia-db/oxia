@@ -621,3 +621,25 @@ fn test_encode_timeout() {
         assert_eq!(encode_timeout(timeout), encoded, "{timeout:?}");
     }
 }
+
+/// A status goes to grpc-compio and back with its code, its message and its
+/// details; details that aren't the `google.rpc.Status` of its code are left
+/// out, as `decode_details` leaves out those that don't decode.
+#[test]
+fn test_status_from_compio() {
+    let plain = Status::new(Code::Aborted, "x");
+    assert_eq!(Status::from_compio(plain.clone().into_compio()), plain);
+    let detailed = plain.clone().with_detail(detail("a/b", &[1, 2]));
+    assert_eq!(
+        Status::from_compio(detailed.clone().into_compio()),
+        detailed
+    );
+
+    let of_another_code = Status::new(Code::NotFound, "x").with_detail(detail("a/b", &[1]));
+    let details = of_another_code.into_compio().details().to_vec();
+    for details in [details, b"\xff".to_vec()] {
+        let code = grpc_compio::Code::from_i32(Code::Aborted as i32);
+        let status = grpc_compio::Status::with_details(code, "x", Bytes::from(details));
+        assert_eq!(Status::from_compio(status), plain);
+    }
+}

@@ -33,6 +33,7 @@ compio-io = { workspace = true, features = ["compat"] }
 compio-tls.workspace = true
 crc-fast.workspace = true
 futures-io.workspace = true
+grpc-compio.workspace = true
 h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
