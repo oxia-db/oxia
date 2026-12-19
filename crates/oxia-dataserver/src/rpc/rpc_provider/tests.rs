@@ -549,6 +549,7 @@ pub(crate) struct FakeReplicationRpc {
     pub(crate) get_replicate_stream: RefCell<OpenHook>,
     pub(crate) send_snapshot: RefCell<OpenHook>,
     pub(crate) truncate: RefCell<TruncateHook>,
+    pub(crate) close: RefCell<Box<dyn FnMut()>>,
     pub(crate) send: Rc<SendHook>,
     pub(crate) manual_acks: Cell<bool>,
     pub(crate) block_snapshot: Rc<Cell<bool>>,
@@ -578,6 +579,7 @@ impl Default for FakeReplicationRpc {
                     ..TruncateResponse::default()
                 })
             })),
+            close: RefCell::new(Box::new(|| ())),
             send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
             manual_acks: Cell::default(),
             block_snapshot: Rc::default(),
@@ -747,6 +749,10 @@ impl ReplicationRpc for FakeReplicationRpc {
             .borrow_mut()
             .push((follower.to_owned(), request.clone()));
         (self.truncate.borrow_mut())(follower, request)
+    }
+
+    async fn close(&self) {
+        (self.close.borrow_mut())();
     }
 }
 

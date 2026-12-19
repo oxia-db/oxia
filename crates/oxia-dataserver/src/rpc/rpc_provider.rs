@@ -106,6 +106,10 @@ pub trait ReplicationRpc: ReplicateStreamProvider {
         follower: &str,
         request: &TruncateRequest,
     ) -> impl Future<Output = Result<TruncateResponse, Status>>;
+
+    /// Closes the provider, as Go's `Close`: the calls of its streams that
+    /// are still open end, and it opens no more.
+    fn close(&self) -> impl Future<Output = ()>;
 }
 
 /// The stream of `Replicate`, as Go's `OxiaLogReplication_ReplicateClient`.
@@ -167,7 +171,8 @@ impl SendSnapshotClient for GenericClientStream<SnapshotChunk, SnapshotResponse>
 }
 
 /// The calls of a core's leaders to their followers, as Go's
-/// `ReplicationRpcProvider`, on a pool of connections of its own.
+/// `ReplicationRpcProvider`, on a pool of connections of its own. Closed, the calls
+/// of its streams fail with `Canceled`.
 #[derive(Debug)]
 pub struct ReplicationRpcProvider {
     pool: ClientPool,
@@ -217,12 +222,6 @@ impl ReplicationRpcProvider {
         stream.close_and_recv().await
     }
 
-    /// Closes the connections to the followers, as Go's `Close`: their calls
-    /// fail with `Canceled`.
-    pub async fn close(&self) {
-        self.pool.close();
-    }
-
     /// Opens a stream of `method` to `follower`, with the headers of a shard.
     async fn open<Req: buffa::Message, Res: buffa::Message>(
         &self,
@@ -263,6 +262,10 @@ impl ReplicationRpc for ReplicationRpcProvider {
         request: &TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
         ReplicationRpcProvider::truncate(self, follower, request).await
+    }
+
+    async fn close(&self) {
+        self.pool.close();
     }
 }
 

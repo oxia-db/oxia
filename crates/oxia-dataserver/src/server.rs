@@ -76,7 +76,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Place, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::{ShardTable, ToControl};
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use crate::wal::{self, TrimmerOptions};
 
 #[cfg(test)]
@@ -139,8 +139,33 @@ impl Server {
     pub fn new(mut options: Options) -> Result<Server, StartError> {
         options.fill_defaults();
         options.validate()?;
-        kvstore::cleanup_snapshots(&options.storage.database.dir).map_err(StartError::Snapshots)?;
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
+        Server::new_with_replication_rpc(options, move |runtime, instance_id| {
+            ReplicationRpcProvider::new(runtime.clone(), replication_tls.clone(), instance_id)
+        })
+    }
+
+    /// Starts a data server with `options`, as [`new`](Self::new), whose
+    /// leaders call their followers through the provider that
+    /// `new_replication_rpc` makes for each core, as Go's
+    /// `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from the
+    /// core's runtime, on its thread, and a function that gives the id of the
+    /// instance that the server is bound to, empty until a handshake binds
+    /// it. The server closes each provider once the core's ports have closed.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`start`](Self::start).
+    pub fn new_with_replication_rpc<R: ReplicationRpc + 'static>(
+        mut options: Options,
+        new_replication_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R>
+        + Clone
+        + Send
+        + 'static,
+    ) -> Result<Server, StartError> {
+        options.fill_defaults();
+        options.validate()?;
+        kvstore::cleanup_snapshots(&options.storage.database.dir).map_err(StartError::Snapshots)?;
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
         let cores = options.server.cores().get();
@@ -148,10 +173,9 @@ impl Server {
             options,
             move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
                 let instance_id = Rc::clone(instance_id);
-                let rpc = ReplicationRpcProvider::new(
-                    runtime.clone(),
-                    replication_tls.clone(),
-                    move || instance_id.get().cloned().unwrap_or_default(),
+                let rpc = new_replication_rpc(
+                    runtime,
+                    Box::new(move || instance_id.get().cloned().unwrap_or_default()),
                 );
                 let director = new_director(runtime, &storage, cores, &rpc, assignments);
                 if !checksum_interval.is_zero() {
@@ -365,13 +389,13 @@ type Assignments = Rc<ShardAssignmentsDispatcher>;
 
 /// The director of the shards of a core on `runtime`, one of `cores`, with
 /// the `storage` options, whose leaders call their followers through `rpc`.
-fn new_director(
+fn new_director<R: ReplicationRpc + 'static>(
     runtime: &Runtime,
     storage: &StorageOptions,
     cores: usize,
-    rpc: &Rc<ReplicationRpcProvider>,
+    rpc: &Rc<R>,
     assignments: &Assignments,
-) -> Rc<ShardsDirector<FileFs, ReplicationRpcProvider>> {
+) -> Rc<ShardsDirector<FileFs, R>> {
     let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(FileFs, runtime.clone()),

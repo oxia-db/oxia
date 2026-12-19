@@ -73,6 +73,7 @@ use crate::router::service::tests::{
     FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
 };
 use crate::router::stream::ShardEnd;
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::tests::{OnDisk, output};
 use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal};
 
@@ -1310,6 +1311,56 @@ fn test_server_start_rejects_invalid_auth_options() {
 
     let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
     server.close().unwrap();
+}
+
+#[test]
+fn test_server_new_with_replication_rpc_calls_the_followers_through_it() {
+    let _ports = ports();
+    let dir = DataDir::new("replication-rpc");
+    let (events, received) = mpsc::channel();
+    let server = Server::new_with_replication_rpc(options(1, &dir), move |_, instance_id| {
+        let rpc = FakeReplicationRpc::default();
+        let opened = events.clone();
+        *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
+            opened
+                .send(format!("open {follower} {}", instance_id()))
+                .unwrap();
+            Ok(())
+        });
+        let closed = events.clone();
+        *rpc.close.borrow_mut() = Box::new(move || closed.send("close".to_owned()).unwrap());
+        Rc::new(rpc)
+    })
+    .unwrap();
+    let port = server.internal_port();
+    Runtime::block_on_compio(|runtime| async move {
+        let client = connect(&runtime, port).await;
+        bind(&client).await;
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;
+        let become_leader = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: 0,
+            term: 1,
+            replication_factor: 2,
+            follower_maps: [(
+                "follower-1:6649".to_owned(),
+                EntryId {
+                    term: -1,
+                    offset: -1,
+                    ..EntryId::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..BecomeLeaderRequest::default()
+        };
+        let _: BecomeLeaderResponse = coordinate(&client, BECOME_LEADER, &become_leader).await;
+    })
+    .unwrap();
+
+    assert_eq!(received.recv().unwrap(), "open follower-1:6649 cluster-a");
+    server.close().unwrap();
+    assert_eq!(received.try_iter().last().unwrap(), "close");
 }
 
 /// The TLS of the replication that can't be configured fails the start, as
