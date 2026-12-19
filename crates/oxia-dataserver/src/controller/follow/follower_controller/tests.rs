@@ -1632,7 +1632,7 @@ fn test_follower_reports_its_checksums() {
             Some(f64::from(entry_crc))
         );
         let appends = kv_metric(
-            "oxia_server_follower_write_latency_milliseconds_count",
+            "oxia_server_follower_write_latency_seconds_count",
             namespace,
         );
         assert_eq!(appends, Some(3.0));

@@ -60,7 +60,6 @@ pub(super) struct LogSynchronizer<F: Fs> {
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
     on_append: Box<dyn Fn()>,
-    runtime: Runtime,
     write_latency: Rc<LatencyHistogram>,
     stream: RefCell<Option<Rc<ShardEnd>>>,
     sync_cond: Notify,
@@ -88,7 +87,6 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             last_appended_offset: params.last_appended_offset,
             state_applier_cond: params.state_applier_cond,
             on_append: params.on_append,
-            runtime: params.runtime.clone(),
             write_latency: params.write_latency,
             stream: RefCell::new(Some(Rc::clone(&stream))),
             sync_cond: Notify::new(),
@@ -189,10 +187,8 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
     }
 
     async fn append0(&self, req: &AppendView<'_>) -> Result<(), FollowerError> {
-        let timer = self.write_latency.timer(&self.runtime);
-        let appended = self.append(req).await;
-        timer.done();
-        appended
+        let _timer = self.write_latency.timer();
+        self.append(req).await
     }
 
     async fn append(&self, req: &AppendView<'_>) -> Result<(), FollowerError> {

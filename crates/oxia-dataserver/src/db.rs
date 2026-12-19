@@ -559,7 +559,7 @@ impl<F: Fs> Db<F> {
         self.delete_counter.add(request.deletes.len() as u64);
         self.delete_ranges_counter
             .add(request.delete_ranges.len() as u64);
-        let timer = self.batch_write_latency_histo.timer(self.kv.runtime());
+        let _timer = self.batch_write_latency_histo.timer();
         let result = self
             .apply_write(
                 request,
@@ -570,7 +570,6 @@ impl<F: Fs> Db<F> {
                 split_filter,
             )
             .await;
-        timer.done();
         if result.is_err() {
             // What the operations before the failure did isn't committed: Go
             // returns no response
@@ -823,12 +822,10 @@ impl<F: Fs> Db<F> {
         buf: &mut GetBuf,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
-        let timer = self.get_latency_histo.timer(self.kv.runtime());
+        let _timer = self.get_latency_histo.timer();
         self.get_counter.inc();
         add_one(&self.read_ops_total);
-        let got = self.get_record(request, buf, response).await;
-        timer.done();
-        got
+        self.get_record(request, buf, response).await
     }
 
     async fn get_record(

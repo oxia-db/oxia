@@ -13,33 +13,29 @@
 // limitations under the License.
 
 use std::hint::black_box;
+use std::thread;
 use std::time::Duration;
 
 use oxia_alloc_counter::allocations;
-use oxia_runtime::Simulation;
 
 use super::*;
 use crate::metric::gather;
 
-/// The buckets, the sums and the counts of each kind of histogram, with Go's
-/// bounds, units and names.
+/// The buckets, the sums and the counts of each kind of histogram: Go's
+/// bounds, units and names for the sizes and the counts, and nanometer's for
+/// the latencies, in seconds (D47).
 #[test]
 fn test_histogram_exported_data() {
     let labels = [KeyValue::new("test", "exported")];
     let counts = new_count_histogram("test_histogram_counts", "counts", &labels);
     let sizes = new_bytes_histogram("test_histogram_sizes", "sizes", &labels);
     let latencies = new_latency_histogram("test_histogram_latencies", "latencies", &labels);
-    let sim = Simulation::new(1);
-    let runtime = sim.runtime();
 
     counts.record(3);
     counts.record(1_000_001);
     sizes.record(100);
-    sim.block_on(async {
-        let timer = latencies.timer(&runtime);
-        runtime.sleep(Duration::from_micros(1_500)).await;
-        timer.done();
-    });
+    latencies.record(Duration::ZERO);
+    latencies.record(Duration::from_micros(1_500));
 
     let text = gather();
     let prefix = "{test=\"exported\",otel_scope_name=\"oxia\"";
@@ -67,44 +63,50 @@ fn test_histogram_exported_data() {
         assert!(text.contains(&format!("{line}\n")), "{line}");
     }
     let expected_latencies = [
-        "# TYPE test_histogram_latencies_milliseconds histogram",
-        &format!("test_histogram_latencies_milliseconds_bucket{prefix},le=\"0.1\"}} 0"),
-        &format!("test_histogram_latencies_milliseconds_bucket{prefix},le=\"1\"}} 0"),
-        &format!("test_histogram_latencies_milliseconds_bucket{prefix},le=\"2\"}} 1"),
-        &format!("test_histogram_latencies_milliseconds_bucket{prefix},le=\"50000\"}} 1"),
-        &format!("test_histogram_latencies_milliseconds_sum{prefix}}} 1.5"),
-        &format!("test_histogram_latencies_milliseconds_count{prefix}}} 1"),
+        "# HELP test_histogram_latencies_seconds latencies",
+        "# TYPE test_histogram_latencies_seconds histogram",
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0000001\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00000016\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.00000025\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.001\"}} 1"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"0.0016\"}} 2"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"63\"}} 2"),
+        &format!("test_histogram_latencies_seconds_bucket{prefix},le=\"+Inf\"}} 2"),
+        &format!("test_histogram_latencies_seconds_count{prefix}}} 2"),
     ];
     for line in expected_latencies {
         assert!(text.contains(&format!("{line}\n")), "{line}");
     }
+    // nanometer keeps the sum in ticks of the CPU's counter
+    let sum = value(
+        &text,
+        &format!("test_histogram_latencies_seconds_sum{prefix}}}"),
+    );
+    assert!((sum - 0.0015).abs() < 1e-6, "{sum}");
 }
 
-/// A timer records the time elapsed since it started, on the runtime's clock,
-/// and a latency past the last bound lands in the last bucket.
+/// A timer records the time elapsed since it started, and a latency past the
+/// last bound lands in the last bucket. The timer reads the CPU's counter, not
+/// the runtime's clock (D47), so this test waits in real time.
 #[test]
 fn test_timer_records_elapsed_time() {
     let labels = [KeyValue::new("test", "timer")];
     let latencies = new_latency_histogram("test_timer_latencies", "", &labels);
-    let sim = Simulation::new(1);
-    let runtime = sim.runtime();
-
-    sim.block_on(async {
-        let timer = latencies.timer(&runtime);
-        runtime.sleep(Duration::from_millis(2)).await;
-        timer.done();
-        let timer = latencies.timer(&runtime);
-        runtime.sleep(Duration::from_secs(3600)).await;
-        timer.done();
-    });
-
-    let text = gather();
-    let prefix = "test_timer_latencies_milliseconds";
+    let prefix = "test_timer_latencies_seconds";
     let labels = "test=\"timer\",otel_scope_name=\"oxia\"";
-    assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"2\"}} 1\n")));
-    assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"50000\"}} 1\n")));
+
+    let timer = latencies.timer();
+    thread::sleep(Duration::from_millis(2));
+    drop(timer);
+    let sum = value(&gather(), &format!("{prefix}_sum{{{labels}}}"));
+    assert!(sum >= 0.002, "{sum}");
+
+    latencies.record(Duration::from_secs(3600));
+    let text = gather();
+    assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"63\"}} 1\n")));
     assert!(text.contains(&format!("{prefix}_bucket{{{labels},le=\"+Inf\"}} 2\n")));
-    assert!(text.contains(&format!("{prefix}_sum{{{labels}}} 3600002\n")));
+    let sum = value(&text, &format!("{prefix}_sum{{{labels}}}"));
+    assert!((sum - 3600.0).abs() < 60.0, "{sum}");
 }
 
 /// Recording allocates nothing (D39).
@@ -112,73 +114,20 @@ fn test_timer_records_elapsed_time() {
 fn test_histogram_record_allocates_nothing() {
     let sizes = new_bytes_histogram("test_histogram_allocations", "", &[]);
     let latencies = new_latency_histogram("test_histogram_allocations_latency", "", &[]);
-    let sim = Simulation::new(1);
-    let runtime = sim.runtime();
 
     let (n, ()) = allocations(|| {
         sizes.record(black_box(100));
-        latencies.timer(&runtime).done();
+        drop(latencies.timer());
     });
 
     assert_eq!(n, 0);
 }
 
-/// The histograms of i64 and f64 go out as they are, and what isn't a histogram
-/// doesn't go out.
-#[test]
-fn test_histogram_converts_only_histograms() {
-    let now = std::time::SystemTime::now();
-    let point = HistogramDataPoint::new(Vec::new(), vec![1.0], vec![0, 1], 2_i64);
-    let data = HistogramData::new(
-        vec![point],
-        now,
-        now,
-        opentelemetry_sdk::metrics::Temporality::Cumulative,
-    );
-    let i64s = Metric::new(
-        "i64s".to_owned(),
-        String::new(),
-        String::new(),
-        AggregatedMetrics::I64(MetricData::Histogram(data)),
-    );
-    let converted = histogram(&i64s, true).unwrap();
-    assert!(matches!(
-        converted.data(),
-        AggregatedMetrics::I64(MetricData::Histogram(_))
-    ));
-
-    let point = HistogramDataPoint::new(Vec::new(), vec![1.0], vec![0, 1], 2.0_f64);
-    let data = HistogramData::new(
-        vec![point],
-        now,
-        now,
-        opentelemetry_sdk::metrics::Temporality::Cumulative,
-    );
-    let f64s = Metric::new(
-        "f64s".to_owned(),
-        String::new(),
-        Unit::MILLISECONDS.0.to_owned(),
-        AggregatedMetrics::F64(MetricData::Histogram(data)),
-    );
-    let converted = histogram(&f64s, true).unwrap();
-    assert!(matches!(
-        converted.data(),
-        AggregatedMetrics::F64(MetricData::Histogram(_))
-    ));
-
-    let gauge = opentelemetry_sdk::metrics::data::Gauge::new(
-        vec![opentelemetry_sdk::metrics::data::GaugeDataPoint::new(
-            Vec::new(),
-            1_i64,
-        )],
-        None,
-        now,
-    );
-    let gauge = Metric::new(
-        "gauge".to_owned(),
-        String::new(),
-        String::new(),
-        AggregatedMetrics::I64(MetricData::Gauge(gauge)),
-    );
-    assert!(histogram(&gauge, true).is_none());
+/// The value of the series `series` in the text format `text`.
+fn value(text: &str, series: &str) -> f64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("no {series} in:\n{text}"))
+        .parse()
+        .unwrap()
 }

@@ -449,11 +449,11 @@ fn test_kv_read_write_ops_metrics() {
         assert_eq!(value("oxia_server_kv_read_ops_count_total"), Some(5.0));
         assert_eq!(value("oxia_server_kv_read_bytes_total"), Some(4.0));
         assert_eq!(
-            value("oxia_server_kv_read_latency_milliseconds_count"),
+            value("oxia_server_kv_read_latency_seconds_count"),
             Some(5.0)
         );
         assert_eq!(
-            value("oxia_server_kv_batch_commit_latency_milliseconds_count"),
+            value("oxia_server_kv_batch_commit_latency_seconds_count"),
             Some(1.0)
         );
         assert_eq!(value("oxia_server_kv_batch_count_count"), Some(1.0));
