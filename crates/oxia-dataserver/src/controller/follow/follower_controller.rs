@@ -19,20 +19,21 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use buffa::{EnumValue, MessageView};
+use buffa::EnumValue;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, Feature, GetStatusRequestView,
-    GetStatusResponse, KeySortingType, LogEntryView, NewTermOptionsView, NewTermRequestView,
-    NewTermResponse, ServingStatus, TruncateRequestView, TruncateResponse,
+    GetStatusResponse, KeySortingType, NewTermOptionsView, NewTermRequestView, NewTermResponse,
+    ServingStatus, TruncateRequestView, TruncateResponse,
 };
 use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::RwLock;
 
+use crate::controller::lead::leader_controller::get_log_state;
 use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
@@ -489,47 +490,6 @@ fn encoder_of(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
         Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
         _ => None,
     }
-}
-
-async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
-where
-    F: Fs,
-    E: From<WalError> + From<StateMachineError>,
-{
-    let mut reader = wal.reverse_reader();
-    if !reader.has_next() {
-        return Ok(EntryId {
-            term: INVALID_TERM,
-            offset: INVALID_OFFSET,
-            ..EntryId::default()
-        });
-    }
-    let mut buf = Vec::new();
-    let record = reader.read_next(&mut buf).await?;
-    let entry =
-        LogEntryView::decode_view(record.payload).map_err(StateMachineError::InvalidEntry)?;
-    Ok(EntryId {
-        term: entry.term,
-        offset: entry.offset,
-        ..EntryId::default()
-    })
-}
-
-async fn get_log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
-where
-    F: Fs,
-    E: From<WalError> + From<DbError> + From<StateMachineError>,
-{
-    let commit_offset = db.read_commit_offset().await?;
-    let mut head = get_last_entry_id_in_wal::<F, E>(wal).await?;
-    if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
-        head = EntryId {
-            term: INVALID_TERM,
-            offset: commit_offset,
-            ..EntryId::default()
-        };
-    }
-    Ok((head, commit_offset))
 }
 
 fn unavailable(context: impl Into<String>, source: impl Into<FollowerError>) -> FollowerError {
