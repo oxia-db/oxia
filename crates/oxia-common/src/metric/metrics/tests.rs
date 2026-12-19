@@ -143,33 +143,45 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
 
+    struct RemoveOnDrop(std::path::PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if let Some(parent) = std::env::var_os(CHILD) {
         let target = gather()
             .lines()
             .find(|line| line.starts_with("target_info{"))
             .unwrap()
             .to_owned();
-        assert!(
-            target.contains("service_name=\"unknown_service:oxia-\u{fffd}\""),
-            "{target}"
+        let expected = format!(
+            "service_name=\"unknown_service:oxia-\u{fffd}-{}\"",
+            parent.to_str().unwrap()
         );
+        assert!(target.contains(&expected), "{target}");
         return;
     }
+    let pid = std::process::id().to_string();
+    let mut file_name = b"oxia-\xff-".to_vec();
+    file_name.extend_from_slice(pid.as_bytes());
     let exe = std::env::current_exe().unwrap();
-    let link = exe.with_file_name(std::ffi::OsStr::from_bytes(b"oxia-\xff"));
-    let _ = std::fs::remove_file(&link);
-    std::fs::hard_link(&exe, &link).unwrap();
+    let link = RemoveOnDrop(exe.with_file_name(std::ffi::OsStr::from_bytes(&file_name)));
+    let _ = std::fs::remove_file(&link.0);
+    std::fs::hard_link(&exe, &link.0).unwrap();
     let (_, module) = module_path!().split_once("::").unwrap();
     let name = format!("{module}::test_gather_names_the_service_after_an_executable_not_in_utf8");
-    let output = std::process::Command::new(&link)
+    let output = std::process::Command::new(&link.0)
         .arg0("oxia-test")
         .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
+        .env(CHILD, &pid)
         .env_remove("OTEL_SERVICE_NAME")
         .env_remove("OTEL_RESOURCE_ATTRIBUTES")
         .output();
-    std::fs::remove_file(&link).unwrap();
+    drop(link);
     let output = output.unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
