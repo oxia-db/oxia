@@ -31,7 +31,7 @@ use crate::db::kvstore::{FactoryOptions, StoreEnv};
 use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::inbox;
 use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
+use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -482,6 +482,58 @@ fn test_director_error_status() {
 }
 
 const INVALID_NAMESPACE: &str = "../invalid";
+
+#[test]
+fn test_shard_director_open_routes_each_port_to_its_server() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let (sender, _inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        let call = |path: &str, port: Port, request: Vec<u8>| {
+            let head = Open {
+                method: find(port, path).unwrap(),
+                shard: 1,
+                term: None,
+                metadata: HeaderMap::new(),
+                deadline: None,
+            };
+            let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
+            Shard::open(Rc::clone(&sd), end);
+            caller
+        };
+        let caller = call(
+            "/replication.OxiaCoordination/NewTerm",
+            Port::Internal,
+            NewTermRequest {
+                namespace: NAMESPACE.into(),
+                shard: 1,
+                term: 1,
+                ..NewTermRequest::default()
+            }
+            .encode_to_vec(),
+        );
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a second response")
+        };
+        assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Ok, "{status}");
+
+        let caller = call(
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            Port::Public,
+            Vec::new(),
+        );
+        let ToCaller::Close(status) = caller.next().await else {
+            panic!("the call got a response")
+        };
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader),
+            "{status}"
+        );
+        Shard::close(sd).await;
+    });
+}
 
 fn new_term(shard: i64, term: i64) -> Vec<u8> {
     NewTermRequest {

@@ -2686,7 +2686,7 @@ impl Env {
     }
 }
 
-struct NoProvider;
+pub(crate) struct NoProvider;
 
 impl CommitOffsetProvider for NoProvider {
     fn commit_offset(&self) -> i64 {

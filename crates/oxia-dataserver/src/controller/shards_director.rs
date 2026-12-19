@@ -42,7 +42,7 @@ use crate::db::kvstore;
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::{public_rpc_server, wal};
+use crate::{internal_rpc_server, public_rpc_server, wal};
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their
@@ -447,7 +447,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R>
         let runtime = self.director.runtime.clone();
         runtime
             .spawn(async move {
-                public_rpc_server::serve(&self, stream).await;
+                if stream.head().method.service.starts_with("replication.") {
+                    internal_rpc_server::serve(&self, stream).await;
+                } else {
+                    public_rpc_server::serve(&self, stream).await;
+                }
             })
             .detach();
     }
