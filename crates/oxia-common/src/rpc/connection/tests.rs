@@ -768,7 +768,9 @@ fn test_connection_close_fails_the_calls() {
             .unwrap();
         connection.close();
         connection.close();
-        assert_eq!(stream.recv_msg().await, Err(client_conn_closing()));
+        // The code: grpc-compio's message isn't grpc-go's
+        let status = stream.recv_msg().await.unwrap_err();
+        assert_eq!(status.code(), Code::Canceled, "{status}");
         assert_eq!(invoke(&connection, UNARY).await, Err(client_conn_closing()));
         server.close().await;
     });

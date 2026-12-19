@@ -367,6 +367,9 @@ impl Connection {
         if let Transport::Ready(http2) = self.transport.replace(Transport::Idle) {
             http2.close();
         }
+        if let Some(channel) = &self.channel {
+            channel.close();
+        }
     }
 
     /// The HTTP/2 connection to the server, dialed if there is none, or if it
