@@ -17,8 +17,8 @@ use std::cmp::Ordering;
 use buffa::Message;
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetRequest, GetResponse, KeyComparisonType, ListRequest, PutRequest,
-    RangeScanRequest, Status, WriteRequest, WriteRequestView, WriteResponse,
+    DeleteRequest, GetRequest, GetResponse, KeyComparisonType, ListRequest, ListRequestView,
+    PutRequest, RangeScanRequest, Status, WriteRequest, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use roble::sim::SimFs;
@@ -28,8 +28,8 @@ use crate::db::NoOpCallback;
 use crate::db::split_filter::is_hash_in_range;
 use crate::db::split_filter::tests::{index_entry_key, key_in_range, split_ranges};
 use crate::db::tests::{
-    FAILURE_KEY, FakeCallback, entry_of, get, index, key_exists, list, put, put_raw, range_scan,
-    simulate, simulate_with_wal, text,
+    FAILURE_KEY, FakeCallback, assert_read_failures, entry_of, get, index, key_exists, list, put,
+    put_raw, range_scan, simulate, simulate_with_wal, text,
 };
 
 #[test]
@@ -742,6 +742,118 @@ fn test_kept_records_iterator_error() {
             kept_keys(&db, &records)
         );
         db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        for i in 0..300 {
+            put_raw(
+                &db,
+                format!("k-{i:03}").as_bytes(),
+                &entry_of(&"v".repeat(100)),
+            )
+            .await;
+        }
+        let request = WriteRequest {
+            puts: vec![PutRequest {
+                secondary_indexes: vec![index("idx", "x")],
+                ..put("k-150a", "v")
+            }],
+            ..WriteRequest::default()
+        };
+        write_with_callback(
+            &db,
+            &request,
+            0,
+            &mut crate::controller::lead::WrapperUpdateCallback::default(),
+        )
+        .await;
+        db.close().await.unwrap();
+
+        let filter = DeferredSplitFilter {
+            max_hash: u32::MAX,
+            ..DeferredSplitFilter::default()
+        };
+        let key = index_entry_key("idx", b"x", "k-150a");
+        assert_read_failures(&stores, async |db| {
+            let mut it = db.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
+            it.keeps_index_entry(&filter, &key).await
+        })
+        .await;
+    });
+}
+
+#[test]
+fn test_deferred_split_filter_get_fails_when_read_fails() {
+    let (left, right) = split_ranges();
+    let range = if is_hash_in_range(xxh332(b"a"), &left) {
+        left
+    } else {
+        right
+    };
+    let keys: Vec<String> = (0..)
+        .map(|i| format!("k-{i:04}"))
+        .filter(|key| is_hash_in_range(xxh332(key.as_bytes()), &range))
+        .take(300)
+        .collect();
+    let probe = keys[150].clone();
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.set_deferred_split_filter(filter_excluding("a"), None, 0)
+            .await
+            .unwrap();
+        for key in &keys {
+            put_raw(&db, key.as_bytes(), &entry_of(&"v".repeat(100))).await;
+        }
+        db.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        for comparison in [
+            KeyComparisonType::EQUAL,
+            KeyComparisonType::FLOOR,
+            KeyComparisonType::CEILING,
+        ] {
+            let request = get_request(&probe, comparison);
+            assert_read_failures(&stores, async |db| {
+                let response = get(db, &request).await?;
+                Ok(response.status)
+            })
+            .await;
+        }
+    });
+}
+
+#[test]
+fn test_kept_records_iterator_fails_when_value_read_fails() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        set_left_child_filter(&db).await;
+        for i in 0..300 {
+            put_raw(
+                &db,
+                format!("k-{i:03}").as_bytes(),
+                &entry_of(&"v".repeat(100)),
+            )
+            .await;
+        }
+        db.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        let bytes = ListRequest::default().encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        assert_read_failures(&stores, async |db| {
+            let mut it = db.list(&view).await?;
+            let mut keys = Vec::new();
+            while it.is_valid() {
+                keys.push(text(it.key()));
+                it.next().await?;
+            }
+            Ok(keys)
+        })
+        .await;
     });
 }
 

@@ -23,6 +23,7 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Simulation;
 use roble::sim::SimFs;
+use std::cell::Cell;
 use std::future::pending;
 
 use super::*;
@@ -246,6 +247,67 @@ fn test_shards_director_get_or_create_follower_invalid_namespace() {
 }
 
 #[test]
+fn test_shards_director_get_or_create_leader_follower_close_error() {
+    let close_failures = Cell::new(0);
+    for n in 1.. {
+        let failed = Cell::new(false);
+        let close_failed = Cell::new(false);
+        simulate(async |env| {
+            let sd = env.shard(1);
+            let follower = follow_with_entry(&sd).await;
+            let ops = env.fs.ops();
+            env.fs.fail_at(n);
+            let result = sd.get_or_create_leader(NAMESPACE, None).await;
+            env.fs.stop_failing();
+            failed.set(env.fs.ops() - ops >= n);
+            if let Err(DirectorError::Follower(_)) = result {
+                assert!(Rc::ptr_eq(&sd.get_follower().unwrap(), &follower), "{n}");
+                assert!(
+                    matches!(sd.get_leader(), Err(ProtocolError::NodeIsNotLeader)),
+                    "{n}"
+                );
+                close_failures.set(close_failures.get() + 1);
+                close_failed.set(true);
+            }
+            sd.close_controller().await;
+        });
+        if !failed.get() || (close_failures.get() > 0 && !close_failed.get()) {
+            break;
+        }
+    }
+    assert!(close_failures.get() > 0);
+}
+
+#[test]
+fn test_shards_director_get_or_create_follower_leader_close_error() {
+    let close_failures = Cell::new(0);
+    for n in 1.. {
+        let failed = Cell::new(false);
+        let close_failed = Cell::new(false);
+        simulate(async |env| {
+            let sd = lead(&env, 1, 2, None).await;
+            let leader = sd.get_leader().unwrap();
+            leader.write(puts(vec![put("k", "v")])).await.unwrap();
+            let ops = env.fs.ops();
+            env.fs.fail_at(n);
+            let result = sd.get_or_create_follower(NAMESPACE, 2, None).await;
+            env.fs.stop_failing();
+            failed.set(env.fs.ops() - ops >= n);
+            if let Err(DirectorError::Leader(_)) = result {
+                assert!(Rc::ptr_eq(&sd.get_leader().unwrap(), &leader), "{n}");
+                close_failures.set(close_failures.get() + 1);
+                close_failed.set(true);
+            }
+            sd.close_controller().await;
+        });
+        if !failed.get() || (close_failures.get() > 0 && !close_failed.get()) {
+            break;
+        }
+    }
+    assert!(close_failures.get() > 0);
+}
+
+#[test]
 fn test_shards_director_delete_shard_leader_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
@@ -328,54 +390,7 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
         tracing::subscriber::with_default(subscriber, || {
             simulate(async |env| {
                 let sd = env.shard(1);
-                let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
-                follower
-                    .new_term(&new_term_view(&new_term(1, 1)))
-                    .await
-                    .unwrap();
-                let truncate = TruncateRequest {
-                    shard: 1,
-                    term: 1,
-                    head_entry_id: EntryId {
-                        term: 1,
-                        offset: INVALID_OFFSET,
-                        ..EntryId::default()
-                    }
-                    .into(),
-                    ..TruncateRequest::default()
-                }
-                .encode_to_vec();
-                let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
-                follower.truncate(&truncate).await.unwrap();
-                let (sender, _inbox) = inbox();
-                let streams = Streams::new(CoreId(0), vec![sender]);
-                let head = Open {
-                    method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate")
-                        .unwrap(),
-                    shard: 1,
-                    term: Some(1),
-                    metadata: HeaderMap::new(),
-                    deadline: None,
-                };
-                let (caller, end) = streams.open_here(head, None);
-                let replicating = {
-                    let follower = Rc::clone(&follower);
-                    sd.runtime()
-                        .spawn(async move { follower.append_entries(end, 1).await })
-                };
-                let mut entry = write_entry(0, puts(vec![put("k", "v")]));
-                entry.term = 1;
-                let append = Append {
-                    term: 1,
-                    entry: entry.into(),
-                    commit_offset: INVALID_OFFSET,
-                    ..Append::default()
-                };
-                caller.credit().await;
-                caller.send(Bytes::from(append.encode_to_vec()));
-                assert!(matches!(caller.next().await, ToCaller::Message(_)));
-                drop(caller);
-                let _ = replicating.await;
+                let follower = follow_with_entry(&sd).await;
                 drop(follower);
 
                 let fs = env.fs.clone();
@@ -610,6 +625,57 @@ fn delete_request(term: i64) -> DeleteShardRequestView<'static> {
 
 /// The director of `shard`, whose leader leads `term` alone, with the store
 /// of `key_sorting`.
+async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
+    let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
+    follower
+        .new_term(&new_term_view(&new_term(1, 1)))
+        .await
+        .unwrap();
+    let truncate = TruncateRequest {
+        shard: 1,
+        term: 1,
+        head_entry_id: EntryId {
+            term: 1,
+            offset: INVALID_OFFSET,
+            ..EntryId::default()
+        }
+        .into(),
+        ..TruncateRequest::default()
+    }
+    .encode_to_vec();
+    let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
+    follower.truncate(&truncate).await.unwrap();
+    let (sender, _inbox) = inbox();
+    let streams = Streams::new(CoreId(0), vec![sender]);
+    let head = Open {
+        method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
+        shard: 1,
+        term: Some(1),
+        metadata: HeaderMap::new(),
+        deadline: None,
+    };
+    let (caller, end) = streams.open_here(head, None);
+    let replicating = {
+        let follower = Rc::clone(&follower);
+        sd.runtime()
+            .spawn(async move { follower.append_entries(end, 1).await })
+    };
+    let mut entry = write_entry(0, puts(vec![put("k", "v")]));
+    entry.term = 1;
+    let append = Append {
+        term: 1,
+        entry: entry.into(),
+        commit_offset: INVALID_OFFSET,
+        ..Append::default()
+    };
+    caller.credit().await;
+    caller.send(Bytes::from(append.encode_to_vec()));
+    assert!(matches!(caller.next().await, ToCaller::Message(_)));
+    drop(caller);
+    let _ = replicating.await;
+    follower
+}
+
 async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingType>) -> Rc<Sd> {
     let sd = env.shard(shard);
     let options = NewTermOptions {

@@ -13,11 +13,14 @@
 // limitations under the License.
 
 use std::task::Poll;
+use std::time::{Duration, SystemTime};
 
 use buffa::{EnumValue, Message};
 use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{HashRange, PutRequest, Status, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
+};
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
 };
@@ -26,8 +29,8 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::db::tests::{
-    FAILURE_KEY, FakeCallback, feature_enable, get, get_value, poll_now, put, puts, simulate,
-    status_of, write_with,
+    FAILURE_KEY, FakeCallback, NAMESPACE, delete, feature_enable, get, get_value, poll_now, put,
+    puts, read_notifications, simulate, status_of, write_with,
 };
 use crate::db::{INVALID_OFFSET, NoOpCallback, Rejection};
 use crate::wal;
@@ -477,9 +480,141 @@ fn test_apply_log_entry_with_split_filter_unknown_type() {
     });
 }
 
+#[test]
+fn test_notifications_trimmer_gap_from_control_requests() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        for offset in 0..25 {
+            let mut entry = if [5, 12, 18].contains(&offset) {
+                let request = ControlRequest {
+                    value: RecordChecksumRequest::default().into(),
+                    ..Default::default()
+                };
+                control_entry(offset, request)
+            } else {
+                write_entry(offset, puts(vec![put(format!("key-{offset}"), "v")]))
+            };
+            entry.term = 1;
+            entry.timestamp = offset as u64;
+            apply(&db, &entry, &mut NoOpCallback).await.unwrap();
+        }
+        let retention = Duration::from_millis(10);
+        let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+
+        db.trim_notifications(at(30), retention).await.unwrap();
+        let mut reader = db.notifications_reader(db.trimmed_notifications_offset() + 1);
+        let batches = read_notifications(&db, &mut reader).await.unwrap().unwrap();
+        let offsets: Vec<_> = batches.iter().map(|batch| batch.offset).collect();
+        assert_eq!(offsets, [21, 22, 23, 24]);
+
+        db.trim_notifications(at(100), retention).await.unwrap();
+        let mut reader = db.notifications_reader(db.trimmed_notifications_offset() + 1);
+        assert_eq!(read_notifications(&db, &mut reader).await.unwrap(), None);
+        db.close().await.unwrap();
+    });
+}
+
 /// Once the buffers of the database and the response have grown, an entry
 /// allocates nothing of its own (D39): as many times as the decoding of its
 /// value and the writes of the database, which allocate. Not in the Go tests.
+#[test]
+fn test_apply_proposal_write() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let response =
+            apply_proposal(&db, &write_entry(0, puts(vec![put("key1", "value1")]))).await;
+        assert_eq!(response.write_response.puts.len(), 1);
+        assert_eq!(
+            response.write_response.puts[0].status.as_known(),
+            Some(Status::OK)
+        );
+
+        let read = get(&db, &get_value("key1")).await.unwrap();
+        assert_eq!(read.status.as_known(), Some(Status::OK));
+        assert_eq!(read.value.as_deref(), Some(&b"value1"[..]));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_proposal_control_feature_enable() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        assert!(!db.features().contains(feature));
+
+        let entry = control_entry(0, feature_enable(&[feature]));
+        let response = apply_proposal(&db, &entry).await;
+        assert_eq!(response.write_response, WriteResponse::default());
+        assert!(db.features().contains(feature));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_proposal_write_multiple_keys() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        apply_proposal(&db, &write_entry(0, puts(vec![put("a", "v1")]))).await;
+
+        let request = WriteRequest {
+            puts: vec![PutRequest {
+                expected_version_id: Some(-1),
+                ..put("b", "v2")
+            }],
+            deletes: vec![
+                DeleteRequest {
+                    expected_version_id: Some(-1),
+                    ..delete("c")
+                },
+                delete("a"),
+            ],
+            ..Default::default()
+        };
+        let response = apply_proposal(&db, &write_entry(1, request)).await;
+        let put_statuses: Vec<_> = response
+            .write_response
+            .puts
+            .iter()
+            .map(|put| put.status.as_known())
+            .collect();
+        assert_eq!(put_statuses, [Some(Status::OK)]);
+        let delete_statuses: Vec<_> = response
+            .write_response
+            .deletes
+            .iter()
+            .map(|delete| delete.status.as_known())
+            .collect();
+        assert_eq!(
+            delete_statuses,
+            [Some(Status::KEY_NOT_FOUND), Some(Status::OK)]
+        );
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_proposal_then_apply_log_entry() {
+    simulate(async |stores| {
+        let leader = stores.open(Encoder::Natural).await;
+        let follower = Db::open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural))
+            .await
+            .unwrap();
+        let mut entry = write_entry(0, puts(vec![put("sync-key", "sync-val")]));
+        entry.term = 1;
+        apply_proposal(&leader, &entry).await;
+        apply(&follower, &entry, &mut NoOpCallback).await.unwrap();
+
+        let leader_read = get(&leader, &get_value("sync-key")).await.unwrap();
+        let follower_read = get(&follower, &get_value("sync-key")).await.unwrap();
+        assert_eq!(leader_read.status.as_known(), Some(Status::OK));
+        assert_eq!(leader_read.status, follower_read.status);
+        assert_eq!(leader_read.value, follower_read.value);
+        leader.close().await.unwrap();
+        follower.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_apply_log_entry_allocations() {
     simulate(async |stores| {
@@ -539,6 +674,11 @@ fn test_apply_log_entry_allocations() {
         db.close().await.unwrap();
         raw.close().await.unwrap();
     });
+}
+
+async fn apply_proposal(db: &Db<SimFs>, entry: &LogEntry) -> proposal::ApplyResponse {
+    let proposal = proposal::Proposal::from_log_entry(entry).unwrap();
+    proposal.apply(db, &mut NoOpCallback).await.unwrap()
 }
 
 /// Applies `entry` to `db` with `callback`, as the follower receives it.

@@ -15,6 +15,7 @@
 use std::{fs, io};
 
 use oxia_runtime::Simulation;
+use roble::FileFs;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
 
@@ -22,6 +23,7 @@ use super::*;
 use crate::db::tests::Logs;
 use crate::wal::ReadWriteSegment;
 use crate::wal::codec::tests::{GO_LOGS_DIR, file_names};
+use crate::wal::readonly_segments::tests::TempDir;
 
 /// The directory of the tests' log.
 pub(in crate::wal) const DIR: &str = "wal";
@@ -216,6 +218,76 @@ fn test_segment_config_remove_files_fails_on_filesystem_errors() {
             fs.stop_failing();
             assert!(result.is_err(), "operation {n}");
         }
+    });
+}
+
+#[test]
+fn test_get_or_create_returns_stat_error() {
+    let dir = TempDir::new("stat-error");
+    let file = dir.0.join("file");
+    fs::write(&file, []).unwrap();
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let err = SegmentConfig::new(&FileFs, &file, 0).await.unwrap_err();
+        assert!(
+            matches!(&err, WalError::Io { source: roble::Error::Io(e), .. } if e.kind() != io::ErrorKind::NotFound),
+            "{err}"
+        );
+    });
+}
+
+#[test]
+fn test_v1_write_index_fails_when_directory_is_missing() {
+    check_write_index_fails_when_directory_is_missing(Codec::V1);
+}
+
+#[test]
+fn test_v2_write_index_fails_when_directory_is_missing() {
+    check_write_index_fails_when_directory_is_missing(Codec::V2);
+}
+
+#[test]
+fn test_v1_read_index_fails_when_file_is_missing() {
+    let dir = TempDir::new("missing-index");
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let config = SegmentConfig::with(&dir.0.join("0"), Codec::V1, true, 0);
+        assert_eq!(config.read_index(&FileFs).await.unwrap(), None);
+    });
+}
+
+#[test]
+fn test_v1_read_index_fails_when_path_is_directory() {
+    check_read_index_fails_when_path_is_directory(Codec::V1);
+}
+
+#[test]
+fn test_v2_read_index_fails_when_path_is_directory() {
+    check_read_index_fails_when_path_is_directory(Codec::V2);
+}
+
+fn check_write_index_fails_when_directory_is_missing(codec: Codec) {
+    let dir = TempDir::new(&format!("write-index-{codec:?}"));
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let config = SegmentConfig::with(&dir.0.join("missing").join("0"), codec, false, 0);
+        let err = config.write_index(&FileFs, &[0, 0, 0, 1]).await.unwrap_err();
+        assert!(
+            matches!(&err, WalError::Io { source: roble::Error::Io(e), .. } if e.kind() == io::ErrorKind::NotFound),
+            "{err}"
+        );
+    });
+}
+
+fn check_read_index_fails_when_path_is_directory(codec: Codec) {
+    let dir = TempDir::new(&format!("read-index-{codec:?}"));
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let config = SegmentConfig::with(&dir.0.join("0"), codec, true, 0);
+        fs::create_dir(&config.idx_path).unwrap();
+        fs::write(config.idx_path.join("entry"), [0; 8]).unwrap();
+        let err = config.read_index(&FileFs).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("failed to decode segment index file"),
+            "{err}"
+        );
     });
 }
 

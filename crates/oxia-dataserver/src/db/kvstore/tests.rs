@@ -215,13 +215,19 @@ fn test_factory_new_kv_rejects_empty_namespace() {
     });
 }
 
-/// From `TestPebbleRejectsInvalidNamespace`, without the snapshot loader,
-/// which is not ported yet.
 #[test]
-fn test_factory_new_kv_rejects_invalid_namespace() {
+fn test_factory_rejects_invalid_namespace() {
     simulate(async |factory, fs| {
         let err = factory
             .new_kv("../escaped-ns", 7, Some(Encoder::Hierarchical))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("invalid path traversal sequence"),
+            "{err}"
+        );
+        let err = factory
+            .new_snapshot_loader("../escaped-ns", 7)
             .await
             .unwrap_err();
         assert!(
@@ -1343,6 +1349,67 @@ fn test_kv_key_prefix_iterator() {
                     }
                 }
             }
+            kv.close().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
+    let deep = "x/".repeat(50);
+    let first = "__oxia/idx/b/k".to_string();
+    let last = format!("__oxia/idx/b/{deep}k");
+    let mut keys = vec![first.clone().into_bytes(), last.clone().into_bytes()];
+    for i in 0..1000 {
+        keys.push(format!("__oxia/idx/c/{i:04}").into_bytes());
+        keys.push(format!("__oxia/idx/a/{deep}{i:04}").into_bytes());
+    }
+    simulate(async |factory, fs| {
+        let kv = new_kv(&factory, Encoder::Hierarchical).await;
+        put_all(&kv, &slices(&keys)).await;
+        kv.flush().await.unwrap();
+        kv.close().await.unwrap();
+        let open = async || {
+            let cold = Factory::new(factory.env.clone(), factory.options.clone());
+            cold.new_kv(NAMESPACE, 1, None).await.unwrap()
+        };
+
+        let kv = open().await;
+        let mut it = kv
+            .range_scan(first.as_bytes(), b"", SHOW_INTERNAL_KEYS)
+            .await
+            .unwrap();
+        assert!(it.seek_ge(first.as_bytes()).await.unwrap());
+        let read = fs.bytes_read();
+        let mut stepped = 0;
+        while it.next().await.unwrap() && it.key() != last.as_bytes() {
+            stepped += 1;
+        }
+        let step_read = fs.bytes_read() - read;
+        assert_eq!(stepped, 2000);
+        drop(it);
+        kv.close().await.unwrap();
+
+        let moves: [(&str, &str); 2] = [(&first, &last), (&last, &first)];
+        for (from, to) in moves {
+            let kv = open().await;
+            let mut it = kv.key_prefix_iterator(b"__oxia/idx/b/", b"").unwrap();
+            assert!(it.seek_ge(from.as_bytes()).await.unwrap());
+            assert_eq!(text(it.key()), from);
+            let read = fs.bytes_read();
+            let moved = if from == first {
+                it.next().await.unwrap()
+            } else {
+                it.prev().await.unwrap()
+            };
+            assert!(moved);
+            assert_eq!(text(it.key()), to);
+            let move_read = fs.bytes_read() - read;
+            assert!(
+                move_read * 2 < step_read,
+                "from {from}: {move_read} bytes read, {step_read} stepping"
+            );
+            drop(it);
             kv.close().await.unwrap();
         }
     });
