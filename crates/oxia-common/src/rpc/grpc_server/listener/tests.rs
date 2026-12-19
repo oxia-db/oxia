@@ -51,6 +51,48 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
     });
 }
 
+/// A call over TCP has the `:authority` that the client sent, as it sent it:
+/// a short name, an IP or another port isn't rewritten, so the public port
+/// checks the authority that the client dialed, as grpc-go does.
+#[test]
+fn test_grpc_server_start_gives_the_authority_as_the_client_sent_it() {
+    run(async {
+        let runtime = Runtime::compio();
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        );
+        let server = started.await.unwrap();
+        let requests = connect(&runtime, server.port()).await;
+        let authorities = [
+            "chaos-beta:6648",
+            "chaos-beta.oxia-chaos.svc.cluster.local:6648",
+            "Chaos-Beta.oxia-chaos.svc.cluster.local:6648",
+            "chaos-beta:443",
+            "10.244.0.7:6648",
+            "[fd00::7]:6648",
+        ];
+        for authority in authorities {
+            let mut request = grpc_request("/test.Echo/Head", &[]);
+            *request.uri_mut() = format!("http://{authority}/test.Echo/Head")
+                .parse()
+                .unwrap();
+            assert_eq!(call(&requests, request, b"").await, (vec![], OK.to_owned()));
+        }
+        let seen: Vec<String> = authorities
+            .iter()
+            .map(|authority| format!(r#"/test.Echo/Head Some("{authority}") None None"#))
+            .collect();
+        assert_eq!(service.events(), seen);
+        server.close().await;
+    });
+}
+
 #[test]
 fn test_grpc_server_serve_checks_the_token_of_each_call() {
     run(async {

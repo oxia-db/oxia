@@ -45,6 +45,42 @@ fn test_validate_authority_rejects_wrong_authority() {
     );
 }
 
+/// As Go's `HasAuthority`, the authority must be one of the allowed ones,
+/// byte for byte: a short name, an IP, another port or another case of an
+/// allowed one is refused, until the coordinator allows it, e.g. with
+/// `allowExtraAuthorities`.
+#[test]
+fn test_validate_authority_matches_the_allowed_authorities_exactly() {
+    let fqdn = "chaos-beta-0.chaos-beta-svc.oxia-chaos.svc.cluster.local:6648";
+    let assignments = assignments_allowing(&[fqdn]);
+    assert_eq!(validate_authority(true, &assignments, Some(fqdn)), Ok(()));
+    let others = [
+        "chaos-beta-0:6648",
+        "chaos-beta-0.chaos-beta-svc:6648",
+        "10.244.0.7:6648",
+        "[fd00::7]:6648",
+        "chaos-beta-0.chaos-beta-svc.oxia-chaos.svc.cluster.local:443",
+        "Chaos-Beta-0.chaos-beta-svc.oxia-chaos.svc.cluster.local:6648",
+        "chaos-beta-0.chaos-beta-svc.oxia-chaos.svc.cluster.local.:6648",
+    ];
+    for authority in others {
+        let status = validate_authority(true, &assignments, Some(authority)).unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "{authority}");
+        assert_eq!(
+            status.message(),
+            format!("oxia: unexpected authority {authority:?}")
+        );
+    }
+
+    let assignments = assignments_allowing(&[fqdn, "chaos-beta-0:6648", "10.244.0.7:6648"]);
+    for authority in ["chaos-beta-0:6648", "10.244.0.7:6648"] {
+        assert_eq!(
+            validate_authority(true, &assignments, Some(authority)),
+            Ok(())
+        );
+    }
+}
+
 #[test]
 fn test_validate_authority_returns_not_initialized_before_assignments_ready() {
     let assignments = ShardAssignmentsDispatcher::new();
