@@ -28,10 +28,12 @@ use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_common::feature;
+use oxia_common::metric::labels_for_shard;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
-    GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest,
-    WriteResponse,
+    CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
+    DeleteRequest, GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::{
@@ -47,6 +49,7 @@ use super::quorum_ack_tracker::{ProgressWaiter, QuorumAckError, QuorumAckTracker
 use super::secondary_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
+use super::session_manager::{SessionError, Sessions, read_sessions};
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
 use crate::db::kvstore::GetBuf;
@@ -63,6 +66,10 @@ pub(super) mod split_deferred_filter;
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
 /// one for its term, to commit the entries of the earlier terms.
 const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
+
+/// The deletions of the ephemeral records whose session is gone that a new
+/// leader proposes in one entry, as Go's `orphanedEphemeralsBatchSize`.
+const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 
 /// The leader of a shard, as Go's `leaderController`: it opens the shard's
 /// database and log, takes the terms that the coordinator gives it, and leads
@@ -81,14 +88,14 @@ const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 /// A split child that holds records outside its hash range deletes them once it
 /// leads (`split_deferred_filter`).
 ///
-/// Not ported yet: the followers and the observers, the sessions, the retries
-/// of an entry that fails to apply, the notifications and the sequences, the
-/// freeze and the rest of the splits, the checkpoints, the record of the
-/// checksums, the status, and the metrics.
+/// Not ported yet: the followers and the observers, the retries of an entry
+/// that fails to apply, the notifications and the sequences, the freeze and the
+/// rest of the splits, the checkpoints, the record of the checksums, the
+/// status, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs> {
-    /// The controller itself, which the deletion of the records outside the
-    /// hash range of a split child holds.
+    /// The controller itself, which the expiry task of the sessions and the
+    /// deletion of the records outside the hash range of a split child hold.
     this: Weak<Self>,
     namespace: String,
     shard: i64,
@@ -127,6 +134,9 @@ struct Leading {
     proposals: Rc<Proposals>,
     /// The task that applies the committed entries.
     applier: JoinHandle<()>,
+    sessions: Rc<Sessions>,
+    /// The task that expires the sessions.
+    expiry: JoinHandle<()>,
 }
 
 impl<F: Fs + 'static> LeaderController<F> {
@@ -386,6 +396,15 @@ impl<F: Fs + 'static> LeaderController<F> {
         }
         waiter.wait_for_commit_offset(commit_offset).await?;
         self.apply_all_entries(db_commit_offset).await?;
+        let stored_sessions = read_sessions(&*self.db()?).await.inspect_err(|error| {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                %error,
+                "Failed to initialize session manager"
+            );
+        })?;
 
         let enabled = self.db()?.features().iter().map(EnumValue::from);
         let supported: Vec<_> = request.features_supported.iter().copied().collect();
@@ -413,6 +432,12 @@ impl<F: Fs + 'static> LeaderController<F> {
             waiter: tracker.waiter(),
             applied_offset: Rc::clone(&self.applied_offset),
         }));
+        let labels = labels_for_shard(&self.namespace, self.shard);
+        let sessions = Rc::new(Sessions::new(self.runtime.clone(), &labels));
+        let orphaned_ephemerals = sessions.initialize(stored_sessions);
+        let expiry = self
+            .runtime
+            .spawn(Rc::clone(&sessions).expiry_loop(Weak::clone(&self.this)));
         {
             let mut state = self.state.borrow_mut();
             state.replication_factor = request.replication_factor;
@@ -421,6 +446,8 @@ impl<F: Fs + 'static> LeaderController<F> {
                 tracker,
                 proposals,
                 applier,
+                sessions,
+                expiry,
             });
         }
         // The features are enabled ahead of every write of the term: its
@@ -449,8 +476,58 @@ impl<F: Fs + 'static> LeaderController<F> {
             self.propose(|_| value, None).await?;
             self.sync().await?;
         }
+        self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
+            .await;
         self.start_deferred_split_filter(term);
         Ok(())
+    }
+
+    /// Proposes the deletion of the ephemeral records whose session is gone,
+    /// as Go's `proposeOrphanedEphemeralsDeleteLocked`: in batches, without
+    /// waiting for them to be applied. A failure is only logged: the next
+    /// leader finds the records again.
+    async fn propose_orphaned_ephemerals_delete(&self, term: i64, keys: Vec<Vec<u8>>) {
+        if keys.is_empty() {
+            return;
+        }
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term,
+            count = keys.len(),
+            "Deleting the ephemeral records of sessions that are gone"
+        );
+        let mut keys = keys.into_iter();
+        let mut result = Ok(());
+        while result.is_ok() {
+            let deletes: Vec<_> = keys
+                .by_ref()
+                .take(ORPHANED_EPHEMERALS_BATCH_SIZE)
+                .map(|key| DeleteRequest {
+                    key,
+                    ..DeleteRequest::default()
+                })
+                .collect();
+            if deletes.is_empty() {
+                result = self.sync().await;
+                break;
+            }
+            let value = write_entry_value(WriteRequest {
+                shard: Some(self.shard),
+                deletes,
+                ..WriteRequest::default()
+            });
+            result = self.propose(|_| value, None).await.map(drop);
+        }
+        if let Err(error) = result {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term,
+                %error,
+                "Failed to delete the ephemeral records of sessions that are gone"
+            );
+        }
     }
 
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -472,6 +549,37 @@ impl<F: Fs + 'static> LeaderController<F> {
         let offset = {
             let _role = self.role.read().await;
             self.propose(|_| value, Some(answer)).await?
+        };
+        self.sync().await?;
+        answered
+            .await
+            .unwrap_or(Err(LeaderError::NotApplied { offset }))
+    }
+
+    /// Writes the request that `request` gives for the offset of its entry,
+    /// for `sessions`, and waits for it to be applied, as Go's `writeBlock`.
+    /// It fails with [`LeaderError::NotLeader`] once `sessions` is stopped,
+    /// which a new term or the close of the shard does with the gate held:
+    /// no write of a stopped manager is appended.
+    pub(super) async fn write_block(
+        &self,
+        sessions: &Sessions,
+        request: impl FnOnce(i64) -> WriteRequest,
+    ) -> Result<WriteResponse, LeaderError> {
+        let (answer, answered) = oneshot::channel();
+        let offset = {
+            let _role = self.role.read().await;
+            if sessions.is_stopped() {
+                return Err(LeaderError::NotLeader);
+            }
+            let shard = self.shard;
+            let value = |offset| {
+                write_entry_value(WriteRequest {
+                    shard: Some(shard),
+                    ..request(offset)
+                })
+            };
+            self.propose(value, Some(answer)).await?
         };
         self.sync().await?;
         answered
@@ -536,6 +644,10 @@ impl<F: Fs + 'static> LeaderController<F> {
     async fn stop_leading(&self) {
         let leading = self.state.borrow_mut().leading.take();
         if let Some(leading) = leading {
+            // The expiry task can be waiting for the gate, to delete the
+            // sessions: it ends on its own once it sees them stopped
+            leading.sessions.stop();
+            leading.expiry.detach();
             leading.proposals.close();
             leading.tracker.close();
             leading.applier.await;
@@ -648,6 +760,67 @@ impl<F: Fs + 'static> LeaderController<F> {
             "Closed leader controller"
         );
         Ok(wal?)
+    }
+
+    /// Creates a session, as Go's `CreateSession`: its key, which holds its
+    /// metadata, is written in the entry whose offset is its id, and it
+    /// expires unless it gets a keep-alive within its timeout.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
+    ///   ended.
+    /// - [`LeaderError::Session`] with [`SessionError::InvalidSessionTimeout`]:
+    ///   the timeout is out of bounds.
+    /// - Those of [`write`](Self::write).
+    pub async fn create_session(
+        &self,
+        request: &CreateSessionRequestView<'_>,
+    ) -> Result<CreateSessionResponse, LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        sessions.create_session(self, request).await
+    }
+
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead.
+    /// - [`LeaderError::Session`]: the session isn't live, or the term ended.
+    pub async fn keep_alive(&self, session_id: i64) -> Result<(), LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        Ok(sessions.keep_alive(session_id)?)
+    }
+
+    /// Closes a session, as Go's `CloseSession`: its key is deleted, which
+    /// deletes its ephemeral records.
+    ///
+    /// # Errors
+    ///
+    /// - [`LeaderError::NotLeader`]: the shard doesn't lead, or the term
+    ///   ended.
+    /// - [`LeaderError::Session`]: the session isn't live.
+    /// - Those of [`write`](Self::write).
+    pub async fn close_session(
+        &self,
+        request: &CloseSessionRequestView<'_>,
+    ) -> Result<CloseSessionResponse, LeaderError> {
+        let sessions = self.current_session_manager().await?;
+        sessions.close_session(self, request).await
+    }
+
+    /// The sessions of the term, as Go's `currentSessionManager`. The calls
+    /// use them once the gate is released: their writes pass it again, and
+    /// fail once a new term stopped them.
+    async fn current_session_manager(&self) -> Result<Rc<Sessions>, LeaderError> {
+        let _role = self.role.read().await;
+        let state = self.state.borrow();
+        state
+            .leading
+            .as_ref()
+            .filter(|_| state.status == ServingStatus::LEADER)
+            .map(|leading| Rc::clone(&leading.sessions))
+            .ok_or(LeaderError::NotLeader)
     }
 
     /// The offset of the last entry applied to the database, as Go's
@@ -1096,6 +1269,9 @@ pub enum LeaderError {
     /// The shard is closed, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     Closed,
+    /// A call to the sessions failed.
+    #[error("{0}")]
+    Session(#[from] SessionError),
 }
 
 /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
@@ -1113,6 +1289,7 @@ impl From<LeaderError> for Status {
             LeaderError::NotApplied { .. } | LeaderError::Closed => {
                 ProtocolError::ResourceUnavailable
             }
+            LeaderError::Session(error) => return error.into(),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::Replication { .. }
             | LeaderError::Wal(_)
@@ -1125,4 +1302,4 @@ impl From<LeaderError> for Status {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

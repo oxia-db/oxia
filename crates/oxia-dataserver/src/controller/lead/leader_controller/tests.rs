@@ -15,10 +15,11 @@
 use buffa::Message;
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
-    PutRequest, ReadRequest, SecondaryIndex, Status,
+    CreateSessionRequest, DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView,
+    GetResponse, KeyComparisonType, PutRequest, ReadRequest, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
+use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::{
     BecomeLeaderRequest, DeleteShardRequest, NewTermOptions, NewTermRequest,
 };
@@ -27,10 +28,11 @@ use roble::sim::SimFs;
 use std::time::Duration;
 
 use super::*;
+use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, feature_enable, get_value, put, puts};
+use crate::db::tests::{Logs, feature_enable, get_value, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection};
 
 const NAMESPACE: &str = "default";
@@ -424,7 +426,14 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 10);
-        assert_eq!(write(&lc, "b").await.unwrap().puts[0].status, Status::OK);
+        let request = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: 5_000,
+            ..CreateSessionRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
+        assert_eq!(lc.create_session(&view).await.unwrap().session_id, 10);
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
 
         let response = new_term(&lc, 2).await.unwrap();
@@ -456,6 +465,57 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         assert!(lc.state.borrow().leading.is_none());
         lc.close().await.unwrap();
     });
+}
+
+/// A session whose record doesn't decode fails the leader, which stays
+/// fenced.
+#[test]
+fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
+    simulate(async |env| {
+        let db = env.open_db().await;
+        put_raw(&db, b"__oxia/session/0000000000000001", &[0xff]).await;
+        db.close().await.unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Db(DbError::CorruptedRecord { .. })),
+            "{err}"
+        );
+        assert_eq!(lc.status(), ServingStatus::FENCED);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The leader proposes the deletion of the ephemeral records of a session
+/// that is gone: when the log fails it, it only logs it.
+#[test]
+fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let mut logs = Vec::new();
+    for n in 1..=30 {
+        logs.extend(capture_logs(|| {
+            simulate(async |env| {
+                let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
+                let db = db.await.unwrap();
+                let entry = StorageEntry {
+                    session_id: Some(1),
+                    ..StorageEntry::default()
+                };
+                put_raw(&db, b"e", &entry.encode_to_vec()).await;
+                put_raw(&db, &shadow_of(1, b"e"), &[]).await;
+                db.close().await.unwrap();
+                let lc = env.open_with(Encoder::Natural).await;
+                new_term(&lc, 1).await.unwrap();
+                env.fs.fail_at(n);
+                let _ = become_leader(&lc, 1, 1, &[]).await;
+                env.fs.stop_failing();
+                let _ = lc.close().await;
+            });
+        }));
+    }
+    let failed = "Failed to delete the ephemeral records of sessions that are gone";
+    assert!(logs.iter().any(|line| line.contains(failed)));
 }
 
 /// A leader that fails to lead, here as the log fails, stops the term it
@@ -1162,6 +1222,11 @@ fn test_leader_error_status() {
         ProtocolError::from_status(&status),
         Some(ProtocolError::ResourceUnavailable)
     );
+    let status = GrpcStatus::from(LeaderError::Session(SessionError::SessionNotFound));
+    assert_eq!(
+        ProtocolError::from_status(&status),
+        Some(ProtocolError::SessionNotFound)
+    );
     let status = GrpcStatus::from(LeaderError::Replication {
         replication_factor: 2,
     });
@@ -1187,20 +1252,39 @@ pub(crate) type Lc = LeaderController<SimFs>;
 
 pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
-    fs: SimFs,
+    pub(crate) fs: SimFs,
     wal: wal::Factory<SimFs>,
     pub(crate) runtime: Runtime,
 }
 
 impl Env {
     pub(crate) async fn open(&self) -> Rc<Lc> {
+        self.open_with(Encoder::Hierarchical).await
+    }
+
+    /// A leader of the shard of `namespace`, whose metrics no other test's
+    /// share.
+    pub(crate) async fn open_in(&self, namespace: &str) -> Rc<Lc> {
+        LeaderController::open(
+            &self.kv,
+            &self.wal,
+            self.runtime.clone(),
+            namespace,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap()
+    }
+
+    pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
             &self.wal,
             self.runtime.clone(),
             NAMESPACE,
             SHARD,
-            Some(Encoder::Hierarchical),
+            Some(key_sorting),
         )
         .await
         .unwrap()
@@ -1601,5 +1685,34 @@ fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
         }
         .into(),
         ..ControlRequest::default()
+    }
+}
+
+impl<F: Fs + 'static> LeaderController<F> {
+    /// The sessions of the term that the shard leads.
+    pub(in crate::controller::lead) fn leading_sessions(&self) -> Rc<Sessions> {
+        Rc::clone(&self.state.borrow().leading.as_ref().unwrap().sessions)
+    }
+
+    /// The value of the record at `key`, or `None` if there is none.
+    pub(crate) async fn value_of(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let request = GetRequest {
+            key: key.to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let view = GetRequestView::decode_view(&bytes).unwrap();
+        let mut response = GetResponse::default();
+        self.db()
+            .unwrap()
+            .get(&view, &mut GetBuf::new(), &mut response)
+            .await
+            .unwrap();
+        (response.status == Status::OK).then(|| response.value.unwrap_or_default())
+    }
+
+    pub(crate) fn is_feature_enabled(&self, feature: Feature) -> bool {
+        self.db().unwrap().features().contains(feature)
     }
 }
