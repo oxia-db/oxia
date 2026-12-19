@@ -21,9 +21,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_common::constant::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, EntryId, GetStatusRequest,
-    GetStatusResponse, LogEntry, NewTermRequest, ServingStatus, TruncateRequest, TruncateResponse,
+    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, EntryId, FreezeShardRequest,
+    FreezeShardResponse, GetStatusRequest, GetStatusResponse, LogEntry, NewTermRequest,
+    RemoveObserverRequest, ServingStatus, TruncateRequest, TruncateResponse,
 };
 use oxia_runtime::{Runtime, Simulation};
 use roble::sim::SimFs;
@@ -44,6 +49,8 @@ use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::wal;
 
 const NAMESPACE: &str = "default";
+const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
@@ -53,6 +60,164 @@ const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
 const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+
+#[test]
+fn test_internal_remove_observer() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let leader = director.get_leader().unwrap();
+        let add = AddFollowerRequest {
+            shard: 1,
+            term: 1,
+            follower_name: b"observer:6649".to_vec(),
+            follower_head_entry_id: EntryId {
+                term: -1,
+                offset: -1,
+                ..EntryId::default()
+            }
+            .into(),
+            observer: true,
+            target_shard: Some(2),
+            ..AddFollowerRequest::default()
+        };
+        let bytes = add.encode_to_vec();
+        leader
+            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
+            .await
+            .unwrap();
+
+        let request = RemoveObserverRequest {
+            shard: 1,
+            term: 1,
+            follower_name: b"observer:6649".to_vec(),
+            target_shard: 2,
+            ..RemoveObserverRequest::default()
+        };
+        let (response, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert!(response.is_some());
+
+        let request = RemoveObserverRequest {
+            shard: 1,
+            term: 2,
+            ..RemoveObserverRequest::default()
+        };
+        let (_, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+
+        let not_leader = env.shard(3);
+        let (_, status) = env.call(&not_leader, REMOVE_OBSERVER, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        leader.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_freeze_shard_error() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let request = FreezeShardRequest {
+            shard: 1,
+            term: 2,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let (_, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+
+        let request = FreezeShardRequest {
+            shard: 1,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let (response, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
+        assert_eq!(response.head_offset, -1);
+        director.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_replication_invalid_split_metadata() {
+    let cases: [(&str, Headers, &str); 2] = [
+        (
+            "invalid split hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "200"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100"),
+            ],
+            "invalid split hash range",
+        ),
+        (
+            "invalid split parent hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "300"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "0"),
+            ],
+            "invalid split parent hash range",
+        ),
+    ];
+    for path in [REPLICATE, SEND_SNAPSHOT] {
+        for (name, headers, message) in cases {
+            simulate(async |env| {
+                let director = env.shard(1);
+                let (_, status) = env.stream(&director, path, headers).await;
+                assert!(
+                    status.message().contains(message),
+                    "{path} {name}: {status}"
+                );
+                director.get_follower().unwrap().close().await.unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn test_set_split_hash_range() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        let follower = director
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        let headers = [
+            (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+            (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0"),
+            (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "300"),
+        ];
+        let (_caller, end) = env.open(&director, REPLICATE, &headers);
+        set_split_hash_range(&follower, &end, 2).await.unwrap();
+        let (range, parent) = follower.split_hash_ranges();
+        assert_eq!(range.map(|r| (r.min, r.max)), Some((100, 200)));
+        assert_eq!(parent.map(|r| (r.min, r.max)), Some((0, 300)));
+
+        let other = env.shard(2);
+        let follower = other
+            .get_or_create_follower(NAMESPACE, 2, None)
+            .await
+            .unwrap();
+        let (_caller, end) = env.open(&other, REPLICATE, &[]);
+        set_split_hash_range(&follower, &end, 2).await.unwrap();
+        assert_eq!(follower.split_hash_ranges(), (None, None));
+        for director in [director, other] {
+            director.get_follower().unwrap().close().await.unwrap();
+        }
+    });
+}
 
 #[test]
 fn test_internal_new_term_follower_error() {
@@ -245,6 +410,29 @@ fn test_internal_add_follower() {
         );
         follower.get_follower().unwrap().close().await.unwrap();
         leader.get_leader().unwrap().close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_internal_freeze_shard_not_leader() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        let request = FreezeShardRequest {
+            shard: 1,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        let (_, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotLeader)
+        );
+        director.get_follower().unwrap().close().await.unwrap();
     });
 }
 
@@ -490,6 +678,8 @@ fn test_internal_call_cancelled_before_its_request() {
             TRUNCATE,
             DELETE_SHARD,
             ADD_FOLLOWER,
+            REMOVE_OBSERVER,
+            FREEZE_SHARD,
             GET_STATUS,
         ];
         for path in methods {
@@ -586,10 +776,27 @@ fn test_internal_calls_log_their_requests() {
             env.call(&director, NEW_TERM, &new_term(1, 1)).await;
             env.call(&director, BECOME_LEADER, &become_leader(1, 1))
                 .await;
+            let request = RemoveObserverRequest {
+                shard: 1,
+                term: 1,
+                ..RemoveObserverRequest::default()
+            };
+            env.call(&director, REMOVE_OBSERVER, &request).await;
+            let request = FreezeShardRequest {
+                shard: 1,
+                term: 1,
+                ..FreezeShardRequest::default()
+            };
+            env.call(&director, FREEZE_SHARD, &request).await;
             director.get_leader().unwrap().close().await.unwrap();
         });
     });
-    for message in ["Received NewTerm request", "Received BecomeLeader request"] {
+    for message in [
+        "Received NewTerm request",
+        "Received BecomeLeader request",
+        "Received RemoveObserver request",
+        "Received FreezeShard request",
+    ] {
         assert!(
             logs.iter().any(|line| line.contains(message)),
             "{message}: {logs:?}"
@@ -705,6 +912,8 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+type Headers = &'static [(&'static str, &'static str)];
 
 type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;
 

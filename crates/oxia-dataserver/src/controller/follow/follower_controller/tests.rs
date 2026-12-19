@@ -2983,3 +2983,12 @@ impl Crashed {
         .unwrap()
     }
 }
+
+impl<F: Fs + 'static> FollowerController<F> {
+    pub(crate) fn split_hash_ranges(&self) -> (Option<HashRange>, Option<HashRange>) {
+        (
+            self.split_hash_range.borrow().clone(),
+            self.split_parent_hash_range.borrow().clone(),
+        )
+    }
+}
