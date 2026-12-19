@@ -1012,4 +1012,4 @@ fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

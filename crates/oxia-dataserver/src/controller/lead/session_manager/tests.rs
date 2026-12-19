@@ -1875,7 +1875,7 @@ async fn reopen(env: &LeaderEnv, lc: Rc<Lc>, key_sorting: Encoder) -> Rc<Lc> {
     lc
 }
 
-async fn create_session(lc: &Lc, timeout_ms: u32) -> Result<i64, LeaderError> {
+pub(crate) async fn create_session(lc: &Lc, timeout_ms: u32) -> Result<i64, LeaderError> {
     let request = CreateSessionRequest {
         shard: 1,
         session_timeout_ms: timeout_ms,
@@ -1894,7 +1894,7 @@ fn close_request(id: i64) -> CloseSessionRequestView<'static> {
     }
 }
 
-async fn close_session(lc: &Lc, id: i64) -> Result<CloseSessionResponse, LeaderError> {
+pub(crate) async fn close_session(lc: &Lc, id: i64) -> Result<CloseSessionResponse, LeaderError> {
     lc.close_session(&close_request(id)).await
 }
 

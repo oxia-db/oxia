@@ -2663,7 +2663,7 @@ async fn try_scan_index(
 /// The key, the secondary key and the value of each of `records`, as text:
 /// the secondary key is empty for a record that a range scan of the keys
 /// returns.
-fn scanned(records: &[GetResponse]) -> Vec<(String, String, Option<String>)> {
+pub(crate) fn scanned(records: &[GetResponse]) -> Vec<(String, String, Option<String>)> {
     let text_of = |bytes: &Option<Vec<u8>>| bytes.as_deref().map(text);
     let fields = |record: &GetResponse| {
         let key = text_of(&record.key).unwrap();
@@ -2675,7 +2675,7 @@ fn scanned(records: &[GetResponse]) -> Vec<(String, String, Option<String>)> {
 
 /// What [`scanned`] gives for a record at `key`, with the secondary key
 /// `secondary_key` and the value `value`.
-fn scanned_record(
+pub(crate) fn scanned_record(
     key: &str,
     secondary_key: &str,
     value: Option<&str>,
@@ -2759,7 +2759,11 @@ fn failed_at(failures: &[FailedAt], at: FailedAt) -> usize {
 
 /// The request of the record that `comparison` finds from `key` through the
 /// index `index`, without its value.
-fn get_request(index: &str, key: impl AsRef<[u8]>, comparison: KeyComparisonType) -> GetRequest {
+pub(crate) fn get_request(
+    index: &str,
+    key: impl AsRef<[u8]>,
+    comparison: KeyComparisonType,
+) -> GetRequest {
     GetRequest {
         key: key.as_ref().to_vec(),
         comparison_type: comparison.into(),
@@ -2790,7 +2794,7 @@ async fn get_index(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, 
 
 /// The key of the record that `response` holds and the secondary key of its
 /// entry, as text, or `None` if it holds KEY_NOT_FOUND, which has neither.
-fn got(response: &GetResponse) -> Option<(String, String)> {
+pub(crate) fn got(response: &GetResponse) -> Option<(String, String)> {
     if status(response.status) == Status::KEY_NOT_FOUND {
         let not_found = GetResponse {
             status: Status::KEY_NOT_FOUND.into(),
@@ -2809,6 +2813,6 @@ fn got(response: &GetResponse) -> Option<(String, String)> {
 
 /// What [`got`] returns for the record of `key` with the entry at
 /// `secondary_key`.
-fn found(key: &str, secondary_key: &str) -> Option<(String, String)> {
+pub(crate) fn found(key: &str, secondary_key: &str) -> Option<(String, String)> {
     Some((text(key.as_bytes()), text(secondary_key.as_bytes())))
 }

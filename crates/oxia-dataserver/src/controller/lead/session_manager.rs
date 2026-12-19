@@ -670,4 +670,4 @@ async fn delete_ephemeral_record<F: Fs>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
