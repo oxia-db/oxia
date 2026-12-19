@@ -35,7 +35,7 @@ use crate::proto::replication::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The type of a message, its body's `type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

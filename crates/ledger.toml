@@ -1348,3 +1348,28 @@ TestSendErrorRepliesWithGenericCode = { ported = "oxia_testing::maelstrom::messa
 TestSendErrorWithCodeLogsWriteFailure = { ported = "oxia_testing::maelstrom::messages::tests::test_send_error_with_code_logs_write_failure" }
 TestSendStreamErrorLogsWriteFailure = { ported = "oxia_testing::maelstrom::messages::tests::test_send_stream_error_logs_write_failure" }
 TestParseRequestFailsOnMalformedMessage = { ported = "oxia_testing::maelstrom::messages::tests::test_parse_request_fails_on_malformed_message" }
+TestMaelstromGrpcProviderStartGrpcServerRegistersServices = { not_applicable = "The Rust node registers no services: it calls its data server at the server's ports. test_maelstrom_grpc_provider_handle_oxia_request_replies_with_response checks that each call reaches its method." }
+TestMaelstromGrpcProviderGetServiceReturnsNilForUnregisteredService = { not_applicable = "There are no services to look up: the node calls its data server at the server's ports." }
+TestMaelstromGrpcProviderHandleOxiaRequestRepliesWithResponse = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_oxia_request_replies_with_response" }
+TestMaelstromGrpcProviderHandleOxiaRequestRepliesWithError = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_oxia_request_replies_with_error" }
+TestMaelstromGrpcProviderHandleOxiaRequestRepliesErrorOnUnknownType = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_oxia_request_replies_error_on_unknown_type" }
+TestMaelstromGrpcProviderHandleOxiaStreamRequestIgnoresUnsupportedType = { not_applicable = "handle_oxia_stream_request takes the append itself, so it gets no message of another type." }
+TestMaelstromGrpcProviderHandleStreamErrorClosesStream = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_stream_error_closes_stream" }
+TestMaelstromGrpcProviderHandleClientRequestServesLinKvOperations = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_client_request_serves_lin_kv_operations" }
+TestMaelstromGrpcProviderHandleClientRequestAppliesWrites = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_handle_client_request_applies_writes" }
+TestMaelstromGrpcProviderServeClientRequestLogsWriteFailure = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_serve_client_request_logs_write_failure" }
+TestMaelstromGrpcProviderSendResponseRepliesErrorOnUnserializableResponse = { not_applicable = "The responses are the crate's protobuf messages, which always serialize to JSON." }
+TestMaelstromGrpcProviderSendResponseLogsWriteFailure = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_grpc_provider_send_response_logs_write_failure" }
+TestMaelstromGrpcProviderHandleClientRequestFailsOnUnexpectedRequest = { not_applicable = "Each lin-kv request has a method of its own (serve_write, serve_read, serve_cas), so there is no unexpected one." }
+TestMaelstromReadServerStreamHeadersAreNotImplemented = { not_applicable = "There is no server stream of Read to fake: the node reads through a client stream of the data server's Read." }
+TestMaelstromReplicateServerStreamSendAcksToLeader = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_send_acks_to_leader" }
+TestMaelstromReplicateServerStreamSendFailsOnUnserializableAck = { not_applicable = "An Ack always serializes to JSON. test_maelstrom_replicate_server_stream_send_fails_once_closed checks the other failure of send." }
+TestMaelstromReplicateServerStreamRecvDiscardsEntriesAfterClose = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_recv_discards_entries_after_close" }
+TestMaelstromReplicateServerStreamDeliverSkipsDuplicates = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_deliver_skips_duplicates" }
+TestMaelstromReplicateServerStreamDeliverClosesStreamOnOverflow = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_deliver_closes_stream_on_overflow" }
+TestMaelstromReplicateServerStreamPushDropsEntryOfStreamClosedDuringSend = { not_applicable = "Go's failpoint closes the stream between push's check and its send, as another goroutine can. The node runs the stream on one thread, so nothing closes it in between. test_maelstrom_replicate_server_stream_recv_discards_entries_after_close checks the drop." }
+TestMaelstromReplicateServerStreamContextCarriesShard = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_context_carries_shard" }
+TestMaelstromReplicateServerStreamOnGapTimeoutIgnoresClosedStream = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_maelstrom_replicate_server_stream_on_gap_timeout_ignores_closed_stream" }
+TestMaelstromReplicateServerStreamHeadersAreNotImplemented = { not_applicable = "The stream is no grpc-go server stream: its headers are those of the node's call to the data server, which test_maelstrom_replicate_server_stream_context_carries_shard checks." }
+TestReplicateStreamDeliversEntriesInSendOrder = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_replicate_stream_delivers_entries_in_send_order" }
+TestReplicateStreamResetsWhenAppendsAreLost = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_replicate_stream_resets_when_appends_are_lost" }
