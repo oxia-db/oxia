@@ -3274,6 +3274,34 @@ fn test_db_get_client_identity() {
     });
 }
 
+#[test]
+fn test_db_get_leaves_out_an_empty_value() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![put("empty", ""), put("full", "v")]);
+        write(&db, &request, 0).await.unwrap();
+
+        for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
+            let request = GetRequest {
+                include_value: true,
+                ..get_by("empty", comparison)
+            };
+            let found = get(&db, &request).await.unwrap();
+            assert_eq!(status(found.status), Status::OK, "{comparison:?}");
+            assert_eq!(found.value, None, "{comparison:?}");
+        }
+        let mut response = get(&db, &get_value("full")).await.unwrap();
+        assert_eq!(response.value.as_deref(), Some(&b"v"[..]));
+        let bytes = get_value("empty").encode_to_vec();
+        let view = GetRequestView::decode_view(&bytes).unwrap();
+        db.get(&view, &mut GetBuf::new(), &mut response)
+            .await
+            .unwrap();
+        assert_eq!(response.value, None);
+        db.close().await.unwrap();
+    });
+}
+
 /// A get finds the record of its key, or the one that its comparison finds
 /// from its key, and returns the key of the record found, but for EQUAL. The
 /// records are "a", "c", "d" and "e", with the hierarchical encoding. Go gets
