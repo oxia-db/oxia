@@ -53,6 +53,12 @@ use crate::db::kvstore::GetBuf;
 use crate::db::{Db, DbError, INVALID_TERM, TermOptions, kvstore};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
+// Go's `split_deferred_filter.go` holds methods of the leader controller: its
+// port is a child of this module, for the controller's private state, in the
+// file next to this one, where Go has it
+#[path = "split_deferred_filter.rs"]
+pub(super) mod split_deferred_filter;
+
 /// The value of a log entry with no operation: a write request without any,
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
 /// one for its term, to commit the entries of the earlier terms.
@@ -72,12 +78,18 @@ const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 /// entries, in their order, with no other proposal in between. The writer then
 /// syncs the log, and waits for its entry to be applied.
 ///
+/// A split child that holds records outside its hash range deletes them once it
+/// leads (`split_deferred_filter`).
+///
 /// Not ported yet: the followers and the observers, the sessions, the retries
 /// of an entry that fails to apply, the notifications and the sequences, the
-/// freeze and the splits, the checkpoints, the record of the checksums, the
-/// status, and the metrics.
+/// freeze and the rest of the splits, the checkpoints, the record of the
+/// checksums, the status, and the metrics.
 #[derive(Debug)]
 pub struct LeaderController<F: Fs> {
+    /// The controller itself, which the deletion of the records outside the
+    /// hash range of a split child holds.
+    this: Weak<Self>,
     namespace: String,
     shard: i64,
     runtime: Runtime,
@@ -159,7 +171,8 @@ impl<F: Fs + 'static> LeaderController<F> {
             ServingStatus::FENCED
         };
         tracing::info!(namespace, shard, term, "Created leader controller");
-        Ok(Rc::new(LeaderController {
+        Ok(Rc::new_cyclic(|this| LeaderController {
+            this: Weak::clone(this),
             namespace: namespace.to_owned(),
             shard,
             runtime,
@@ -436,6 +449,7 @@ impl<F: Fs + 'static> LeaderController<F> {
             self.propose(|_| value, None).await?;
             self.sync().await?;
         }
+        self.start_deferred_split_filter(term);
         Ok(())
     }
 

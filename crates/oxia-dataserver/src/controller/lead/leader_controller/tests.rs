@@ -1183,17 +1183,17 @@ fn test_db_provider() {
     });
 }
 
-type Lc = LeaderController<SimFs>;
+pub(crate) type Lc = LeaderController<SimFs>;
 
-struct Env {
+pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
     fs: SimFs,
     wal: wal::Factory<SimFs>,
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
 }
 
 impl Env {
-    async fn open(&self) -> Rc<Lc> {
+    pub(crate) async fn open(&self) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
             &self.wal,
@@ -1213,10 +1213,20 @@ impl Env {
         lc
     }
 
-    async fn open_db(&self) -> Db<SimFs> {
+    pub(crate) async fn open_db(&self) -> Db<SimFs> {
         Db::open(&self.kv, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
             .await
             .unwrap()
+    }
+
+    pub(crate) async fn eventually(&self, condition: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if condition() {
+                return;
+            }
+            self.runtime.sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
     }
 
     async fn update_term(&self, term: i64) {
@@ -1267,7 +1277,7 @@ impl CommitOffsetProvider for NoProvider {
     }
 }
 
-fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let runtime = simulation.runtime();
@@ -1302,7 +1312,7 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     })
 }
 
-async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
+pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
     let request = NewTermRequest {
         shard: SHARD,
         term,
@@ -1326,7 +1336,7 @@ fn become_leader_request(term: i64, replication_factor: u32) -> BecomeLeaderRequ
     }
 }
 
-async fn become_leader(
+pub(crate) async fn become_leader(
     lc: &Lc,
     term: i64,
     replication_factor: u32,
@@ -1391,7 +1401,7 @@ async fn get_with(db: &Db<SimFs>, request: &GetRequest) -> GetResponse {
     response
 }
 
-fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
