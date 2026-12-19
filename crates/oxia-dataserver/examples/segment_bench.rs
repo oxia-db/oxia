@@ -26,6 +26,7 @@
 //! segment is measured the same way, by the harness in the description of the
 //! pull request that added this.
 
+#![allow(clippy::unwrap_used, reason = "tests and developer tools may panic")]
 #![allow(missing_docs)]
 
 use std::cell::RefCell;

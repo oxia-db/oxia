@@ -103,6 +103,7 @@ pub struct AuthOptions {
 impl AuthOptions {
     /// Whether the authentication is on, as Go's `IsEnabled`: with a
     /// provider, else as set, else off.
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         !self.provider.is_empty() || self.enabled.unwrap_or(false)
     }
@@ -132,6 +133,7 @@ pub enum AuthError {
 
 impl AuthError {
     /// Whether the error is Go's `ErrUnauthenticated`.
+    #[must_use]
     pub fn is_unauthenticated(&self) -> bool {
         matches!(self, AuthError::Unauthenticated(_))
     }

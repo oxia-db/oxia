@@ -2366,7 +2366,7 @@ fn test_follower_split_deferred_filter() {
 fn test_follower_split_deferred_filter_notifications() {
     let parent = HashRange {
         min: 0,
-        max: 0x7FFF_FFFF,
+        max: 0x7fff_ffff,
         ..HashRange::default()
     };
     let cases = [
@@ -2379,7 +2379,7 @@ fn test_follower_split_deferred_filter_notifications() {
             new_term(&fc, 1).await.unwrap();
             let child = HashRange {
                 min: 0x4000_0000,
-                max: 0x7FFF_FFFF,
+                max: 0x7fff_ffff,
                 ..HashRange::default()
             };
             fc.set_split_hash_range(child, parent_range.clone(), 1)
@@ -3416,7 +3416,7 @@ const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 fn split_test_hash_range() -> HashRange {
     HashRange {
         min: 0,
-        max: 0x7FFF_FFFF,
+        max: 0x7fff_ffff,
         ..HashRange::default()
     }
 }

@@ -47,9 +47,8 @@ use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::task::Poll;
-use std::thread;
 use std::time::Duration;
-use std::{io, iter, mem};
+use std::{io, iter, mem, thread};
 
 use oxia_common::logging::reconfigure_logger;
 use oxia_common::metric::{self, PrometheusMetrics};
@@ -372,11 +371,13 @@ impl Server {
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
+    #[must_use]
     pub fn public_port(&self) -> u16 {
         self.public_port
     }
 
     /// The port that the internal port listens on, as Go's `InternalPort`.
+    #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
     }
@@ -455,11 +456,13 @@ pub struct HostedServer {
 
 impl HostedServer {
     /// The port that the public port listens on.
+    #[must_use]
     pub fn public_port(&self) -> u16 {
         self.public_port
     }
 
     /// The port that the internal port listens on.
+    #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
     }

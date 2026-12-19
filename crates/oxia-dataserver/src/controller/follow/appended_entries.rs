@@ -51,6 +51,7 @@ pub struct AppendedEntries {
 
 impl AppendedEntries {
     /// An empty buffer, with room for [`MAX_APPENDED_ENTRIES`] entries.
+    #[must_use]
     pub fn new() -> Self {
         AppendedEntries {
             ring: VecDeque::with_capacity(MAX_APPENDED_ENTRIES),

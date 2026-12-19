@@ -147,6 +147,7 @@ impl QuorumAckTracker {
     /// A tracker for a shard of `replication_factor` replicas, whose log ends
     /// at `head_offset` and is committed up to `commit_offset`, as Go's
     /// `NewQuorumAckTracker`.
+    #[must_use]
     pub fn new(replication_factor: u32, head_offset: i64, commit_offset: i64) -> Self {
         let pending = (head_offset - commit_offset).max(0) as usize;
         QuorumAckTracker {
@@ -166,16 +167,19 @@ impl QuorumAckTracker {
     }
 
     /// The offset of the last entry that the leader synced.
+    #[must_use]
     pub fn head_offset(&self) -> i64 {
         self.shared.head_offset.get()
     }
 
     /// The offset of the last entry that a majority of the replicas holds.
+    #[must_use]
     pub fn commit_offset(&self) -> i64 {
         self.shared.commit_offset.get()
     }
 
     /// Takes the offset of the next entry, as Go's `NextOffset`.
+    #[must_use]
     pub fn next_offset(&self) -> i64 {
         let offset = self.peek_next_offset();
         self.shared.next_offset.set(offset);
@@ -184,6 +188,7 @@ impl QuorumAckTracker {
 
     /// The offset that [`QuorumAckTracker::next_offset`] takes next, as Go's
     /// `PeekNextOffset`.
+    #[must_use]
     pub fn peek_next_offset(&self) -> i64 {
         self.shared.next_offset.get() + 1
     }
@@ -252,6 +257,7 @@ impl QuorumAckTracker {
     }
 
     /// A waiter, for a task that waits for the offsets to advance.
+    #[must_use]
     pub fn waiter(&self) -> ProgressWaiter {
         let slot = Rc::default();
         self.shared.waiters.borrow_mut().push(Rc::clone(&slot));
@@ -314,6 +320,7 @@ impl CursorAcker {
 
 /// The acker of an observer, such as a member of a split child, as Go's
 /// `NewNoOpCursorAcker`: its acknowledgments don't count for the commit offset.
+#[must_use]
 pub fn new_no_op_cursor_acker() -> CursorAcker {
     CursorAcker {
         shared: None,

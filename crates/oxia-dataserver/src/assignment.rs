@@ -164,6 +164,7 @@ impl ShardAssignmentsDispatcher {
     /// A copy that has no assignments yet, as Go's
     /// `NewShardAssignmentDispatcher`: it refuses the clients until the first
     /// arrive.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -177,6 +178,7 @@ impl ShardAssignmentsDispatcher {
     /// # Panics
     ///
     /// If `num_shards` is 0, as Go's.
+    #[must_use]
     pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
         let assignments = generate_shards(0, num_shards)
             .into_iter()
@@ -228,6 +230,7 @@ impl ShardAssignmentsDispatcher {
 
     /// Whether the assignments arrived, as Go's `Initialized`: a standalone
     /// server has them from the start.
+    #[must_use]
     pub fn initialized(&self) -> bool {
         self.shared.current.borrow().version > 0
     }
@@ -235,6 +238,7 @@ impl ShardAssignmentsDispatcher {
     /// The leader of `shard`, as the assignments name it, as Go's `GetLeader`:
     /// `None` for a shard that they don't have, or that they name no leader
     /// for, where Go's is empty, which its leader hint leaves out.
+    #[must_use]
     pub fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         let current = self.shared.current.borrow();
         let leader = current.assignments.leaders.get(&shard)?;
@@ -243,6 +247,7 @@ impl ShardAssignmentsDispatcher {
 
     /// Whether a request may name `authority`, as Go's `HasAuthority`: any in
     /// a standalone server, else one that the assignments allow.
+    #[must_use]
     pub fn has_authority(&self, authority: &str) -> bool {
         let shared = &*self.shared;
         shared.standalone
@@ -302,6 +307,7 @@ impl ShardAssignmentsDispatcher {
     }
 
     /// Whether the dispatcher is closed.
+    #[must_use]
     pub fn is_closed(&self) -> bool {
         self.shared.closed.get()
     }

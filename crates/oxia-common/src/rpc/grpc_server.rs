@@ -38,13 +38,12 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
-use std::mem;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::str;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
+use std::{mem, str};
 
 use bytes::{Buf, Bytes};
 use h2::server::SendResponse;

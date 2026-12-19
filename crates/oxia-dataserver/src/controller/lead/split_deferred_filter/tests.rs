@@ -28,21 +28,20 @@ use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
 use super::*;
-use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, become_leader, capture_logs, freeze,
     get as get_record, new_term, new_term_with_features, read_all, simulate,
 };
 use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::controller::lead::{
-    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+    IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
+    secondary_index_range_scan,
 };
 use crate::controller::statemachine::apply_log_entry;
-use crate::db::DbError;
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use crate::db::split_deferred_filter::tests::{control, step_request};
 use crate::db::tests::{notification_batch, poll_now, read_notifications, text};
-use crate::db::{Db, DeferredSplitFilter as Filter};
+use crate::db::{Db, DbError, DeferredSplitFilter as Filter};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
 use oxia_proto::replication::{LogEntryView, SnapshotResponse};
 

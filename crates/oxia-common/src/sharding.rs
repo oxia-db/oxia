@@ -40,6 +40,7 @@ pub struct Shard {
 /// # Panics
 ///
 /// If `num_shards` is 0, as Go's division by zero.
+#[must_use]
 pub fn generate_shards(base_id: i64, num_shards: u32) -> Vec<Shard> {
     let size = (u32::MAX / num_shards).wrapping_add(1);
     (0..num_shards)

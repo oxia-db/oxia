@@ -25,11 +25,13 @@ use protox::prost::Message;
 const FILES: [&str; 2] = ["client.proto", "replication.proto"];
 
 fn main() {
-    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../common/proto");
+    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+        .join("../../common/proto");
     println!("cargo:rerun-if-changed={}", dir.display());
     let descriptors = protox::compile(FILES, [&dir]).expect("protox compiles the messages");
-    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("maelstrom.binpb");
-    std::fs::write(&path, descriptors.encode_to_vec()).unwrap();
+    let path =
+        PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("maelstrom.binpb");
+    std::fs::write(&path, descriptors.encode_to_vec()).expect("OUT_DIR is writable");
     buffa_build::Config::new()
         .descriptor_set(&path)
         .files(&FILES)

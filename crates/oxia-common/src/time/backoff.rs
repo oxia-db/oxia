@@ -32,6 +32,7 @@ const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The waits before each retry, from [`DEFAULT_INITIAL_INTERVAL`], as Go's
 /// `NewBackOff`. See [`new_back_off_with_initial_interval`].
+#[must_use]
 pub fn new_back_off(runtime: &Runtime) -> ExponentialBackoff {
     new_back_off_with_initial_interval(runtime, DEFAULT_INITIAL_INTERVAL)
 }
@@ -43,6 +44,7 @@ pub fn new_back_off(runtime: &Runtime) -> ExponentialBackoff {
 /// either side, from a seed that the core's runtime draws: a simulation
 /// replays the same waits. A retry loop that starts over builds a new one, as
 /// Go's `Reset`.
+#[must_use]
 pub fn new_back_off_with_initial_interval(
     runtime: &Runtime,
     initial_interval: Duration,

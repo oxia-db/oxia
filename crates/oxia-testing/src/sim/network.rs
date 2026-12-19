@@ -65,6 +65,7 @@ impl Network {
     /// A network whose latencies and draws are of `runtime`, a runtime of the
     /// simulation that no machine's crash ends. Its writes take no time until
     /// [`set_latency`](Self::set_latency).
+    #[must_use]
     pub fn new(runtime: Runtime) -> Self {
         Network {
             shared: Rc::new(Shared {
@@ -112,6 +113,7 @@ impl Network {
     }
 
     /// What the machine of `ip` dials with.
+    #[must_use]
     pub fn dialer(&self, ip: IpAddr) -> Rc<dyn Dialer> {
         Rc::new(SimDialer {
             network: self.clone(),

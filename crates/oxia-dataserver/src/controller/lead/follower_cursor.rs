@@ -340,18 +340,21 @@ impl FollowerCursor {
     }
 
     /// The shard of the cursor, as Go's `ShardId`.
+    #[must_use]
     pub fn shard_id(&self) -> i64 {
         self.shard
     }
 
     /// The offset of the last entry sent to the follower, as Go's
     /// `LastPushed`.
+    #[must_use]
     pub fn last_pushed(&self) -> i64 {
         self.offsets.last_pushed.get()
     }
 
     /// The offset of the last entry that the follower acknowledged, as Go's
     /// `AckOffset`.
+    #[must_use]
     pub fn ack_offset(&self) -> i64 {
         self.offsets.ack_offset.get()
     }

@@ -14,6 +14,8 @@
 
 //! Runs the binary of the node, as Maelstrom does.
 
+#![allow(clippy::unwrap_used, reason = "tests and developer tools may panic")]
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 

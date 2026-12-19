@@ -18,12 +18,10 @@
 //! As in Go, a value that isn't set is the zero value of its key, and its
 //! default replaces it: a key that is `0` or empty has its default too.
 
-use std::env;
-use std::fs;
-use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::{env, fs, io};
 
 use oxia_common::codec::{self, CodecError, null_as_default};
 use oxia_common::constant::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
@@ -140,6 +138,7 @@ pub struct WalOptions {
 
 impl WalOptions {
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
+    #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
         self.sync.unwrap_or(true)
     }
@@ -198,6 +197,7 @@ pub struct FeatureFlagsOptions {
 impl FeatureFlagsOptions {
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
+    #[must_use]
     pub fn is_authority_validation_enabled(&self) -> bool {
         self.authority_validation.unwrap_or(true)
     }

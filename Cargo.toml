@@ -196,6 +196,25 @@ unsafe_code = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 
+# The rules of the Google Rust style guide that clippy checks
+# (https://google.github.io/styleguide/rustguide.html), beyond its default
+# lints, which already cover `borrowed_box`, `ptr_arg`, `should_implement_trait`,
+# `new_without_default`, `wrong_self_convention` and `len_without_is_empty`.
+[workspace.lints.clippy]
+# "Prefer `expect` over `unwrap`", outside the tests (clippy.toml).
+unwrap_used = "warn"
+# "`#[must_use]` on functions" whose result a caller can't ignore.
+must_use_candidate = "warn"
+return_self_not_must_use = "warn"
+# "Accept flexible references": `Option<&T>` rather than `&Option<T>`.
+ref_option = "warn"
+# "Don't use glob imports", but `use super::*` in the tests.
+wildcard_imports = "warn"
+# "Avoid `Iterator::for_each`" where a `for` loop does.
+needless_for_each = "warn"
+# "Prefer `format!`" to `+` for concatenation.
+string_add = "warn"
+
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]

@@ -84,6 +84,7 @@ impl Encoder {
     }
 
     /// The name of the encoding, as a shard's database records it.
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Hierarchical => "hierarchical",
@@ -136,6 +137,7 @@ impl Encoder {
     }
 
     /// Whether an encoded key is an internal key.
+    #[must_use]
     pub fn is_internal_key(self, encoded: &[u8]) -> bool {
         match self {
             Self::Hierarchical => encoded.first().is_some_and(|b| b & 0x80 != 0),
@@ -150,6 +152,7 @@ impl Encoder {
     /// lets an upper bound leave it out. So it is with the hierarchical
     /// encoder, but not with the natural one, where a user key is stored as it
     /// is and can sort after the internal keys.
+    #[must_use]
     pub fn internal_key_range(self) -> (&'static [u8], Option<&'static [u8]>) {
         match self {
             Self::Hierarchical => (HIERARCHICAL_INTERNAL_KEY_START, None),
@@ -164,6 +167,7 @@ impl Encoder {
     ///
     /// A scan builds them once: they allocate once, for their bounds, and
     /// nothing after.
+    #[must_use]
     pub fn prefix_ranges(self, prefix: &[u8]) -> PrefixRanges {
         // Room for both bounds, neither of which is longer than the encoded
         // prefix, so that the buffer never grows
@@ -292,6 +296,7 @@ impl PrefixRanges {
     /// `[lower, upper)`, from the start of the first range to the end of the
     /// last one. `upper` is `None` when the last range runs to the end of the
     /// keyspace.
+    #[must_use]
     pub fn bounds(&self) -> (&[u8], Option<&[u8]>) {
         match self.upper {
             Some(at) => (&self.bounds[..at], Some(&self.bounds[at..])),
@@ -301,6 +306,7 @@ impl PrefixRanges {
 
     /// Whether an encoded key within the [bounds](Self::bounds) is in one of
     /// the ranges, which means that it starts with the prefix.
+    #[must_use]
     pub fn contains(&self, encoded: &[u8]) -> bool {
         let (lower, _) = self.bounds();
         match self.encoder {

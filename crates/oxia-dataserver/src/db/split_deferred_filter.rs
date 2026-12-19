@@ -93,6 +93,7 @@ impl DeferredSplitFilter {
     /// Go's `keeps`: the hash of its partition key places it, if it has one, or
     /// the hash of its key. An internal key, such as the key of a session, is
     /// no record, and is kept.
+    #[must_use]
     pub fn keeps(&self, key: &[u8], entry: &StorageEntryView<'_>) -> bool {
         if key.starts_with(INTERNAL_KEY_PREFIX) {
             return true;
@@ -112,6 +113,7 @@ impl DeferredSplitFilter {
     }
 
     /// The child's hash range.
+    #[must_use]
     pub fn hash_range(&self) -> HashRange {
         HashRange {
             min: self.min_hash,
@@ -342,16 +344,19 @@ impl<F: Fs> KeptRecordsIter<F> {
     }
 
     /// Whether it is on a record.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.it.is_valid()
     }
 
     /// The key of the record it is on.
+    #[must_use]
     pub fn key(&self) -> &[u8] {
         self.it.key()
     }
 
     /// The value of the record it is on.
+    #[must_use]
     pub fn value(&self) -> &[u8] {
         self.it.value()
     }

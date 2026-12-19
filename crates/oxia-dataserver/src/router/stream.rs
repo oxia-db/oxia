@@ -177,6 +177,7 @@ pub struct Streams {
 impl Streams {
     /// The streams of `core`, which has none yet, with the senders to the
     /// `inboxes` of all the cores, in order.
+    #[must_use]
     pub fn new(core: CoreId, inboxes: Vec<Sender<ToCore>>) -> Rc<Self> {
         let halves = inboxes.iter().map(|_| RefCell::default()).collect();
         Rc::new(Streams {
@@ -482,6 +483,7 @@ pub struct ShardEnd {
 
 impl ShardEnd {
     /// The head of the call.
+    #[must_use]
     pub fn head(&self) -> &Open {
         &self.head
     }

@@ -23,6 +23,7 @@ mod tests;
 
 /// The leader of the first shard of the default namespace in `assignments`,
 /// the one shard of a Maelstrom run, or None if they name none.
+#[must_use]
 pub fn get_default_namespace_leader(assignments: &ShardAssignments) -> Option<&str> {
     let namespace = assignments.namespaces.get(DEFAULT_NAMESPACE)?;
     let leader = &namespace.assignments.first()?.leader;

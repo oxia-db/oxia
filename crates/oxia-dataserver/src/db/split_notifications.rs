@@ -71,6 +71,7 @@ pub struct InheritedNotificationsSplit {
 /// space knows that it is on that side of the split, and delivers its own
 /// range. Any other child delivers all the notifications: the subscriber gets
 /// those of its range twice, rather than miss the others.
+#[must_use]
 pub fn split_notifications_range(
     child_range: &HashRange,
     parent_range: Option<&HashRange>,
@@ -96,6 +97,7 @@ pub fn split_notifications_range(
 /// max_hash]`, as Go's `withSplit`: of the batches that its parent inherited,
 /// those in the range of the parent that are in this range too, and of the
 /// batches of the parent, those in this range, up to the batch it writes first.
+#[must_use]
 pub fn with_split(
     in_: &[InheritedNotificationsSplit],
     min_hash: u32,
@@ -119,6 +121,7 @@ pub fn with_split(
 
 /// Whether the child hasn't written a batch of its own since its last split,
 /// as Go's `open`.
+#[must_use]
 pub fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
     in_.last()
         .is_some_and(|split| split.last_offset == INHERITED_NOTIFICATIONS_OPEN)
@@ -126,6 +129,7 @@ pub fn is_open(in_: &[InheritedNotificationsSplit]) -> bool {
 
 /// The inherited notifications of a child whose batches of the last split end
 /// at `last_offset`, as Go's `closedAt`.
+#[must_use]
 pub fn closed_at(in_: &[InheritedNotificationsSplit], last_offset: i64) -> InheritedNotifications {
     let mut res = in_.to_vec();
     if let Some(last) = res.last_mut() {

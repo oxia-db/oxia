@@ -21,9 +21,8 @@
 //! Go's `common/commonio` replaces it: through a temporary file, synced, then
 //! renamed into place, and the directory synced.
 
-use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};

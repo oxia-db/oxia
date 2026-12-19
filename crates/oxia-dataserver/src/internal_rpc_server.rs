@@ -17,8 +17,7 @@
 //! leaders of other servers. The router has answered the others.
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::METADATA_NAMESPACE;
-use oxia_common::constant::ProtocolError;
+use oxia_common::constant::{METADATA_NAMESPACE, ProtocolError};
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,

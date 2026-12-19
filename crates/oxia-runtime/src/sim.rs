@@ -15,15 +15,14 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::fmt;
 use std::future::Future;
-use std::mem;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fmt, mem};
 
 use crate::rng::Rng;
 use crate::runtime::Runtime;
@@ -66,6 +65,7 @@ struct Shared {
 
 impl Simulation {
     /// A simulation whose every choice follows from `seed`.
+    #[must_use]
     pub fn new(seed: u64) -> Self {
         Simulation {
             sim: Handle(
@@ -85,12 +85,14 @@ impl Simulation {
     }
 
     /// The runtime of one more core, with random numbers of its own.
+    #[must_use]
     pub fn runtime(&self) -> Runtime {
         self.sim.runtime()
     }
 
     /// A node: a machine whose cores' runtimes come from [`Node::runtime`], and
     /// whose tasks [`Node::crash`] ends together.
+    #[must_use]
     pub fn node(&self) -> Node {
         let mut crashed = self.sim.0.crashed.borrow_mut();
         crashed.push(false);
@@ -100,6 +102,7 @@ impl Simulation {
     }
 
     /// The simulated time.
+    #[must_use]
     pub fn now(&self) -> Instant {
         self.sim.now()
     }
@@ -177,6 +180,7 @@ pub struct Node {
 
 impl Node {
     /// The runtime of one more core of the node, with random numbers of its own.
+    #[must_use]
     pub fn runtime(&self) -> Runtime {
         self.sim.runtime()
     }
@@ -311,7 +315,11 @@ impl Handle {
 
     /// Takes one of the woken tasks, the one that the seed picks.
     fn next_woken(&self) -> Option<TaskId> {
-        let mut woken = self.0.woken.lock().unwrap();
+        let mut woken = self
+            .0
+            .woken
+            .lock()
+            .expect("no task panics holding the woken tasks");
         if woken.is_empty() {
             return None;
         }
@@ -470,7 +478,10 @@ impl Wake for TaskWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         if !self.queued.swap(true, Ordering::Relaxed) {
-            self.woken.lock().unwrap().push(self.id);
+            self.woken
+                .lock()
+                .expect("no task panics holding the woken tasks")
+                .push(self.id);
         }
     }
 }

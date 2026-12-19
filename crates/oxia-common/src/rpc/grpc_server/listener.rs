@@ -197,6 +197,7 @@ impl GrpcServer {
     }
 
     /// The port that the server listens on.
+    #[must_use]
     pub fn port(&self) -> u16 {
         self.address.port()
     }

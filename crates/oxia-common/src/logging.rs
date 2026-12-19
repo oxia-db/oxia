@@ -95,6 +95,7 @@ pub fn reconfigure_logger(options: &LogOptions) -> bool {
 
 /// The level that `level` names, whatever its case, as Go's `ParseLogLevel`:
 /// one of `debug`, `info`, `warn` and `error`.
+#[must_use]
 pub fn parse_log_level(level: &str) -> Option<Level> {
     [Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]
         .into_iter()

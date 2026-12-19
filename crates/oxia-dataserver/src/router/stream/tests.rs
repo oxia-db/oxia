@@ -17,13 +17,12 @@
 
 use std::cell::Cell;
 use std::future::pending;
-use std::iter;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Wake;
-use std::thread;
 use std::time::Duration;
+use std::{iter, thread};
 
 use http::HeaderValue;
 use oxia_alloc_counter::allocations;

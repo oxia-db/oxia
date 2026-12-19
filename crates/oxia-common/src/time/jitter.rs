@@ -22,6 +22,7 @@ use oxia_runtime::Runtime;
 /// max_deviation)` with the random numbers of `runtime`, as Go's `Jitter`:
 /// `interval` itself if `max_deviation` is zero. The draw has a precision of
 /// a nanosecond, and saturates at zero and at the largest duration.
+#[must_use]
 pub fn jitter(runtime: &Runtime, interval: Duration, max_deviation: Duration) -> Duration {
     if max_deviation.is_zero() {
         return interval;

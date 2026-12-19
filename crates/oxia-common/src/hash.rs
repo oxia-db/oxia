@@ -18,6 +18,7 @@ use twox_hash::XxHash3_64;
 
 /// The hash of `key` that places it in a shard, as Go's `Xxh332`: the low 32
 /// bits of its 64-bit XXH3.
+#[must_use]
 pub fn xxh332(key: &[u8]) -> u32 {
     XxHash3_64::oneshot(key) as u32
 }

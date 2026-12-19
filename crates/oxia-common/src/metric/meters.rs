@@ -24,6 +24,7 @@ pub const METER_NAME: &str = "oxia";
 
 /// The meter of Oxia's metrics, as Go's `GetMeter`: on the provider of the
 /// process, [`meter_provider`].
+#[must_use]
 pub fn get_meter() -> &'static nanometer::Meter {
     static METER: LazyLock<nanometer::Meter> =
         LazyLock::new(|| nanometer::Meter::new(meter_provider(), METER_NAME));
@@ -31,6 +32,7 @@ pub fn get_meter() -> &'static nanometer::Meter {
 }
 
 /// The labels of the metrics of a shard, as Go's `LabelsForShard`.
+#[must_use]
 pub fn labels_for_shard(namespace: &str, shard: i64) -> [KeyValue; 2] {
     [
         KeyValue::new("shard", shard),

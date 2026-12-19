@@ -57,6 +57,7 @@ pub enum Kind {
 impl Kind {
     /// Whether the request is a stream of messages, which may come late, or
     /// never: a call to such a method is routed from its headers.
+    #[must_use]
     pub fn client_streaming(self) -> bool {
         matches!(self, Kind::ClientStreaming | Kind::BidiStreaming)
     }

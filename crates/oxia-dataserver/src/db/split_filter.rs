@@ -59,6 +59,7 @@ pub struct SplitFilter {
 
 impl SplitFilter {
     /// The child's hash range.
+    #[must_use]
     pub fn hash_range(&self) -> HashRange {
         HashRange {
             min: self.min_hash,
@@ -275,6 +276,7 @@ pub(crate) fn is_hash_in_range(hash: u32, hash_range: &HashRange) -> bool {
 ///   deletion by its partition key without sending it, so a record could
 ///   come back. With one, even empty, it goes by its hash.
 /// - The range deletions are kept.
+#[must_use]
 pub fn filter_write_request_for_split<'a>(
     mut request: WriteRequestView<'a>,
     hash_range: &HashRange,

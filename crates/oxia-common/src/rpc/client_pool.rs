@@ -65,6 +65,7 @@ impl ClientPool {
     /// `NewClientPool`, and whose calls each carry the metadata of `metadata`
     /// too, as with `MetadataInjectionDialOptions`. The authentication of the
     /// calls, which the data server's pools don't have, isn't ported.
+    #[must_use]
     pub fn new(
         runtime: &Runtime,
         tls: Option<ClientTlsConfig>,

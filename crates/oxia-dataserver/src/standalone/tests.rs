@@ -22,8 +22,9 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::auth::AuthOptions;
-use oxia_common::rpc::auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
+use oxia_common::rpc::auth::{
+    AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX,
+};
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::security::TlsOptions;

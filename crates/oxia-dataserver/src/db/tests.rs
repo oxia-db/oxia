@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
 use std::future::poll_fn;
-use std::io;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
+use std::{fs, io};
 
 use buffa::{Message, MessageView};
 use oxia_alloc_counter::allocations;
@@ -3065,7 +3064,7 @@ fn test_db_process_write_allocations() {
             }
             // The notification batch is encoded into a buffer of its own
             batch.put(keys[4], &values[4])?;
-            batch.checksum(Checksum(0));
+            let _ = batch.checksum(Checksum(0));
             put(&mut batch, 5)?;
             batch.commit().await
         };

@@ -43,6 +43,7 @@ impl Counter {
 ///
 /// It takes a lock and allocates: it is created when what it measures is,
 /// not for each operation.
+#[must_use]
 pub fn new_counter(
     name: &'static str,
     description: &'static str,
@@ -87,6 +88,7 @@ impl UpDownCounter {
 /// An up-down counter named `name`, of the series of `labels`, as Go's
 /// `NewUpDownCounter`, which the exporter gives as a gauge. As
 /// [`new_counter`], it takes a lock and allocates.
+#[must_use]
 pub fn new_up_down_counter(
     name: &'static str,
     description: &'static str,

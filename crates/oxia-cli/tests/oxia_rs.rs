@@ -14,6 +14,8 @@
 
 //! The `oxia-rs` binary, run as a process.
 
+#![allow(clippy::unwrap_used, reason = "tests and developer tools may panic")]
+
 use std::process::{Command, Output};
 
 fn oxia_rs(args: &[&str]) -> Output {

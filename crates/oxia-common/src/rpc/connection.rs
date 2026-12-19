@@ -31,15 +31,13 @@
 //! Not ported yet: the authentication of the calls.
 
 use std::cell::{Cell, RefCell};
-use std::fmt;
 use std::future::{Future, poll_fn};
-use std::io;
 use std::marker::PhantomData;
 use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
-use std::str;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
+use std::{fmt, io, str};
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;

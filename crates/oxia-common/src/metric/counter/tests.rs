@@ -28,7 +28,7 @@ fn test_counter_exported_data() {
     let ops = new_counter("test_counter_ops", "ops", Unit::NONE, &shard1);
     let ops2 = new_counter("test_counter_ops", "ops", Unit::NONE, &shard2);
     let active = new_up_down_counter("test_counter_active", "active", Unit::NONE, &shard1);
-    new_counter("test_counter_untouched", "untouched", Unit::NONE, &shard1);
+    let _ = new_counter("test_counter_untouched", "untouched", Unit::NONE, &shard1);
     let text = gather();
     assert_eq!(sample(&text, "test_counter_ops_total", &shard1), Some(0.0));
     assert_eq!(

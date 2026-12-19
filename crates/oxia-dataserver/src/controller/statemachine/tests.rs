@@ -78,7 +78,7 @@ fn test_apply_log_entry_deferred_split_filter() {
         };
         apply_put(&db, 1, 0, put("d", "parent")).await;
         let filter = db::DeferredSplitFilter {
-            max_hash: 0x7FFF_FFFF,
+            max_hash: 0x7fff_ffff,
             parent_term: 1,
             ..Default::default()
         };
@@ -197,7 +197,7 @@ fn test_apply_log_entry_split_filter() {
         let db = stores.open(Encoder::Natural).await;
         let filter = db::SplitFilter {
             min_hash: 0,
-            max_hash: 0x7FFF_FFFF,
+            max_hash: 0x7fff_ffff,
             parent_term: 1,
         };
         db.set_split_filter(filter, 0).await.unwrap();
@@ -721,7 +721,7 @@ fn whole() -> HashRange {
 fn lower_half() -> HashRange {
     HashRange {
         min: 0,
-        max: 0x7FFF_FFFF,
+        max: 0x7fff_ffff,
         ..HashRange::default()
     }
 }

@@ -16,14 +16,13 @@
 //! fake shards, on the same core and on others.
 
 use std::cell::{Cell, RefCell};
-use std::iter;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
-use std::thread;
 use std::time::Duration;
+use std::{iter, thread};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;

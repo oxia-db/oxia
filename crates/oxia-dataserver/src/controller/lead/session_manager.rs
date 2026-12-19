@@ -227,6 +227,7 @@ impl SessionMetrics {
 impl SessionManager {
     /// A manager without sessions, whose metrics have `labels`: those of
     /// its shard.
+    #[must_use]
     pub fn new(labels: &[KeyValue]) -> Self {
         SessionManager {
             sessions: HashMap::new(),

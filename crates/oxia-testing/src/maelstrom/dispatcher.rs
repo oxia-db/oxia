@@ -19,10 +19,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io;
-use std::mem;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::{io, mem};
 
 use oxia_runtime::Runtime;
 use serde::Serialize;

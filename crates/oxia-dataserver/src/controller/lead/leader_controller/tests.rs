@@ -47,10 +47,8 @@ use crate::controller::lead::secondary_indexes::tests::{
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
 use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
-use crate::db::kvstore::BATCH_GET_NEW_ITER;
-use crate::db::kvstore::GetBuf;
 use crate::db::kvstore::tests::{kv_metric, metric};
-use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
+use crate::db::kvstore::{BATCH_GET_NEW_ITER, Factory, FactoryOptions, GetBuf, StoreEnv};
 use crate::db::tests::{Logs, feature_enable, get_value, index, put, put_raw, puts};
 use crate::db::{NoOpCallback, Rejection, read_checkpoint};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
