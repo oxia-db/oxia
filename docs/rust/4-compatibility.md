@@ -338,7 +338,11 @@ throughput with one shard, and more with many shards on a core, with a lower p99
 
 The Go log never syncs its directory, so a segment it has just created or deleted may
 not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
-changes no file, only when one is certain to be there.
+changes no file, only when one is certain to be there. It syncs a segment and its
+directory before the first entries it acknowledges after each open of the segment, not
+only after the open that creates it: an earlier open may have created it and closed it
+before any sync, as a shard's controllers do when a new term makes a server a
+follower.
 
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
