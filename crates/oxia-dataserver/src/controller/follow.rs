@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The follower of a shard, as `oxiad/dataserver/controller/follow` is in Go.
-//!
-//! The buffer of the entries that it appended and hasn't applied yet,
+//! The follower of a shard, as `oxiad/dataserver/controller/follow` is in Go:
+//! [`follower_controller::FollowerController`], which takes the terms that the
+//! coordinator gives it and truncates its log to the head of the leader, and
+//! the buffer of the entries that it appended and hasn't applied yet,
 //! [`appended_entries::AppendedEntries`].
 //!
-//! Not ported yet: the follower controller and the log synchronizer.
+//! Not ported yet: the log synchronizer.
 
 pub mod appended_entries;
+pub mod follower_controller;

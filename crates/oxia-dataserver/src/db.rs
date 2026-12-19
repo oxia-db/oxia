@@ -409,14 +409,29 @@ impl<F: Fs> Db<F> {
     /// Stops the notifications trimmer, once its pass in progress ends, then
     /// flushes the store and closes it.
     pub async fn close(self) -> Result<(), DbError> {
+        self.into_kv().await.close().await
+    }
+
+    /// Closes the store and removes its files, as Go's `Delete`.
+    pub async fn delete(self) -> Result<(), DbError> {
+        self.into_kv().await.delete().await
+    }
+
+    async fn into_kv(self) -> Kv<F> {
         let Db {
             kv,
             notifications_trimmer,
             ..
         } = self;
         notifications_trimmer.close().await;
-        let kv = Rc::into_inner(kv).expect("only the stopped trimmer borrowed the store");
-        kv.close().await
+        Rc::into_inner(kv).expect("only the stopped trimmer borrowed the store")
+    }
+
+    /// Makes the batches committed durable, as Go's `Flush`: the log's
+    /// trimming flushes the database before it removes the entries that the
+    /// database applied.
+    pub async fn flush(&self) -> Result<(), DbError> {
+        self.kv.flush().await
     }
 
     /// The statistics of the shard, as Go's `Stats`: the bytes that the files of
