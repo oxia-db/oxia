@@ -577,6 +577,7 @@ TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver
 TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rf1" }
 TestLeaderController_Write = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write" }
 TestLeaderController_RejectedWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_rejected_write" }
+TestLeaderController_GetSequenceUpdates = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_get_sequence_updates" }
 TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_write_larger_than_wal_segment" }
 TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
 TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }

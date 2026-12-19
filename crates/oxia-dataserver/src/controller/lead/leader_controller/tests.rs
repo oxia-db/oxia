@@ -16,8 +16,8 @@ use buffa::Message;
 use oxia_common::rpc::grpc::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView,
-    GetResponse, KeyComparisonType, NotificationBatch, NotificationType, PutRequest, ReadRequest,
-    SecondaryIndex, Status,
+    GetResponse, GetSequenceUpdatesRequestView, KeyComparisonType, NotificationBatch,
+    NotificationType, PutRequest, ReadRequest, SecondaryIndex, Status,
 };
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use oxia_proto::proto::StorageEntry;
@@ -2189,6 +2189,49 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
 
 pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
 
+#[test]
+fn test_leader_controller_get_sequence_updates() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.write(puts(vec![sequential(1), sequential(2), sequential(3)]))
+            .await
+            .unwrap();
+
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let mut waiter = lc.get_sequence_updates(&request).await.unwrap();
+        let mut key = Vec::new();
+        assert!(waiter.receive(&mut key).await);
+        assert_eq!(key, format!("a-{:020}", 6).into_bytes());
+
+        lc.write(puts(vec![sequential(5)])).await.unwrap();
+        assert!(waiter.receive(&mut key).await);
+        assert_eq!(key, format!("a-{:020}", 11).into_bytes());
+
+        lc.close().await.unwrap();
+        assert!(!waiter.receive(&mut key).await);
+    });
+}
+
+#[test]
+fn test_leader_controller_get_sequence_updates_not_leader() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let request = GetSequenceUpdatesRequestView {
+            shard: SHARD,
+            key: b"a",
+            ..GetSequenceUpdatesRequestView::default()
+        };
+        let err = lc.get_sequence_updates(&request).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
 pub(crate) struct Env {
     kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
@@ -2901,5 +2944,13 @@ impl Env {
             }
         });
         (Subscription { _task: task, ended }, batches)
+    }
+}
+
+fn sequential(delta: u64) -> PutRequest {
+    PutRequest {
+        sequence_key_delta: vec![delta],
+        partition_key: Some("x".into()),
+        ..put("a", [0])
     }
 }
