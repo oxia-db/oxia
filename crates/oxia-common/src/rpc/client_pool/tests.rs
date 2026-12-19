@@ -16,7 +16,9 @@ use bytes::Bytes;
 use http::HeaderMap;
 
 use super::*;
-use crate::rpc::connection::tests::{Fake, Health, UNARY, run, start, until};
+use oxia_runtime::Simulation;
+
+use crate::rpc::connection::tests::{Fake, Health, MemoryDialer, UNARY, run, start, until};
 use crate::rpc::grpc::Code;
 
 #[test]
@@ -50,6 +52,24 @@ fn test_client_pool_keeps_connection_when_health_is_serving() {
 #[test]
 fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
     keeps_connection(Health::Unimplemented, Duration::from_millis(100));
+}
+
+#[test]
+fn test_client_pool_with_dialer_dials_through_it() {
+    let simulation = Simulation::new(0);
+    let runtime = simulation.runtime();
+    simulation.block_on(async {
+        let dialer = MemoryDialer::new(&runtime);
+        let pool =
+            ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
+        let connection = pool.get_replication_rpc("follower:6649").unwrap();
+        let message = Bytes::from_static(b"replicated");
+        let response = connection
+            .invoke(UNARY, message.clone(), HeaderMap::new(), None)
+            .await;
+        assert_eq!(response, Ok(message));
+        assert_eq!(dialer.dials(), ["follower:6649"]);
+    });
 }
 
 #[test]
@@ -167,6 +187,7 @@ async fn pool_with_connection(
         None,
         None,
         pool.remove_connection_callback(),
+        Rc::new(TcpDialer),
         Duration::from_millis(10),
         ping_timeout,
     )
