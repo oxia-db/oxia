@@ -1462,10 +1462,7 @@ pub(crate) async fn answer(response: ResponseFuture) -> Answer {
     };
     let status = (
         field("grpc-status").unwrap(),
-        // Decoded: grpc-compio percent-encodes spaces, and leaves out an empty one
-        oxia_common::rpc::grpc::decode_message(
-            field("grpc-message").unwrap_or_default().as_bytes(),
-        ),
+        field("grpc-message").unwrap(),
         field("grpc-status-details-bin")
             .as_deref()
             .map(decode_details),

@@ -32,9 +32,6 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::*;
 use crate::rpc::auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 use crate::rpc::grpc_server::tests::{Echo, OK, answer, frame, grpc_request};
-
-/// An answer of `Ok` from grpc-compio, which sends no empty message.
-const COMPIO_OK: &str = r#"grpc-status="0""#;
 use crate::rpc::tcp::{TcpIo, TlsIo};
 use crate::security::TlsOptions;
 use crate::security::tests::TempDir;
@@ -49,7 +46,7 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
         let requests = connect(&runtime, server.port()).await;
         let message: Bytes = (0..1 << 20).map(|i: u32| i as u8).collect();
         let answered = call(&requests, unary(), &message).await;
-        assert_eq!(answered, (vec![message], COMPIO_OK.to_owned()));
+        assert_eq!(answered, (vec![message], OK.to_owned()));
         server.close().await;
     });
 }
@@ -82,18 +79,17 @@ fn test_grpc_server_serve_checks_the_token_of_each_call() {
         let answered = call(&requests, with_token("good"), b"hello").await;
         assert_eq!(
             answered,
-            (vec![Bytes::from_static(b"hello")], COMPIO_OK.to_owned())
+            (vec![Bytes::from_static(b"hello")], OK.to_owned())
         );
 
         let (messages, status) = call(&requests, unary(), b"hello").await;
         assert!(messages.is_empty());
-        // grpc-compio percent-encodes the spaces of a message, which grpc-go leaves
-        let expected = r#"grpc-status="16" grpc-message="unauthenticated:%20empty%20token""#;
+        let expected = r#"grpc-status="16" grpc-message="unauthenticated: empty token""#;
         assert_eq!(status, expected);
 
         let (messages, status) = call(&requests, with_token("bad"), b"hello").await;
         assert!(messages.is_empty());
-        let expected = r#"grpc-status="16" grpc-message="bad%20token:%20unauthenticated""#;
+        let expected = r#"grpc-status="16" grpc-message="bad token: unauthenticated""#;
         assert_eq!(status, expected);
         server.close().await;
     });
@@ -157,7 +153,7 @@ fn test_grpc_server_start_binds_as_go() {
             assert_eq!(server.address.ip(), ip, "{bind_address}");
             let requests = connect(&runtime, server.port()).await;
             let answered = call(&requests, unary(), b"hi").await;
-            assert_eq!(answered.1, COMPIO_OK, "{bind_address}");
+            assert_eq!(answered.1, OK, "{bind_address}");
             let other = Socket::new(Domain::for_address(server.address), Type::STREAM, None);
             let other = other.unwrap();
             other.set_reuse_port(true).unwrap();
@@ -250,7 +246,7 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
         let answered = gated.await;
         assert_eq!(
             answered,
-            (vec![Bytes::from("opened")], COMPIO_OK.to_owned())
+            (vec![Bytes::from("opened")], OK.to_owned())
         );
         server.close().await;
     });
@@ -274,7 +270,7 @@ fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
             let answered = call(&requests, unary(), message).await;
             assert_eq!(
                 answered,
-                (vec![Bytes::copy_from_slice(message)], COMPIO_OK.to_owned())
+                (vec![Bytes::copy_from_slice(message)], OK.to_owned())
             );
         }
         for server in servers {
@@ -362,7 +358,7 @@ fn test_grpc_server_close_waits_for_the_calls() {
         let answered = gated.await;
         assert_eq!(
             answered,
-            (vec![Bytes::from("opened")], COMPIO_OK.to_owned())
+            (vec![Bytes::from("opened")], OK.to_owned())
         );
         closing.await;
         assert!(closed.get());
@@ -489,11 +485,11 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
         let server = start(&runtime, "127.0.0.1:0").await;
         let port = server.port();
         let requests = connect(&runtime, port).await;
-        assert_eq!(call(&requests, unary(), b"before").await.1, COMPIO_OK);
+        assert_eq!(call(&requests, unary(), b"before").await.1, OK);
         drop(server);
         until(&runtime, || StdListener::bind(("127.0.0.1", port)).is_ok()).await;
         let answered = call(&requests, unary(), b"after").await;
-        assert_eq!(answered, (vec![Bytes::from("after")], COMPIO_OK.to_owned()));
+        assert_eq!(answered, (vec![Bytes::from("after")], OK.to_owned()));
     });
 }
 
@@ -545,7 +541,7 @@ fn test_grpc_server_logs_as_go() {
             };
             until(&runtime, failed).await;
             let requests = connect(&runtime, port).await;
-            assert_eq!(call(&requests, unary(), b"hi").await.1, COMPIO_OK);
+            assert_eq!(call(&requests, unary(), b"hi").await.1, OK);
             server.close().await;
             port
         });
@@ -629,7 +625,7 @@ fn retries_temporary_errors() {
             let answered = call(&requests, unary(), b"accepted").await;
             assert_eq!(
                 answered,
-                (vec![Bytes::from("accepted")], COMPIO_OK.to_owned())
+                (vec![Bytes::from("accepted")], OK.to_owned())
             );
 
             // The next accept that fails waits 5 ms again

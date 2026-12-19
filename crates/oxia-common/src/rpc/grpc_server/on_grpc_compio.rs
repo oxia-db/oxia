@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use grpc_compio::server::Call as CompioCall;
 use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
-use http::{Request, Uri};
+use http::Request;
 use oxia_runtime::Instant;
 
 use super::{Call, Requests, RequestsInner, Responses, ResponsesInner, Service};
@@ -33,7 +33,7 @@ pub(super) struct Adapter<S>(pub(super) Rc<S>);
 
 impl<S: Service> grpc_compio::server::Service for Adapter<S> {
     async fn call(&self, mut call: CompioCall) -> grpc_compio::Status {
-        let uri = call.method().parse::<Uri>().unwrap_or_default();
+        let uri = call.uri().clone();
         let deadline = call.deadline().map(Instant::from_std);
         let peer = call.remote_addr();
         let (headers, _) = call.take_parts();

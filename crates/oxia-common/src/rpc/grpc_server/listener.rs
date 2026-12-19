@@ -161,16 +161,16 @@ impl GrpcServer {
         service: Rc<S>,
         tls: Option<Arc<ServerConfig>>,
     ) -> GrpcServer {
-        let service = Rc::new(OnRuntime {
-            runtime: runtime.clone(),
-            service,
-        });
         let listener =
             grpc_compio::transport::Listener::from_std(socket).expect("a socket that listens");
         let mut server = grpc_compio::transport::Server::builder()
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .handshake_timeout(HANDSHAKE_TIMEOUT)
+            .tcp_keepalive(Some(crate::rpc::tcp::go_keepalive()))
+            // A panic stops the core, as that of any of its tasks does: the
+            // shards of the call may be half-updated
+            .handler_panics(grpc_compio::transport::HandlerPanics::Propagate)
             .observer(super::on_grpc_compio::GoMetrics);
         if let Some(tls) = tls {
             let tls = grpc_compio::transport::ServerTlsConfig::from_rustls(tls);
@@ -425,23 +425,6 @@ fn log_failure(peer: SocketAddr, served: Result<(), ConnectionError>) {
         // grpc-go logs these at its level of information, which it doesn't
         // print unless asked to
         tracing::debug!(%peer, %error, "Connection failed");
-    }
-}
-
-/// A service whose calls grpc-compio runs, as tasks of `runtime`: the panic of
-/// one stops the core, as that of any of its tasks does.
-struct OnRuntime<S> {
-    runtime: Runtime,
-    service: Rc<S>,
-}
-
-impl<S: Service> Service for OnRuntime<S> {
-    async fn call<'a>(&'a self, call: Call<'a>) -> Status {
-        self.runtime.record_panics(self.service.call(call)).await
-    }
-
-    fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        self.service.rpc_type(method)
     }
 }
 

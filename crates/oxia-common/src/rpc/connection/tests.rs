@@ -244,7 +244,9 @@ fn test_connection_invoke_refuses_a_malformed_method() {
     run(|runtime| async move {
         let connection = connect(&runtime, "127.0.0.1:1");
         let status = invoke(&connection, "no slash").await.unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
+        // grpc-go sends the path, and its server refuses it as unimplemented;
+        // grpc-compio refuses it up front, with the same code
+        assert_eq!(status.code(), Code::Unimplemented, "{status}");
         let supplier: MetadataValueSupplier =
             Rc::new(|| HashMap::from([("bad key".to_owned(), String::new())]));
         let connection = Connection::new(

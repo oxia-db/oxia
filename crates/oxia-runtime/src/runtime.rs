@@ -175,16 +175,6 @@ impl Runtime {
         })
     }
 
-    /// Runs `future`, which another executor polls on this thread, such as
-    /// grpc-compio's for the calls it serves, as a task of this runtime: its
-    /// panic ends the thread's run too, as [`spawn`](Self::spawn) says.
-    pub async fn record_panics<F: Future>(&self, future: F) -> F::Output {
-        match &self.backend {
-            Backend::Compio(panics) => recorded(Rc::clone(panics), future).await,
-            Backend::Sim(_) => future.await,
-        }
-    }
-
     /// A random number.
     #[must_use]
     pub fn random_u64(&self) -> u64 {

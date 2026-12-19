@@ -34,6 +34,13 @@ const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
     .with_interval(Duration::from_secs(15))
     .with_retries(9);
 
+/// [`KEEPALIVE`], for the connections that grpc-compio accepts and dials.
+pub(crate) fn go_keepalive() -> grpc_compio::transport::TcpKeepalive {
+    grpc_compio::transport::TcpKeepalive::new(Duration::from_secs(15))
+        .interval(Duration::from_secs(15))
+        .retries(9)
+}
+
 /// Sets the options that Go sets on the connections that it accepts and dials:
 /// `TCP_NODELAY`, without which a small message waits for the peer's delayed
 /// acknowledgement, and TCP keep-alive. As Go does, it ignores their failure:

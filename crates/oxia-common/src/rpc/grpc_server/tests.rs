@@ -961,12 +961,11 @@ pub(super) async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
         Err(error) => panic!("{error}"),
     };
     let status = trailers.as_ref().unwrap_or(&head.headers);
-    let code = &status[GRPC_STATUS];
-    // grpc-compio leaves out an empty message, where grpc-go sends one
-    let message = status
-        .get(GRPC_MESSAGE)
-        .map_or_else(String::new, |message| format!(" grpc-message={message:?}"));
-    (messages, format!("grpc-status={code:?}{message}"))
+    let (code, message) = (&status[GRPC_STATUS], &status[GRPC_MESSAGE]);
+    (
+        messages,
+        format!("grpc-status={code:?} grpc-message={message:?}"),
+    )
 }
 
 /// A connection of h2's client to a server of `service`.

@@ -374,7 +374,7 @@ impl Connection {
             http2.close();
         }
         if let Some(channel) = &self.channel {
-            channel.close();
+            channel.shutdown();
         }
     }
 
@@ -626,6 +626,7 @@ impl Dialer for TcpDialer {
             .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
             .connect_timeout(MIN_CONNECT_TIMEOUT)
+            .tcp_keepalive(Some(tcp::go_keepalive()))
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .user_agent(USER_AGENT_VALUE)
