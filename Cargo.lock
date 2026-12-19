@@ -1715,13 +1715,18 @@ version = "0.0.0-dev"
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
+ "bytes",
  "clap",
  "clap_complete",
  "compio",
+ "http",
  "libc",
  "oxia-common",
  "oxia-dataserver",
  "oxia-proto",
+ "oxia-runtime",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",

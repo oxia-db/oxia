@@ -22,6 +22,7 @@
 
 mod common;
 mod completion;
+mod health;
 mod server;
 mod standalone;
 mod version;
@@ -71,6 +72,7 @@ enum Command {
     Server(server::Cmd),
     Standalone(standalone::Cmd),
     Completion(completion::Cmd),
+    Health(health::Cmd),
 }
 
 fn parse_log_level(level: &str) -> Result<Level, String> {
@@ -100,6 +102,7 @@ fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
         Some(Command::Server(cmd)) => cmd.exec(),
         Some(Command::Standalone(cmd)) => cmd.exec(),
+        Some(Command::Health(cmd)) => cmd.exec(),
         _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
         Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
         Some(Command::Completion(cmd)) => print(out, |out| {

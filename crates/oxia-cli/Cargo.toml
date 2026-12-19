@@ -27,21 +27,30 @@ name = "oxia-rs"
 path = "src/main.rs"
 
 [dependencies]
+# The messages and the call of `health`
+buffa.workspace = true
+bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 # SIGINT and SIGTERM, which shut the data server down
 compio = { workspace = true, features = ["signal"] }
+http.workspace = true
 libc.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
 oxia-common.workspace = true
 oxia-dataserver.workspace = true
-# The key sorting of --key-sorting
+# The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
+oxia-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 # The changes of the options of --sconfig, which the data server applies
 tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+# The certificates of the TLS tests of `health`
+rcgen.workspace = true
 
 [lints]
 workspace = true

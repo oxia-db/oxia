@@ -38,6 +38,11 @@ TestNewInfoWithoutBuildInfo = { not_applicable = "Go has no build information in
 TestInfoString = { ported = "oxia_rs::common::version::tests::test_info_string" }
 TestRegisterMetricExportsBuildInfo = { ported = "oxia_rs::common::version::tests::test_register_metric_exports_build_info" }
 
+["cmd/health"]
+TestHealthCmd = { ported = "oxia_rs::health::tests::test_health_cmd" }
+TestHealthCmdTLS = { ported = "oxia_rs::health::tests::test_health_cmd_tls" }
+TestHealthCmdRejectsInvalidTarget = { ported = "oxia_rs::health::tests::test_health_cmd_rejects_invalid_target" }
+
 ["cmd/server"]
 TestServer_ConfigurationLoading = { ported = "oxia_dataserver::option::tests::test_options_read" }
 TestServer_ConfigurationWithDefaults = { ported = "oxia_dataserver::option::tests::test_options_read_fills_defaults" }
