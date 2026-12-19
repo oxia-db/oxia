@@ -239,7 +239,30 @@ TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported
 TestValidateTokenWithContext = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context" }
 TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_common::rpc::auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
 TestRedactToken = { ported = "oxia_common::rpc::auth::interceptor::tests::test_redact_token" }
+TestOIDCOptions_Validate = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate" }
+TestOIDCOptionsValidateRejectsEmptyIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_options_validate" }
+TestOIDCOptions_WithDefault = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
+TestNewOIDCProvider_LegacyConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_legacy_configuration" }
+TestNewOIDCProvider_NewConfiguration = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
+TestNewOIDCProvider_WithStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_with_static_key_file" }
+TestNewOIDCProviderRejectsInvalidJSON = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_invalid_json" }
+TestNewOIDCProviderRejectsInvalidOptions = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_invalid_options" }
+TestNewOIDCProviderRejectsMissingStaticKeyFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_missing_static_key_file" }
+TestNewOIDCProviderRejectsUnreachableIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_rejects_unreachable_issuer" }
+TestOIDCProvider_Authenticate_Legacy = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_legacy_configuration" }
+TestOIDCProvider_Authenticate_PerIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
+TestOIDCProvider_Authenticate_Errors = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsUndecodablePayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonJSONPayload = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonStringIssuer = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsMissingUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
+TestOIDCProviderAuthenticateRejectsNonStringUserName = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_errors" }
 TestOIDCProviderAuthenticateReadsUserNameOfVerifiedToken = { not_applicable = "It checks go-jose's JWS JSON serialization; Rust does standard OIDC verification on jsonwebtoken, which takes the compact form only, so such a token is refused." }
+TestOIDCProviderAuthenticateReturnsVerifiedClaimsError = { not_applicable = "Go decodes the claims a second time from the verified token, an error it reaches only with a failpoint. Rust reads the user name from the claims that jsonwebtoken verified, decoded once." }
+TestOIDCProviderAuthenticateIgnoresUnsupportedIssuerKey = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_ignores_unsupported_issuer_key" }
+TestOIDCProvider_Authenticate_Cache = { ported = "oxia_common::rpc::auth::oidc::tests::test_oidc_provider_authenticate_cache" }
+TestLoadPublicKeysFromFile = { ported = "oxia_common::rpc::auth::oidc::tests::test_load_public_keys_from_file" }
+TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_common::rpc::auth::oidc::tests::test_new_oidc_provider_new_configuration" }
 
 ["oxiad/common/sharding"]
 TestGenerateShards = { ported = "oxia_common::sharding::tests::test_generate_shards" }
