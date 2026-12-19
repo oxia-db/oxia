@@ -30,7 +30,9 @@ use std::time::Duration;
 use buffa_types::google::protobuf::Int64Value;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_common::constant::{DEFAULT_NAMESPACE, METADATA_NAMESPACE, METADATA_SHARD_ID};
+use oxia_common::constant::{
+    DEFAULT_NAMESPACE, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
+};
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::connection::GenericClientStream;
 use oxia_common::rpc::grpc::Status;
@@ -185,7 +187,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         }
         let existing = self.replicate_streams.borrow().get(&key).cloned();
         let stream = existing.unwrap_or_else(|| {
-            let (stream, requests) = ReplicateServerStream::new(&msg.src, msg.body.stream_id);
+            let (stream, requests) =
+                ReplicateServerStream::new(&msg.src, msg.body.stream_id, append.term);
             self.replicate_streams
                 .borrow_mut()
                 .insert(key.clone(), Rc::clone(&stream));
@@ -424,6 +427,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
             METADATA_NAMESPACE,
             HeaderValue::from_static(DEFAULT_NAMESPACE),
         );
+        headers.insert(METADATA_TERM, HeaderValue::from(stream.term));
         let call = connection
             .new_stream(REPLICATE, RpcType::BidiStream, headers, None)
             .await
@@ -496,6 +500,8 @@ async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
 struct ReplicateServerStream {
     client: String,
     stream_id: i64,
+    /// The term of the leader, which every append of the stream carries.
+    term: i64,
     requests: mpsc::Sender<Append>,
     /// Ends the stream once dropped; the run takes its receiver.
     close: RefCell<Option<oneshot::Sender<()>>>,
@@ -506,12 +512,13 @@ struct ReplicateServerStream {
 }
 
 impl ReplicateServerStream {
-    fn new(client: &str, stream_id: i64) -> (Rc<Self>, mpsc::Receiver<Append>) {
+    fn new(client: &str, stream_id: i64, term: i64) -> (Rc<Self>, mpsc::Receiver<Append>) {
         let (requests, received) = mpsc::channel(REPLICATE_STREAM_CAPACITY);
         let (close, done) = oneshot::channel();
         let stream = ReplicateServerStream {
             client: client.to_owned(),
             stream_id,
+            term,
             requests,
             close: RefCell::new(Some(close)),
             done: RefCell::new(Some(done)),
