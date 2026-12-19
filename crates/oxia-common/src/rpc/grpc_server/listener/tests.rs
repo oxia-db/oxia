@@ -496,7 +496,7 @@ fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
     simulation.block_on(async {
         let (listener, connections) = MemoryListener::new();
         let closed = Rc::clone(&listener.closed);
-        let server = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime), None);
+        let server = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
         assert_eq!(server.port(), 6649);
         let (client, served) = tokio::io::duplex(1 << 16);
         let peer = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 40000));

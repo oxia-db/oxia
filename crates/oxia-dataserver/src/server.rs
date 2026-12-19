@@ -1273,9 +1273,9 @@ impl<L: Listener<Stream: AsyncRead + AsyncWrite + Unpin>> Ports for HostPorts<L>
         authority_validation: bool,
     ) -> Vec<GrpcServer> {
         let router = Rc::new(InternalRouter::new(Rc::clone(state), coordinator));
-        let internal = GrpcServer::serve_on(runtime, "internal", self.internal, router, None);
+        let internal = GrpcServer::serve_on(runtime, "internal", self.internal, router);
         let router = Rc::new(PublicRouter::new(Rc::clone(state), authority_validation));
-        let public = GrpcServer::serve_on(runtime, "public", self.public, router, None);
+        let public = GrpcServer::serve_on(runtime, "public", self.public, router);
         vec![public, internal]
     }
 }

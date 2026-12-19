@@ -134,20 +134,31 @@ impl GrpcServer {
 
     /// Starts a server of `service` on the connections of `listener`, which
     /// it accepts on a task of `runtime`, as [`serve`](Self::serve) does on a
-    /// socket, without TLS: the connections of a simulation, in memory.
-    pub fn serve_on<S, L>(
-        runtime: &Runtime,
-        name: &str,
-        listener: L,
-        service: Rc<S>,
-        authentication: Option<Rc<dyn AuthenticationProvider>>,
-    ) -> GrpcServer
+    /// socket, without TLS or authentication: the connections of a
+    /// simulation, in memory.
+    pub fn serve_on<S, L>(runtime: &Runtime, name: &str, listener: L, service: Rc<S>) -> GrpcServer
     where
         S: Service,
         L: Listener,
         L::Stream: AsyncRead + AsyncWrite + Unpin,
     {
-        GrpcServer::accepting(runtime, name, listener, service, Plain, authentication)
+        let address = listener.local_addr();
+        let closing = Rc::<Closing>::default();
+        let accepting = runtime.spawn(accept_loop(
+            runtime.clone(),
+            name.to_owned(),
+            address,
+            listener,
+            service,
+            Rc::clone(&closing),
+        ));
+        tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
+        GrpcServer {
+            name: name.to_owned(),
+            address,
+            closing,
+            accepting,
+        }
     }
 
     /// Serves `service` on `socket` with grpc-compio, which accepts its
@@ -189,53 +200,6 @@ impl GrpcServer {
             }
             drop(waiter);
         });
-        tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
-        GrpcServer {
-            name: name.to_owned(),
-            address,
-            closing,
-            accepting,
-        }
-    }
-
-    fn accepting<S, L, H>(
-        runtime: &Runtime,
-        name: &str,
-        listener: L,
-        service: Rc<S>,
-        handshake: H,
-        authentication: Option<Rc<dyn AuthenticationProvider>>,
-    ) -> GrpcServer
-    where
-        S: Service,
-        L: Listener,
-        H: Handshake<L::Stream>,
-    {
-        let address = listener.local_addr();
-        let closing = Rc::<Closing>::default();
-        let accepting = match authentication {
-            None => runtime.spawn(accept_loop(
-                runtime.clone(),
-                name.to_owned(),
-                address,
-                listener,
-                service,
-                handshake,
-                Rc::clone(&closing),
-            )),
-            Some(provider) => runtime.spawn(accept_loop(
-                runtime.clone(),
-                name.to_owned(),
-                address,
-                listener,
-                Rc::new(Authenticated {
-                    delegator: GrpcAuthenticationDelegator::new(runtime.clone(), provider),
-                    service,
-                }),
-                handshake,
-                Rc::clone(&closing),
-            )),
-        };
         tracing::info!(grpc_server = %name, bind_address = %address, "Started Grpc server");
         GrpcServer {
             name: name.to_owned(),
@@ -335,17 +299,20 @@ pub trait Listener: 'static {
 }
 
 /// Accepts the connections of `listener`, and serves each on a task of its
-/// own, after `handshake`, until the server closes or an accept fails for
+/// own, until the server closes or an accept fails for
 /// good, as grpc-go's `Serve` does. It then closes `listener`.
-async fn accept_loop<S: Service, L: Listener, H: Handshake<L::Stream>>(
+async fn accept_loop<S, L>(
     runtime: Runtime,
     name: String,
     address: SocketAddr,
     listener: L,
     service: Rc<S>,
-    handshake: H,
     closing: Rc<Closing>,
-) {
+) where
+    S: Service,
+    L: Listener,
+    L::Stream: AsyncRead + AsyncWrite + Unpin,
+{
     let waiter = Closing::waiter(&closing);
     let mut backoff = Backoff::default();
     loop {
@@ -355,10 +322,14 @@ async fn accept_loop<S: Service, L: Listener, H: Handshake<L::Stream>>(
                 backoff.reset();
                 let waiter = Closing::waiter(&closing);
                 let service = Rc::clone(&service);
-                let connection =
-                    handshake
-                        .clone()
-                        .serve(runtime.clone(), stream, peer, service, waiter);
+                let task_runtime = runtime.clone();
+                let connection = async move {
+                    let closed = waiter.closed();
+                    let served =
+                        serve_connection_from(task_runtime, stream, Some(peer), service, closed)
+                            .await;
+                    log_failure(peer, served);
+                };
                 runtime.spawn(connection).detach();
                 continue;
             }
@@ -385,39 +356,6 @@ async fn accept_loop<S: Service, L: Listener, H: Handshake<L::Stream>>(
         }
     }
     listener.close().await;
-}
-
-/// What a connection goes through before its calls are served.
-trait Handshake<T>: Clone + 'static {
-    /// Serves the calls of the connection `stream` from `peer`, until the
-    /// connection ends or the server closes.
-    fn serve<S: Service>(
-        self,
-        runtime: Runtime,
-        stream: T,
-        peer: SocketAddr,
-        service: Rc<S>,
-        waiter: Waiter,
-    ) -> impl Future<Output = ()>;
-}
-
-/// None: HTTP/2 from the first byte.
-#[derive(Clone)]
-struct Plain;
-
-impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Handshake<I> for Plain {
-    async fn serve<S: Service>(
-        self,
-        runtime: Runtime,
-        stream: I,
-        peer: SocketAddr,
-        service: Rc<S>,
-        waiter: Waiter,
-    ) {
-        let served =
-            serve_connection_from(runtime, stream, Some(peer), service, waiter.closed()).await;
-        log_failure(peer, served);
-    }
 }
 
 fn log_failure(peer: SocketAddr, served: Result<(), ConnectionError>) {

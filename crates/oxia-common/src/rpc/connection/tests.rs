@@ -28,6 +28,7 @@ use super::*;
 use crate::constant::ProtocolError;
 use crate::rpc::grpc::decode_timeout;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service, serve_connection};
+use crate::rpc::tcp::TlsIo;
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
@@ -384,7 +385,12 @@ fn test_connection_drop_stops_the_health_checks() {
 #[test]
 fn test_connection_transport_shares_one_dial() {
     run(|runtime| async move {
-        let (server, connection) = serve(&runtime).await;
+        let fake = Fake::new();
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let dialer = Rc::new(InTreeTcp);
+        let connection =
+            Connection::new(&runtime, &target, None, None, Rc::new(|_| {}), dialer).unwrap();
         let mut first = pin!(connection.transport());
         let mut second = pin!(connection.transport());
         let (mut one, mut other) = (None, None);
@@ -792,6 +798,32 @@ fn test_connection_close_while_dialing_fails_the_call() {
         connection.close();
         assert_eq!(invoked.await, Err(client_conn_closing()));
         server.close().await;
+    });
+}
+
+/// A server name that TLS refuses fails the calls as grpc-go's handshake
+/// does.
+#[test]
+fn test_connection_fails_calls_with_a_server_name_that_tls_refuses() {
+    run(|runtime| async move {
+        let dir = TempDir::new("connection-tls-bad-name");
+        let ca = Authority::new("CA");
+        let fake = Fake::new();
+        let server = tls_server(&runtime, &fake, server_tls(&dir, &ca, "oxia.test")).await;
+        let client = TlsOptions {
+            enabled: Some(true),
+            trusted_ca_file: dir.write("ca.pem", &ca.pem),
+            server_name: "oxia test".to_owned(),
+            ..TlsOptions::default()
+        };
+        let connection = connect_tls(&runtime, &server, client);
+
+        let failed = invoke(&connection, UNARY).await.unwrap_err();
+
+        assert_eq!(failed.code(), Code::Unavailable, "{failed:?}");
+        let expected = "transport: authentication handshake failed: ";
+        assert!(failed.message().contains(expected), "{failed:?}");
+        assert!(failed.message().contains("oxia test"), "{failed:?}");
     });
 }
 
@@ -1856,7 +1888,7 @@ impl Dialer for MemoryDialer {
             return Box::pin(async { Err(Status::new(Code::Unavailable, "refused")) });
         }
         if let Some(address) = self.resolved.borrow().as_deref() {
-            return TcpDialer.dial(address, tls);
+            return InTreeTcp.dial(address, tls);
         }
         let (client, server) = duplex(1 << 16);
         let runtime = self.runtime.clone();
@@ -1870,12 +1902,19 @@ impl Dialer for MemoryDialer {
     }
 }
 
-/// TCP's dialer on the in-tree h2 transport, which a simulation's dialers use
-/// too: without grpc-compio's endpoint.
+/// Plain TCP on the in-tree h2 transport, which a simulation's dialers use:
+/// without grpc-compio's endpoint, and without TLS, as they have none.
 struct InTreeTcp;
 
 impl Dialer for InTreeTcp {
     fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
-        TcpDialer.dial(address, tls)
+        assert!(tls.is_none(), "the in-tree transport has no TLS");
+        let address = address.to_owned();
+        Box::pin(async move {
+            let stream = compio::net::TcpStream::connect(&address).await;
+            let stream =
+                stream.map_err(|error| Status::new(Code::Unavailable, error.to_string()))?;
+            Ok(Box::new(crate::rpc::tcp::TcpIo::new(stream)) as Box<dyn Io>)
+        })
     }
 }

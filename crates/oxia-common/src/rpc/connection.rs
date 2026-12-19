@@ -42,8 +42,6 @@ use std::{fmt, io, str};
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
-use compio::net::TcpStream;
-use compio_tls::TlsConnector;
 use grpc_compio::client::GrpcService;
 use h2::client::{ResponseFuture, SendRequest};
 use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
@@ -62,7 +60,7 @@ use crate::rpc::grpc::{
 };
 use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
-use crate::rpc::tcp::{self, TcpIo, TlsIo};
+use crate::rpc::tcp;
 use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
@@ -601,26 +599,23 @@ pub trait Dialer {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TcpDialer;
 
-impl Dialer for TcpDialer {
-    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
-        Box::pin(dial_tcp(address.to_owned(), tls))
-    }
-
-    fn grpc_compio_endpoint(
-        &self,
+impl TcpDialer {
+    /// grpc-compio's endpoint of `address`, with `tls` if any, and grpc-go's
+    /// settings of Oxia's clients, with h2's windows. It fails on a server
+    /// name that TLS refuses.
+    fn endpoint(
         address: &str,
         tls: Option<&ClientTlsConfig>,
-    ) -> Option<grpc_compio::client::Endpoint> {
+    ) -> Result<grpc_compio::client::Endpoint, grpc_compio::transport::Error> {
         let scheme = if tls.is_some() { "https" } else { "http" };
-        let endpoint = grpc_compio::client::Endpoint::from_shared(format!("{scheme}://{address}"));
-        let mut endpoint = endpoint.ok()?;
+        let mut endpoint =
+            grpc_compio::client::Endpoint::from_shared(format!("{scheme}://{address}"))?;
         if let Some(tls) = tls {
             let config =
                 grpc_compio::transport::ClientTlsConfig::from_rustls(Arc::clone(&tls.config))
                     .domain_name(tls.server_name.clone());
-            endpoint = endpoint.tls_config(config).ok()?;
+            endpoint = endpoint.tls_config(config)?;
         }
-        // grpc-go's settings of Oxia's clients, and h2's windows
         endpoint
             .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)
             .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
@@ -630,29 +625,31 @@ impl Dialer for TcpDialer {
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .user_agent(USER_AGENT_VALUE)
-            .ok()
     }
 }
 
-async fn dial_tcp(address: String, tls: Option<ClientTlsConfig>) -> Result<Box<dyn Io>, Status> {
-    let stream = TcpStream::connect(&address).await.map_err(|error| {
-        let error = format!("dial tcp {address}: {error}");
-        dial_error(&error)
-    })?;
-    tcp::set_options(&stream);
-    let Some(tls) = tls else {
-        return Ok(Box::new(TcpIo::new(stream)));
-    };
-    let connector = TlsConnector::from(tls.config);
-    let stream = connector
-        .connect(&tls.server_name, stream)
-        .await
-        .map_err(|error| handshake_error(&error.to_string()))?;
-    if stream.negotiated_alpn().as_deref() != Some(b"h2") {
-        let error = "credentials: cannot check peer: missing selected ALPN property";
-        return Err(handshake_error(error));
+impl Dialer for TcpDialer {
+    /// Reached only when grpc-compio refuses the endpoint, as TLS refuses its
+    /// server name: the calls fail as grpc-go's handshake does then.
+    fn dial(&self, address: &str, tls: Option<ClientTlsConfig>) -> Dialed {
+        let refused = TcpDialer::endpoint(address, tls.as_ref()).err();
+        let reason = refused.map(|error| error.to_string()).unwrap_or_default();
+        let message = format!(
+            "connection error: desc = \"transport: authentication handshake failed: {reason}\""
+        );
+        Box::pin(std::future::ready(Err(Status::new(
+            Code::Unavailable,
+            message,
+        ))))
     }
-    Ok(Box::new(TlsIo::new(stream)))
+
+    fn grpc_compio_endpoint(
+        &self,
+        address: &str,
+        tls: Option<&ClientTlsConfig>,
+    ) -> Option<grpc_compio::client::Endpoint> {
+        TcpDialer::endpoint(address, tls).ok()
+    }
 }
 
 /// Starts HTTP/2 on `io`, as a client, with a task that drives it until it
@@ -1582,13 +1579,6 @@ fn decode<M: Message>(bytes: &[u8]) -> Result<M, Status> {
 /// The status of a dial that failed, as grpc-go gives it.
 fn dial_error(error: &str) -> Status {
     let message = format!("connection error: desc = \"transport: Error while dialing: {error}\"");
-    Status::new(Code::Unavailable, message)
-}
-
-/// The status of a dial whose handshake of TLS failed, as grpc-go gives it.
-fn handshake_error(error: &str) -> Status {
-    let message =
-        format!("connection error: desc = \"transport: authentication handshake failed: {error}\"");
     Status::new(Code::Unavailable, message)
 }
 
