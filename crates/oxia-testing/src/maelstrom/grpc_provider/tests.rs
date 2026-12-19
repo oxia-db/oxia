@@ -792,11 +792,11 @@ fn client_message<B>(body: B) -> Message<B> {
 }
 
 #[derive(Debug, Default)]
-struct FakeDataServer {
+pub(crate) struct FakeDataServer {
     calls: RefCell<Vec<(String, HeaderMap)>>,
     new_terms: RefCell<Vec<NewTermRequest>>,
-    appends: RefCell<Vec<Append>>,
-    records: RefCell<BTreeMap<String, (Vec<u8>, i64)>>,
+    pub(crate) appends: RefCell<Vec<Append>>,
+    pub(crate) records: RefCell<BTreeMap<String, (Vec<u8>, i64)>>,
     fail: Cell<bool>,
     garbage: Cell<bool>,
     end_replicate: Cell<bool>,

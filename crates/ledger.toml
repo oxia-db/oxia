@@ -1422,7 +1422,7 @@ TestV2ReadIndexFailsWhenPathIsDirectory = { ported = "oxia_dataserver::wal::segm
 ["oxiad/maelstrom"]
 TestShardAssignmentsLeader = { ported = "oxia_testing::maelstrom::assignments::tests::test_shard_assignments_leader" }
 TestMaelstromShardAssignmentClientSendSkipsEmptyAssignments = { not_applicable = "The client of the coordinator's shard assignments: the coordinator node n1 stays Go's node in a run with Rust nodes, which runs this test." }
-# Owed: TestDispatcherSkipsEmptyAssignmentLeaderUpdate, for the dispatcher, which comes with dispatcher.go's port. test_shard_assignments_leader checks that empty assignments name no leader.
+TestDispatcherSkipsEmptyAssignmentLeaderUpdate = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_apply_shard_assignments_skips_stale_assignments" }
 TestSendResponseFailsOnUnserializableMessage = { ported = "oxia_testing::maelstrom::messages::tests::test_send_response_fails_on_unserializable_message" }
 TestSendResponseFailsOnClosedStdout = { ported = "oxia_testing::maelstrom::messages::tests::test_send_response_fails_on_closed_stdout" }
 TestSendErrorRepliesWithGenericCode = { ported = "oxia_testing::maelstrom::messages::tests::test_send_error_replies_with_generic_code" }
@@ -1454,3 +1454,27 @@ TestMaelstromReplicateServerStreamOnGapTimeoutIgnoresClosedStream = { ported = "
 TestMaelstromReplicateServerStreamHeadersAreNotImplemented = { not_applicable = "The stream is no grpc-go server stream: its headers are those of the node's call to the data server, which test_maelstrom_replicate_server_stream_context_carries_shard checks." }
 TestReplicateStreamDeliversEntriesInSendOrder = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_replicate_stream_delivers_entries_in_send_order" }
 TestReplicateStreamResetsWhenAppendsAreLost = { ported = "oxia_testing::maelstrom::grpc_provider::tests::test_replicate_stream_resets_when_appends_are_lost" }
+TestDispatcherApplyShardAssignmentsSkipsStaleAssignments = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_apply_shard_assignments_skips_stale_assignments" }
+TestDispatcherProxyToLeaderRepliesToClient = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_proxy_to_leader_replies_to_client" }
+TestDispatcherProxyToLeaderFailsOnUnsupportedType = { not_applicable = "Each lin-kv request is proxied from its own type, so there is no unsupported one." }
+TestDispatcherReceivedMessageServesOxiaRequests = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_serves_oxia_requests" }
+TestDispatcherReceivedMessageRoutesReplicateStreams = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_routes_replicate_streams" }
+TestDispatcherReceivedMessageFailsOnShardAssignmentsAckOnDataServer = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_fails_on_shard_assignments_ack_on_data_server" }
+TestDispatcherOnOxiaStreamRequestMessageFailsOnUnknownType = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_on_oxia_stream_request_message_fails_on_unknown_type" }
+TestDispatcherReceivedMessageRejectsClientRequestsWithoutLeader = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_rejects_client_requests_without_leader" }
+TestDispatcherReceivedMessageServesClientRequestsAsLeader = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_serves_client_requests_as_leader" }
+TestDispatcherReceivedMessageProxiesClientRequestsToLeader = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_proxies_client_requests_to_leader" }
+TestDispatcherReceivedMessageFailsOnUnknownType = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_fails_on_unknown_type" }
+TestDispatcherReceivedMessageFailsOnInvalidResponseId = { ported = "oxia_testing::maelstrom::dispatcher::tests::test_dispatcher_received_message_fails_on_invalid_response_id" }
+TestDispatcherRpcRequestFailsOnUnserializableMessage = { not_applicable = "The calls carry the crate's protobuf messages, which always serialize to JSON." }
+TestDispatcherRpcRequestFailsOnClosedStdout = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout" }
+TestDispatcherRpcRequestTimesOutWithoutResponse = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_response" }
+TestGetOriginReadsInReplyTo = { not_applicable = "There is no getOrigin: the dispatcher reads each message by its type. test_dispatcher_received_message_proxies_client_requests_to_leader checks the ids it passes back." }
+TestMaelstromReplicationRpcProviderGetReplicateStreamNotifiesFollowerOnClose = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_get_replicate_stream_notifies_follower_on_close" }
+TestMaelstromReplicationRpcProviderHandleAckDeliversToStream = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_handle_ack_delivers_to_stream" }
+TestMaelstromReplicationRpcProviderHandleStreamErrorFailsStream = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream" }
+TestMaelstromReplicationRpcProviderTruncateForwardsToFollower = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower" }
+TestMaelstromReplicationRpcProviderTruncateReturnsFollowerError = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_truncate_returns_follower_error" }
+TestMaelstromReplicationRpcProviderSendSnapshotIsNotImplemented = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented" }
+TestMaelstromReplicateClientSendFailsOnUnserializableAppend = { not_applicable = "An Append always serializes to JSON." }
+TestMaelstromReplicateClientSendFailsOnClosedStdout = { ported = "oxia_testing::maelstrom::replication_rpc_provider::tests::test_maelstrom_replicate_client_send_fails_on_closed_stdout" }
