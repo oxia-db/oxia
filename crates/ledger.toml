@@ -460,7 +460,9 @@ TestFollowerCursor_SendSnapshot = { ported = "oxia_dataserver::controller::lead:
 TestFollowerCursor_CloseWaitsForInFlightSnapshot = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_close_waits_for_in_flight_snapshot" }
 TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal" }
 TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_retries_the_snapshot_when_it_cant_be_read" }
-# Owed: TestFollowerCursor_SplitMetadata, TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead, TestObserverFollowerCursor_SeedsChildWithAnEntry, for the cursors of the observers, which come with them.
+TestFollowerCursor_SplitMetadata = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_split_metadata" }
+TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_observer_follower_cursor_advertises_commit_offset_at_head" }
+TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_observer_follower_cursor_seeds_child_with_an_entry" }
 # Owed: TestFollowerCursorHoldsBackTheCommitAdvertisement, TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry, for the failpoint that holds back the advertisement of the commit offset, which comes with the failpoints.
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
@@ -625,7 +627,14 @@ TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { port
 TestLeaderControllerBecomeLeaderRejectsMoreFollowersThanTheReplicationFactor = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor" }
 TestLeaderControllerAddFollowerRejectsWhenNotLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_rejects_when_not_leader" }
 TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_of_an_earlier_term_without_truncation" }
-# Owed: TestLeaderControllerAddFollowerFailsWhenTheTruncationFails, for its observer, which comes with the observers. test_leader_controller_add_follower_fails_when_the_truncation_fails checks the follower, and test_leader_controller_add_follower_rejects_observers the observer refused.
+TestLeaderControllerAddFollowerFailsWhenTheTruncationFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_follower_fails_when_the_truncation_fails" }
+TestLeaderController_AddObserverFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_add_observer_follower" }
+TestLeaderController_ObserverClosedOnNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_observer_closed_on_new_term" }
+TestLeaderController_RemoveObserver = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_remove_observer" }
+TestLeaderController_Freeze = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze" }
+TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_covers_accepted_writes" }
+TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_closed" }
+TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
 # Owed: TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead, for the failpoints of the log's reader.
 
 ["oxiad/dataserver/controller/statemachine"]
