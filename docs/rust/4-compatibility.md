@@ -280,8 +280,10 @@ another case, as it does an unknown one, and refuses those `null`s.
 **The split filters.** A split child seeded with all of its parent's data keeps its
 deferred filter in `__oxia/split-deferred-filter`, in the JSON that Go writes (its hash
 range, the parent's term and the cursor of the deletion), until the filter's last step
-deletes it; the Rust server reads and writes it as Go does. A store that holds the other
-filter, `__oxia/split-filter`, is refused when it opens, until the Rust server ports it.
+deletes it; the Rust server reads and writes it as Go does. A child seeded with a
+snapshot of its parent keeps the other filter, `__oxia/split-filter`, in Go's JSON too
+(its hash range and the parent's term), and the Rust server reads and writes it as Go
+does.
 
 ### 2.2 The log
 

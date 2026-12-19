@@ -1,6 +1,7 @@
 # Oxia in Rust — design
 
-Status: first proposal, for review. Phase 0 has started
+Status: first proposal, for review. The spikes of phase 0 are answered, and the parts of
+the data server are on `main`, but don't run as a server yet
 ([implementation plan](implementation-plan.md) §4).
 
 This is the design for reimplementing Oxia in Rust, starting with the data server. The
