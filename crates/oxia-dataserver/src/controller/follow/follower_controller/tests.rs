@@ -19,8 +19,8 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, WriteRequest,
-    WriteResponse,
+    GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest, PutRequest,
+    WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::{
@@ -32,15 +32,20 @@ use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
 use super::*;
+use crate::controller::lead::leader_controller::LeaderController;
+use crate::controller::lead::leader_controller::tests::{
+    become_leader, new_term as leader_new_term,
+};
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::db::kvstore::tests::{FaultFs, Op, TempDir, kv_metric};
-use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
+use crate::db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use crate::db::tests::{delete_range, list, put, puts};
 use crate::db::{NoOpCallback, read_checkpoint};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
 const NAMESPACE: &str = "default";
 const SHARD: i64 = 0;
@@ -2026,6 +2031,347 @@ fn test_follower_controller_checkpoint_returns_snapshot_error() {
     });
 }
 
+#[test]
+fn test_follower_split_hash_range_filtering() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "snapshot-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 6, &[("a", "wal-a"), ("d", "wal-d")], -1))
+            .await;
+        while stream.get_response().await != 6 {}
+        stream
+            .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
+            .await;
+        assert_eq!(stream.get_response().await, 7);
+        env.eventually(|| fc.commit_offset() == 7).await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "wal-a"),
+                ("b", "snapshot-b"),
+                ("c", "wal-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+        let _ = stream.cancel().await;
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_split_snapshot_filter_survives_crash() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+
+        let crashed = env.crash(fc);
+        let fc = crashed.open().await;
+        assert_eq!(fc.commit_offset(), 5);
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "snapshot-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_split_replay_after_crash_keeps_filter() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 6, &[("a", "wal-a"), ("d", "wal-d")], -1))
+            .await;
+        stream
+            .add_request(add_request(1, 7, &[("f", "wal-f"), ("c", "wal-c")], 7))
+            .await;
+        env.eventually(|| fc.commit_offset() == 7).await;
+        let expected = [
+            ("a", "wal-a"),
+            ("b", "snapshot-b"),
+            ("c", "wal-c"),
+            ("e", "snapshot-e"),
+        ];
+        assert_split_test_keys(&fc, &expected).await;
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let lc = LeaderController::open(
+            &crashed.kv,
+            &crashed.wal,
+            env.runtime.clone(),
+            Rc::new(FakeReplicationRpc::default()),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap();
+        leader_new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc.close().await.unwrap();
+
+        let fc = crashed.open().await;
+        assert_split_test_keys(&fc, &expected).await;
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_split_hash_range_ends_at_new_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+
+        new_term(&fc, 2).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 6, &[("a", "child-a"), ("d", "child-d")], 6))
+            .await;
+        env.eventually(|| fc.commit_offset() == 6).await;
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "child-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("d", "child-d"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        stream.end().await.unwrap();
+        env.install_split_test_snapshot(&fc, 2, &TermOptions::default())
+            .await;
+        let all: Vec<_> = SPLIT_TEST_KEYS
+            .iter()
+            .map(|key| (*key, format!("snapshot-{key}")))
+            .collect();
+        let all: Vec<_> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        assert_split_test_keys(&fc, &all).await;
+        assert_eq!(fc.db().unwrap().split_filter(), None);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
+    let mut failed = false;
+    for n in 1..=200 {
+        let result = simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            fc.set_split_hash_range(split_test_hash_range(), None, 1)
+                .await;
+            let chunks = env
+                .split_test_snapshot_chunks(1, &TermOptions::default())
+                .await;
+            env.fs.fail_at(n);
+            let result = env.install_snapshot(&fc, &chunks).await;
+            env.fs.stop_failing();
+            let status = fc.status();
+            let _ = fc.close().await;
+            (result, status)
+        });
+        match result {
+            (Err(FollowerError::Unavailable { context, .. }), status)
+                if context == "failed to filter snapshot for split" =>
+            {
+                assert_ne!(status, ServingStatus::FOLLOWER);
+                failed = true;
+            }
+            (Err(_) | Ok(()), _) => {}
+        }
+    }
+    assert!(failed, "the filter never failed");
+}
+
+#[test]
+fn test_follower_split_deferred_filter() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        let options = TermOptions {
+            features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+            ..TermOptions::default()
+        };
+        env.install_split_test_snapshot(&fc, 1, &options).await;
+
+        let range = split_test_hash_range();
+        let expected_filter = DeferredSplitFilter {
+            min_hash: range.min,
+            max_hash: range.max,
+            parent_term: 1,
+            cursor: Vec::new(),
+        };
+        let db = fc.db().unwrap();
+        assert_eq!(
+            db.deferred_split_filter().as_deref(),
+            Some(&expected_filter)
+        );
+        assert_eq!(db.split_filter(), None);
+        let snapshot = [
+            ("a", "snapshot-a"),
+            ("b", "snapshot-b"),
+            ("c", "snapshot-c"),
+            ("e", "snapshot-e"),
+        ];
+        assert_split_test_keys(&fc, &snapshot).await;
+        for key in ["d", "f"] {
+            let mut buf = GetBuf::new();
+            let found = db
+                .raw_kv()
+                .get(
+                    key.as_bytes(),
+                    Comparison::Equal,
+                    IteratorOpts::NO_INTERNAL_KEYS,
+                    &mut buf,
+                )
+                .await
+                .unwrap();
+            assert!(found, "{key}");
+        }
+        drop(db);
+
+        let stream = env.append_entries(&fc, 1);
+        let request = puts(vec![PutRequest {
+            expected_version_id: Some(3),
+            ..put("d", "wal-d")
+        }]);
+        let mut entry = write_entry(6, request);
+        entry.term = 1;
+        stream
+            .add_request(Append {
+                term: 1,
+                entry: entry.into(),
+                commit_offset: INVALID_OFFSET,
+                ..Append::default()
+            })
+            .await;
+        stream
+            .add_request(add_request(1, 7, &[("a", "wal-a")], 7))
+            .await;
+        env.eventually(|| fc.commit_offset() == 7).await;
+        let db = fc.db().unwrap();
+        let response = crate::db::tests::get(&db, &crate::db::tests::get_value("a"))
+            .await
+            .unwrap();
+        assert_eq!(response.version.version_id, 7);
+        drop(db);
+        assert_split_test_keys(
+            &fc,
+            &[
+                ("a", "wal-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ],
+        )
+        .await;
+
+        drop(stream);
+        let crashed = env.crash(fc);
+        let fc = crashed.open().await;
+        let db = fc.db().unwrap();
+        assert_eq!(
+            db.deferred_split_filter().as_deref(),
+            Some(&expected_filter)
+        );
+        drop(db);
+        assert_split_test_keys(&fc, &snapshot).await;
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_split_deferred_filter_notifications() {
+    let parent = HashRange {
+        min: 0,
+        max: 0x7FFF_FFFF,
+        ..HashRange::default()
+    };
+    let cases = [
+        (Some(parent), vec!["b", "c", "d", "f"]),
+        (None, SPLIT_TEST_KEYS.to_vec()),
+    ];
+    for (parent_range, keys) in cases {
+        simulate(async |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let child = HashRange {
+                min: 0x4000_0000,
+                max: 0x7FFF_FFFF,
+                ..HashRange::default()
+            };
+            fc.set_split_hash_range(child, parent_range.clone(), 1)
+                .await;
+            let options = TermOptions {
+                notifications_enabled: true,
+                features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+                ..TermOptions::default()
+            };
+            env.install_split_test_snapshot(&fc, 1, &options).await;
+
+            let db = fc.db().unwrap();
+            let mut reader = db.notifications_reader(0);
+            let batches = crate::db::tests::read_notifications(&db, &mut reader)
+                .await
+                .unwrap()
+                .unwrap();
+            let notified: Vec<String> = batches
+                .iter()
+                .flat_map(crate::db::tests::notification_keys)
+                .collect();
+            assert_eq!(notified, keys, "{parent_range:?}");
+            drop(db);
+            fc.close().await.unwrap();
+        });
+    }
+}
+
 struct Env<F: Fs = SimFs> {
     kv: Rc<Factory<F>>,
     leader_kv: Factory<F>,
@@ -2267,6 +2613,42 @@ impl<F: Fs + 'static> Env<F> {
             });
         }
         chunks
+    }
+
+    async fn install_split_test_snapshot(
+        &self,
+        fc: &Rc<FollowerController<SimFs>>,
+        term: i64,
+        options: &TermOptions,
+    ) {
+        let chunks = self.split_test_snapshot_chunks(term, options).await;
+        self.install_snapshot(fc, &chunks).await.unwrap();
+    }
+
+    async fn split_test_snapshot_chunks(
+        &self,
+        term: i64,
+        options: &TermOptions,
+    ) -> Vec<SnapshotChunk> {
+        let db = Db::open(
+            &self.leader_kv,
+            NAMESPACE,
+            SHARD,
+            Some(Encoder::Hierarchical),
+        )
+        .await
+        .unwrap();
+        for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
+            let value = format!("snapshot-{key}");
+            apply(
+                &db,
+                &write_entry(offset as i64, puts(vec![put(key, value)])),
+            )
+            .await;
+        }
+        db.update_term(term, options, 0).await.unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
     }
 
     async fn eventually(&self, condition: impl Fn() -> bool) {
@@ -2528,4 +2910,76 @@ fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .filter(|line| line.contains("follower_controller"))
         .map(|line| line.trim_start().to_owned())
         .collect()
+}
+
+const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+fn split_test_hash_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7FFF_FFFF,
+        ..HashRange::default()
+    }
+}
+
+async fn assert_split_test_keys<F: Fs + 'static>(
+    fc: &FollowerController<F>,
+    expected: &[(&str, &str)],
+) {
+    for key in SPLIT_TEST_KEYS {
+        let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");
+    }
+}
+
+impl Env<SimFs> {
+    fn crash(&self, fc: Rc<FollowerController<SimFs>>) -> Crashed {
+        self.fs.crash();
+        std::mem::forget(fc);
+        Crashed {
+            kv: Rc::new(Factory::new(
+                StoreEnv::new(self.fs.clone(), self.runtime.clone()),
+                FactoryOptions {
+                    data_dir: "data".into(),
+                    cache_size_mb: 1,
+                    use_wal: false,
+                    sync_data: false,
+                },
+            )),
+            wal: wal::Factory::new(
+                self.fs.clone(),
+                self.runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: "wal".into(),
+                    log: wal::Options {
+                        segment_size: 128 * 1024,
+                        sync_data: true,
+                    },
+                    ..wal::FactoryOptions::default()
+                },
+            ),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+struct Crashed {
+    kv: Rc<Factory<SimFs>>,
+    wal: wal::Factory<SimFs>,
+    runtime: Runtime,
+}
+
+impl Crashed {
+    async fn open(&self) -> Rc<FollowerController<SimFs>> {
+        FollowerController::new(
+            Rc::clone(&self.kv),
+            &self.wal,
+            self.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await
+        .unwrap()
+    }
 }

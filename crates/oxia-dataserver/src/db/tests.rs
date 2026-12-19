@@ -261,7 +261,10 @@ fn test_new_db_fails_on_invalid_namespace() {
 /// refused (test_db_open_refuses_split_child).
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 6] = [
+    let split_filter: &[u8] = b"__oxia/split-filter";
+    let deferred_split_filter: &[u8] = b"__oxia/split-deferred-filter";
+    let inherited_notifications: &[u8] = b"__oxia/split-notifications";
+    let cases: [(&str, &[u8], Vec<u8>, &str); 12] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -280,6 +283,42 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             b"__oxia/features/1",
             entry_of("1"),
             "invalid feature flag key",
+        ),
+        (
+            "split-filter-entry",
+            split_filter,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "split-filter",
+            split_filter,
+            entry_of("{"),
+            "invalid split filter",
+        ),
+        (
+            "deferred-split-filter-entry",
+            deferred_split_filter,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "deferred-split-filter",
+            deferred_split_filter,
+            entry_of("{"),
+            "invalid deferred split filter",
+        ),
+        (
+            "inherited-notifications-entry",
+            inherited_notifications,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "inherited-notifications",
+            inherited_notifications,
+            entry_of("{"),
+            "invalid inherited notifications",
         ),
         (
             "notification-key",
@@ -316,31 +355,40 @@ fn test_new_db_fails_on_corrupted_internal_record() {
     }
 }
 
-/// A store that a split left in a child with the filter of the entries of its
-/// parent is refused: that filter is not ported yet. Not in the Go tests.
 #[test]
-fn test_db_open_refuses_split_child() {
+fn test_db_set_split_filter() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
-        put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
+        assert_eq!(db.split_filter(), None);
+
+        let filter = SplitFilter {
+            min_hash: 100,
+            max_hash: 200,
+            parent_term: 3,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.split_filter(), Some(filter));
         db.close().await.unwrap();
 
-        let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
-            .await
-            .unwrap_err();
-        let expected = "the database is a split child's, with the record __oxia/split-filter: its \
-                        filter is not supported yet";
-        assert_eq!(err.to_string(), expected);
-        assert!(
-            matches!(err, DbError::SplitChild { key } if key == SPLIT_FILTER_KEY),
-            "{err}"
-        );
-        let kv = stores
-            .factory
-            .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter(), Some(filter));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_reset_checksum_keeps_feature_enabled() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        write(&db, &puts(vec![put("a", "value-a")]), 0)
             .await
             .unwrap();
-        kv.close().await.unwrap();
+
+        db.reset_checksum();
+        assert_eq!(db.checksum(), Checksum(0));
+        assert!(db.features().contains(Feature::FEATURE_DB_CHECKSUM));
+        db.close().await.unwrap();
     });
 }
 

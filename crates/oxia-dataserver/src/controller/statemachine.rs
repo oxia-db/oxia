@@ -16,21 +16,20 @@
 //! `oxiad/dataserver/controller/statemachine` is in Go: by a follower, and by
 //! a server that replays its log.
 //!
-//! Not ported yet: the split filters, with which a split child applies the
-//! entries of its parent.
+//! A split child filters the entries of its parent to its hash range.
 //!
 //! The proposals of the leader, which the leader applies itself, are in
 //! [`proposal`].
 
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use crate::db::{self, Db, UpdateCallback};
+use crate::db::{self, Db, UpdateCallback, filter_write_request_for_split};
 
 pub mod proposal;
 
@@ -46,6 +45,61 @@ pub async fn apply_log_entry<F: Fs>(
     callback: &mut impl UpdateCallback,
     response: &mut WriteResponse,
 ) -> Result<Option<Checksum>, StateMachineError> {
+    // An entry that a split child inherited from its parent is filtered however
+    // the child applies it
+    if let Some(filter) = db.split_filter()
+        && entry.term <= filter.parent_term
+    {
+        let hash_range = filter.hash_range();
+        return apply_log_entry_with_split_filter(db, entry, callback, &hash_range, response).await;
+    }
+    let value =
+        LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
+    match value.value {
+        Some(log_entry_value::Value::ControlRequest(request)) => {
+            let checksum = db
+                .process_control_request(*request, entry.offset, entry.timestamp, callback)
+                .await?;
+            Ok(Some(checksum))
+        }
+        Some(log_entry_value::Value::Requests(requests)) => {
+            // A split child that holds all the records of its parent applies the
+            // parent's entries as the parent applied them
+            let parent_entry = db
+                .deferred_split_filter()
+                .is_some_and(|filter| entry.term <= filter.parent_term);
+            for write in requests.writes {
+                let (offset, timestamp) = (entry.offset, entry.timestamp);
+                let applied = if parent_entry {
+                    db.process_split_parent_write(write, offset, timestamp, callback, response)
+                        .await
+                } else {
+                    db.process_write(write, offset, timestamp, callback, response)
+                        .await
+                };
+                match applied {
+                    Ok(()) | Err(db::DbError::WriteRejected(_)) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(None)
+        }
+        None => Err(StateMachineError::UnknownEntryType),
+    }
+}
+
+/// Applies `entry` as [`apply_log_entry`] does, as Go's
+/// `ApplyLogEntryWithSplitFilter`, with each of its write requests filtered to
+/// the operations of the keys of `hash_range`: a split child applies so the
+/// entries of its parent. A request left without any operation still advances
+/// the commit offset.
+pub async fn apply_log_entry_with_split_filter<F: Fs>(
+    db: &Db<F>,
+    entry: &LogEntryView<'_>,
+    callback: &mut impl UpdateCallback,
+    hash_range: &HashRange,
+    response: &mut WriteResponse,
+) -> Result<Option<Checksum>, StateMachineError> {
     let value =
         LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
     match value.value {
@@ -57,8 +111,14 @@ pub async fn apply_log_entry<F: Fs>(
         }
         Some(log_entry_value::Value::Requests(requests)) => {
             for write in requests.writes {
+                let shard = write.shard;
+                let filtered =
+                    filter_write_request_for_split(write, hash_range).unwrap_or(WriteRequestView {
+                        shard,
+                        ..WriteRequestView::default()
+                    });
                 let applied = db
-                    .process_write(write, entry.offset, entry.timestamp, callback, response)
+                    .process_write(filtered, entry.offset, entry.timestamp, callback, response)
                     .await;
                 match applied {
                     Ok(()) | Err(db::DbError::WriteRejected(_)) => {}

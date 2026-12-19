@@ -20,21 +20,19 @@
 //! the database's checksum chains to the ones before. Its tests hold roble to
 //! the databases that the Go database writes, and to the batches it commits.
 //!
-//! A split child holds all the records of its parent until the split
-//! completes, with a deferred filter that its reads and its own writes apply,
-//! and that it deletes the other records with, in steps
+//! A split child filters the snapshot of its parent, and the parent's entries,
+//! to its hash range (`split_filter`), or holds all the records of its parent
+//! until the split completes, with a deferred filter that its reads and its own
+//! writes apply, and that it deletes the other records with, in steps
 //! (`split_deferred_filter`). It delivers, of the notifications that it
 //! inherits, those of its side of the split (`split_notifications`).
 //!
 //! Each database runs the trimmer of its notifications from its open to its
 //! close (`notifications::trimmer`).
 //!
-//! Not ported yet: the filter of a split child that applies its parent's
-//! entries filtered to its hash range, but for the filter of the data that it
-//! takes from its parent (`split_filter`), and the logs other than those of
-//! the operations that a write applies, of a reader of the notifications
-//! that waits, and of a pass of the trimmer that fails. A store that such a
-//! split left with its filter is refused.
+//! Not ported yet: the logs other than those of the operations that a write
+//! applies, of a reader of the notifications that waits, and of a pass of the
+//! trimmer that fails.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -75,7 +73,6 @@ use self::notifications::{
 };
 use self::sequences::SequenceError;
 use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
-use self::split_filter::SPLIT_FILTER_KEY;
 
 mod checkpoint;
 pub use self::checkpoint::{Checkpoint, read_checkpoint};
@@ -90,7 +87,7 @@ mod term;
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
 pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
-pub use self::split_filter::{filter_db_for_split, filter_write_request_for_split};
+pub use self::split_filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
 pub use self::term::{INVALID_TERM, TermOptions};
 
 /// The offset of no log entry: the commit offset of a database that applied
@@ -239,6 +236,8 @@ pub struct Db<F: Fs = FileFs> {
     read_ops_total: Rc<Cell<u64>>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     write_ops_total: Cell<u64>,
+    /// The filter of a split child, which applies the parent's entries with it.
+    split_filter: Cell<Option<SplitFilter>>,
     /// The deferred filter of a split child that still holds records outside
     /// its hash range: its reads and its own writes skip them. The database
     /// owns it: [`Db::set_deferred_split_filter`] and the control requests
@@ -310,19 +309,7 @@ impl<F: Fs> Db<F> {
         if !committed_checksum.is_zero() {
             features.insert(Feature::FEATURE_DB_CHECKSUM);
         }
-        if kv
-            .get(
-                SPLIT_FILTER_KEY,
-                Comparison::Equal,
-                IteratorOpts::NO_INTERNAL_KEYS,
-                &mut buf,
-            )
-            .await?
-        {
-            return Err(DbError::SplitChild {
-                key: SPLIT_FILTER_KEY,
-            });
-        }
+        let split_filter = read_split_filter(&kv, &mut buf).await?;
         let deferred_split_filter =
             split_deferred_filter::read_deferred_split_filter(&kv, &mut buf).await?;
         let inherited_notifications =
@@ -361,6 +348,7 @@ impl<F: Fs> Db<F> {
             sequence_waiters: SequenceWaiters::default(),
             read_ops_total: Rc::default(),
             write_ops_total: Cell::new(0),
+            split_filter: Cell::new(split_filter),
             deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
             inherited_notifications: RefCell::new(inherited_notifications),
             batch_write_latency_histo: new_latency_histogram(
@@ -488,6 +476,43 @@ impl<F: Fs> Db<F> {
     /// The encoding of the keys, which gives their order in the store.
     pub fn encoder(&self) -> Encoder {
         self.kv.encoder()
+    }
+
+    /// Records the filter of a split child, as Go's `SetSplitFilter`, at
+    /// `timestamp`, and flushes the database, which runs without the store's
+    /// log: the filtering of the parent's snapshot before it, and the filter,
+    /// survive a crash. The child applies the parent's entries with it, of the
+    /// terms up to its parent's, however it applies them, as when it replays
+    /// them after a restart.
+    pub async fn set_split_filter(
+        &self,
+        filter: SplitFilter,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let value = serde_json::to_vec(&filter).expect("integers serialize");
+        let mut batch = self.kv.write_batch();
+        put_internal(
+            &mut batch,
+            &mut SizeCache::new(),
+            split_filter::SPLIT_FILTER_KEY,
+            &value,
+            timestamp,
+        )?;
+        batch.commit().await?;
+        self.kv.flush().await?;
+        self.split_filter.set(Some(filter));
+        Ok(())
+    }
+
+    /// The filter recorded by [`Db::set_split_filter`], if any.
+    pub fn split_filter(&self) -> Option<SplitFilter> {
+        self.split_filter.get()
+    }
+
+    /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
+    /// once [`filter_db_for_split`] deleted its record. The features stay.
+    pub fn reset_checksum(&self) {
+        self.committed_checksum.set(Checksum(0));
     }
 
     /// Applies the write request of the log entry at `commit_offset`, in a
@@ -1801,6 +1826,20 @@ async fn read_number(
     number.map(Some).ok_or(DbError::InvalidNumber { key })
 }
 
+/// The filter of a split child that the database recorded, if any.
+async fn read_split_filter<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<Option<SplitFilter>, DbError> {
+    if !kv.get_equal(split_filter::SPLIT_FILTER_KEY, buf).await? {
+        return Ok(None);
+    }
+    let entry = decode_entry(split_filter::SPLIT_FILTER_KEY, buf.value())?;
+    serde_json::from_slice(entry.value)
+        .map(Some)
+        .map_err(DbError::InvalidSplitFilter)
+}
+
 /// The features that the database records as enabled.
 ///
 /// Fails on a feature that this binary doesn't support, whether it is a binary
@@ -1991,6 +2030,9 @@ pub enum DbError {
     /// The record of the options of the term holds no options in JSON.
     #[error("the options of the term don't parse: {0}")]
     InvalidTermOptions(#[source] serde_json::Error),
+    /// The record of the filter of a split child holds no filter in JSON.
+    #[error("invalid split filter: {0}")]
+    InvalidSplitFilter(#[source] serde_json::Error),
     /// A key of the flags of the features names no feature.
     #[error("invalid feature flag key {}", key.escape_ascii())]
     InvalidFeatureFlagKey {
@@ -2018,17 +2060,6 @@ pub enum DbError {
     /// A notification batch that a split filters doesn't decode.
     #[error("failed to deserialize notification batch: {0}")]
     CorruptedNotificationBatch(#[source] DecodeError),
-    /// The store holds `key`, the filter of a split child that applies the
-    /// entries of its parent filtered to its hash range, which is not ported
-    /// yet.
-    #[error(
-        "the database is a split child's, with the record {}: its filter is not supported yet",
-        key.escape_ascii()
-    )]
-    SplitChild {
-        /// The key of the record.
-        key: &'static [u8],
-    },
     /// A control request that the database doesn't apply: an unknown one.
     #[error("unsupported control request")]
     UnsupportedControlRequest,
