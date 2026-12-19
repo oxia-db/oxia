@@ -13,12 +13,10 @@
 // limitations under the License.
 
 //! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
-//! of a port, the interface of the providers that check a token, the cache
-//! of the tokens they verified, the interceptor that checks the bearer token
-//! of each call, and the OIDC provider.
-//!
-//! Not ported yet: the construction of a provider from the options, Go's
-//! `NewAuthenticationProvider`.
+//! of a port, the interface of the providers that check a token and their
+//! construction from the options, the cache of the tokens they verified, the
+//! interceptor that checks the bearer token of each call, and the OIDC
+//! provider.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -34,6 +32,55 @@ mod token_cache;
 
 pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 pub use token_cache::TokenCache;
+
+use oidc::http::HttpClient;
+use oidc::{OidcError, OidcProvider};
+
+/// The name of the OIDC provider in [`AuthOptions::provider`]: Go's
+/// `ProviderOIDC`.
+pub const PROVIDER_OIDC: &str = "oidc";
+
+/// A provider that a thread can hand to another, as a server makes those of
+/// its cores before it starts them.
+pub type SendProvider = Box<dyn AuthenticationProvider + Send>;
+
+/// The provider of `options`, as Go's `NewAuthenticationProvider`. The OIDC
+/// provider fetches the discovery document of each issuer that has no static
+/// key file with `client`, on `runtime`.
+///
+/// A provider keeps the tokens that it verified and the keys that it fetched
+/// for itself: each core of a server makes its own.
+///
+/// # Errors
+///
+/// [`ProviderError::NotImplemented`] for a provider other than
+/// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::new`].
+pub async fn new_authentication_provider(
+    runtime: &Runtime,
+    client: &HttpClient,
+    options: &AuthOptions,
+) -> Result<SendProvider, ProviderError> {
+    match options.provider.as_str() {
+        PROVIDER_OIDC => {
+            let provider = OidcProvider::new(runtime, client, &options.provider_params).await?;
+            Ok(Box::new(provider))
+        }
+        _ => Err(ProviderError::NotImplemented),
+    }
+}
+
+/// Why [`new_authentication_provider`] can't make the provider of the
+/// options.
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    /// The options name no provider that Oxia has: Go's `ErrNotImplemented`,
+    /// with its message.
+    #[error("not implemented: authentication provider")]
+    NotImplemented,
+    /// The OIDC provider can't be made of its parameters.
+    #[error(transparent)]
+    Oidc(#[from] OidcError),
+}
 
 #[cfg(test)]
 pub(crate) mod tests;
