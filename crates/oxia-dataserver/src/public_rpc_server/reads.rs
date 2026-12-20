@@ -25,7 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::public_rpc_server::{decode_error, request, send};
+use super::public_rpc_server::{complain, decode_error, request, send};
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -56,7 +56,8 @@ pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
             }
             Ok(())
         })
-        .await?;
+        .await
+        .map_err(|error| complain("Failed to perform read operation", error))?;
     if !batch.is_empty() {
         send(stream, batch).await?;
     }
@@ -95,7 +96,8 @@ pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
             }
             Ok(())
         })
-        .await?;
+        .await
+        .map_err(|error| complain("Failed to perform list operation", error))?;
     if !batch.keys.is_empty() || (end_inclusive && !sent) {
         send(stream, batch.encode_to_vec()).await?;
     }
@@ -137,7 +139,8 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
             }
             Ok(())
         })
-        .await?;
+        .await
+        .map_err(|error| complain("Failed to perform range scan operation", error))?;
     if !batch.is_empty() || (end_inclusive && !sent) {
         rest.encode(&mut batch);
         send(stream, batch).await?;
