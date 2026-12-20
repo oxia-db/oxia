@@ -27,6 +27,11 @@
 //!   to the next timer. A run replays exactly from its seed.
 //!   The cores of one machine come from one [`Node`], which crashes them
 //!   together, as a test of a cluster crashes one of its servers.
+//! - **In simulated builds** (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
+//!   simulates compio itself, and the runtime of compio's reads its virtual
+//!   clock and its seeded random numbers. A test whose body runs through
+//!   [`dst::test()`] runs on compio in a normal build, and once per seed there.
+//!   The tests move from [`Simulation`] to it (docs/rust/5-testing.md).
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
 //! process: [`Runtime::block_on_compio`] and [`Simulation::block_on`] panic with
@@ -36,6 +41,7 @@
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
 pub mod allocation;
+pub mod dst;
 mod rng;
 mod runtime;
 mod sim;

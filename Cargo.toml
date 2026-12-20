@@ -60,6 +60,21 @@ crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 # TLS on compio, with rustls on ring: compio-tls at compio's version. Not
 # through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
+# Simulated builds (`--cfg compio_sim`, docs/rust/5-testing.md) only: compio
+# 0.19.2 with the hooks that compio-sim needs, as the interim compio-dst
+# crates, which keep compio's library names (`compio`, `compio_io`,
+# `compio_tls`), so the code is the same in both builds. A crate takes the
+# crates above under `cfg(not(compio_sim))` and these under `cfg(compio_sim)`:
+# a second compio wouldn't see the simulated clock. Once compio ships the
+# hooks, only the manifests change (compio-rs/compio#1217).
+compio-dst = "=0.19.2-dst.1"
+compio-dst-io = "=0.10.1-dst.1"
+compio-dst-tls = { version = "=0.10.0-dst.1", default-features = false, features = ["ring"] }
+# The deterministic simulation of compio: a seeded scheduler, virtual time,
+# and simulated machines, processes, disks and networks, under `--cfg
+# compio_sim` only. Each of its versions works with one compio-dst; at
+# grpc-compio's version, which pins it.
+compio-sim = { version = "=0.2.1", default-features = false }
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
@@ -203,6 +218,8 @@ publish = false
 unsafe_code = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
+# The cfg of the simulated builds (docs/rust/5-testing.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(compio_sim)"] }
 
 # The rules of the Google Rust style guide that clippy checks
 # (https://google.github.io/styleguide/rustguide.html), beyond its default

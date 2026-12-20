@@ -14,22 +14,22 @@
 
 use std::time::Duration;
 
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 
 use super::*;
 
 #[test]
 fn test_jitter() {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    assert_eq!(
-        jitter(&runtime, Duration::from_nanos(1), Duration::ZERO),
-        Duration::from_nanos(1)
-    );
+    dst::test(|runtime| async move {
+        assert_eq!(
+            jitter(&runtime, Duration::from_nanos(1), Duration::ZERO),
+            Duration::from_nanos(1)
+        );
 
-    for _ in 0..100 {
-        let interval = jitter(&runtime, Duration::from_secs(60), Duration::from_secs(15));
-        assert!(interval >= Duration::from_secs(45), "{interval:?}");
-        assert!(interval < Duration::from_secs(75), "{interval:?}");
-    }
+        for _ in 0..100 {
+            let interval = jitter(&runtime, Duration::from_secs(60), Duration::from_secs(15));
+            assert!(interval >= Duration::from_secs(45), "{interval:?}");
+            assert!(interval < Duration::from_secs(75), "{interval:?}");
+        }
+    });
 }

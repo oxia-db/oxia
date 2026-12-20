@@ -27,10 +27,28 @@ pub struct Instant(Duration);
 static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 
 impl Instant {
-    /// The instant of production that `instant` of std is.
+    /// The instant of production that `instant` of std is. In a simulation of
+    /// compio-sim's, the instant of the run that it is, by its distance from
+    /// now.
     #[must_use]
     pub fn from_std(instant: std::time::Instant) -> Self {
+        #[cfg(compio_sim)]
+        if let Some(now) = Self::simulated_now() {
+            let std_now = std::time::Instant::now();
+            return match instant.checked_duration_since(std_now) {
+                Some(ahead) => now + ahead,
+                None => Instant(now.0.saturating_sub(std_now - instant)),
+            };
+        }
         Instant(instant.saturating_duration_since(*EPOCH))
+    }
+
+    /// The time of compio-sim's run on this thread, from its start, if one runs
+    /// here: a simulation's instants count from its start, whatever the clock
+    /// of std reads.
+    #[cfg(compio_sim)]
+    pub(crate) fn simulated_now() -> Option<Self> {
+        compio_sim::is_simulation().then(|| Instant(compio_sim::time::elapsed()))
     }
 
     pub(crate) fn to_std(self) -> std::time::Instant {

@@ -1,0 +1,69 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::{test, test_name};
+
+#[test]
+fn test_test_name_is_the_calling_function() {
+    fn of<F>(_: &F) -> &'static str {
+        test_name::<F>()
+    }
+    assert_eq!(
+        of(&|| ()),
+        "dst::tests::test_test_name_is_the_calling_function"
+    );
+}
+
+#[test]
+fn test_test_runs_the_body_with_its_tasks() {
+    test(|runtime| async move {
+        let start = runtime.now();
+        let ran = Rc::new(Cell::new(false));
+        let task = runtime.spawn({
+            let (runtime, ran) = (runtime.clone(), Rc::clone(&ran));
+            async move {
+                runtime.sleep(Duration::from_millis(10)).await;
+                ran.set(true);
+            }
+        });
+        task.await;
+        assert!(ran.get());
+        assert!(runtime.now() - start >= Duration::from_millis(10));
+    });
+}
+
+#[test]
+#[should_panic(expected = "the body fails")]
+fn test_test_panics_with_the_body() {
+    test(|_| async { panic!("the body fails") });
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn test_test_runs_in_virtual_time_from_the_start_date() {
+    test(|runtime| async move {
+        let (start, date) = (runtime.now(), runtime.system_time());
+        assert_eq!(
+            date,
+            crate::sim::start_date() + (start - crate::Instant::default())
+        );
+        runtime.sleep(Duration::from_secs(600)).await;
+        assert_eq!(runtime.now() - start, Duration::from_secs(600));
+        assert_eq!(runtime.system_time(), date + Duration::from_secs(600));
+    });
+}

@@ -23,11 +23,19 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# `polling` beside the default io_uring: compio's driver uses io_uring where the
-# kernel allows it, and epoll where it doesn't, as under the default seccomp
-# profile of Docker or of Kubernetes
-compio = { workspace = true, features = ["polling", "time"] }
 thiserror.workspace = true
+
+# compio, or under `--cfg compio_sim` the same release with compio-sim's hooks
+# (compio-dst, whose library is still `compio`), and compio-sim, which runs the
+# simulated tests (`sim`). `polling` beside the default io_uring: compio's
+# driver uses io_uring where the kernel allows it, and epoll where it doesn't,
+# as under the default seccomp profile of Docker or of Kubernetes.
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["polling", "time"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["polling", "time"] }
+compio-sim.workspace = true
 
 [features]
 # The counter of the bytes that a thread allocates, and the allocator that keeps
@@ -40,9 +48,14 @@ tikv-jemalloc-ctl = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [dev-dependencies]
-compio = { workspace = true, features = ["fs", "macros", "net"] }
 libc.workspace = true
 rustix = { workspace = true, features = ["thread"] }
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["fs", "macros", "net"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["fs", "macros", "net"] }
 
 [target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
 tikv-jemalloc-ctl.workspace = true

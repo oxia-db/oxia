@@ -12,37 +12,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_runtime::Simulation;
+use oxia_runtime::{Simulation, dst};
 
 use super::*;
 
 #[test]
 fn test_new_back_off_grows_up_to_the_max_interval() {
-    let simulation = Simulation::new(1);
-    let mut interval = DEFAULT_INITIAL_INTERVAL;
-    for wait in new_back_off(&simulation.runtime()).take(30) {
-        assert!(
-            wait >= interval && wait <= interval * 2,
-            "{wait:?} {interval:?}"
-        );
-        interval = interval.mul_f32(MULTIPLIER).min(MAX_INTERVAL);
-    }
-    assert_eq!(interval, MAX_INTERVAL);
+    dst::test(|runtime| async move {
+        let mut interval = DEFAULT_INITIAL_INTERVAL;
+        for wait in new_back_off(&runtime).take(30) {
+            assert!(
+                wait >= interval && wait <= interval * 2,
+                "{wait:?} {interval:?}"
+            );
+            interval = interval.mul_f32(MULTIPLIER).min(MAX_INTERVAL);
+        }
+        assert_eq!(interval, MAX_INTERVAL);
+    });
 }
 
 #[test]
 fn test_new_back_off_never_ends() {
-    let simulation = Simulation::new(1);
-    assert_eq!(new_back_off(&simulation.runtime()).take(1000).count(), 1000);
+    dst::test(|runtime| async move {
+        assert_eq!(new_back_off(&runtime).take(1000).count(), 1000);
+    });
 }
 
 #[test]
 fn test_new_back_off_with_initial_interval() {
-    let simulation = Simulation::new(1);
-    let wait = new_back_off_with_initial_interval(&simulation.runtime(), SLOW_INITIAL_INTERVAL)
-        .next()
-        .unwrap();
-    assert!(wait >= SLOW_INITIAL_INTERVAL && wait <= SLOW_INITIAL_INTERVAL * 2);
+    dst::test(|runtime| async move {
+        let wait = new_back_off_with_initial_interval(&runtime, SLOW_INITIAL_INTERVAL)
+            .next()
+            .unwrap();
+        assert!(wait >= SLOW_INITIAL_INTERVAL && wait <= SLOW_INITIAL_INTERVAL * 2);
+    });
 }
 
 #[test]

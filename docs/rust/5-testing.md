@@ -195,6 +195,31 @@ It doesn't replace Maelstrom, which runs the real binary and the real transport.
 the model itself stays what it is today, a tool run by hand: it is not checked in CI on
 each change (D27).
 
+### compio-sim
+
+The tests move from `oxia_runtime::Simulation`, which simulates the tasks and the timers
+of Oxia's own runtimes, to [compio-sim](https://docs.rs/compio-sim), which simulates
+compio itself: its scheduler, its clock, its random numbers, and machines, processes
+with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
+is the compio-dst crates, the same release with compio-sim's hooks and the same library
+names, so the code is the same in both builds; the workspace's `Cargo.toml` picks one
+or the other. The simulated build has its own target directory, `target/sim`.
+
+- A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
+  runs once on compio in the normal build, and once per seed in the simulated one, where
+  `Runtime::now`, `system_time` and the random numbers read compio-sim's.
+- compio-dst starts no runtime outside a simulation, so the tests not ported yet fail in
+  the simulated build: `just sim-test` runs those whose paths are in `sim_tests`
+  (`justfile`), which each port extends.
+- `just sim-check` runs clippy on the simulated build. `just sim-test [seeds]` runs the
+  simulated tests, each seed twice to check that it replays; `just sim-shard <first>
+  <seeds>` runs a range of seeds; `just sim-replay <seed> <test>` replays one. They set
+  `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
+  `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
+  where Oxia's are unset. A failing seed is printed with its replay command.
+- Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
+  servers' listeners stay out of the simulated tests until then.
+
 ## 6. Coverage and CI
 
 - **Coverage.** Beside the converted tests, the Rust code is covered above 99% (D25),

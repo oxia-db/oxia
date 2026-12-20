@@ -443,6 +443,7 @@ dependencies = [
  "compio-dst-driver",
  "compio-dst-fs",
  "compio-dst-io",
+ "compio-dst-macros",
  "compio-dst-net",
  "compio-dst-runtime",
  "compio-log",
@@ -526,6 +527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-dst-macros"
+version = "0.2.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebb0c385c8149aa3729015671ce012d4927309ed4399a185f3f66ff656676f9b"
+dependencies = [
+ "darling",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "compio-dst-net"
 version = "0.12.5-dst.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -564,6 +578,19 @@ dependencies = [
  "scoped-tls",
  "synchrony",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-tls"
+version = "0.10.0-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "937f98e6d52ab1c92fc325ca1d6bb3a8926988501fca3cfb7bad590ea42accd9"
+dependencies = [
+ "compio-buf",
+ "compio-dst-io",
+ "futures-rustls",
+ "futures-util",
+ "rustls",
 ]
 
 [[package]]
@@ -1899,6 +1926,9 @@ dependencies = [
  "buffa-types",
  "bytes",
  "compio",
+ "compio-dst",
+ "compio-dst-io",
+ "compio-dst-tls",
  "compio-io",
  "compio-tls",
  "crc-fast",
@@ -1942,6 +1972,8 @@ dependencies = [
  "buffa",
  "bytes",
  "compio",
+ "compio-dst",
+ "compio-dst-io",
  "compio-io",
  "futures-io",
  "h2",
@@ -1999,6 +2031,8 @@ name = "oxia-runtime"
 version = "0.0.0-dev"
 dependencies = [
  "compio",
+ "compio-dst",
+ "compio-sim",
  "libc",
  "rustix",
  "thiserror",
