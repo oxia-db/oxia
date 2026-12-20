@@ -29,6 +29,7 @@ use oxia_proto::replication::Feature;
 use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
+use super::super::cache;
 use super::*;
 use crate::db::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
@@ -672,7 +673,7 @@ fn notifications(shard: i64, offset: i64, timestamp: u64, adds: &[Add]) -> Notif
 
 /// Makes `db` cache the batches that it commits from then on, as its first
 /// reader does, as Go's `cacheNotifications`.
-pub(super) fn cache_notifications(db: &Db<SimFs>) {
+pub(in crate::db::notifications) fn cache_notifications(db: &Db<SimFs>) {
     db.notifications_reader(i64::MAX);
 }
 

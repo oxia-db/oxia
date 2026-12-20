@@ -12,28 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard's database, as `oxiad/dataserver/database` is in Go, on a roble
-//! store where the Go server has Pebble (`docs/rust/2-architecture.md` §5).
-//!
-//! [`Db`] applies the requests of the log's entries, each in a batch of its
-//! own: the batch that the Go database commits for it, byte for byte, which
-//! the database's checksum chains to the ones before. Its tests hold roble to
-//! the databases that the Go database writes, and to the batches it commits.
-//!
-//! A split child filters the snapshot of its parent, and the parent's entries,
-//! to its hash range (`split_filter`), or holds all the records of its parent
-//! until the split completes, with a deferred filter that its reads and its own
-//! writes apply, and that it deletes the other records with, in steps
-//! (`split_deferred_filter`). It delivers, of the notifications that it
-//! inherits, those of its side of the split (`split_notifications`).
-//!
-//! Each database runs the trimmer of its notifications from its open to its
-//! close (`notifications::trimmer`).
-//!
-//! Not ported yet: the logs other than those of the operations that a write
-//! applies, of a reader of the notifications that waits, and of a pass of the
-//! trimmer that fails.
-
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::Write as _;
@@ -64,30 +42,23 @@ use oxia_runtime::{Instant, Runtime};
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
-use self::kvstore::{
+use super::kvstore::{
     Comparison, Factory, GetBuf, IteratorOpts, Kv, Snapshot, SnapshotReader, WriteBatch,
 };
-use self::notifications::{
+use super::notifications::{
     NOTIFICATIONS_PREFIX, NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker,
 };
-use self::sequences::SequenceError;
-use self::sequences::waiters::{SequenceUpdates, SequenceWaiters};
+use super::sequences::SequenceError;
+use super::sequences::waiters::{SequenceUpdates, SequenceWaiters};
+use super::{
+    DeferredSplitFilter, KeptRecordsIter, NotificationBatches, Notifications, NotificationsReader,
+    SequenceWaiter, SplitFilter, kvstore, notifications, sequences, split_deferred_filter,
+    split_filter, split_notifications,
+};
 
-mod checkpoint;
-pub use self::checkpoint::{Checkpoint, read_checkpoint};
-pub mod kvstore;
-mod notifications;
-mod sequences;
-pub(crate) mod split_deferred_filter;
-mod split_filter;
-pub mod split_notifications;
-mod term;
-
-pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
-pub use self::sequences::waiters::SequenceWaiter;
-pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
-pub use self::split_filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
-pub use self::term::{INVALID_TERM, TermOptions};
+/// The target of the logs here: that of the module before it moved into a
+/// file of its own, so that the filters on it still apply.
+const LOG_TARGET: &str = "oxia_dataserver::db";
 
 /// The offset of no log entry: the commit offset of a database that applied
 /// none, as Go's `wal.InvalidOffset`. It is also the version id of the records
@@ -95,18 +66,18 @@ pub use self::term::{INVALID_TERM, TermOptions};
 pub const INVALID_OFFSET: i64 = -1;
 
 /// The key of the offset of the last log entry that the database applied.
-const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
+pub(super) const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
 
 /// The key of the version id of the last put that the database applied.
-const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
+pub(super) const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
 
 /// The key of the database's checksum, which chains the batches that applied
 /// writes once `FEATURE_DB_CHECKSUM` is enabled.
-const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
+pub(super) const CHECKSUM_KEY: &[u8] = b"__oxia/checksum";
 
 /// The start of the keys of the features that the shard enabled: each ends
 /// with the number of its feature, in 10 digits.
-const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
+pub(super) const FEATURE_FLAG_PREFIX: &[u8] = b"__oxia/features/";
 
 /// A range deletion with more records than this deletes them with one range
 /// deletion, rather than one deletion each.
@@ -201,7 +172,7 @@ impl UpdateCallback for NoOpCallback {
 #[derive(Debug)]
 pub struct Db<F: Fs = FileFs> {
     /// The store, which the notifications trimmer borrows through a pass.
-    kv: Rc<Kv<F>>,
+    pub(super) kv: Rc<Kv<F>>,
     shard: i64,
     /// The version id of the last put committed: the next put has the one
     /// after it. The writes own it and set it once they commit, holding
@@ -213,11 +184,11 @@ pub struct Db<F: Fs = FileFs> {
     committed_checksum: Cell<Checksum>,
     /// The features enabled. The writes and [`Db::enable_feature`] own them;
     /// the reads only get them.
-    features: Cell<Features>,
+    pub(super) features: Cell<Features>,
     /// The tracker of the notification batches. The database owns it: its
     /// writes give it the batches they commit, and it ends the readers when
     /// the database closes or drops.
-    notifications_tracker: Rc<Tracker>,
+    pub(super) notifications_tracker: Rc<Tracker>,
     /// The task that trims the notification batches past their retention,
     /// which borrows the store, the scratch and the tracker through a pass.
     notifications_trimmer: NotificationsTrimmer,
@@ -225,7 +196,7 @@ pub struct Db<F: Fs = FileFs> {
     /// write that holds it is the only one that runs: the writes own it, a
     /// pass of the notifications trimmer takes it as a write does, and no
     /// read takes it.
-    scratch: Rc<Mutex<Scratch>>,
+    pub(super) scratch: Rc<Mutex<Scratch>>,
     /// The waiters of the sequences. The database owns them: its writes give
     /// them the keys they commit, and they end when it closes or drops. Each
     /// waiter borrows them, from the task that waits on it, until it drops.
@@ -236,17 +207,17 @@ pub struct Db<F: Fs = FileFs> {
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     write_ops_total: Cell<u64>,
     /// The filter of a split child, which applies the parent's entries with it.
-    split_filter: Cell<Option<SplitFilter>>,
+    pub(super) split_filter: Cell<Option<SplitFilter>>,
     /// The deferred filter of a split child that still holds records outside
     /// its hash range: its reads and its own writes skip them. The database
     /// owns it: [`Db::set_deferred_split_filter`] and the control requests
     /// that apply its steps replace it, once committed. A read takes it before
     /// it reads the store, and keeps it.
-    deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
+    pub(super) deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
     /// The notification batches that a split child inherited, or none. Owned
     /// as `deferred_split_filter`, and replaced by the writes that close them;
     /// the readers of the notifications take a copy.
-    inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
+    pub(super) inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
     batch_write_latency_histo: LatencyHistogram,
     get_latency_histo: LatencyHistogram,
     /// Shared with the lists and the scans, which record their latency once
@@ -264,7 +235,7 @@ pub struct Db<F: Fs = FileFs> {
 
 /// The buffers of the writes.
 #[derive(Debug, Default)]
-struct Scratch {
+pub(super) struct Scratch {
     notifications: Notifications,
     /// The key that a sequence generated.
     key: Vec<u8>,
@@ -276,7 +247,7 @@ struct Scratch {
     /// sequences once the write commits.
     sequence_updates: SequenceUpdates,
     /// The sizes of the messages of an entry, as it is encoded.
-    sizes: SizeCache,
+    pub(super) sizes: SizeCache,
     dropped: Notifications,
 }
 
@@ -431,7 +402,10 @@ impl<F: Fs> Db<F> {
     /// tracks in memory: a size that the walk of the files can't read is 0.
     pub async fn stats(&self) -> ShardStats {
         let db_size_bytes = self.kv.disk_usage().await.unwrap_or_else(|error| {
-            tracing::warn!(shard = self.shard, %error, "Failed to read the size of the database");
+            tracing::warn!(
+                target: LOG_TARGET,
+                shard = self.shard, %error, "Failed to read the size of the database"
+            );
             0
         });
         ShardStats {
@@ -455,7 +429,7 @@ impl<F: Fs> Db<F> {
     }
 
     /// The store, for what needs it directly, such as
-    /// [`filter_db_for_split`], as Go's `RawKV`.
+    /// [`filter_db_for_split`](super::filter_db_for_split), as Go's `RawKV`.
     pub fn raw_kv(&self) -> &Kv<F> {
         &self.kv
     }
@@ -509,7 +483,8 @@ impl<F: Fs> Db<F> {
     }
 
     /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
-    /// once [`filter_db_for_split`] deleted its record. The features stay.
+    /// once [`filter_db_for_split`](super::filter_db_for_split) deleted its
+    /// record. The features stay.
     pub fn reset_checksum(&self) {
         self.committed_checksum.set(Checksum(0));
     }
@@ -545,7 +520,7 @@ impl<F: Fs> Db<F> {
         .await
     }
 
-    async fn write_with_filter(
+    pub(super) async fn write_with_filter(
         &self,
         request: WriteRequestView<'_>,
         commit_offset: i64,
@@ -1512,6 +1487,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
             self.scratch.sequence_updates.push(put.key, key);
         }
         tracing::debug!(
+            target: LOG_TARGET,
             key = %key.escape_ascii(),
             version_id,
             modifications_count,
@@ -1553,7 +1529,10 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
                 .await?;
             self.batch.delete(delete.key)?;
             notifications.deleted(delete.key);
-            tracing::debug!(key = %delete.key.escape_ascii(), "Applied delete operation");
+            tracing::debug!(
+                target: LOG_TARGET,
+                key = %delete.key.escape_ascii(), "Applied delete operation"
+            );
             Status::OK
         } else {
             Status::KEY_NOT_FOUND
@@ -1644,6 +1623,7 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
             }
         }
         tracing::debug!(
+            target: LOG_TARGET,
             key_start = %start.escape_ascii(),
             key_end = %end.escape_ascii(),
             "Applied delete range operation"
@@ -1697,7 +1677,7 @@ fn fail_put(response: &mut PutResponse, status: Status) {
 /// the `secondary_key` that the response returns, if any. An empty value is
 /// left out, as Go leaves it: its stored entry doesn't encode it, and reads
 /// back as none.
-fn set_found(
+pub(super) fn set_found(
     response: &mut GetResponse,
     key: Option<&[u8]>,
     secondary_key: Option<&[u8]>,
@@ -1758,7 +1738,7 @@ fn put_entry<F: Fs>(
 
 /// Puts in `key` the record of `value`, as the database records its own: with
 /// the version id of no put, and created at `timestamp`.
-fn put_internal<F: Fs>(
+pub(super) fn put_internal<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     sizes: &mut SizeCache,
     key: &[u8],
@@ -1777,7 +1757,7 @@ fn put_internal<F: Fs>(
 
 /// Puts in `key` the record of `number`, in ASCII, as the database records its
 /// own numbers.
-fn put_number<F: Fs>(
+pub(super) fn put_number<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     sizes: &mut SizeCache,
     key: &[u8],
@@ -1794,7 +1774,7 @@ fn put_number<F: Fs>(
 
 /// What a number is read from, as Go's `pointReader`: the store of a shard,
 /// or the files of a checkpoint.
-trait PointReader {
+pub(super) trait PointReader {
     /// Reads the value of `key` into `buf`, and returns whether there is one.
     async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError>;
 }
@@ -1816,7 +1796,7 @@ impl<F: Fs> PointReader for SnapshotReader<F> {
 /// recorded none. Go reads it with `Sscanf`, which also takes the spaces
 /// before it and ignores what follows it, neither of which the database
 /// writes.
-async fn read_number(
+pub(super) async fn read_number(
     kv: &impl PointReader,
     key: &'static [u8],
     buf: &mut GetBuf,

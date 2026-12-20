@@ -12,29 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The server side of gRPC over HTTP/2: the calls of a connection, each run by
-//! a task of its own, on h2 used directly (D44).
-//!
-//! The Go server leaves this to grpc-go 1.85, and this module does what grpc-go
-//! does where a client can tell. It checks the head of a request in grpc-go's
-//! order, and refuses it with the same HTTP status and code (D46). It answers
-//! with the same headers: `:status` and `content-type` before the first
-//! message, then `grpc-status` and `grpc-message` in the trailers, or all four
-//! in one block when no message went out. A read or a send of a message that
-//! fails ends the call at once with its status, whatever the service returns
-//! after, and a deadline that passes resets the call with `CANCEL`.
-//!
-//! The frames of a request are read as they arrive, so that h2 doesn't keep
-//! them (D44), but their window goes back to the client only as the service
-//! takes their messages: a service that doesn't read holds its client back
-//! after a window. The window of the message that the service waits for goes
-//! back as it arrives, so a message longer than the window still arrives whole.
-//!
-//! h2's windows, and its limit on the streams of a connection, are its
-//! defaults for now: 65,535 bytes for a stream and as much for the connection,
-//! so a call that holds its window holds back the other calls of its
-//! connection (routing §8 and §13).
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
@@ -61,14 +38,10 @@ use crate::rpc::grpc::{
 };
 use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 
-mod head;
-mod listener;
-mod on_grpc_compio;
-#[cfg(test)]
-mod tests;
+use super::head;
 
-pub(crate) use listener::is_temporary;
-pub use listener::{GrpcServer, Listener, StartError, bind};
+#[cfg(test)]
+pub(super) mod tests;
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -92,9 +65,9 @@ pub trait Service: 'static {
 /// A call: the head of its request, and the messages that it reads and sends.
 #[derive(Debug)]
 pub struct Call<'a> {
-    head: request::Parts,
-    peer: Option<SocketAddr>,
-    deadline: Option<Instant>,
+    pub(super) head: request::Parts,
+    pub(super) peer: Option<SocketAddr>,
+    pub(super) deadline: Option<Instant>,
     /// The messages of the request.
     pub requests: Requests<'a>,
     /// The messages of the response.
@@ -147,11 +120,11 @@ impl Call<'_> {
 /// The messages of the request of a call.
 #[derive(Debug)]
 pub struct Requests<'a> {
-    inner: RequestsInner<'a>,
+    pub(super) inner: RequestsInner<'a>,
 }
 
 #[derive(Debug)]
-enum RequestsInner<'a> {
+pub(super) enum RequestsInner<'a> {
     H2(&'a RefCell<CallState>),
     Compio(grpc_compio::server::Requests),
 }
@@ -203,11 +176,11 @@ impl Requests<'_> {
 /// The messages of the response of a call.
 #[derive(Debug)]
 pub struct Responses<'a> {
-    inner: ResponsesInner<'a>,
+    pub(super) inner: ResponsesInner<'a>,
 }
 
 #[derive(Debug)]
-enum ResponsesInner<'a> {
+pub(super) enum ResponsesInner<'a> {
     H2(&'a RefCell<CallState>),
     Compio(grpc_compio::server::Responses),
 }
@@ -238,7 +211,7 @@ impl Responses<'_> {
 
 /// How long a client has to start HTTP/2 on a new connection, before the
 /// server closes it: grpc-go's `connectionTimeout`.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Serves the calls that come on the connection `io`, each by a task of its
 /// own on `runtime`, until the client closes the connection, or `shutdown`
@@ -262,7 +235,7 @@ where
 }
 
 /// As [`serve_connection`], for a connection from `peer`, which the calls tell.
-async fn serve_connection_from<S, I>(
+pub(super) async fn serve_connection_from<S, I>(
     runtime: Runtime,
     io: I,
     peer: Option<SocketAddr>,
@@ -462,7 +435,7 @@ fn poll_call(
 /// task polls, and never across an await. Only the task polls h2's handles,
 /// so that h2 wakes the task, whichever futures of the handler wait.
 #[derive(Debug)]
-struct CallState {
+pub(super) struct CallState {
     /// The frames of the request.
     body: RecvStream,
     /// Whether the client has sent the last frame of the request.

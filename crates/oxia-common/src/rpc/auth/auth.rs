@@ -12,12 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The authentication of the calls, from `oxiad/common/rpc/auth`: the options
-//! of a port, the interface of the providers that check a token and their
-//! construction from the options, the cache of the tokens they verified, the
-//! interceptor that checks the bearer token of each call, and the OIDC
-//! provider.
-
 use std::future::Future;
 use std::pin::Pin;
 
@@ -26,15 +20,8 @@ use serde::Deserialize;
 
 use crate::codec::null_as_default;
 
-mod interceptor;
-pub mod oidc;
-mod token_cache;
-
-pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
-pub use token_cache::TokenCache;
-
-use oidc::http::HttpClient;
-use oidc::{OidcError, OidcProvider};
+use super::oidc::http::HttpClient;
+use super::oidc::{OidcError, OidcProvider};
 
 /// The name of the OIDC provider in [`AuthOptions::provider`]: Go's
 /// `ProviderOIDC`.

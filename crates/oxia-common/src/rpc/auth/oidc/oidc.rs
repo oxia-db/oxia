@@ -12,13 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The OIDC provider of Go's `oidc.go`: it verifies a token, an ID token in
-//! the compact form of a JWT, with the keys of its issuer, and names its user
-//! with one of its claims.
-//!
-//! The keys of an issuer are those that it publishes, which its discovery
-//! document names, or static ones, from a file.
-
 use std::collections::HashMap;
 
 use jsonwebtoken::DecodingKey;
@@ -26,19 +19,15 @@ use oxia_runtime::Runtime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::token_cache::TokenCache;
-use super::{AuthError, Authenticated, AuthenticationProvider};
-
-pub mod http;
-pub mod key_set;
-pub mod verifier;
+use super::super::token_cache::TokenCache;
+use super::super::{AuthError, Authenticated, AuthenticationProvider};
 
 #[cfg(test)]
 mod tests;
 
-use http::HttpClient;
-use key_set::{ProviderMetadata, RemoteKeySet};
-use verifier::{IdToken, IdTokenVerifier};
+use super::http::HttpClient;
+use super::key_set::{ProviderMetadata, RemoteKeySet};
+use super::verifier::{IdToken, IdTokenVerifier};
 
 /// The claim that names the user when the options name none: Go's
 /// `DefaultUserNameCalm`.

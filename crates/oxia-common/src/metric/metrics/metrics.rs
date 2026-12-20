@@ -37,11 +37,15 @@ use oxia_runtime::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
 
-use self::process::ProcessCollector;
-use super::collector::HistogramCollector;
+use super::super::collector::HistogramCollector;
+use super::process::ProcessCollector;
 use crate::rpc::grpc_server::{self, is_temporary};
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
 use crate::time::backoff::new_accept_back_off;
+
+/// The target of the logs here: that of the module before it moved into a
+/// file of its own, so that the filters on it still apply.
+const LOG_TARGET: &str = "oxia_common::metric::metrics";
 
 /// Why the metrics don't start when their thread ends before it reports its
 /// start, which it does only if it panics.
@@ -242,6 +246,7 @@ async fn serve(
     let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
     let scheme = if tls.is_some() { "https" } else { "http" };
     tracing::info!(
+        target: LOG_TARGET,
         "Serving Prometheus metrics at {scheme}://localhost:{}/metrics",
         local.port()
     );
@@ -282,11 +287,11 @@ async fn accept_loop(
             Some(Err(error)) => error,
         };
         if !is_temporary(&error) {
-            tracing::error!(%error, "Failed to serve metrics");
+            tracing::error!(target: LOG_TARGET, %error, "Failed to serve metrics");
             return;
         }
         let delay = backoff.next().expect("the backoff of accepts never ends");
-        tracing::warn!(%error, ?delay, "Accept failed, retrying");
+        tracing::warn!(target: LOG_TARGET, %error, ?delay, "Accept failed, retrying");
         if until_stopped(stopped.as_mut(), runtime.sleep(delay))
             .await
             .is_none()
@@ -332,7 +337,10 @@ async fn serve_connection(
         },
     };
     if let Err(error) = served {
-        tracing::debug!(%peer, %error, "Failed to serve a connection of the metrics");
+        tracing::debug!(
+            target: LOG_TARGET,
+            %peer, %error, "Failed to serve a connection of the metrics"
+        );
     }
 }
 
@@ -353,8 +361,6 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
         .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok(response)
 }
-
-mod process;
 
 #[cfg(test)]
 mod tests;

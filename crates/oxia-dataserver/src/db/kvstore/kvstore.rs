@@ -12,30 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The store of a shard's records, as `oxiad/dataserver/database/kvstore` is
-//! in Go, on roble where Go has Pebble (`docs/rust/2-architecture.md` §5).
-//!
-//! It encodes the keys, so that the store sorts them in the order of the
-//! shard's key sorting (`oxia_common::compare`), and keeps the internal keys
-//! out of the reads that don't ask for them. A [`Factory`] opens the stores of
-//! the shards of a core, which share one block cache.
-//!
-//! roble's defaults are the options that Go gives Pebble: 4 MiB memtables,
-//! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
-//! Snappy below, and the format of `FormatVirtualSSTables`. L0 is compacted
-//! from two sublevels, where Pebble's score of L0, twice its depth over
-//! `L0CompactionThreshold` (4), reaches one.
-//!
-//! A [`Snapshot`] is a checkpoint of a store that a leader sends to a follower
-//! chunk by chunk, and a [`SnapshotLoader`] installs it in place of the
-//! follower's store, as Go's do.
-//!
-//! A store whose key encoding isn't the one asked for is converted to it when
-//! it opens (`formats`).
-//!
-//! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
-//! (D21), which a factory exports when it is given a meter provider.
-
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -64,17 +40,9 @@ use roble::{
     Caches, DEFAULT_OPEN_TABLES, Db, Disk, FileFs, Fs, IndexedBatch, Options, Scan, Wal, WriteBuf,
 };
 
-pub use roble::Comparison;
-
-use super::DbError;
-use formats::DbConversion;
-
-mod formats;
-mod snapshot;
-mod snapshot_reader;
-
-pub use snapshot::{Snapshot, SnapshotChunk};
-pub use snapshot_reader::{SnapshotReader, open_snapshot_reader};
+use super::super::DbError;
+use super::formats::DbConversion;
+use super::{Comparison, Snapshot, formats, snapshot};
 
 const L0_COMPACTION_THRESHOLD: u64 = 2;
 
@@ -101,8 +69,8 @@ pub const BATCH_GET_NEW_ITER: &str = "batchGet.newIter";
 /// which runs their flushes and compactions.
 #[derive(Clone, Debug)]
 pub struct StoreEnv<F: Fs = FileFs> {
-    fs: F,
-    runtime: Runtime,
+    pub(super) fs: F,
+    pub(super) runtime: Runtime,
 }
 
 impl<F: Fs> StoreEnv<F> {
@@ -176,8 +144,8 @@ impl FactoryOptions {
 
 /// Opens the stores of the shards of a core, which share one block cache.
 pub struct Factory<F: Fs = FileFs> {
-    env: StoreEnv<F>,
-    options: FactoryOptions,
+    pub(super) env: StoreEnv<F>,
+    pub(super) options: FactoryOptions,
     caches: Caches<F>,
     /// What the stores export their metrics through. Without one, they record
     /// none, and read no clock for them.
@@ -445,12 +413,12 @@ impl IteratorOpts {
 /// The store of a shard, open.
 #[derive(Debug)]
 pub struct Kv<F: Fs = FileFs> {
-    db: Db<F>,
+    pub(super) db: Db<F>,
     encoder: Encoder,
-    fs: F,
-    dir: PathBuf,
-    snapshots_dir: PathBuf,
-    snapshot_counter: Rc<Cell<i64>>,
+    pub(super) fs: F,
+    pub(super) dir: PathBuf,
+    pub(super) snapshots_dir: PathBuf,
+    pub(super) snapshot_counter: Rc<Cell<i64>>,
     generations: Rc<RefCell<HashMap<String, u64>>>,
     generation_key: String,
     runtime: Runtime,
@@ -857,11 +825,11 @@ fn bound(upper: Option<&[u8]>) -> Bound<&[u8]> {
 pub struct GetBuf {
     /// The read of the store, or of the snapshot that reads past the internal
     /// keys.
-    read: roble::GetBuf,
+    pub(super) read: roble::GetBuf,
     /// The key read, encoded, then the key found, decoded, when the decoding
     /// is not the key itself.
-    encoded: Vec<u8>,
-    key: Vec<u8>,
+    pub(super) encoded: Vec<u8>,
+    pub(super) key: Vec<u8>,
 }
 
 impl GetBuf {
@@ -1480,7 +1448,7 @@ fn is_file_name(name: &str) -> bool {
 /// Removes the files in `dir` and in the directories under it, as Go's
 /// `RemoveAll` does with the directory: roble's filesystem removes no
 /// directory, and those left are empty.
-fn remove_all<'a, F: Fs>(
+pub(super) fn remove_all<'a, F: Fs>(
     fs: &'a F,
     dir: &'a Path,
 ) -> Pin<Box<dyn Future<Output = roble::Result<()>> + 'a>> {

@@ -47,5 +47,4 @@ pub use time::{Elapsed, Instant};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 #[cfg(all(test, not(target_env = "msvc")))]
-#[global_allocator]
-static ALLOCATOR: allocation::Jemalloc = allocation::Jemalloc;
+mod allocator;

@@ -12,15 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The application of the entries of the log to the database, as
-//! `oxiad/dataserver/controller/statemachine` is in Go: by a follower, and by
-//! a server that replays its log.
-//!
-//! A split child filters the entries of its parent to its hash range.
-//!
-//! The proposals of the leader, which the leader applies itself, are in
-//! [`proposal`].
-
 use buffa::{DecodeError, MessageView};
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView, WriteResponse};
@@ -30,8 +21,6 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 use crate::db::{self, Db, UpdateCallback, filter_write_request_for_split};
-
-pub mod proposal;
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database

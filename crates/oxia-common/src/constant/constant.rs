@@ -12,13 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Constants of `common/constant`, and its errors.
-
 use std::time::Duration;
-
-mod errors;
-
-pub use errors::{LeaderHint, ProtocolError, with_unknown_reason};
 
 /// The prefix of the keys that Oxia keeps for itself.
 pub const INTERNAL_KEY_PREFIX: &[u8] = b"__oxia/";

@@ -12,14 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The notifications of the writes, as Go's `notifications_tracker.go` has
-//! them: what each write does to the regular keys, which the database writes
-//! in the batch of the write, as the notification batch of its log entry, and
-//! the tracker of the batches, from which the subscribers read them, and which
-//! the trimmer deletes once past their retention.
-//!
-//! The tracker records Go's metrics of the notifications read.
-
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::ops::Range;
@@ -37,30 +29,29 @@ use oxia_common::metric::{Counter, KeyValue, Unit, new_counter};
 use oxia_proto::io::oxia::proto::v1::NotificationType;
 use roble::Fs;
 
-use self::cache::Cache;
-use super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
-use super::{DbError, DeferredSplitFilter, INVALID_OFFSET, push_hex16};
+use super::super::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use super::super::{DbError, DeferredSplitFilter, INVALID_OFFSET, push_hex16};
+use super::cache::Cache;
 use oxia_proto::proto::StorageEntryView;
 
-mod cache;
-mod trimmer;
-
-pub(super) use self::trimmer::NotificationsTrimmer;
+/// The target of the logs here: that of the module before it moved into a
+/// file of its own, so that the filters on it still apply.
+const LOG_TARGET: &str = "oxia_dataserver::db::notifications";
 
 /// The start of the keys of the notification batches, whose values are not
 /// storage entries.
-pub(super) const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
+pub(in crate::db) const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
 
 /// The key of the batch at the largest offset, which sorts after the keys of
 /// all the others.
-const LAST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/7fffffffffffffff";
+pub(super) const LAST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/7fffffffffffffff";
 
 /// The key of the offset of the last notification batch that the retention
 /// deleted.
-pub(super) const TRIMMED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/trimmed-notifications";
+pub(in crate::db) const TRIMMED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/trimmed-notifications";
 
 /// The most batches that a read returns.
-pub(super) const MAX_READ_BATCHES: usize = 100;
+pub(in crate::db) const MAX_READ_BATCHES: usize = 100;
 
 /// The notifications of a write. The write records what each of its
 /// operations does to a key, then writes them, sorted by key, as the
@@ -105,7 +96,7 @@ struct Pending {
 impl Notifications {
     /// Starts the notifications of the write of `shard` at `offset`, which
     /// records them if they are `enabled`.
-    pub(super) fn start(&mut self, enabled: bool, shard: i64, offset: i64, timestamp: u64) {
+    pub(in crate::db) fn start(&mut self, enabled: bool, shard: i64, offset: i64, timestamp: u64) {
         self.enabled = enabled;
         self.shard = shard;
         self.offset = offset;
@@ -152,7 +143,7 @@ impl Notifications {
         self.deleted(key);
     }
 
-    pub(super) fn set_split_filter(&mut self, filter: Option<DeferredSplitFilter>) {
+    pub(in crate::db) fn set_split_filter(&mut self, filter: Option<DeferredSplitFilter>) {
         self.split_filter = filter;
     }
 
@@ -200,7 +191,10 @@ impl Notifications {
     /// tracker caches once the write commits (see [`Tracker::committed`]):
     /// encoded into `batch`, roble would copy it out for the index of the
     /// batch, into a buffer that it allocates.
-    pub(super) fn write<F: Fs>(&mut self, batch: &mut WriteBatch<'_, F>) -> Result<(), DbError> {
+    pub(in crate::db) fn write<F: Fs>(
+        &mut self,
+        batch: &mut WriteBatch<'_, F>,
+    ) -> Result<(), DbError> {
         if !self.enabled {
             return Ok(());
         }
@@ -316,7 +310,7 @@ impl Notifications {
 
 /// Writes into `key` the key of the notification batch of the log entry at
 /// `offset`, in hexadecimal (see [`push_hex16`]).
-pub(super) fn notification_key(offset: i64, key: &mut Vec<u8>) {
+pub(in crate::db) fn notification_key(offset: i64, key: &mut Vec<u8>) {
     key.clear();
     key.extend_from_slice(NOTIFICATIONS_PREFIX);
     push_hex16(offset, key);
@@ -324,7 +318,9 @@ pub(super) fn notification_key(offset: i64, key: &mut Vec<u8>) {
 
 /// The offset of the encoded notification batch `data`, and the number of
 /// notifications it carries, read without decoding them.
-pub(super) fn parse_notification_batch(mut data: &[u8]) -> Result<(i64, usize), DecodeError> {
+pub(in crate::db) fn parse_notification_batch(
+    mut data: &[u8],
+) -> Result<(i64, usize), DecodeError> {
     let mut offset = 0;
     let mut notifications = 0;
     while !data.is_empty() {
@@ -344,7 +340,10 @@ pub(super) fn parse_notification_batch(mut data: &[u8]) -> Result<(i64, usize), 
 
 /// The offset of the last notification batch that `kv` stores, or -1 if it
 /// stores none.
-pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<i64, DbError> {
+pub(in crate::db) async fn read_last_offset<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<i64, DbError> {
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     if !kv
         .get(LAST_NOTIFICATION_KEY, Comparison::Floor, opts, buf)
@@ -366,7 +365,7 @@ pub(super) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
 /// and stops at the first character that is not a hex digit, or after 16:
 /// they differ only on keys that the database doesn't write, such as `0z`,
 /// which Go reads as 0.
-fn offset_of(digits: &[u8]) -> Option<i64> {
+pub(super) fn offset_of(digits: &[u8]) -> Option<i64> {
     i64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
@@ -414,7 +413,7 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, of `bytes`, which carries `notifications`
     /// notifications.
-    pub(super) fn push(
+    pub(in crate::db) fn push(
         &mut self,
         offset: i64,
         bytes: impl IntoIterator<Item = u8>,
@@ -427,7 +426,7 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, encoded in `bytes`, counting its
     /// notifications.
-    pub(super) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
+    pub(in crate::db) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
         let (_, notifications) =
             parse_notification_batch(bytes).map_err(DbError::CorruptedNotificationBatch)?;
         self.push(offset, bytes.iter().copied(), notifications);
@@ -460,7 +459,7 @@ impl NotificationBatches {
 /// a shard run one at a time, on its core, and none of them holds a borrow
 /// across a wait: they need no lock.
 #[derive(Debug)]
-pub(super) struct Tracker {
+pub(in crate::db) struct Tracker {
     shared: Rc<Shared>,
     /// The offset of the last batch that the retention deleted, or -1: a
     /// reader past it misses none.
@@ -504,7 +503,7 @@ impl Tracker {
     /// A tracker of the batches up to `last_offset`, the offset of the last
     /// one stored, or -1, of which the retention deleted the ones up to
     /// `trimmed_offset`, or none if it is -1.
-    pub(super) fn new(last_offset: i64, trimmed_offset: i64, labels: &[KeyValue]) -> Self {
+    pub(in crate::db) fn new(last_offset: i64, trimmed_offset: i64, labels: &[KeyValue]) -> Self {
         Tracker {
             read_counter: new_counter(
                 "oxia_server_notifications_read_count",
@@ -536,25 +535,25 @@ impl Tracker {
     }
 
     /// Whether the notifications are enabled.
-    pub(super) fn enabled(&self) -> bool {
+    pub(in crate::db) fn enabled(&self) -> bool {
         self.shared.enabled.get()
     }
 
     /// Enables or disables the notifications. A reader that waits keeps
     /// waiting.
-    pub(super) fn set_enabled(&self, enabled: bool) {
+    pub(in crate::db) fn set_enabled(&self, enabled: bool) {
         self.shared.enabled.set(enabled);
     }
 
     /// The offset of the last batch that the retention deleted, or -1.
-    pub(super) fn trimmed_offset(&self) -> i64 {
+    pub(in crate::db) fn trimmed_offset(&self) -> i64 {
         self.trimmed_offset.get()
     }
 
     /// A reader of the batches from offset `start` on. The first one creates
     /// the cache, as Go's first read does: from then on, the writes cache
     /// their batches.
-    pub(super) fn reader(&self, start: i64) -> NotificationsReader {
+    pub(in crate::db) fn reader(&self, start: i64) -> NotificationsReader {
         let from = self.shared.last_offset.get() + 1;
         self.cache
             .borrow_mut()
@@ -571,7 +570,7 @@ impl Tracker {
 
     /// Makes the batch of `notifications`, which a write committed, visible to
     /// the readers. A write whose notifications are disabled has none.
-    pub(super) fn committed(&self, notifications: &Notifications) {
+    pub(in crate::db) fn committed(&self, notifications: &Notifications) {
         if !notifications.enabled {
             return;
         }
@@ -586,7 +585,7 @@ impl Tracker {
     /// Records that the retention deleted the batches up to `offset`,
     /// included, once their deletion is committed: a read that would skip
     /// them fails, and the cache drops them.
-    pub(super) fn trimmed(&self, offset: i64) {
+    pub(in crate::db) fn trimmed(&self, offset: i64) {
         self.trimmed_offset.set(offset);
         if let Some(cache) = self.cache.borrow_mut().as_mut() {
             cache.drop_up_to(offset);
@@ -595,15 +594,15 @@ impl Tracker {
 
     /// Drops the cached batches, as a range deletion of internal keys
     /// deletes notification batches, which can't stay cached.
-    pub(super) fn records_deleted(&self) {
+    pub(in crate::db) fn records_deleted(&self) {
         if let Some(cache) = self.cache.borrow_mut().as_mut() {
             cache.restart(self.shared.last_offset.get() + 1);
         }
     }
 
     /// Reads into `batches` the next batches of `reader`, from `kv` when the
-    /// cache doesn't hold them (see [`super::Db::read_next_notifications`]).
-    pub(super) async fn read_next<F: Fs>(
+    /// cache doesn't hold them (see [`super::super::Db::read_next_notifications`]).
+    pub(in crate::db) async fn read_next<F: Fs>(
         &self,
         kv: &Kv<F>,
         reader: &mut NotificationsReader,
@@ -683,7 +682,7 @@ async fn scan<F: Fs>(
 /// reads them with Go's `ReadNextNotifications`: it waits with
 /// [`NotificationsReader::wait`] until the database has committed the batch
 /// that it reads next, then reads that batch and the ones after it with
-/// [`Db::read_next_notifications`](super::Db::read_next_notifications), which
+/// [`Db::read_next_notifications`](super::super::Db::read_next_notifications), which
 /// moves it past them.
 ///
 /// It waits apart from the database, which a write takes mutably, while a read
@@ -718,6 +717,7 @@ impl NotificationsReader {
                 return Poll::Ready(Ok(()));
             }
             tracing::debug!(
+                target: LOG_TARGET,
                 start_offset = self.next,
                 last_notification_offset = last_offset,
                 "Waiting for notification to be available"
@@ -743,4 +743,4 @@ impl Drop for NotificationsReader {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

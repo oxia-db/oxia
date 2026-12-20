@@ -30,6 +30,7 @@ use oxia_proto::replication::{Feature, LogEntry};
 use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
+use super::super::proposal;
 use super::*;
 use crate::db::tests::{
     FAILURE_KEY, FakeCallback, NAMESPACE, delete, feature_enable, get, get_value, poll_now, put,

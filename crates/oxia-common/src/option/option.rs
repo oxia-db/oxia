@@ -12,17 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The options that the servers share, from `oxiad/common/option`, with the
-//! keys of their configuration files.
-
 use serde::Deserialize;
 
 use crate::codec::null_as_default;
 use crate::security::TlsOptions;
-
-mod duration;
-
-pub use duration::{Duration, ParseDurationError};
 
 #[cfg(test)]
 mod tests;

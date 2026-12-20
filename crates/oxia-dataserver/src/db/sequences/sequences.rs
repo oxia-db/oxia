@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The keys of the sequences, as `db_sequences.go` generates them in Go: a put
-//! with sequence key deltas has the database generate its key, from the last
-//! key of the sequence of its prefix, the put's key. The [`waiters`] of a
-//! sequence get its last key.
-
 use std::io::Write as _;
 
 use oxia_common::feature::Features;
@@ -25,14 +20,12 @@ use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::DbError;
-use super::kvstore::{IteratorOpts, Kv, WriteBatch};
-
-pub(super) mod waiters;
+use super::super::DbError;
+use super::super::kvstore::{IteratorOpts, Kv, WriteBatch};
 
 /// Why a sequential put has no key.
 #[derive(Debug)]
-pub(super) enum SequenceError {
+pub(in crate::db) enum SequenceError {
     /// The put expects a version of its key, which a sequential put can't.
     BadVersion,
     /// The put, or the last key of its sequence, gives no key: why.
@@ -45,7 +38,7 @@ pub(super) enum SequenceError {
 /// each value of the last key of the sequence, of 20 digits, plus the put's
 /// delta for it. A value without a delta keeps its value, a delta without a
 /// value adds to zero.
-pub(super) async fn generate_key<F: Fs>(
+pub(in crate::db) async fn generate_key<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     put: &PutRequestView<'_>,
     features: Features,
@@ -118,7 +111,7 @@ pub(super) async fn generate_key<F: Fs>(
 /// Reads into `key` the last key of `sequence`, as Go's `GetSequenceUpdates`
 /// does for a new waiter, and returns whether it has one: the highest key from
 /// the first value of the sequence to below its max, whatever put wrote it.
-pub(super) async fn read_last_key<F: Fs>(
+pub(in crate::db) async fn read_last_key<F: Fs>(
     kv: &Kv<F>,
     sequence: &[u8],
     key: &mut Vec<u8>,

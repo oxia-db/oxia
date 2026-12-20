@@ -22,6 +22,7 @@ use std::sync::Weak;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use super::super::SnapshotChunk;
 use super::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use super::*;
 use crate::db::tests::{GO_BATCH_FEATURES, decode_key, go_batches, poll_now};
@@ -43,7 +44,7 @@ use roble::sim::SimFs;
 use roble::{Disk, WriteBuf};
 
 /// The namespace of the stores of the tests.
-pub(super) const NAMESPACE: &str = "default";
+pub(in crate::db::kvstore) const NAMESPACE: &str = "default";
 
 const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts::NO_INTERNAL_KEYS;
 const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts::SHOW_INTERNAL_KEYS;
@@ -2713,7 +2714,7 @@ fn test_write_batch_go_batches() {
 
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
-pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
+pub(in crate::db::kvstore) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
     let simulation = Simulation::new(1);
     let fs = SimFs::new();
     let options = FactoryOptions {
@@ -2727,12 +2728,15 @@ pub(super) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) ->
 }
 
 /// The store of shard 1, with `encoder`.
-pub(super) async fn new_kv(factory: &Factory<SimFs>, encoder: Encoder) -> Kv<SimFs> {
+pub(in crate::db::kvstore) async fn new_kv(
+    factory: &Factory<SimFs>,
+    encoder: Encoder,
+) -> Kv<SimFs> {
     factory.new_kv(NAMESPACE, 1, Some(encoder)).await.unwrap()
 }
 
 /// Puts each key with the value "v-" followed by the key, in one batch.
-pub(super) async fn put_all(kv: &Kv<SimFs>, keys: &[&[u8]]) {
+pub(in crate::db::kvstore) async fn put_all(kv: &Kv<SimFs>, keys: &[&[u8]]) {
     let mut batch = kv.write_batch();
     for key in keys {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
@@ -2796,14 +2800,16 @@ async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
 }
 
 /// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
-pub(super) async fn put_keys(kv: &Kv<SimFs>, count: usize) {
+pub(in crate::db::kvstore) async fn put_keys(kv: &Kv<SimFs>, count: usize) {
     let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(kv, &keys).await;
 }
 
 /// Reads every chunk of `snapshot`, in order.
-pub(super) async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
+pub(in crate::db::kvstore) async fn read_snapshot(
+    snapshot: &mut Snapshot<SimFs>,
+) -> Vec<SnapshotChunk> {
     let mut chunks = Vec::new();
     while snapshot.valid() {
         chunks.push(snapshot.chunk().await.unwrap());

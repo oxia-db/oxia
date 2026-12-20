@@ -41,6 +41,7 @@ use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
 use roble::{DefaultEnv, Options};
 
+use super::super::TermOptions;
 use super::kvstore::tests::{Op, kv_metric, on_disk};
 use super::kvstore::{FactoryOptions, StoreEnv};
 use super::notifications::notification_key;
@@ -4848,7 +4849,7 @@ pub(crate) fn go_batches(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 /// The key that `encoder` decodes `encoded` to, which it encodes back to the
 /// same bytes.
-pub(super) fn decode_key(encoder: Encoder, encoded: &[u8]) -> Vec<u8> {
+pub(in crate::db) fn decode_key(encoder: Encoder, encoded: &[u8]) -> Vec<u8> {
     let key = encoder.decode(encoded, &mut Vec::new()).to_vec();
     let context = key.escape_ascii().to_string();
     assert_eq!(encoder.encode(&key, &mut Vec::new()), encoded, "{context}");

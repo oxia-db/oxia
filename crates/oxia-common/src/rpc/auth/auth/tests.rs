@@ -114,7 +114,7 @@ fn test_new_authentication_provider_makes_the_oidc_provider() {
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.
-pub(crate) const RSA_1: &str = include_str!("testdata/rsa-1.pem");
+pub(crate) const RSA_1: &str = include_str!("../testdata/rsa-1.pem");
 
 /// An RSA key that signs tokens.
 pub(crate) struct SigningKey(RsaKeyPair);

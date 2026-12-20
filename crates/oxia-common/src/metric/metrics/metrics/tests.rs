@@ -93,7 +93,7 @@ fn test_gather_matches_go() {
     let text = gather();
 
     let actual = samples(&text);
-    for sample in samples(include_str!("testdata/go-metrics.txt")) {
+    for sample in samples(include_str!("../testdata/go-metrics.txt")) {
         assert!(actual.contains(&sample), "missing {sample:?} in:\n{text}");
     }
     let target = text

@@ -12,31 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The router of the calls of a data server
-//! ([routing](../../../../docs/rust/3-routing.md) §3, §7): it finds the shard
-//! that a call is for, and answers on the core that accepted the call what
-//! the Go server answers before it looks the shard up, in the same order.
-//! The routers of the two ports ([`service`]) then find the core that runs
-//! the shard, in their core's copy ([`shards`]) of the table of the control
-//! thread ([`table`]), and pass the call to it as a stream ([`stream`]). They
-//! serve the calls for no shard themselves ([`no_shard`], [`health`]).
-//!
-//! The call of a method whose request is one message is routed from that
-//! message, which the transport reads first, as grpc-go decodes it before the
-//! handler: a message that doesn't decode is answered with `Internal`, before
-//! any refusal of the router's. The call of a client-streaming method is
-//! routed from its headers, before any message.
-
-pub mod health;
-pub mod inbox;
-pub mod metadata;
-pub mod method;
-pub mod no_shard;
-pub mod service;
-pub mod shards;
-pub mod stream;
-pub mod table;
-
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
@@ -45,8 +20,9 @@ use oxia_common::constant::{METADATA_NAMESPACE, METADATA_SHARD_ID, ProtocolError
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::{authority, instance_id};
 
+use super::method::{Method, ShardIn, decode_status};
+use super::{health, metadata};
 use crate::assignment::ShardAssignmentsDispatcher;
-use method::{Method, ShardIn, decode_status};
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +167,7 @@ pub fn validate_authority(
 /// What the router answers a call to `method` that it refuses with `status`:
 /// Go decodes the request `message` before its checks, so a message that
 /// doesn't decode gets `Internal` instead.
-fn refusal(method: &Method, message: Option<&[u8]>, status: Status) -> Status {
+pub(super) fn refusal(method: &Method, message: Option<&[u8]>, status: Status) -> Status {
     match message.map(|message| method.decode(message)) {
         Some(Err(decode)) => decode,
         _ => status,

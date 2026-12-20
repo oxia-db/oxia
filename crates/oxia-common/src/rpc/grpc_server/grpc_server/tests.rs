@@ -37,7 +37,7 @@ const SEEDS: Range<u64> = 0..4;
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// The status of a call that succeeded, as a client of gRPC's reads it.
-pub(super) const OK: &str = r#"grpc-status="0" grpc-message="""#;
+pub(in crate::rpc::grpc_server) const OK: &str = r#"grpc-status="0" grpc-message="""#;
 
 /// The calls that the Go oracle scripted, frame by frame, and what grpc-go
 /// 1.85's server sent back, in the oracle's log, with the Rust server's texts
@@ -580,7 +580,7 @@ fn test_serve_connection_ends_the_calls_when_the_client_goes_away() {
 
 /// The oracle's service, test.Echo, on raw messages, with methods of its own
 /// for the tests that the oracle didn't script.
-pub(super) struct Echo {
+pub(in crate::rpc::grpc_server) struct Echo {
     runtime: Runtime,
     /// What the handlers saw or did, for the tests to check.
     events: RefCell<Vec<String>>,
@@ -591,7 +591,7 @@ pub(super) struct Echo {
 }
 
 impl Echo {
-    pub(super) fn new(runtime: &Runtime) -> Rc<Echo> {
+    pub(in crate::rpc::grpc_server) fn new(runtime: &Runtime) -> Rc<Echo> {
         Rc::new(Echo {
             runtime: runtime.clone(),
             events: RefCell::default(),
@@ -600,12 +600,12 @@ impl Echo {
         })
     }
 
-    pub(super) fn events(&self) -> Vec<String> {
+    pub(in crate::rpc::grpc_server) fn events(&self) -> Vec<String> {
         self.events.borrow().clone()
     }
 
     /// Lets the calls of `/test.Echo/Gated` answer.
-    pub(super) fn open(&self) {
+    pub(in crate::rpc::grpc_server) fn open(&self) {
         self.open.set(true);
         if let Some(gated) = self.gated.take() {
             gated.wake();
@@ -935,7 +935,7 @@ fn push_reset(log: &RefCell<Vec<String>>, error: &h2::Error) {
 
 /// The messages of the answer to a call, and its status, as a client of
 /// gRPC's reads them.
-pub(super) async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
+pub(in crate::rpc::grpc_server) async fn answer(response: ResponseFuture) -> (Vec<Bytes>, String) {
     let (head, mut body) = response.await.unwrap().into_parts();
     let mut deframer = MessageDeframer::new(usize::MAX);
     let mut messages = Vec::new();
@@ -1027,7 +1027,10 @@ async fn start(
 }
 
 /// The request of a client of gRPC's that calls `path`, with `fields` set.
-pub(super) fn grpc_request(path: &str, fields: &[(&'static str, &'static str)]) -> Request<()> {
+pub(in crate::rpc::grpc_server) fn grpc_request(
+    path: &str,
+    fields: &[(&'static str, &'static str)],
+) -> Request<()> {
     let mut request = Request::builder()
         .method(Method::POST)
         .uri(format!("http://a:1{path}"))
@@ -1044,7 +1047,7 @@ pub(super) fn grpc_request(path: &str, fields: &[(&'static str, &'static str)]) 
 }
 
 /// A message of gRPC's, with a prefix of `format` and `len`.
-pub(super) fn frame(format: u8, len: u32, payload: &[u8]) -> Vec<u8> {
+pub(in crate::rpc::grpc_server) fn frame(format: u8, len: u32, payload: &[u8]) -> Vec<u8> {
     let [a, b, c, d] = len.to_be_bytes();
     [&[format, a, b, c, d], payload].concat()
 }
