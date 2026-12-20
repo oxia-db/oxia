@@ -57,7 +57,6 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 }
 
 #[test]
-#[ignore = "compio-sim#19: not deterministic when first in its process; process-wide state beyond quanta and the meter starts in the first run of a seed"]
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
     crate::sim::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
