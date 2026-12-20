@@ -45,7 +45,7 @@ impl<S: Service> grpc_compio::server::Service for Adapter<S> {
             responses,
             ..
         } = call;
-        requests.set_max_message_size(MAX_GRPC_FRAME_SIZE);
+        requests.set_max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
         let call = Call {
             head,
             peer,
@@ -82,7 +82,7 @@ impl CallObserver for GoMetrics {
 
     fn on_start(&self, call: &CallInfo<'_>) -> MetricsSpan {
         let metrics = call.call_type().map(|call_type| {
-            let metrics = grpcmetrics::method_metrics(false, rpc_type(call_type), call.method());
+            let metrics = grpcmetrics::method_metrics(false, rpc_type(call_type), call.path());
             metrics.started();
             metrics
         });

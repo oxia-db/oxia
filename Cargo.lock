@@ -434,6 +434,139 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-dst"
+version = "0.19.2-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59c58dcd96680f090c899ccbbe72b39e7038433c5e1245630c6f5b28ae6c261"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-fs",
+ "compio-dst-io",
+ "compio-dst-net",
+ "compio-dst-runtime",
+ "compio-log",
+]
+
+[[package]]
+name = "compio-dst-driver"
+version = "0.12.6-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "855ab2dc68927ca25c72bd88109f39bd4baf15fe61666a0d8762c4631951e31a"
+dependencies = [
+ "bitflags",
+ "cfg_aliases",
+ "compio-buf",
+ "compio-log",
+ "compio-send-wrapper",
+ "crossbeam-queue",
+ "flume",
+ "futures-util",
+ "io-uring",
+ "libc",
+ "linux-raw-sys",
+ "mod_use",
+ "once_cell",
+ "pastey",
+ "polling",
+ "rustix",
+ "smallvec",
+ "socket2",
+ "synchrony",
+ "thin-cell",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-executor"
+version = "0.1.4-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ed80584945676a6ffe5830fac9d6ece0c022f773c03552a01ff107dda3444a"
+dependencies = [
+ "compio-log",
+ "compio-send-wrapper",
+ "crossbeam-queue",
+ "loom",
+ "slotmap",
+]
+
+[[package]]
+name = "compio-dst-fs"
+version = "0.12.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8df561cd6d86a502b870c0000e70d16e08a3c0d7adf56afe1fbc3ec0255794ff"
+dependencies = [
+ "cfg_aliases",
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
+ "futures-util",
+ "libc",
+ "pin-project-lite",
+ "rustix",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-io"
+version = "0.10.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b7a8f6bd5853bd70a66edf9656085f31bcbca91c0215c95500968fe66a2c609"
+dependencies = [
+ "compio-buf",
+ "futures-util",
+ "libc",
+ "pastey",
+ "pin-project-lite",
+ "rustix",
+ "synchrony",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-net"
+version = "0.12.5-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df6e7abd7c2763c6ec99756d0fc4288243383cd9eeb7770b9dee05aa0692a05f"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
+ "either",
+ "futures-util",
+ "libc",
+ "once_cell",
+ "pin-project-lite",
+ "socket2",
+ "synchrony",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-runtime"
+version = "0.12.6-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c60f0fa65d3ede1e0017bb8322604ec5b138146577fabbed349021261d7a5c49"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-executor",
+ "compio-dst-io",
+ "compio-log",
+ "compio-send-wrapper",
+ "futures-util",
+ "libc",
+ "pin-project-lite",
+ "scoped-tls",
+ "synchrony",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "compio-executor"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -553,6 +686,25 @@ dependencies = [
  "cfg-if",
  "loom",
 ]
+
+[[package]]
+name = "compio-sim"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f2e356fa99a88f60d2ae4070a9614797e0f553ac3eb6107907981041edf3d3c"
+dependencies = [
+ "compio-dst",
+ "compio-sim-buggify",
+ "libc",
+ "socket2",
+ "thiserror",
+]
+
+[[package]]
+name = "compio-sim-buggify"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bbe2beedd3c21b23ef9a24aaf17bc5e1be46128f6efe04eaffc35e6da1bf59d"
 
 [[package]]
 name = "compio-tls"
@@ -1147,14 +1299,18 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d47affe7eb2960c7969116476a4f1927e2d9b75cda5f08c5a7c1d276ab9bbdb1"
+checksum = "d91584c425f7049170a31331d020636b8d21f96b4712a3920f0abe33e3f8d350"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "compio",
+ "compio-dst",
+ "compio-dst-io",
  "compio-io",
+ "compio-sim",
+ "fastrand",
  "futures-core",
  "futures-io",
  "h2",
@@ -1170,6 +1326,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "x509-parser",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3347,6 +3504,12 @@ dependencies = [
  "thiserror",
  "time",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yasna"

@@ -157,8 +157,8 @@ impl GrpcServer {
         tls: Option<Arc<ServerConfig>>,
     ) -> GrpcServer {
         let listener =
-            grpc_compio::transport::Listener::from_std(socket).expect("a socket that listens");
-        let mut server = grpc_compio::transport::Server::builder()
+            grpc_compio::server::Listener::from_std(socket).expect("a socket that listens");
+        let server = grpc_compio::transport::Server::builder()
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .handshake_timeout(HANDSHAKE_TIMEOUT)
@@ -167,11 +167,11 @@ impl GrpcServer {
             .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
             .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
             .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
-            .tcp_keepalive(Some(crate::rpc::tcp::go_keepalive()))
             // A panic stops the core, as that of any of its tasks does: the
             // shards of the call may be half-updated
-            .handler_panics(grpc_compio::transport::HandlerPanics::Propagate)
+            .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
             .observer(crate::rpc::grpc_server::on_grpc_compio::GoMetrics);
+        let mut server = crate::rpc::tcp::accept_with_go_keepalive(server);
         if let Some(tls) = tls {
             let tls = grpc_compio::transport::ServerTlsConfig::from_rustls(tls);
             server = server

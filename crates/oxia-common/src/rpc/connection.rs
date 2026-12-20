@@ -617,12 +617,11 @@ impl TcpDialer {
                     .domain_name(tls.server_name.clone());
             endpoint = endpoint.tls_config(config)?;
         }
-        endpoint
+        tcp::dial_with_go_keepalive(endpoint)
             .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)
             .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
             .connect_timeout(MIN_CONNECT_TIMEOUT)
-            .tcp_keepalive(Some(tcp::go_keepalive()))
             .initial_stream_window_size(65_535)
             .initial_connection_window_size(65_535)
             .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
