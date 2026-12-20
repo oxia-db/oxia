@@ -36,6 +36,8 @@ on:
       - 'docs/rust/**'
       - 'common/proto/**'
       - '**/testdata/**'
+      # The recipes that the jobs run
+      - 'justfile'
       - '.github/workflows/rust.yaml'
       - '.github/scripts/rust/**'
   push:
@@ -50,6 +52,8 @@ permissions:
   contents: read
 
 env:
+  # The version of just (justfile) that the jobs install
+  JUST_VERSION: "1.51.0"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -59,14 +63,15 @@ jobs:
     runs-on: cncf-ubuntu-4-16-x86
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      # The workspace denies unsafe code and warns on missing docs: -D warnings
-      # keeps both from decaying one allow at a time.
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: just rust-fmt-check
+      - run: just rust-lint
 
   test:
     name: Test (${{ matrix.platform }})
@@ -82,6 +87,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The interop tests of gRPC build grpc-go's side
@@ -90,7 +98,7 @@ jobs:
         with:
           go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
           cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
-      - run: cargo test --workspace --locked
+      - run: just rust-test
 
   coverage:
     name: Rust Coverage
@@ -101,6 +109,9 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       # Pinned, where the other jobs take stable, because the check below
       # compares this run's number with the one a run on main posted, and the
       # coverage instrumentation differs between compiler versions: across
@@ -119,13 +130,8 @@ jobs:
         with:
           go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
           cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
-      # A module's unit tests are in its tests.rs, which is test code and
-      # isn't counted.
       - name: Run the tests under cargo-llvm-cov
-        run: >
-          cargo llvm-cov --workspace --locked
-          --ignore-filename-regex '(^|/)tests\.rs$'
-          --json --output-path target/coverage.json
+        run: just rust-coverage
       # The coverage of each file, and each line that no test runs, in the
       # job summary
       - name: Summarize
@@ -156,7 +162,7 @@ jobs:
       # Above 99% of the lines (D25). After the totals, so that a run that
       # fails here has still said what the coverage was.
       - name: Fail below 99% of the lines
-        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under 99
+        run: just rust-check-coverage 99
       # What a pull request into main is measured against (D43): the totals
       # that the run on main posted as the coverage/rust status of its base
       # commit, so nothing is stored in the repository for it. A pull request
@@ -187,4 +193,4 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         env:
           BASE_LINES: ${{ steps.base.outputs.lines }}
-        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under "$BASE_LINES"
+        run: just rust-check-coverage "$BASE_LINES"

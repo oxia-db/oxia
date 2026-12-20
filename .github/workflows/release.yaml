@@ -26,6 +26,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The version of just (justfile) that the jobs install
+  JUST_VERSION: "1.51.0"
   GO_LICENSE_VERSION: "latest"
   GOLANGCI_LINT_VERSION: "v2.14.0"
 
@@ -38,6 +40,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -67,13 +72,13 @@ jobs:
           command -v go-license >/dev/null || go install github.com/palantir/go-license@${GO_LICENSE_VERSION}
           command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}
 
-      - run: make license-check
+      - run: just license-check
       - name: Build
-        run: make build
+        run: just build
       - name: golangci-lint
-        run: make lint
+        run: just lint
       - name: Test
-        run: make test
+        run: just test
 
   # Build cross-platform binaries
   build-binaries:
@@ -102,6 +107,9 @@ jobs:
             suffix: .exe
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -112,11 +120,12 @@ jobs:
 
       - name: Build binary with config
         run: |
-          make release-build \
+          just \
             OUTPUT_DIR=dist/oxia \
             OUTPUT_NAME=oxia${{ matrix.suffix }} \
             GOOS=${{ matrix.goos }} \
-            GOARCH=${{ matrix.goarch }}
+            GOARCH=${{ matrix.goarch }} \
+            release-build
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v6

@@ -1,7 +1,7 @@
 ### Checklist
 
 - [ ] I have reviewed and understand the changes in this PR, and I can explain why they are correct.
-- [ ] Confirmed that `make test` and `make lint` pass.
+- [ ] Confirmed that `just test` and `just lint` pass.
 
 ### Motivation
 
