@@ -202,7 +202,8 @@ compio itself: its scheduler, its clock, its random numbers, and machines, proce
 with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
 is the compio-dst crates, the same release with compio-sim's hooks and the same library
 names, so the code is the same in both builds; the workspace's `Cargo.toml` picks one
-or the other. The simulated build has its own target directory, `target/sim`.
+or the other. The simulated build has its own target directory, `target/sim`, and
+compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine.
 
 - A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
   runs once on compio in the normal build, and once per seed in the simulated one, where
@@ -250,13 +251,12 @@ or the other. The simulated build has its own target directory, `target/sim`.
   nightly run, which searches deep. No test runs fewer seeds than the others: the
   slowest take under a minute of a shard per pull request (`final-status-level` of
   nextest's `sim` profile lists them).
-- Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
-  servers' own listeners stay out of the simulated tests until then. The simulated
-  cluster of `oxia-testing` (`sim`, built under the cfg only) runs each server as a
-  process of compio-sim on a machine of its own, through `Server::start_on`, on
-  listeners of compio's, which compio-sim simulates; a crash is `process::kill` and the
+- The simulated cluster of `oxia-testing` (`sim`, built under the cfg only) runs each
+  server as a process of compio-sim on a machine of its own, through
+  `Server::start_on`, on listeners of compio's; a crash is `process::kill` and the
   disk's crash; the network's faults are compio-sim's (`net::partition`, `clog`,
-  `add_latency`).
+  `add_latency`). The servers' own listeners, which socket2 makes, aren't in the
+  simulated tests yet: compio-sim simulates such sockets since 0.3.0.
 
 ## 6. Coverage and CI
 
