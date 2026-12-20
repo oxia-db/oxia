@@ -59,6 +59,17 @@ fn test_call_log_level() {
     assert!(parse(&["-j", "version"]).unwrap().log_json);
 }
 
+/// Every command takes the flags of Go's pprof server, which this binary
+/// doesn't have.
+#[test]
+fn test_profile_flags() {
+    let flags = ["--profile", "--profile-bind-address", "127.0.0.1:1"];
+    for command in ["version", "server", "standalone", "health"] {
+        assert!(parse(&[&flags[..], &[command]].concat()).is_ok());
+        assert!(parse(&[&[command], &flags[..]].concat()).is_ok());
+    }
+}
+
 #[test]
 fn test_log_level_error_lists_the_levels() {
     assert_eq!(

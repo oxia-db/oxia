@@ -62,6 +62,14 @@ struct Cli {
     #[arg(short = 'j', long, global = true)]
     log_json: bool,
 
+    /// Enable pprof profiler (not supported: accepted for compatibility)
+    #[arg(long, global = true)]
+    profile: bool,
+
+    /// Bind address for pprof (not supported: accepted for compatibility)
+    #[arg(long, global = true, default_value = "127.0.0.1:6060")]
+    profile_bind_address: String,
+
     /// Print the version of oxia-rs
     #[arg(short = 'v', long)]
     version: bool,
@@ -73,7 +81,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Version(version::Cmd),
-    Server(server::Cmd),
+    Server(Box<server::Cmd>),
     Standalone(standalone::Cmd),
     Completion(completion::Cmd),
     Health(health::Cmd),
