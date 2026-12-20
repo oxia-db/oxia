@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 
 use super::*;
 use crate::db::tests::poll_now;
@@ -106,9 +106,7 @@ fn test_sequence_waiters_end_in_order() {
 /// waits for a key wakes when a write gives one.
 #[test]
 fn test_sequence_waiter_receives_the_last_key() {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    simulation.block_on(async {
+    dst::test(|runtime| async move {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
         waiters.updated(b"a", b"a-1");
@@ -144,9 +142,7 @@ fn test_sequence_waiter_receives_its_key_once_ended() {
 /// as the channel closes.
 #[test]
 fn test_sequence_waiter_wakes_its_task_when_ended() {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    simulation.block_on(async {
+    dst::test(|runtime| async move {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
         let task = runtime.spawn(async move { waiter.receive(&mut Vec::new()).await });

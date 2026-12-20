@@ -16,16 +16,17 @@ use buffa::{Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::NewTermOptions;
+use oxia_runtime::dst;
 
 use super::*;
 use crate::db::INVALID_OFFSET;
-use crate::db::tests::{NAMESPACE, dump, entry_of, put_raw, simulate, simulate_stores};
+use crate::db::tests::{NAMESPACE, Stores, dump, entry_of, put_raw, simulate};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its options, after it opens again.
 #[test]
 fn test_db_update_term() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let none = (INVALID_TERM, TermOptions::default());
         assert_eq!(db.read_term().await.unwrap(), none);
@@ -51,30 +52,31 @@ fn test_db_update_term() {
 /// the Go tests.
 #[test]
 fn test_db_update_term_records() {
-    let cases = [
-        (
-            options(false, 0, &[]),
-            r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":null}"#,
-        ),
-        (
-            options(true, 0, &[]),
-            r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
-        ),
-        (
-            options(true, 0, &[1]),
-            r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}"#,
-        ),
-        (
-            options(false, 0, &[1, 1, 3, 5, 999]),
-            r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":[1,1,3,5,999]}"#,
-        ),
-        (
-            options(true, 2, &[1, 999]),
-            r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
-        ),
-    ];
-    for (options, json) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let cases = [
+            (
+                options(false, 0, &[]),
+                r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":null}"#,
+            ),
+            (
+                options(true, 0, &[]),
+                r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
+            ),
+            (
+                options(true, 0, &[1]),
+                r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}"#,
+            ),
+            (
+                options(false, 0, &[1, 1, 3, 5, 999]),
+                r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":[1,1,3,5,999]}"#,
+            ),
+            (
+                options(true, 2, &[1, 999]),
+                r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
+            ),
+        ];
+        for (options, json) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             db.update_term(12, &options, 1234).await.unwrap();
             let entry = |value: &[u8]| {
@@ -94,15 +96,15 @@ fn test_db_update_term_records() {
             assert_eq!(dump(&db).await, records, "{json}");
             assert_eq!(db.read_term().await.unwrap(), (12, options), "{json}");
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// The features of a term are kept with it: a database that opens again reads
 /// them back.
 #[test]
 fn test_db_update_term_pinned_features() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = NewTermOptions {
             enable_notifications: true,
@@ -129,7 +131,7 @@ fn test_db_update_term_pinned_features() {
 /// after a crash. Not in the Go tests.
 #[test]
 fn test_db_update_term_survives_crash() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let options = options(true, 0, &[1]);
         db.update_term(3, &options, 0).await.unwrap();
@@ -156,13 +158,14 @@ fn test_db_update_term_survives_crash() {
 /// durable.
 #[test]
 fn test_db_update_term_fails_when_write_fails() {
-    let options = options(true, 0, &[]);
-    let none = (INVALID_TERM, TermOptions::default());
-    let recorded = (5, options.clone());
-    for use_wal in [false, true] {
-        let mut failures = 0;
-        for n in 1.. {
-            let (failed, errored) = simulate_stores(use_wal, async |stores| {
+    dst::test(|runtime| async move {
+        let options = options(true, 0, &[]);
+        let none = (INVALID_TERM, TermOptions::default());
+        let recorded = (5, options.clone());
+        for use_wal in [false, true] {
+            let mut failures = 0;
+            for n in 1.. {
+                let stores = Stores::new(runtime.clone(), use_wal);
                 let name = format!("use_wal: {use_wal}, n: {n}");
                 let mut db = stores.open(Encoder::Natural).await;
                 let ops = stores.fs.ops();
@@ -197,15 +200,14 @@ fn test_db_update_term_fails_when_write_fails() {
                     .unwrap();
                 assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
                 db.close().await.unwrap();
-                (failed, errored)
-            });
-            failures += usize::from(errored);
-            if !failed {
-                break;
+                failures += usize::from(errored);
+                if !failed {
+                    break;
+                }
             }
+            assert!(failures > 0, "use_wal: {use_wal}");
         }
-        assert!(failures > 0, "use_wal: {use_wal}");
-    }
+    });
 }
 
 /// A term recorded without options, as the releases before them recorded it,
@@ -213,7 +215,7 @@ fn test_db_update_term_fails_when_write_fails() {
 /// record before the internal keys, whose value reads as options.
 #[test]
 fn test_db_read_term_without_options() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let value = r#"{"NotificationsEnabled":true}"#;
         put_raw(&db, b"a", &entry_of(value)).await;
@@ -235,7 +237,7 @@ fn test_db_read_term_fails_on_corrupted_records() {
         ("options-json", entry_of("5"), Some(entry_of("{"))),
     ];
     for (name, term, options) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"__oxia/term", &term).await;
             if let Some(options) = &options {

@@ -14,6 +14,8 @@
 
 mod apply;
 mod fixtures;
+#[cfg(compio_sim)]
+mod holds;
 mod lifecycle;
 mod replication;
 mod snapshot;

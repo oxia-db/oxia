@@ -167,7 +167,7 @@ jobs:
       # job summary
       - name: Summarize
         id: summary
-        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json
+        run: python3 .github/scripts/rust/coverage-summary.py target/coverage.json target/sim/coverage.json
       # Under coverage/rust on main: the baseline that pull requests are
       # measured against below. A pull request's run measures its merge with
       # the base, not its head, so it posts under coverage/rust/pr, which

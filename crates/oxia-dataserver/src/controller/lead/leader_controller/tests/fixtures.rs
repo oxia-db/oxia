@@ -15,14 +15,12 @@
 //! The shared fixtures of the leader controller's tests: the environment of a test, and its simulation.
 
 use buffa::Message;
-use oxia_common::failpoint;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf, WriteBuf};
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -268,38 +266,39 @@ impl CommitOffsetProvider for NoProvider {
 }
 
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let fs = SimFs::new();
-    let runtime = simulation.runtime();
-    let kv = Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
-    let wal = wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        },
-    );
     crate::tests::logged(|| {
-        simulation.block_on(test(Env {
-            kv: Rc::new(kv),
-            fs,
-            wal,
-            runtime,
-            rpc: Rc::default(),
-        }))
+        dst::run(async move |runtime| {
+            let fs = SimFs::new();
+            let kv = Factory::new(
+                StoreEnv::new(fs.clone(), runtime.clone()),
+                FactoryOptions {
+                    data_dir: "data".into(),
+                    cache_size_mb: 1,
+                    use_wal: false,
+                    sync_data: false,
+                },
+            );
+            let wal = wal::Factory::new(
+                fs.clone(),
+                runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: "wal".into(),
+                    log: wal::Options {
+                        segment_size: 128 * 1024,
+                        sync_data: true,
+                    },
+                    ..wal::FactoryOptions::default()
+                },
+            );
+            test(Env {
+                kv: Rc::new(kv),
+                fs,
+                wal,
+                runtime,
+                rpc: Rc::default(),
+            })
+            .await
+        })
     })
 }
 
@@ -535,20 +534,5 @@ pub(in crate::controller::lead::leader_controller) fn for_each_failing_op(
     let mut n = 1;
     while test(n) {
         n += 1;
-    }
-}
-
-pub(super) struct Failing(&'static str);
-
-impl Failing {
-    pub(super) fn enable(name: &'static str) -> Self {
-        failpoint::enable(name, io::ErrorKind::UnexpectedEof);
-        Failing(name)
-    }
-}
-
-impl Drop for Failing {
-    fn drop(&mut self) {
-        failpoint::disable(self.0);
     }
 }

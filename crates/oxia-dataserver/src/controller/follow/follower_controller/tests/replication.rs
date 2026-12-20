@@ -222,7 +222,7 @@ fn test_follower_controller_append_entries_replaces_stale_stream() {
 #[test]
 fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
     for stream_term in [1, INVALID_TERM] {
-        simulate(async |env| {
+        simulate(async move |env| {
             let fc = env.open().await;
             new_term(&fc, 2).await.unwrap();
             let current = env.append_entries(&fc, 2);

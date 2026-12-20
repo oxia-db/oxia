@@ -34,7 +34,7 @@ use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Tempora
 use oxia_common::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_runtime::Runtime;
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
@@ -63,16 +63,19 @@ pub(super) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub(in crate::db::kvstore) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let fs = SimFs::new();
-    let options = FactoryOptions {
-        data_dir: PathBuf::from("data"),
-        cache_size_mb: 1,
-        use_wal: false,
-        sync_data: false,
-    };
-    let factory = Factory::new(StoreEnv::new(fs.clone(), simulation.runtime()), options);
-    crate::tests::logged(|| simulation.block_on(test(factory, fs)))
+    crate::tests::logged(|| {
+        dst::run(async move |runtime| {
+            let fs = SimFs::new();
+            let options = FactoryOptions {
+                data_dir: PathBuf::from("data"),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            };
+            let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+            test(factory, fs).await
+        })
+    })
 }
 
 /// The store of shard 1, with `encoder`.

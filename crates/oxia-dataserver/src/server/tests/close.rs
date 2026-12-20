@@ -20,6 +20,7 @@ use super::*;
 /// which still serve, refuse the calls; each core closes its shards, which
 /// ends the calls that they hold; and the ports close, which frees them.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_closes_in_go_order() {
     let _ports = ports();
     let dir = DataDir::new("close");
@@ -70,6 +71,7 @@ fn test_server_close_closes_in_go_order() {
 /// calls left, as `GracefulStop` does: here a call that its shard keeps past
 /// its close.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_waits_for_the_calls_left() {
     let _ports = ports();
     let dir = DataDir::new("left");
@@ -105,6 +107,7 @@ fn test_server_close_waits_for_the_calls_left() {
 /// What the shards of a core share closes once its ports have closed, as Go's
 /// `Close` closes the `ReplicationRpcProvider` last.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_closes_what_the_shards_share_after_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("shared");
@@ -137,6 +140,7 @@ fn test_server_close_closes_what_the_shards_share_after_the_ports() {
 /// middle of a step too: the close of the shard of the first core never ends,
 /// and that of the other core panics.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_stops_every_core_once_one_stops() {
     let _ports = ports();
     let dir = DataDir::new("stop");
@@ -170,6 +174,7 @@ fn test_server_close_stops_every_core_once_one_stops() {
 /// that of the call of a shard, which opens the shard in its task, as the
 /// server has one core.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_reports_the_panic_of_a_task() {
     let _ports = ports();
     let dir = DataDir::new("task");
@@ -198,6 +203,7 @@ fn test_server_close_reports_the_panic_of_a_task() {
 /// core that makes a shard, as its inbox tells it to. The other core stops
 /// then too, before the close.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_close_reports_the_panic_of_a_core() {
     let _ports = ports();
     let dir = DataDir::new("core");

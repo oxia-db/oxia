@@ -14,13 +14,16 @@
 
 use std::path::Path;
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::WalError;
 use crate::wal::readwrite_segment::ReadWriteSegment;
 use crate::wal::readwrite_segment::tests::fixtures::{
     TXN, file_record, open, poll_now, run_with_disk_waits,
 };
 use crate::wal::segment_config::tests::{
-    DIR, Fault, FaultFs, INJECTED, append_entries, read_text, simulate,
+    Crash, DIR, Fault, FaultFs, INJECTED, append_entries, crash, read_text,
 };
 
 /// Appends and reads go on while a flush waits on the disk, and the reads see
@@ -30,7 +33,8 @@ use crate::wal::segment_config::tests::{
 /// simulation rather than goroutines.
 #[test]
 fn test_read_write_segment_concurrent_append_read_flush() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 10 * 1024 * 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         let mut next = 1;
@@ -67,59 +71,65 @@ fn test_read_write_segment_concurrent_append_read_flush() {
 /// appended since. Not in the Go tests, whose msyncs run side by side.
 #[test]
 fn test_read_write_segment_flush_waits_for_running_flush() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        rw.sync_file_if_needed().await.unwrap();
-        rw.append(0, b"entry-0").unwrap();
-        let mut second = None;
-        let (first, _) = run_with_disk_waits(&fs, rw.flush(), async |wait| {
-            if wait == 1 {
-                rw.append(1, b"entry-1").unwrap();
-                let mut flush = Box::pin(rw.flush());
-                assert!(poll_now(flush.as_mut()).is_pending());
-                second = Some(flush);
-            }
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            rw.append(0, b"entry-0").unwrap();
+            let mut second = None;
+            let (first, _) = run_with_disk_waits(&fs, rw.flush(), async |wait| {
+                if wait == 1 {
+                    rw.append(1, b"entry-1").unwrap();
+                    let mut flush = Box::pin(rw.flush());
+                    assert!(poll_now(flush.as_mut()).is_pending());
+                    second = Some(flush);
+                }
+            })
+            .await;
+            first.unwrap();
+            // The first flush wrote entry 0 only
+            let durable = fs.durable(Path::new(TXN)).unwrap();
+            assert_eq!(&durable[..19], &file_record(0)[..]);
+            assert!(durable[19..].iter().all(|&b| b == 0));
+
+            // The second writes entry 1 after it
+            second.unwrap().await.unwrap();
         })
         .await;
-        first.unwrap();
-        // The first flush wrote entry 0 only
-        let durable = fs.durable(Path::new(TXN)).unwrap();
-        assert_eq!(&durable[..19], &file_record(0)[..]);
-        assert!(durable[19..].iter().all(|&b| b == 0));
-
-        // The second writes entry 1 after it
-        second.unwrap().await.unwrap();
-        fs.crash();
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 1);
         assert_eq!(read_text(&rw, 1).await, "entry-1");
     });
 }
 
-/// What a flush synced survives a crash, and what was appended after it
-/// doesn't. A new segment's file survives a crash once
-/// `sync_file_if_needed` has synced it, and its directory (D22). Not in the
-/// Go tests.
+/// What a flush synced survives a power loss, and what was appended after it
+/// doesn't. A new segment's file survives once `sync_file_if_needed` has
+/// synced it, and its directory (D22). Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_is_durable() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        fs.crash();
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            open(&fs, 0, 1024, None).await
+        })
+        .await;
         assert_eq!(fs.durable(Path::new(TXN)), None);
 
-        let rw2 = open(&fs, 0, 1024, None).await;
-        drop(rw);
-        rw2.sync_file_if_needed().await.unwrap();
-        // Once
-        let ops = fs.ops();
-        rw2.sync_file_if_needed().await.unwrap();
-        assert_eq!(fs.ops(), ops);
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            // Once
+            let ops = fs.ops();
+            rw.sync_file_if_needed().await.unwrap();
+            assert_eq!(fs.ops(), ops);
 
-        append_entries(&rw2, 0..3);
-        rw2.flush().await.unwrap();
-        append_entries(&rw2, 3..5);
-        fs.crash();
-        drop(rw2);
+            append_entries(&rw, 0..3);
+            rw.flush().await.unwrap();
+            append_entries(&rw, 3..5);
+            rw
+        })
+        .await;
 
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
@@ -138,8 +148,8 @@ fn test_read_write_segment_flush_is_durable() {
 /// and not the sync of the new file. Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_syncs_data() {
-    simulate(async |fs| {
-        let fs = FaultFs::new(fs, TXN, Fault::SyncData);
+    dst::test(|_| async move {
+        let fs = FaultFs::new(SimFs::new(), TXN, Fault::SyncData);
         let rw = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
             .await
             .unwrap();
@@ -165,7 +175,8 @@ fn test_read_write_segment_flush_syncs_data() {
 /// tests, whose flush always syncs the mapping.
 #[test]
 fn test_read_write_segment_flush_without_new_records() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let ops = fs.ops();
         rw.flush().await.unwrap();
@@ -183,64 +194,81 @@ fn test_read_write_segment_flush_without_new_records() {
 /// writes them again before it syncs. Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_failure_is_retried() {
-    for n in [1, 2] {
-        simulate(async |fs| {
-            let rw = open(&fs, 0, 1024, None).await;
-            rw.sync_file_if_needed().await.unwrap();
-            append_entries(&rw, 0..3);
-            fs.fail_at(n);
-            let err = rw.flush().await.unwrap_err();
-            fs.stop_failing();
-            let expected = [
-                "failed to write segment file",
-                "failed to sync segment file",
-            ];
-            assert!(
-                err.to_string().starts_with(expected[n as usize - 1]),
-                "{err}"
-            );
-            assert_eq!(read_text(&rw, 2).await, "entry-2");
+    dst::test(|_| async move {
+        let expected = [
+            "failed to write segment file",
+            "failed to sync segment file",
+        ];
+        for (n, expected) in (1..).zip(expected) {
+            let fs = SimFs::new();
+            crash(&fs, Crash::PowerLoss, move |fs, _| async move {
+                let rw = open(&fs, 0, 1024, None).await;
+                rw.sync_file_if_needed().await.unwrap();
+                append_entries(&rw, 0..3);
+                fs.fail_at(n);
+                let err = rw.flush().await.unwrap_err();
+                fs.stop_failing();
+                assert!(err.to_string().starts_with(expected), "{err}");
+                assert_eq!(read_text(&rw, 2).await, "entry-2");
 
-            let ops = fs.ops();
-            rw.flush().await.unwrap();
-            assert_eq!(fs.ops(), ops + 2);
-            fs.crash();
+                let ops = fs.ops();
+                rw.flush().await.unwrap();
+                assert_eq!(fs.ops(), ops + 2);
+                rw
+            })
+            .await;
             let rw = open(&fs, 0, 1024, None).await;
             assert_eq!(rw.last_offset(), 2);
-        });
-    }
+        }
+    });
 }
 
 #[test]
 fn test_read_write_segment_write_leaves_sync_to_flush() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        rw.sync_file_if_needed().await.unwrap();
-        append_entries(&rw, 0..3);
-        let ops = fs.ops();
-        rw.write().await.unwrap();
-        assert_eq!(fs.ops(), ops + 1);
-        rw.write().await.unwrap();
-        assert_eq!(fs.ops(), ops + 1);
-        assert_eq!(read_text(&rw, 2).await, "entry-2");
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            let ops = fs.ops();
+            rw.write().await.unwrap();
+            assert_eq!(fs.ops(), ops + 1);
+            rw.write().await.unwrap();
+            assert_eq!(fs.ops(), ops + 1);
+            assert_eq!(read_text(&rw, 2).await, "entry-2");
 
-        let ops = fs.ops();
-        rw.flush().await.unwrap();
-        assert_eq!(fs.ops(), ops + 1);
-        fs.crash();
+            let ops = fs.ops();
+            rw.flush().await.unwrap();
+            assert_eq!(fs.ops(), ops + 1);
+            rw
+        })
+        .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
     });
 }
 
+/// What a write left unsynced survives the crash of the process, and not a
+/// power loss.
 #[test]
 fn test_read_write_segment_write_is_lost_without_flush() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        rw.sync_file_if_needed().await.unwrap();
-        append_entries(&rw, 0..3);
-        rw.write().await.unwrap();
-        fs.crash();
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::Process, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            rw.write().await.unwrap();
+            rw
+        })
+        .await;
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            assert_eq!(rw.last_offset(), 2);
+            rw
+        })
+        .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), -1);
     });
@@ -248,23 +276,27 @@ fn test_read_write_segment_write_is_lost_without_flush() {
 
 #[test]
 fn test_read_write_segment_write_failure_is_retried() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        rw.sync_file_if_needed().await.unwrap();
-        append_entries(&rw, 0..3);
-        fs.fail_at(1);
-        let err = rw.write().await.unwrap_err();
-        fs.stop_failing();
-        assert!(
-            err.to_string().starts_with("failed to write segment file"),
-            "{err}"
-        );
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            fs.fail_at(1);
+            let err = rw.write().await.unwrap_err();
+            fs.stop_failing();
+            assert!(
+                err.to_string().starts_with("failed to write segment file"),
+                "{err}"
+            );
 
-        let ops = fs.ops();
-        rw.write().await.unwrap();
-        assert_eq!(fs.ops(), ops + 1);
-        rw.flush().await.unwrap();
-        fs.crash();
+            let ops = fs.ops();
+            rw.write().await.unwrap();
+            assert_eq!(fs.ops(), ops + 1);
+            rw.flush().await.unwrap();
+            rw
+        })
+        .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
     });
@@ -274,17 +306,21 @@ fn test_read_write_segment_write_failure_is_retried() {
 /// of the file, or of its directory.
 #[test]
 fn test_read_write_segment_sync_file_if_needed_reports_sync_failure() {
-    for n in [1, 2] {
-        simulate(async |fs| {
-            let rw = open(&fs, 0, 1024, None).await;
-            fs.fail_at(n);
-            rw.sync_file_if_needed().await.unwrap_err();
-            fs.stop_failing();
-            let ops = fs.ops();
-            rw.sync_file_if_needed().await.unwrap();
-            assert_eq!(fs.ops(), ops + 2);
-            fs.crash();
+    dst::test(|_| async move {
+        for n in [1, 2] {
+            let fs = SimFs::new();
+            crash(&fs, Crash::PowerLoss, move |fs, _| async move {
+                let rw = open(&fs, 0, 1024, None).await;
+                fs.fail_at(n);
+                rw.sync_file_if_needed().await.unwrap_err();
+                fs.stop_failing();
+                let ops = fs.ops();
+                rw.sync_file_if_needed().await.unwrap();
+                assert_eq!(fs.ops(), ops + 2);
+                rw
+            })
+            .await;
             assert_eq!(fs.durable(Path::new(TXN)).map(|b| b.len()), Some(1025));
-        });
-    }
+        }
+    });
 }

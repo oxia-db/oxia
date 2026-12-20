@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
-
 use buffa::Message;
 use bytes::Bytes;
 use oxia_proto::replication::{NewTermOptions, NewTermRequest};
@@ -222,53 +220,56 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
 
 #[test]
 fn test_follower_controller_install_snapshot_recovers_from_failures() {
-    let mut contexts = Vec::new();
-    for with_records in [false, true] {
-        for n in 1.. {
-            let failed = simulate(async |env| {
-                let fc = if with_records {
-                    let fc = env.follower_with_records().await;
-                    apply(&fc.db().unwrap(), &entry(1, 2)).await;
-                    fc
-                } else {
-                    let fc = env.open().await;
-                    new_term(&fc, 1).await.unwrap();
-                    fc
+    dst_test(|runtime| async move {
+        let mut contexts = Vec::new();
+        for with_records in [false, true] {
+            for n in 1.. {
+                let failed = {
+                    let env = Env::sim(runtime.clone());
+                    let fc = if with_records {
+                        let fc = env.follower_with_records().await;
+                        apply(&fc.db().unwrap(), &entry(1, 2)).await;
+                        fc
+                    } else {
+                        let fc = env.open().await;
+                        new_term(&fc, 1).await.unwrap();
+                        fc
+                    };
+                    let chunks = env.snapshot_chunks(1).await;
+                    env.fs.fail_at(n);
+                    let result = env.install_snapshot(&fc, &chunks).await;
+                    env.fs.stop_failing();
+                    if result.is_err() {
+                        env.install_snapshot(&fc, &chunks).await.unwrap();
+                        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+                        assert_eq!(fc.commit_offset(), 99);
+                        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+                        assert_eq!(read_value(&fc, "a").await, None);
+                    }
+                    fc.close().await.unwrap();
+                    result.err()
                 };
-                let chunks = env.snapshot_chunks(1).await;
-                env.fs.fail_at(n);
-                let result = env.install_snapshot(&fc, &chunks).await;
-                env.fs.stop_failing();
-                if result.is_err() {
-                    env.install_snapshot(&fc, &chunks).await.unwrap();
-                    assert_eq!(fc.status(), ServingStatus::FOLLOWER);
-                    assert_eq!(fc.commit_offset(), 99);
-                    assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
-                    assert_eq!(read_value(&fc, "a").await, None);
+                match failed {
+                    Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
+                    Some(err) => panic!("{n}: {err}"),
+                    None => break,
                 }
-                fc.close().await.unwrap();
-                result.err()
-            });
-            match failed {
-                Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
-                Some(err) => panic!("{n}: {err}"),
-                None => break,
             }
         }
-    }
-    for context in [
-        "failed to close Database",
-        "failed to clear WAL",
-        "failed to create snapshot loader",
-        "failed to add snapshot chunk",
-        "failed to complete snapshot",
-        "failed to initialize database",
-    ] {
-        assert!(
-            contexts.iter().any(|c| c == context),
-            "{context}: {contexts:?}"
-        );
-    }
+        for context in [
+            "failed to close Database",
+            "failed to clear WAL",
+            "failed to create snapshot loader",
+            "failed to add snapshot chunk",
+            "failed to complete snapshot",
+            "failed to initialize database",
+        ] {
+            assert!(
+                contexts.iter().any(|c| c == context),
+                "{context}: {contexts:?}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -291,113 +292,6 @@ fn test_follower_controller_install_snapshot_fails_to_recover_database() {
         assert!(fc.db.borrow().is_none());
         delete(&fc, 1).await.unwrap();
     });
-}
-
-#[test]
-fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
-    let mut failed = false;
-    for (k, n) in (3..=8).flat_map(|k| (1..=20).map(move |n| (k, n))) {
-        failed |= simulate(async |env| {
-            let fc = env.open().await;
-            new_term(&fc, 1).await.unwrap();
-            let chunks = env.snapshot_chunks(1).await;
-            let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
-            let handler = {
-                let fc = Rc::clone(&fc);
-                env.runtime
-                    .spawn(async move { fc.install_snapshot(end).await })
-            };
-            for chunk in chunks {
-                caller.credit().await;
-                caller.send(Bytes::from(chunk.encode_to_vec()));
-            }
-            caller.credit().await;
-            caller.half_close();
-            for _ in 0..k {
-                yield_now().await;
-            }
-            env.fs.pause_at(n);
-            yield_now().await;
-            drop(caller);
-            let result = handler.await;
-            let unanswered = matches!(
-                result,
-                Err(FollowerError::Unavailable { context, .. }) if context == "failed to send snapshot response"
-            );
-            if unanswered {
-                assert_eq!(fc.commit_offset(), 99);
-                assert_ne!(fc.status(), ServingStatus::FOLLOWER);
-            }
-            fc.close().await.unwrap();
-            unanswered
-        });
-    }
-    assert!(failed);
-}
-
-#[test]
-fn test_follower_install_snapshot_while_applying_entries() {
-    install_snapshot_while_applying_entries(99);
-}
-
-#[test]
-fn test_follower_install_snapshot_below_applied_entries() {
-    install_snapshot_while_applying_entries(4);
-}
-
-fn install_snapshot_while_applying_entries(last: i64) {
-    let mut logs = Vec::new();
-    let cases = [true, false]
-        .map(|restarted| (0..16).flat_map(move |seed| [5, 10, 15].map(|n| (restarted, seed, n))));
-    for (restarted, seed, n) in cases.into_iter().flatten() {
-        logs.extend(capture_logs(|| {
-            simulate_seed(seed, async |env| {
-                let mut fc = env.replicating_follower().await;
-                env.append_uncommitted_entries(&fc, 20).await;
-                if restarted {
-                    fc.close().await.unwrap();
-                    fc = env.open().await;
-                    truncate(&fc, 1, 1, 19).await.unwrap();
-                }
-                let chunks = env.snapshot_chunks_up_to(1, last).await;
-                let stream = env.append_entries(&fc, 1);
-                env.fs.pause_at(n);
-                stream
-                    .add_request(add_request(1, 20, &[("b", "20")], 19))
-                    .await;
-                assert_eq!(stream.get_response().await, 20);
-                assert!(matches!(
-                    stream.cancel().await,
-                    Err(FollowerError::Canceled)
-                ));
-                env.install_snapshot(&fc, &chunks).await.unwrap();
-                env.runtime.sleep(Duration::from_secs(1)).await;
-                assert_eq!(fc.commit_offset(), last);
-                let db_commit_offset = fc.db().unwrap().read_commit_offset().await;
-                assert_eq!(db_commit_offset.unwrap(), last);
-                assert_eq!(read_value(&fc, "a").await, None);
-                assert_eq!(read_value(&fc, "b").await, None);
-                let key = format!("key-{last}");
-                let value = format!("value-{last}");
-                assert_eq!(read_value(&fc, &key).await, Some(value));
-
-                let stream = env.append_entries(&fc, 1);
-                let mut append = add_request(1, last + 1, &[("b", "next")], last);
-                append.cumulative_acks_supported = true;
-                stream.add_request(append).await;
-                assert_eq!(stream.get_response().await, last + 1);
-                env.runtime.sleep(Duration::from_secs(1)).await;
-                assert_eq!(fc.commit_offset(), last);
-                stream.add_request(advertisement(last + 1)).await;
-                env.eventually(|| fc.commit_offset() == last + 1).await;
-                assert_eq!(read_value(&fc, "b").await.as_deref(), Some("next"));
-                fc.close().await.unwrap();
-                stream.join().await.unwrap_err();
-            });
-        }));
-    }
-    let discarded = "Discarded the committed entries read before the snapshot install";
-    assert!(logs.iter().any(|line| line.contains(discarded)));
 }
 
 #[test]

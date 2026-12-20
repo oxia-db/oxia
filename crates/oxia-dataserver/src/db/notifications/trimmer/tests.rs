@@ -17,14 +17,15 @@ use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::db::NoOpCallback;
 use crate::db::notifications::tests::cache_notifications;
 use crate::db::tests::{
-    Logs, NAMESPACE, batch_key, first_notification, offsets, put, put_raw, puts,
-    read_notifications, simulate, simulate_with_wal, stored_value, write, write_with,
+    Logs, NAMESPACE, Stores, batch_key, first_notification, offsets, put, put_raw, puts,
+    read_notifications, simulate, stored_value, write, write_with,
 };
 
 /// The time of the passes that find every batch past its retention, in
@@ -36,9 +37,9 @@ const IDLE_RETENTION: Duration = Duration::from_millis(1);
 /// The database trims its batches from its open on, every tenth of the
 /// retention, within 500 ms: Go's test moves its clock, this one waits.
 #[test]
-fn test_notifications_trimmer() {
+fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let factory = stores
                 .cold_factory()
                 .notifications_retention(Duration::from_millis(10));
@@ -69,6 +70,7 @@ fn test_notifications_trimmer() {
 
 /// A pass that fails is logged, and the next one runs all the same.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     assert_eq!(
         trimming_interval(Duration::from_millis(1)),
@@ -94,7 +96,7 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         })
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let factory = stores
                 .cold_factory()
                 .notifications_retention(Duration::from_millis(1));
@@ -142,7 +144,7 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 /// Go tests.
 #[test]
 fn test_notifications_trimmer_stops_when_database_closes() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let opened = stores.runtime.now();
         let db = stores.open(Encoder::Natural).await;
         db.close().await.unwrap();
@@ -159,7 +161,7 @@ fn test_notifications_trimmer_stops_when_database_closes() {
 /// The trimmer ends at its next pass once the store it trims is gone.
 #[test]
 fn test_notifications_trimmer_ends_once_the_store_is_gone() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = stores.factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));
         let kv = Rc::new(kv.await.unwrap());
         let scratch = Rc::default();
@@ -186,7 +188,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
 #[test]
 fn test_notifications_trimmer_trim_notifications() {
     for cached in [false, true] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             if cached {
                 // The pass drops the batches from the cache as well
@@ -230,7 +232,7 @@ fn test_notifications_trimmer_trim_notifications() {
 #[test]
 fn test_notifications_trimmer_trimmed_offset() {
     for cached in [false, true] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if cached {
@@ -269,7 +271,7 @@ fn test_notifications_trimmer_trimmed_offset() {
 
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &batch_key(0), &[0xff]).await;
         put_batch(&db, 1, 1000).await;
@@ -286,7 +288,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch(
 
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         for offset in 0..5 {
             put_batch(&db, offset, 1000).await;
@@ -315,7 +317,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_bin
 fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
     let past = b"__oxia/notifications/5".to_vec();
     for (key, value) in [(batch_key(2), "v"), (batch_key(2), ""), (past, "")] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             for offset in [0, 1, 3, 4] {
                 put_batch(&db, offset, 1000).await;
@@ -352,13 +354,14 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
 /// batch fail, the reads of the binary search, and the commit.
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
-    // A key longer than a block of a table, of 16 KiB, and one longer than
-    // the cache, of 1 MiB
-    let key = vec![b'k'; 20 * 1024];
-    let last_key = vec![b'k'; 2 << 20];
-    let mut failed_ops = Vec::new();
-    for n in 1.. {
-        let (failed, error) = simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        // A key longer than a block of a table, of 16 KiB, and one longer than
+        // the cache, of 1 MiB
+        let key = vec![b'k'; 20 * 1024];
+        let last_key = vec![b'k'; 2 << 20];
+        let mut failed_ops = Vec::new();
+        for n in 1.. {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             db.enable_notifications(false);
             write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
@@ -387,22 +390,21 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             assert_eq!(db.trimmed_notifications_offset(), 4, "{n}");
             assert_eq!(stored_value(&db, &batch_key(4)).await, None, "{n}");
             db.close().await.unwrap();
-            (failed, error)
-        });
-        if let Some(err) = error {
-            let (_, op) = err.rsplit_once(' ').unwrap();
-            failed_ops.push(op.to_owned());
+            if let Some(err) = error {
+                let (_, op) = err.rsplit_once(' ').unwrap();
+                failed_ops.push(op.to_owned());
+            }
+            if !failed {
+                break;
+            }
         }
-        if !failed {
-            break;
-        }
-    }
-    // The reads of the scans of the first and of the last batch, and of the
-    // binary search from offsets 2, 3 and 4, then the commit
-    let expected = [
-        "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
-    ];
-    assert_eq!(failed_ops, expected);
+        // The reads of the scans of the first and of the last batch, and of the
+        // binary search from offsets 2, 3 and 4, then the commit
+        let expected = [
+            "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
+        ];
+        assert_eq!(failed_ops, expected);
+    });
 }
 
 /// A pass fails on a key among those of the batches that holds no offset: the
@@ -426,7 +428,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
         ),
     ];
     for (name, suffixes, invalid) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             for suffix in suffixes {
                 let key = [NOTIFICATIONS_PREFIX, suffix].concat();
@@ -455,7 +457,7 @@ fn test_notifications_trimmer_get_first_last_fails_on_invalid_key() {
 /// batch, whose next batch is past the end of the offsets that it searches.
 #[test]
 fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_batch(&db, 0, 0).await;
         // Within the retention
@@ -476,7 +478,7 @@ fn test_notifications_trimmer_trim_notifications_with_sparse_offsets() {
 /// it with no limit on them. Not in the Go tests.
 #[test]
 fn test_notifications_trimmer_trims_batches_of_any_size() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         // More notifications, empty, and unknown fields than buffa decodes by
         // default

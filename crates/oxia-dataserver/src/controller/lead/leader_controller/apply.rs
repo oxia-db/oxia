@@ -20,6 +20,9 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
+use std::time::Duration;
+
+use compio_sim_buggify::buggify;
 
 use buffa::Message;
 use oxia_common::time::backoff::new_back_off;
@@ -30,7 +33,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::error::LeaderError;
-use super::leader_controller::Metrics;
+use super::leader_controller::{HOLD_APPLY, Metrics};
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
@@ -133,6 +136,10 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
+            if buggify!(name = HOLD_APPLY, p = 0.0) {
+                let hold = compio_sim_buggify::value::<Duration>(HOLD_APPLY);
+                applying.runtime.sleep(hold.unwrap_or_default()).await;
+            }
             let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
             if !is_applied(&result) {
                 result = applying.retry_apply(offset, result, &mut callback).await;

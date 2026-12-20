@@ -20,6 +20,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_oxia_maelstrom_rs_serves_until_input_ends() {
     let data_dir = std::env::temp_dir()
         .join("oxia-maelstrom")

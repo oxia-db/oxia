@@ -39,7 +39,7 @@ fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_sp
     use crate::controller::lead::leader_controller::split_deferred_filter::tests::{
         index, index_get, new_split_child_db, split_keys_with,
     };
-    crate::controller::lead::leader_controller::tests::simulate(async |env| {
+    crate::controller::lead::leader_controller::tests::simulate(async move |env| {
         let (left, right) = split_keys_with("key-{}", 1);
         let write = WriteRequest {
             puts: [(&left[0], "a"), (&right[0], "b")]
@@ -95,7 +95,7 @@ fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_sp
 /// entry leaves without the keys of a record.
 #[test]
 fn test_secondary_indices_get_bounded_to_requested_index() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         // Three indexes whose entries are next to each other among the keys:
         // "id" < "md5" < "schemaId". The "md5" index only has "m"
@@ -175,7 +175,7 @@ fn test_secondary_indices_get_follows_key_sorting() {
         KeyComparisonType::HIGHER,
     ];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let mut callback = WrapperUpdateCallback::default();
             let session = session_of(SESSION_ID);
@@ -224,7 +224,7 @@ fn test_secondary_indices_get_follows_key_sorting() {
 /// the database: the test makes the iterator of the get itself.
 #[test]
 fn test_secondary_index_get_returns_record_as_of_entry() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let put_at = |secondary_key: &str| {
@@ -271,7 +271,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
 #[test]
 fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
@@ -322,7 +322,7 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
 /// step through their entries would read more.
 #[test]
 fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
         let mut records = vec![("/a".to_string(), "a")];
@@ -379,7 +379,7 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
 /// which the Go test doesn't check.
 #[test]
 fn test_secondary_index_get_unsupported_comparison_type() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let write = puts(vec![PutRequest {
             secondary_indexes: vec![index("my-idx", "0")],
@@ -407,7 +407,7 @@ fn test_secondary_index_get_unsupported_comparison_type() {
 /// doesn't check.
 #[test]
 fn test_secondary_index_get_fails_on_malformed_primary_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let entry: &[u8] = b"__oxia/idx/idx/s\x01%zz";
         put_records(&kv, &[(entry, b"")]).await;
@@ -433,7 +433,7 @@ fn test_secondary_index_get_fails_on_malformed_primary_key() {
 /// in the Go tests.
 #[test]
 fn test_secondary_index_get_returns_keys_of_entry_without_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         put_records(&kv, &[(b"__oxia/idx/idx/s\x01%2Fgone", b"")]).await;
         kv.close().await.unwrap();
@@ -471,7 +471,7 @@ fn test_secondary_index_get_allocations() {
         Prev,
     }
 
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         // In the order of their entries: the one of "b\x01#", which extends
         // "b" with the separator, sorts before the one of "b", and the one of

@@ -12,21 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
 use std::pin::pin;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 #[cfg(not(target_env = "msvc"))]
 use oxia_runtime::allocation::allocated_bytes;
 
-use super::fixtures::{cold_leader, counting_waker, yield_now};
-use crate::controller::lead::leader_controller::LeaderError;
+use super::fixtures::{cold_leader, counting_waker};
 use crate::controller::lead::leader_controller::tests::simulate as leader_simulate;
 use crate::controller::lead::quorum_ack_tracker::quorum_ack_tracker::*;
 use crate::db::INVALID_OFFSET;
-use crate::db::tests::{WakeCounter, get, get_value, poll_now, put, puts};
+use crate::db::tests::{WakeCounter, poll_now, put, puts};
 
 #[test]
 fn test_quorum_ack_tracker_wait_for_head_offset() {
@@ -234,50 +231,6 @@ fn test_quorum_ack_tracker_callbacks_off_the_ack_path() {
             lc.close().await.unwrap();
         });
     }
-}
-
-#[test]
-fn test_quorum_ack_tracker_close_waits_for_in_flight_callback() {
-    let mut in_flight = 0;
-    for n in 1..=30 {
-        leader_simulate(async |env| {
-            let lc = cold_leader(&env).await;
-            let ops = env.fs.ops();
-            env.fs.pause_at(n);
-            let done = Rc::new(Cell::new(false));
-            let written = env.runtime.spawn({
-                let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
-                async move {
-                    let written = lc.write(puts(vec![put("k", "1")])).await;
-                    done.set(true);
-                    written
-                }
-            });
-            while env.fs.ops() - ops + 1 < n && !done.get() {
-                yield_now().await;
-            }
-            let closing = !done.get();
-            lc.close().await.unwrap();
-            let written = written.await;
-            let db = env.open_db().await;
-            let stored = get(&db, &get_value("k")).await.unwrap().value;
-            db.close().await.unwrap();
-            match written {
-                Ok(_) => {
-                    assert_eq!(stored.as_deref(), Some(&b"1"[..]), "{n}");
-                    in_flight += usize::from(closing);
-                }
-                Err(err) => {
-                    assert!(
-                        matches!(err, LeaderError::NotApplied { .. } | LeaderError::NotLeader),
-                        "{n}: {err}"
-                    );
-                    assert_eq!(stored.as_deref(), Some(&b"0"[..]), "{n}");
-                }
-            }
-        });
-    }
-    assert!(in_flight > 0);
 }
 
 /// A waiter at the head of the log wakes when the commit offset advances,

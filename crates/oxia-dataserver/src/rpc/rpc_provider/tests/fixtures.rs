@@ -167,7 +167,7 @@ pub(super) fn append(offset: i64) -> Append {
 
 /// Runs `test` on a runtime of compio's.
 pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+    oxia_runtime::dst::run(test);
 }
 
 type OpenHook = Box<dyn FnMut(&str) -> Result<(), Status>>;

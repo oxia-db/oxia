@@ -21,7 +21,7 @@ use super::*;
 /// the callback would fail. The other puts of the write apply.
 #[test]
 fn test_db_secondary_index_name_validation() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback::failure();
         let legacy = PutRequest {
@@ -79,55 +79,56 @@ fn test_db_secondary_index_name_validation() {
 /// recording it, as a leader that answered the client with the error does.
 #[test]
 fn test_db_rejected_write() {
-    let setup = puts(vec![
-        put("a", "a"),
-        PutRequest {
-            partition_key: Some(b"s".to_vec()),
-            sequence_key_delta: vec![1, 1],
-            ..put("s", "s")
-        },
-        put("t-", "t"),
-    ]);
-    let next = puts(vec![put("b", "b")]);
-    let sequential_key = |reason| Rejection::InvalidSequentialKey(reason);
-    let cases = [
-        (
-            "missing-sequence-deltas",
-            puts(vec![PutRequest {
+    dst::test(|runtime| async move {
+        let setup = puts(vec![
+            put("a", "a"),
+            PutRequest {
                 partition_key: Some(b"s".to_vec()),
-                sequence_key_delta: vec![1],
+                sequence_key_delta: vec![1, 1],
                 ..put("s", "s")
-            }]),
-            sequential_key("missing sequence deltas"),
-            "write rejected: invalid sequential key: missing sequence deltas",
-        ),
-        (
-            // The last key of the prefix is "t-"
-            "invalid-sequence-key",
-            puts(vec![PutRequest {
-                partition_key: Some(b"t".to_vec()),
-                sequence_key_delta: vec![1],
-                ..put("t", "t")
-            }]),
-            sequential_key("a key is not part of the sequence"),
-            "write rejected: invalid sequential key: a key is not part of the sequence",
-        ),
-        (
-            // Without an end, the range reaches the notification batches
-            "delete-range-without-end",
-            WriteRequest {
-                delete_ranges: vec![delete_range("a", "")],
-                ..Default::default()
             },
-            Rejection::InvalidSystemRecord {
-                key: b"__oxia/notifications/0000000000000000".to_vec(),
-            },
-            "write rejected: a write reads the notification record \
+            put("t-", "t"),
+        ]);
+        let next = puts(vec![put("b", "b")]);
+        let sequential_key = |reason| Rejection::InvalidSequentialKey(reason);
+        let cases = [
+            (
+                "missing-sequence-deltas",
+                puts(vec![PutRequest {
+                    partition_key: Some(b"s".to_vec()),
+                    sequence_key_delta: vec![1],
+                    ..put("s", "s")
+                }]),
+                sequential_key("missing sequence deltas"),
+                "write rejected: invalid sequential key: missing sequence deltas",
+            ),
+            (
+                // The last key of the prefix is "t-"
+                "invalid-sequence-key",
+                puts(vec![PutRequest {
+                    partition_key: Some(b"t".to_vec()),
+                    sequence_key_delta: vec![1],
+                    ..put("t", "t")
+                }]),
+                sequential_key("a key is not part of the sequence"),
+                "write rejected: invalid sequential key: a key is not part of the sequence",
+            ),
+            (
+                // Without an end, the range reaches the notification batches
+                "delete-range-without-end",
+                WriteRequest {
+                    delete_ranges: vec![delete_range("a", "")],
+                    ..Default::default()
+                },
+                Rejection::InvalidSystemRecord {
+                    key: b"__oxia/notifications/0000000000000000".to_vec(),
+                },
+                "write rejected: a write reads the notification record \
              __oxia/notifications/0000000000000000 as a record",
-        ),
-    ];
-    for (name, rejected, cause, message) in cases {
-        simulate(async |stores| {
+            ),
+        ];
+        for (name, rejected, cause, message) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let open = async |namespace| {
                 let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
                     .await
@@ -164,8 +165,8 @@ fn test_db_rejected_write() {
             assert_eq!(dump(&dropping).await, dump(&rejecting).await, "{name}");
             rejecting.close().await.unwrap();
             dropping.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// A failure that the request doesn't cause leaves the request to be retried,
@@ -174,41 +175,42 @@ fn test_db_rejected_write() {
 /// damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
-    let failing = FakeCallback {
-        on_put: |key| Err(injected_failure(key)),
-        ..Default::default()
-    };
-    // The key of the record that fails, or that the callback fails on
-    let cases = [
-        ("storage-failure", puts(vec![put("b", "b")]), failing, "b"),
-        (
-            "put-over-damaged-value",
-            puts(vec![put("x", "x")]),
-            FakeCallback::default(),
-            "x",
-        ),
-        // Not in the Go test: a deletion reads the record as a put does
-        (
-            "delete-over-damaged-value",
-            WriteRequest {
-                deletes: vec![delete("x")],
-                ..Default::default()
-            },
-            FakeCallback::default(),
-            "x",
-        ),
-        (
-            "delete-range-over-damaged-value",
-            WriteRequest {
-                delete_ranges: vec![delete_range("a", "z")],
-                ..Default::default()
-            },
-            FakeCallback::default(),
-            "x",
-        ),
-    ];
-    for (name, request, mut callback, failed_key) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let failing = FakeCallback {
+            on_put: |key| Err(injected_failure(key)),
+            ..Default::default()
+        };
+        // The key of the record that fails, or that the callback fails on
+        let cases = [
+            ("storage-failure", puts(vec![put("b", "b")]), failing, "b"),
+            (
+                "put-over-damaged-value",
+                puts(vec![put("x", "x")]),
+                FakeCallback::default(),
+                "x",
+            ),
+            // Not in the Go test: a deletion reads the record as a put does
+            (
+                "delete-over-damaged-value",
+                WriteRequest {
+                    deletes: vec![delete("x")],
+                    ..Default::default()
+                },
+                FakeCallback::default(),
+                "x",
+            ),
+            (
+                "delete-range-over-damaged-value",
+                WriteRequest {
+                    delete_ranges: vec![delete_range("a", "z")],
+                    ..Default::default()
+                },
+                FakeCallback::default(),
+                "x",
+            ),
+        ];
+        for (name, request, mut callback, failed_key) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             write(&db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             // A value that is not a storage entry, at a regular key, which Go
@@ -225,6 +227,6 @@ fn test_db_failed_write_is_not_rejected() {
             );
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{name}");
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }

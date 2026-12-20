@@ -121,9 +121,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         );
         let mut buf = GetBuf::new();
         let mut index_buf = IndexGetBuf::default();
+        // A get writes every field of the response, in the buffers that the
+        // gets before it grew (D39)
         let mut response = GetResponse::default();
         for get in request.gets.iter() {
-            response = GetResponse::default();
             if get.secondary_index_name.is_some() {
                 secondary_index_get(&*self.db()?, get, &mut index_buf, &mut response).await?;
             } else {
@@ -131,7 +132,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
             on_next(&response).await?;
         }
-        drop(response);
         Ok(())
     }
 
@@ -330,14 +330,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
         } else {
             let mut it = self.db()?.range_scan(request).await?;
+            // A record writes every field of the response, in the buffers that
+            // the records before it grew (D39)
             let mut response = GetResponse::default();
             while it.is_valid() {
-                response = GetResponse::default();
                 it.record(&mut response)?;
                 on_next(&response).await?;
                 it.next().await?;
             }
-            drop(response);
         }
         Ok(())
     }

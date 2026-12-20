@@ -67,14 +67,17 @@ compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 # crates above under `cfg(not(compio_sim))` and these under `cfg(compio_sim)`:
 # a second compio wouldn't see the simulated clock. Once compio ships the
 # hooks, only the manifests change (compio-rs/compio#1217).
-compio-dst = "=0.19.2-dst.1"
-compio-dst-io = "=0.10.1-dst.1"
-compio-dst-tls = { version = "=0.10.0-dst.1", default-features = false, features = ["ring"] }
+compio-dst = "=0.19.2-dst.2"
+compio-dst-io = "=0.10.1-dst.2"
+compio-dst-tls = { version = "=0.10.0-dst.2", default-features = false, features = ["ring"] }
 # The deterministic simulation of compio: a seeded scheduler, virtual time,
 # and simulated machines, processes, disks and networks, under `--cfg
 # compio_sim` only. Each of its versions works with one compio-dst; at
 # grpc-compio's version, which pins it.
-compio-sim = { version = "=0.2.1", default-features = false }
+compio-sim = { version = "=0.3.0", default-features = false }
+# compio-sim's named failpoints (`buggify!`), for the library code: no
+# dependencies, and without `--cfg compio_sim` it compiles to `false`.
+compio-sim-buggify = "0.3.0"
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
@@ -199,6 +202,9 @@ twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"]
 # as nanometer patches them: patching only the SDK pulls in a second copy of the
 # API crate.
 [patch.crates-io]
+# grpc-compio on compio-sim 0.3 and compio-dst dst.2, until a release has it
+# (0.8.1 or 0.9.0): drop this patch before merging, once it is on crates.io.
+grpc-compio = { git = "https://github.com/mattisonchao/grpc-compio", rev = "82762a6710563e4bce7c07e470d0f4b90e3f4284" }
 opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 
@@ -248,3 +254,4 @@ module_inception = "allow"
 # (docs/rust/4-compatibility.md §6).
 [workspace.metadata.oxia]
 baseline = "e966d1ffd851d257d006e7303d7f96cc21fb0d27"
+

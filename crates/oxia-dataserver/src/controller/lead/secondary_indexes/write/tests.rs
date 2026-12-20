@@ -48,9 +48,11 @@ use crate::controller::lead::tests::{
 use crate::controller::statemachine::apply_log_entry;
 use crate::db::Db;
 use crate::db::kvstore::{IteratorOpts, Kv};
+use oxia_runtime::dst;
+
 use crate::db::tests::{
-    GO_BATCH_FEATURES, NAMESPACE, Stores, feature_enable, go_batches, index, poll_now, put,
-    put_statuses, puts, simulate, simulate_with_wal, text, write_with,
+    GO_BATCH_FEATURES, NAMESPACE, Stores, compute, feature_enable, go_batches, index, poll_now,
+    put, put_statuses, puts, simulate, text, write_with,
 };
 
 /// The key of the records of the tests.
@@ -128,29 +130,30 @@ fn test_secondary_index_name_validation() {
 /// session manager writes, without the manager.
 #[test]
 fn test_secondary_indices_session_end() {
-    let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
-    let cases = [
-        (
-            "feature enabled",
-            vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
-            vec![entry("my-idx", "1", b"/persistent")],
-            vec!["/persistent"],
-            vec![],
-        ),
-        (
-            "feature disabled",
-            vec![],
-            vec![
-                entry("my-idx", "0", b"/ephemeral"),
-                entry("my-idx", "1", b"/persistent"),
-                entry("other-idx", "0", b"/ephemeral"),
-            ],
-            vec!["/ephemeral", "/persistent"],
-            vec!["/ephemeral"],
-        ),
-    ];
-    for (name, features, entries, my_index, other_index) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
+        let cases = [
+            (
+                "feature enabled",
+                vec![Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP],
+                vec![entry("my-idx", "1", b"/persistent")],
+                vec!["/persistent"],
+                vec![],
+            ),
+            (
+                "feature disabled",
+                vec![],
+                vec![
+                    entry("my-idx", "0", b"/ephemeral"),
+                    entry("my-idx", "1", b"/persistent"),
+                    entry("other-idx", "0", b"/ephemeral"),
+                ],
+                vec!["/ephemeral", "/persistent"],
+                vec!["/ephemeral"],
+            ),
+        ];
+        for (name, features, entries, my_index, other_index) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
                 db.enable_feature(feature);
@@ -194,8 +197,8 @@ fn test_secondary_indices_session_end() {
                 "{name}"
             );
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// With FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED, a put that overwrites a
@@ -206,85 +209,88 @@ fn test_secondary_indices_session_end() {
 /// indexes.
 #[test]
 fn test_secondary_indices_overwrite_skips_unchanged_entries() {
-    let (a, b, c) = (("idx", "a"), ("idx", "b"), ("other-idx", "a"));
-    // Index names could have a '/' before
-    // FEATURE_SECONDARY_INDEX_NAME_VALIDATION: these two indexes give a record
-    // the same entry
-    let (slash_in_name, slash_in_key) = (("x/y", "z"), ("x", "y/z"));
-    // The indexes of the record, those of the put that overwrites it, and how
-    // many writes the overwrite holds with the feature
-    let cases: [(&str, Indexes<'_>, Indexes<'_>, u32); 9] = [
-        ("same indexes", &[a, c], &[a, c], 0),
-        ("reordered", &[a, c], &[c, a], 0),
-        ("changed", &[a, c], &[b, c], 2),
-        ("dropped", &[a, c], &[c], 1),
-        ("added", &[c], &[a, c], 1),
-        ("all dropped", &[a, c], &[], 2),
-        ("duplicate", &[a, a], &[a], 0),
-        ("same entry", &[slash_in_name], &[slash_in_key], 0),
-        (
-            "same entry kept",
-            &[slash_in_name, slash_in_key],
-            &[slash_in_key],
-            0,
-        ),
-    ];
-    let indexes = |indexes: Indexes<'_>| -> Vec<_> {
-        indexes
-            .iter()
-            .map(|&(name, key)| index(name, key))
-            .collect()
-    };
-    for (name, existing, updated, writes) in cases {
-        for skip_unchanged in [true, false] {
-            let context = format!("{name}/feature={skip_unchanged}");
-            simulate(async |stores| {
-                let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
-                let mut features = Features::NONE;
-                if skip_unchanged {
-                    features.insert(Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED);
-                }
-                let mut callback = WrapperUpdateCallback::default();
-                let record = |indexes| PutRequest {
-                    secondary_indexes: indexes,
-                    ..put(KEY, "")
-                };
-                put_and_commit(
-                    &kv,
-                    &mut callback,
-                    &record(indexes(existing)),
-                    None,
-                    features,
-                )
-                .await;
-                let existing_entry = StorageEntry {
-                    secondary_indexes: indexes(existing),
-                    ..Default::default()
-                };
-                let overwrite = record(indexes(updated));
-                let count = put_and_commit(
-                    &kv,
-                    &mut callback,
-                    &overwrite,
-                    Some(&existing_entry),
-                    features,
-                )
-                .await;
-                let expected = if skip_unchanged {
-                    writes
-                } else {
-                    (existing.len() + updated.len()) as u32
-                };
-                assert_eq!(count, expected, "{context}");
+    dst::test(|runtime| async move {
+        let (a, b, c) = (("idx", "a"), ("idx", "b"), ("other-idx", "a"));
+        // Index names could have a '/' before
+        // FEATURE_SECONDARY_INDEX_NAME_VALIDATION: these two indexes give a record
+        // the same entry
+        let (slash_in_name, slash_in_key) = (("x/y", "z"), ("x", "y/z"));
+        // The indexes of the record, those of the put that overwrites it, and how
+        // many writes the overwrite holds with the feature
+        let cases: [(&str, Indexes<'_>, Indexes<'_>, u32); 9] = [
+            ("same indexes", &[a, c], &[a, c], 0),
+            ("reordered", &[a, c], &[c, a], 0),
+            ("changed", &[a, c], &[b, c], 2),
+            ("dropped", &[a, c], &[c], 1),
+            ("added", &[c], &[a, c], 1),
+            ("all dropped", &[a, c], &[], 2),
+            ("duplicate", &[a, a], &[a], 0),
+            ("same entry", &[slash_in_name], &[slash_in_key], 0),
+            (
+                "same entry kept",
+                &[slash_in_name, slash_in_key],
+                &[slash_in_key],
+                0,
+            ),
+        ];
+        let indexes = |indexes: Indexes<'_>| -> Vec<_> {
+            indexes
+                .iter()
+                .map(|&(name, key)| index(name, key))
+                .collect()
+        };
+        for (name, existing, updated, writes) in cases {
+            for skip_unchanged in [true, false] {
+                let context = format!("{name}/feature={skip_unchanged}");
+                {
+                    let stores = Stores::new(runtime.clone(), false);
+                    let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
+                    let mut features = Features::NONE;
+                    if skip_unchanged {
+                        features.insert(Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED);
+                    }
+                    let mut callback = WrapperUpdateCallback::default();
+                    let record = |indexes| PutRequest {
+                        secondary_indexes: indexes,
+                        ..put(KEY, "")
+                    };
+                    put_and_commit(
+                        &kv,
+                        &mut callback,
+                        &record(indexes(existing)),
+                        None,
+                        features,
+                    )
+                    .await;
+                    let existing_entry = StorageEntry {
+                        secondary_indexes: indexes(existing),
+                        ..Default::default()
+                    };
+                    let overwrite = record(indexes(updated));
+                    let count = put_and_commit(
+                        &kv,
+                        &mut callback,
+                        &overwrite,
+                        Some(&existing_entry),
+                        features,
+                    )
+                    .await;
+                    let expected = if skip_unchanged {
+                        writes
+                    } else {
+                        (existing.len() + updated.len()) as u32
+                    };
+                    assert_eq!(count, expected, "{context}");
 
-                let entry = |&(name, key)| format!("__oxia/idx/{name}/{key}\\x01%2Frecord");
-                let mut expected: Vec<String> = updated.iter().map(entry).collect();
-                expected.sort();
-                assert_eq!(index_entries(&kv).await, expected, "{context}");
-                kv.close().await.unwrap();
-            });
+                    let entry = |&(name, key)| format!("__oxia/idx/{name}/{key}\\x01%2Frecord");
+                    let mut expected: Vec<String> = updated.iter().map(entry).collect();
+                    expected.sort();
+                    assert_eq!(index_entries(&kv).await, expected, "{context}");
+                    kv.close().await.unwrap();
+                }
+            }
         }
-    }
+    });
 }
 
 /// A put over a record writes what it does to the sessions, then to the
@@ -295,7 +301,7 @@ fn test_secondary_indices_overwrite_skips_unchanged_entries() {
 /// feed the checksum. Not in the Go tests, whose golden batches check it.
 #[test]
 fn test_wrapper_update_callback_on_put_deletes_then_writes_in_order() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
         put_records(&kv, &[(&session_of(SESSION_ID), b"")]).await;
         // Neither list is sorted, so that the order of the writes follows
@@ -354,7 +360,7 @@ fn test_wrapper_update_callback_on_put_deletes_then_writes_in_order() {
 /// the Go tests.
 #[test]
 fn test_wrapper_update_callback_on_put_uses_generated_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let session = session_of(SESSION_ID);
@@ -392,7 +398,7 @@ fn test_wrapper_update_callback_on_put_uses_generated_key() {
 /// overwrites, or writes its own. Not in the Go tests.
 #[test]
 fn test_wrapper_update_callback_on_put_stops_at_session_failure() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
         let existing = StorageEntry {
             secondary_indexes: vec![index("idx", "x")],
@@ -423,7 +429,7 @@ fn test_wrapper_update_callback_on_put_stops_at_session_failure() {
 /// the entries of its indexes, in their order. Not in the Go tests.
 #[test]
 fn test_wrapper_update_callback_on_delete_deletes_shadow_then_entries() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
         let entry = StorageEntry {
             session_id: Some(SESSION_ID),
@@ -456,8 +462,9 @@ fn test_wrapper_update_callback_on_delete_deletes_shadow_then_entries() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_wrapper_update_callback_allocations() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let session = session_of(SESSION_ID);
         put_records(&kv, &[(&session, b"")]).await;
@@ -677,13 +684,14 @@ async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
 /// store commits, as its log holds them, with the sequence number that the
 /// store gives each at its commit, its first 8 bytes, set to 0.
 fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    simulate_with_wal(async |stores| {
+    let entries = entries.to_vec();
+    compute(true, async move |stores| {
         let db = Db::open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder))
             .await
             .unwrap();
         let mut callback = WrapperUpdateCallback::default();
         let mut response = WriteResponse::default();
-        for entry in entries {
+        for entry in &entries {
             let entry = LogEntryView::decode_view(entry).unwrap();
             apply_log_entry(&db, &entry, &mut callback, &mut response)
                 .await

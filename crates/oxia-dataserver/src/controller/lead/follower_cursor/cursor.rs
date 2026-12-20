@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use backon::ExponentialBackoff;
 use buffa::Message;
-use oxia_common::failpoint;
+use compio_sim_buggify::buggify;
 use oxia_common::rpc::grpc::Code;
 use oxia_common::time::backoff::new_back_off;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
@@ -348,7 +348,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         waiter
             .wait_for_head_offset_or_commit_advance(current_offset + 1, last_sent_commit_offset)
             .await?;
-        if let Some(delay) = failpoint::eval::<Duration>(HOLD_BACK_COMMIT_ADVERTISEMENT) {
+        if buggify!(name = HOLD_BACK_COMMIT_ADVERTISEMENT, p = 0.0) {
+            let delay = compio_sim_buggify::value::<Duration>(HOLD_BACK_COMMIT_ADVERTISEMENT)
+                .unwrap_or_default();
             let next_entry = waiter.wait_for_head_offset(current_offset + 1);
             if let Ok(result) = self.runtime.timeout(delay, next_entry).await {
                 result?;

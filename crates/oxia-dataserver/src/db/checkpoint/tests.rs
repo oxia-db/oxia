@@ -21,7 +21,7 @@ use crate::db::tests::{put, puts, simulate, write};
 /// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
 #[test]
 fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.update_term(3, &TermOptions::default(), 0).await.unwrap();
         for offset in 0..5 {
@@ -47,7 +47,7 @@ fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
 /// As Go's `TestReadCheckpointFailsWithoutDatabase`.
 #[test]
 fn test_read_checkpoint_fails_without_database() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let err = read_checkpoint(&stores.env, Path::new("empty"))
             .await
             .unwrap_err();
@@ -68,7 +68,7 @@ fn test_read_checkpoint_fails_on_corrupt_state() {
         ),
         (TERM_KEY, "failed to read the term of the checkpoint"),
     ] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let kv = stores
                 .factory
                 .new_kv("ns", 1, Some(Encoder::Natural))

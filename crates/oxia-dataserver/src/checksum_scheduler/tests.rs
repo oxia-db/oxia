@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
     NewTermRequestView,
 };
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 use std::future::pending;
 
@@ -80,6 +80,7 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 /// A tick that the scheduler misses is dropped, as Go's ticker drops it:
 /// the next comes an interval after the late one.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
         let (director, shards) = director(&runtime);
@@ -110,16 +111,14 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
 }
 
 fn simulate(
-    test: impl AsyncFnOnce(
-        Runtime,
-        Rc<Director>,
-        Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>,
-    ),
+    test: impl AsyncFn(Runtime, Rc<Director>, Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>)
+    + Sync,
 ) {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    let (director, shards) = director(&runtime);
-    simulation.block_on(test(runtime, director, shards));
+    let test = &test;
+    dst::test(|runtime| async move {
+        let (director, shards) = director(&runtime);
+        test(runtime, director, shards).await;
+    });
 }
 
 fn director(

@@ -100,6 +100,7 @@ fn test_kv_simple() {
 /// The store records Go's metrics of its reads and its writes, under the
 /// labels of its shard.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_kv_read_write_ops_metrics() {
     simulate(async |factory, _| {
         let kv = factory

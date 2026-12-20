@@ -32,7 +32,7 @@ use oxia_common::rpc::grpc::{MessageDeframer, Status, encode_details, encode_mes
 use oxia_common::rpc::grpc_server::{Service, serve_connection};
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::replication::KeySortingType;
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 use roble::sim::SimFs;
 use tokio::io::duplex;
 use tokio::sync::Barrier;
@@ -408,8 +408,7 @@ pub(crate) fn drop_call(_: Rc<FakeShard>, end: ShardEnd) {
 
 /// Runs `test` in a simulation.
 pub(in crate::router) fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
-    let simulation = Simulation::new(0);
-    simulation.block_on(test(simulation.runtime()))
+    dst::run(test)
 }
 
 /// Runs `test` in a simulation, with a server of one core, and then of two:

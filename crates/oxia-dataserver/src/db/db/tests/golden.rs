@@ -46,6 +46,7 @@ pub(crate) const GO_BATCH_FEATURES: [&str; 3] = ["none", "checksum", "all"];
 /// deletion. The keys decode under the encoding that the database's marker
 /// names, and each value is a message that Rust encodes to the same bytes.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_db_go_databases() {
     let runtime = compio::runtime::Runtime::new().unwrap();
     let mut buf = Vec::new();
@@ -155,9 +156,10 @@ fn test_db_go_batches() {
 /// term: it reads back what the writes chain, the last version id, the
 /// checksum and the features, and the term.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_db_golden() {
     for reopen in [false, true] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             for (shard, encoder) in GO_DATABASES.into_iter().enumerate() {
                 let open = async || {
                     Db::open(&stores.factory, NAMESPACE, shard as i64, Some(encoder))

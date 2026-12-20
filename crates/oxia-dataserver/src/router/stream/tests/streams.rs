@@ -25,7 +25,7 @@ use bytes::Bytes;
 use oxia_common::rpc::grpc::{Code, Status};
 #[cfg(not(target_env = "msvc"))]
 use oxia_runtime::allocation::allocated_bytes;
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 use tokio::sync::Semaphore;
 
 use super::fixtures::{
@@ -151,13 +151,12 @@ fn test_streams_take_drops_a_call_that_comes_back_late() {
 /// the call, and no half is left.
 #[test]
 fn test_streams_between_cores_in_any_order() {
-    for seed in 0..300 {
-        let simulation = Simulation::new(seed);
+    dst::test(|runtime| async move {
         let cancelled = Rc::new(Cell::new(0));
         let mut cores = Vec::new();
         for (streams, inbox) in connect(3) {
             let core = Core {
-                runtime: simulation.runtime(),
+                runtime: runtime.clone(),
                 streams,
                 cancelled: Rc::clone(&cancelled),
             };
@@ -172,7 +171,7 @@ fn test_streams_between_cores_in_any_order() {
             core.runtime.spawn(drain).detach();
             cores.push(core);
         }
-        let dropped = simulation.block_on(async {
+        let dropped = {
             let calls = cores.iter().flat_map(|core| {
                 iter::repeat_with(|| core.runtime.spawn(core.clone().call())).take(10)
             });
@@ -184,17 +183,18 @@ fn test_streams_between_cores_in_any_order() {
             // The last cancels arrive
             cores[0].runtime.sleep(Duration::from_secs(1)).await;
             dropped
-        });
-        assert_eq!(cancelled.get(), dropped, "seed {seed}");
+        };
+        assert_eq!(cancelled.get(), dropped);
         for core in &cores {
             assert_no_halves(&core.streams);
         }
-    }
+    });
 }
 
 /// Two threads call each other's shards, each from its own runtime of
 /// compio's, where a lost wake would leave a call waiting.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_streams_between_threads() {
     const CALLS: usize = 200;
     let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();

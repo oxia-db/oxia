@@ -91,6 +91,7 @@ fn test_wal_sync_off_failure_is_retried() {
 
 /// A sync that fails records no latency: Go times the syncs that succeed.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_wal_sync_failure_records_no_latency() {
     simulate(async |fs, runtime| {
         let labels = labels_for_shard("wal-sync-failure", 1);

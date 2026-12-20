@@ -18,130 +18,133 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use http::HeaderValue;
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 
 use super::*;
 use crate::rpc::auth::Authenticated;
 
 #[test]
 fn test_grpc_authentication_delegator_intercept_calls_handler_with_valid_token() {
-    let provider = Rc::new(RecordingProvider::default());
-    let sim = Simulation::new(1);
-    let delegator = GrpcAuthenticationDelegator::new(sim.runtime(), provider.clone());
+    dst::test(|runtime| async move {
+        let provider = Rc::new(RecordingProvider::default());
+        let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
 
-    let checked = sim.block_on(delegator.intercept(&bearer("token"), Some(peer())));
+        let checked = delegator.intercept(&bearer("token"), Some(peer())).await;
 
-    checked.unwrap();
-    assert_eq!(*provider.token.borrow(), "token");
+        checked.unwrap();
+        assert_eq!(*provider.token.borrow(), "token");
+    });
 }
 
 #[test]
 fn test_grpc_authentication_delegator_debug() {
-    let sim = Simulation::new(1);
-    let delegator =
-        GrpcAuthenticationDelegator::new(sim.runtime(), Rc::new(RecordingProvider::default()));
-    assert_eq!(
-        format!("{delegator:?}"),
-        "GrpcAuthenticationDelegator { .. }"
-    );
+    dst::test(|runtime| async move {
+        let delegator =
+            GrpcAuthenticationDelegator::new(runtime, Rc::new(RecordingProvider::default()));
+        assert_eq!(
+            format!("{delegator:?}"),
+            "GrpcAuthenticationDelegator { .. }"
+        );
+    });
 }
 
 #[test]
 fn test_grpc_authentication_delegator_intercept_rejects_missing_token() {
-    let provider = Rc::new(RecordingProvider::default());
-    let sim = Simulation::new(1);
-    let delegator = GrpcAuthenticationDelegator::new(sim.runtime(), provider.clone());
+    dst::test(|runtime| async move {
+        let provider = Rc::new(RecordingProvider::default());
+        let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
 
-    let status = sim
-        .block_on(delegator.intercept(&HeaderMap::new(), Some(peer())))
-        .unwrap_err();
+        let intercepted = delegator.intercept(&HeaderMap::new(), Some(peer())).await;
+        let status = intercepted.unwrap_err();
 
-    assert_eq!(status.code(), Code::Unauthenticated);
-    assert!(status.message().contains("unauthenticated"), "{status:?}");
-    assert_eq!(*provider.token.borrow(), "");
+        assert_eq!(status.code(), Code::Unauthenticated);
+        assert!(status.message().contains("unauthenticated"), "{status:?}");
+        assert_eq!(*provider.token.borrow(), "");
+    });
 }
 
 #[test]
 fn test_validate_token_with_context() {
-    let sim = Simulation::new(1);
-    let runtime = sim.runtime();
+    dst::test(|runtime| async move {
+        let provider = RecordingProvider::default();
+        let mut metadata = bearer("token");
+        metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        assert_eq!(validated.await.unwrap(), "user", "token");
+        assert_eq!(*provider.token.borrow(), "token", "token");
 
-    let provider = RecordingProvider::default();
-    let mut metadata = bearer("token");
-    metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-    let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
-    assert_eq!(sim.block_on(validated).unwrap(), "user", "token");
-    assert_eq!(*provider.token.borrow(), "token", "token");
+        let mut metadata = HeaderMap::new();
+        metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let error = validated.await.unwrap_err();
+        assert!(error.is_unauthenticated(), "missing header: {error}");
 
-    let mut metadata = HeaderMap::new();
-    metadata.insert("host", HeaderValue::from_static("localhost:6648"));
-    let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
-    let error = sim.block_on(validated).unwrap_err();
-    assert!(error.is_unauthenticated(), "missing header: {error}");
-
-    let metadata = HeaderMap::new();
-    let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
-    let error = sim.block_on(validated).unwrap_err();
-    assert!(error.is_unauthenticated(), "no metadata: {error}");
+        let metadata = HeaderMap::new();
+        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let error = validated.await.unwrap_err();
+        assert!(error.is_unauthenticated(), "no metadata: {error}");
+    });
 }
 
 #[test]
 fn test_validate_token_with_context_rejects_missing_peer() {
-    let sim = Simulation::new(1);
-    let provider = RecordingProvider::default();
+    dst::test(|runtime| async move {
+        let provider = RecordingProvider::default();
 
-    let (runtime, metadata) = (sim.runtime(), bearer("token"));
-    let validated = validate_token_with_context(&runtime, &metadata, None, &provider);
-    let error = sim.block_on(validated).unwrap_err();
+        let metadata = bearer("token");
+        let validated = validate_token_with_context(&runtime, &metadata, None, &provider);
+        let error = validated.await.unwrap_err();
 
-    assert!(error.is_unauthenticated(), "{error}");
-    assert_eq!(*provider.token.borrow(), "");
+        assert!(error.is_unauthenticated(), "{error}");
+        assert_eq!(*provider.token.borrow(), "");
+    });
 }
 
 /// A token sent without the prefix is taken whole, as Go's `TrimPrefix` does.
 #[test]
 fn test_validate_token_with_context_takes_a_token_without_prefix() {
-    let sim = Simulation::new(1);
-    let provider = RecordingProvider::default();
-    let mut metadata = HeaderMap::new();
-    metadata.insert(
-        METADATA_AUTHORIZATION_KEY,
-        HeaderValue::from_static("token"),
-    );
+    dst::test(|runtime| async move {
+        let provider = RecordingProvider::default();
+        let mut metadata = HeaderMap::new();
+        metadata.insert(
+            METADATA_AUTHORIZATION_KEY,
+            HeaderValue::from_static("token"),
+        );
 
-    let runtime = sim.runtime();
-    let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
-    sim.block_on(validated).unwrap();
+        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        validated.await.unwrap();
 
-    assert_eq!(*provider.token.borrow(), "token");
+        assert_eq!(*provider.token.borrow(), "token");
+    });
 }
 
 #[test]
 fn test_grpc_authentication_delegator_intercept_rejects_refused_token() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let sim = Simulation::new(1);
-    let delegator = GrpcAuthenticationDelegator::new(sim.runtime(), Rc::new(RefusingProvider));
+    dst::test(|runtime| async move {
+        // The subscriber of the thread that runs the body: a simulation runs
+        // it on a thread of its own
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let logs = logs.clone();
+                move || logs.clone()
+            })
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let delegator = GrpcAuthenticationDelegator::new(runtime, Rc::new(RefusingProvider));
+        let token = bearer("secret-token-12345678");
+        let status = delegator.intercept(&token, Some(peer())).await.unwrap_err();
 
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    let status = tracing::subscriber::with_default(subscriber, || {
-        sim.block_on(delegator.intercept(&bearer("secret-token-12345678"), Some(peer())))
-    })
-    .unwrap_err();
-
-    assert_eq!(status.code(), Code::Unauthenticated);
-    assert_eq!(status.message(), "refused: unauthenticated");
-    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("Failed to authenticate token"), "{logs}");
-    assert!(logs.contains("[REDACTED]12345678"), "{logs}");
-    assert!(!logs.contains("secret-token"), "{logs}");
+        assert_eq!(status.code(), Code::Unauthenticated);
+        assert_eq!(status.message(), "refused: unauthenticated");
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("Failed to authenticate token"), "{logs}");
+        assert!(logs.contains("[REDACTED]12345678"), "{logs}");
+        assert!(!logs.contains("secret-token"), "{logs}");
+    });
 }
 
 #[test]

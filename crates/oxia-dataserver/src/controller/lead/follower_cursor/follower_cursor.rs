@@ -43,7 +43,8 @@ use crate::db::{Db, DbError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
 use crate::wal::{Wal, WalError};
 
-/// The failpoint that holds back, for its [`Duration`], the advertisement of a
+/// The failpoint, compio-sim's `buggify!`, that holds back, for the [`Duration`]
+/// that a test forces, the advertisement of a
 /// commit offset to a follower at the head of the log, as Go's
 /// `followerCursor.holdBackCommitAdvertisement`: a new entry ends the wait
 /// and carries the commit offset. A test sets it to see a follower behind on

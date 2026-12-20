@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use h2::client::{ResponseFuture, SendRequest};
 use http::{Method, Uri};
-use oxia_runtime::{JoinHandle, Simulation};
+use oxia_runtime::{JoinHandle, dst};
 use tokio::io::{AsyncWriteExt, duplex};
 
 use super::*;
@@ -1094,7 +1094,6 @@ fn raw_headers(fields: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// Runs `test` in a simulation of `seed`.
-fn simulate<F: Future>(seed: u64, test: impl FnOnce(Runtime) -> F) -> F::Output {
-    let simulation = Simulation::new(seed);
-    simulation.block_on(test(simulation.runtime()))
+fn simulate<F: Future>(_seed: u64, test: impl FnOnce(Runtime) -> F) -> F::Output {
+    dst::run(test)
 }

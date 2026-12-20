@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use buffa::Message;
@@ -31,7 +30,7 @@ use super::coordinator::SHARD;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A client of the shard that a [`Coordinator`](super::Coordinator) drives,
-/// on a machine of its own, which calls the public port of the server it is
+/// outside the machines of the cluster, which calls the public port of the server it is
 /// told is the leader.
 pub struct Client<'c> {
     cluster: &'c Cluster,
@@ -39,10 +38,10 @@ pub struct Client<'c> {
 }
 
 impl<'c> Client<'c> {
-    /// A client of `cluster`, on the machine of `ip`.
-    pub fn new(cluster: &'c Cluster, ip: IpAddr) -> Self {
-        let dialer = cluster.network().dialer(ip);
-        let pool = ClientPool::new(cluster.runtime(), None, None).with_dialer(dialer);
+    /// A client of `cluster`, outside its machines.
+    #[must_use]
+    pub fn new(cluster: &'c Cluster) -> Self {
+        let pool = ClientPool::new(cluster.runtime(), None, None);
         Client { cluster, pool }
     }
 

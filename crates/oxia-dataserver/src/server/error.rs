@@ -55,9 +55,6 @@ pub enum StartError {
     /// [`Server::start_on`](super::Server::start_on) doesn't serve.
     #[error("a host doesn't serve {0}")]
     Unsupported(&'static str),
-    /// A core of a server on a [`Host`](super::Host) stopped as it started.
-    #[error("a core stopped as the server started")]
-    Stopped,
     /// A standalone server failed to lead one of its shards, as Go's
     /// `NewStandalone` fails when a shard refuses its term or its leadership.
     #[error("failed to lead shard {shard}: {source}")]

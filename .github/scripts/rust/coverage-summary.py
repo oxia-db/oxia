@@ -23,7 +23,12 @@ Regions and functions are llvm-cov's counts. A generic function counts the
 regions of its instantiation that runs the most of them, so more regions can
 count as missed than the list marks.
 
-Usage: coverage-summary.py REPORT [--fail-under PERCENT]
+Usage: coverage-summary.py REPORT... [--fail-under PERCENT]
+
+Several reports, such as those of the normal build and of the build under
+`--cfg compio_sim`, whose simulated tests reach the failpoints, count as one: a
+line counts as covered when a test of any report runs it. Regions and
+functions are the first report's.
 
 In GitHub Actions, it also writes the summary to the job summary, and sets the
 step output `totals` to the totals on one line, as in
@@ -50,8 +55,11 @@ def main():
         at = args.index("--fail-under")
         floor = float(args[at + 1])
         del args[at : at + 2]
-    with open(args[0]) as f:
-        report = json.load(f)["data"][0]
+    reports = []
+    for name in args:
+        with open(name) as f:
+            reports.append(json.load(f)["data"][0])
+    report = merge(reports)
     count_lines(report)
     if floor is not None:
         sys.exit(verdict(report, floor))
@@ -67,6 +75,36 @@ def main():
             print(f"totals={line}", file=out)
 
 
+def merge(reports):
+    """The first of `reports`, whose files hold, under `lines`, the lines of
+    every report merged: each line that counts in any report, as unrun if no
+    report runs it, and on a line that runs, the columns of the regions that
+    no report that runs the line runs. A file of another report alone is
+    added."""
+    report = reports[0]
+    files = {}
+    for each in reports:
+        for file in each["files"]:
+            lines, unrun, gaps = misses(file["segments"])
+            if file["filename"] not in files:
+                files[file["filename"]] = file
+                file["lines"] = (lines, unrun, gaps)
+                continue
+            kept = files[file["filename"]]
+            both = (kept["lines"], (lines, unrun, gaps))
+            counted = kept["lines"][0] | lines
+            ran = {line for line in counted if any(line in l and line not in u for l, u, _ in both)}
+            merged_gaps = {}
+            for line in ran:
+                # The regions of the line that no report that runs it runs
+                cols = [set(g.get(line, ())) for l, u, g in both if line in l and line not in u]
+                if common := set.intersection(*cols):
+                    merged_gaps[line] = sorted(common)
+            kept["lines"] = (counted, counted - ran, merged_gaps)
+    report["files"] = list(files.values())
+    return report
+
+
 def count_lines(report):
     """Replaces llvm-cov's line counts, of each file and in total, with the
     counts of the lines that the list under Not covered is made from.
@@ -80,10 +118,10 @@ def count_lines(report):
     """
     count = covered = 0
     for file in report["files"]:
-        lines, unrun, _ = misses(file["segments"])
-        file["summary"]["lines"] = line_summary(lines, lines - len(unrun))
-        count += lines
-        covered += lines - len(unrun)
+        lines, unrun, _ = file["lines"]
+        file["summary"]["lines"] = line_summary(len(lines), len(lines) - len(unrun))
+        count += len(lines)
+        covered += len(lines) - len(unrun)
     report["totals"]["lines"] = line_summary(count, covered)
 
 
@@ -137,7 +175,7 @@ def summary(report):
         "that doesn't."
     )
     for file in files:
-        _, unrun, gaps = misses(file["segments"])
+        _, unrun, gaps = file["lines"]
         if not unrun and not gaps:
             continue
         with open(file["filename"], encoding="utf-8") as f:
@@ -171,14 +209,14 @@ def coverage(summary):
 
 
 def misses(segments):
-    """Returns the number of lines that count, the lines that never ran, and for
+    """Returns the lines that count, the lines that never ran, and for
     each line that did, the columns where regions that never ran start. Lines
     count as llvm-cov's line view counts them, from the file's merged segments:
     a line ran when any instantiation of its function ran it.
 
     A segment is [line, column, count, has count, starts a region, is a gap].
     """
-    lines, unrun, gaps = 0, set(), {}
+    lines, unrun, gaps = set(), set(), {}
     wrapped = None  # The last segment before the line.
     at = 0
     for line in range(1, segments[-1][0] + 1 if segments else 1):
@@ -190,7 +228,7 @@ def misses(segments):
         skipped = here and not here[0][3] and here[0][4]
         mapped = not skipped and (wrapped and wrapped[3] or starts)
         if mapped or any(s[3] and s[4] for s in here):
-            lines += 1
+            lines.add(line)
             count = max([wrapped[2] if wrapped else 0] + [s[2] for s in starts])
             if count == 0:
                 unrun.add(line)

@@ -133,6 +133,7 @@ fn test_internal_method_not_for_a_shard() {
 
 /// The calls of the coordinator are logged, with their shard and term.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_internal_calls_log_their_requests() {
     let logs = capture_logs(|| {
         simulate(async |env| {

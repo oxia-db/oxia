@@ -12,13 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::WalError;
 use crate::wal::readwrite_segment::tests::fixtures::open;
-use crate::wal::segment_config::tests::{read_text, simulate};
+use crate::wal::segment_config::tests::read_text;
 
 #[test]
 fn test_read_write_segment() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 128 * 1024, None).await;
         assert_eq!(rw.base_offset(), 0);
         assert_eq!(rw.last_offset(), -1);
@@ -47,7 +51,8 @@ fn test_read_write_segment() {
 
 #[test]
 fn test_read_write_segment_non_zero() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 5, 128 * 1024, None).await;
         assert_eq!(rw.base_offset(), 5);
         assert_eq!(rw.last_offset(), 4);
