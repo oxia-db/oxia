@@ -23,6 +23,3 @@ crates/oxia-dataserver/src/controller/shards_director.rs 553
 crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115
 crates/oxia-dataserver/src/server.rs 1495
 crates/oxia-dataserver/src/server/tests.rs 2244
-crates/oxia-testing/src/maelstrom/grpc_provider.rs 630
-crates/oxia-testing/src/maelstrom/grpc_provider/tests.rs 1013
-crates/oxia-testing/src/maelstrom/messages.rs 641
