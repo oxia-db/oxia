@@ -147,7 +147,7 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
   `pub(crate)`, and never `pub` for a split.
-- **Test paths**: a move that changes the path of a ported test updates `crates/ledger.toml`.
+- **Test paths**: a move that changes the path of a ported test updates `tests/compat/ledger.toml`.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
   `crates/<crate>/testdata/<module path>/`, loaded with
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
@@ -155,9 +155,9 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
 - **Checked in CI**: `just rust-source-files` checks the size, the inline tests and the test data, and
   `just rust-lint` and CI run it. The files that predate the rules are listed, one per line and sorted by path,
-  in `crates/file-size-allowlist.txt` and `crates/inline-tests-allowlist.txt`: a listed file may shrink, never
-  grow, and leaves the list once it fits (`just rust-source-files --update` lowers the numbers). Split a file
-  rather than add it to a list.
+  in `.github/scripts/rust/file-size-allowlist.txt` and `.github/scripts/rust/inline-tests-allowlist.txt`: a
+  listed file may shrink, never grow, and leaves the list once it fits (`just rust-source-files --update` lowers
+  the numbers). Split a file rather than add it to a list.
 
 ## Changes
 

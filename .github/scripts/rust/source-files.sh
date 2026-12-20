@@ -22,9 +22,10 @@
 # - crates/*/src holds .rs files only: test data goes in crates/*/testdata.
 #
 # The files that predate the limits are listed, one per line and sorted by
-# path, in crates/file-size-allowlist.txt, with their current number of lines,
-# and in crates/inline-tests-allowlist.txt. A listed file may shrink, never
-# grow, and leaves the list once it fits. The check fails when a listed file
+# path, in .github/scripts/rust/file-size-allowlist.txt, with their current
+# number of lines, and in .github/scripts/rust/inline-tests-allowlist.txt. A
+# listed file may shrink, never grow, and leaves the list once it fits. The
+# check fails when a listed file
 # grows, shrinks without its number following, fits, or no longer exists, or
 # when a list is out of order; `--update` then lowers the numbers and drops the
 # files that fit. It never raises a number or adds a file.
@@ -47,8 +48,8 @@ case "${1:-}" in
 esac
 
 cd "$(git rev-parse --show-toplevel)"
-oversized=crates/file-size-allowlist.txt
-inline=crates/inline-tests-allowlist.txt
+oversized=.github/scripts/rust/file-size-allowlist.txt
+inline=.github/scripts/rust/inline-tests-allowlist.txt
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
