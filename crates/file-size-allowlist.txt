@@ -24,7 +24,6 @@ crates/oxia-dataserver/src/controller/lead/session_manager/tests.rs 2099
 crates/oxia-dataserver/src/controller/shards_director.rs 553
 crates/oxia-dataserver/src/db/notifications/notifications.rs 746
 crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115
-crates/oxia-dataserver/src/rpc/rpc_provider/tests.rs 858
 crates/oxia-dataserver/src/server.rs 1495
 crates/oxia-dataserver/src/server/tests.rs 2244
 crates/oxia-testing/src/maelstrom/grpc_provider.rs 630
