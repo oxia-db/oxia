@@ -26,7 +26,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::public_rpc_server::{decode_error, request, send};
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::lead::leader_controller::LeaderController;
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -43,14 +43,16 @@ pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let request = ReadRequestView::decode_view(&message).map_err(decode_error)?;
     let mut batch = Vec::new();
+    let mut last_len = 0;
     let mut bytes = 0;
     leader
         .read(&request, async |response: &GetResponse| {
             bytes += size_bytes(response.value.as_ref().map_or(0, Vec::len));
-            push_response(&mut batch, response);
+            push_response(&mut batch, last_len, response);
             if bytes >= MAX_TOTAL_READ_VALUE_SIZE {
                 bytes = 0;
-                send_batch(stream, &mut batch).await?;
+                last_len = batch.len();
+                send(stream, std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
@@ -116,6 +118,7 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
         ..RangeScanResponse::default()
     };
     let mut batch = Vec::new();
+    let mut last_len = 0;
     let mut records = 0;
     let mut bytes = 0;
     let mut sent = false;
@@ -123,13 +126,14 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .range_scan(&request, async |record: &GetResponse| {
             bytes += record.value.as_ref().map_or(0, Vec::len);
             records += 1;
-            push_response(&mut batch, record);
+            push_response(&mut batch, last_len, record);
             if records >= MAX_TOTAL_SCAN_BATCH_COUNT || bytes >= MAX_TOTAL_READ_VALUE_SIZE {
                 records = 0;
                 bytes = 0;
                 sent = true;
                 rest.encode(&mut batch);
-                send_batch(stream, &mut batch).await?;
+                last_len = batch.len();
+                send(stream, std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
@@ -144,23 +148,22 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Appends `response` to `batch`, the encoding of a `ReadResponse` or of a
 /// `RangeScanResponse`, as the next of its `gets` or `records`: the field 1 of
 /// both. Building the message first would take a copy of each response (D39).
-fn push_response(batch: &mut Vec<u8>, response: &GetResponse) {
+///
+/// A batch leaves with its buffer. The first response of the next one takes
+/// another, with the length of the last message, `last_len`, and an eighth
+/// more: enough for a message that is a little longer.
+fn push_response(batch: &mut Vec<u8>, last_len: usize, response: &GetResponse) {
     let mut sizes = SizeCache::new();
     let len = u64::from(response.compute_size(&mut sizes));
-    // At once, so that a batch of one response allocates once
-    batch.reserve(1 + varint_len(len) + len as usize);
+    let size = 1 + varint_len(len) + len as usize;
+    let room = if batch.is_empty() {
+        last_len + last_len / 8
+    } else {
+        0
+    };
+    batch.reserve(size.max(room));
     put_len_delimited_header(1, len, batch);
     response.write_to(&mut sizes, batch);
-}
-
-/// Sends `batch`, whose buffer goes with it, and leaves an empty one with as
-/// much room, which the next responses fill without growing it again (D39).
-async fn send_batch(stream: &ShardEnd, batch: &mut Vec<u8>) -> Result<(), LeaderError> {
-    let room = batch.capacity();
-    send(stream, std::mem::take(batch)).await?;
-    // Only now: a stream that waits for its client holds no spare buffer
-    *batch = Vec::with_capacity(room);
-    Ok(())
 }
 
 fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(

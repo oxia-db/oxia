@@ -30,28 +30,30 @@ use oxia_runtime::allocation::allocated_bytes;
 use super::fixtures::{Calls, finish, lead, message};
 use crate::controller::shards_director::tests::{Sd, simulate};
 use crate::db::tests::{get_value, poll_now, put, puts};
-use crate::public_rpc_server::reads::MAX_TOTAL_SCAN_BATCH_COUNT;
+use crate::public_rpc_server::reads::{MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT};
 use crate::public_rpc_server::serve;
 use crate::router::shards::Shard;
 
-/// A Read allocates only the buffers of its messages: that of a message of
-/// one get at once, and each one after the first with the room of the first.
+/// A Read allocates only the buffers of its messages, each of them once but
+/// the first, which grows as the gets come, and none for a next message that
+/// doesn't come.
 #[test]
 fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = led.leader().unwrap();
         let calls = Calls::new();
-        // Three fill a message, but not its buffer, which has room for four
+        // Three fill a message
         let value = vec![b'v'; 700 * 1024];
-        let request = puts(vec![put("a", &value)]);
+        let full = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE];
+        let request = puts(vec![put("a", &value), put("full", &full)]);
         calls.call(&led, "Write", &request).await;
 
-        // What a Read of `gets` gets allocates past the leader's own, and its
-        // messages
-        let read = |gets: usize| {
+        // What a Read of `gets` gets of `key` allocates past the leader's own,
+        // and its messages
+        let read = |key: &str, gets: usize| {
             let request = message(&ReadRequest {
-                gets: vec![get_value("a"); gets],
+                gets: vec![get_value(key); gets],
                 ..ReadRequest::default()
             });
             let (leader_n, read) = allocated_bytes(|| {
@@ -62,26 +64,26 @@ fn test_public_rpc_server_read_allocations() {
             let (n, messages) = serve_now(&calls, &led, "Read", request);
             (n - leader_n, messages)
         };
-        read(9);
-        let (none_n, messages) = read(0);
+        read("a", 6);
+        let (none_n, messages) = read("a", 0);
         assert!(messages.is_empty());
-        let (one_n, messages) = read(1);
-        let len = messages[0].len();
-        let (buffer_n, _) = allocated_bytes(|| black_box(Vec::<u8>::with_capacity(len)));
-        assert_eq!(one_n - none_n, buffer_n);
+        for key in ["a", "full"] {
+            let (one_n, messages) = read(key, 1);
+            assert_eq!(one_n - none_n, buffer_of_last(messages), "{key}");
+        }
 
-        let (two_n, messages) = read(6);
+        let (one_n, _) = read("a", 3);
+        let (two_n, messages) = read("a", 6);
         assert_eq!(messages.len(), 2);
-        let (three_n, messages) = read(9);
-        assert_eq!(messages.len(), 3);
-        assert_eq!(three_n - two_n, buffer_like_first(messages));
+        assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
         Shard::close(led).await;
     });
 }
 
-/// A RangeScan allocates only the buffers of its messages, each one after the
-/// first with the room of the first.
+/// A RangeScan allocates only the buffers of its messages, each of them once
+/// but the first, which grows as the records come, and none for a next message
+/// that doesn't come.
 #[test]
 fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
@@ -92,12 +94,12 @@ fn test_public_rpc_server_range_scan_allocations() {
         let records = (0..3 * MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(key(i), "v"));
         calls.call(&led, "Write", &puts(records.collect())).await;
 
-        // What a RangeScan of `count` messages allocates past the leader's own,
-        // and the messages
+        // What a RangeScan of `count` records allocates past the leader's own,
+        // and its messages
         let scan = |count: usize| {
             let request = message(&RangeScanRequest {
                 start_inclusive: key(0).into(),
-                end_exclusive: key(count * MAX_TOTAL_SCAN_BATCH_COUNT).into(),
+                end_exclusive: key(count).into(),
                 ..RangeScanRequest::default()
             });
             let (leader_n, scan) = allocated_bytes(|| {
@@ -106,13 +108,20 @@ fn test_public_rpc_server_range_scan_allocations() {
             });
             assert!(matches!(scan, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "RangeScan", request);
-            assert_eq!(messages.len(), count);
             (n - leader_n, messages)
         };
-        scan(3);
-        let (two_n, _) = scan(2);
-        let (three_n, messages) = scan(3);
-        assert_eq!(three_n - two_n, buffer_like_first(messages));
+        let full = MAX_TOTAL_SCAN_BATCH_COUNT;
+        scan(3 * full);
+        let (mut last_n, _) = scan(full);
+        // As much as a message that isn't full: no buffer for a next one
+        assert_eq!(last_n, scan(full - 1).0);
+        // The second is a little longer than the first: its version ids are
+        for count in [2, 3] {
+            let (n, messages) = scan(count * full);
+            assert_eq!(messages.len(), count);
+            assert_eq!(n - last_n, buffer_of_last(messages), "{count}");
+            last_n = n;
+        }
         drop(leader);
         Shard::close(led).await;
     });
@@ -133,9 +142,16 @@ fn serve_now(calls: &Calls, led: &Rc<Sd>, method: &str, request: Bytes) -> (u64,
     (n, messages)
 }
 
-/// What a message allocates if that is only its buffer, with the room that
-/// the first of `messages` has in its own.
-fn buffer_like_first(mut messages: Vec<Bytes>) -> u64 {
-    let room = Vec::from(messages.swap_remove(0)).capacity();
-    allocated_bytes(|| black_box(Bytes::from(Vec::with_capacity(room)))).0
+/// What the last of `messages` allocates if it takes its buffer at once, with
+/// little more room than it needs.
+fn buffer_of_last(mut messages: Vec<Bytes>) -> u64 {
+    let message = Vec::from(messages.pop().unwrap());
+    let (len, room) = (message.len(), message.capacity());
+    assert!(room <= len + len / 4, "{room} for {len}");
+    let buffer = || {
+        let mut buffer = Vec::with_capacity(room);
+        buffer.extend_from_slice(&message);
+        black_box(Bytes::from(buffer))
+    };
+    allocated_bytes(buffer).0
 }
