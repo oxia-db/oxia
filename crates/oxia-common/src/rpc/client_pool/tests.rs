@@ -19,6 +19,7 @@ use oxia_runtime::dst;
 use super::*;
 use crate::rpc::connection::tests::{Fake, Health, MemoryDialer, UNARY, run, start, until};
 use crate::rpc::grpc::Code;
+use crate::rpc::grpcmetrics::RpcType;
 
 #[test]
 #[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
@@ -72,6 +73,32 @@ fn test_client_pool_with_dialer_dials_through_it() {
             .await;
         assert_eq!(response, Ok(message));
         assert_eq!(dialer.dials(), ["follower:6649"]);
+    });
+}
+
+/// A streaming call through the pool's dialer, which the server ends with no
+/// more messages, ends with none on the client too.
+#[test]
+fn test_client_pool_with_dialer_streams_a_call_to_its_end() {
+    dst::test(|runtime| async move {
+        let dialer = MemoryDialer::new(&runtime);
+        let pool =
+            ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
+        let connection = pool.replication_rpc("follower:6649").unwrap();
+        let stream = connection
+            .new_stream(
+                "/test.Fake/Bidi",
+                RpcType::BidiStream,
+                HeaderMap::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let message = Bytes::from_static(b"echoed");
+        stream.send_msg(message.clone()).await.unwrap();
+        stream.close_send();
+        assert_eq!(stream.recv_msg().await, Ok(Some(message)));
+        assert_eq!(stream.recv_msg().await, Ok(None));
     });
 }
 
