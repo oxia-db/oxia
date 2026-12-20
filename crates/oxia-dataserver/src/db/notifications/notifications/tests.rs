@@ -14,6 +14,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -21,8 +22,8 @@ use std::task::{Context, Poll, Waker};
 use buffa::{Message, MessageField, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    Notification, NotificationBatch, NotificationEntry, Status, WriteRequest, WriteRequestView,
-    WriteResponse,
+    Notification, NotificationBatch, NotificationEntry, NotificationType, Status, WriteRequest,
+    WriteRequestView, WriteResponse,
 };
 use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
@@ -30,13 +31,14 @@ use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::super::cache;
+use super::notifications::parse_notification_batch;
 use super::*;
 use crate::db::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
     first_notification, notification_keys, offsets, poll_now, put, put_raw, puts,
     read_notifications, simulate, stored_value, write, write_notification, write_with,
 };
-use crate::db::{Db, NoOpCallback};
+use crate::db::{Db, DbError, NoOpCallback};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes
