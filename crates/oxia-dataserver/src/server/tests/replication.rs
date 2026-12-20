@@ -31,8 +31,13 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         let _ports = ports();
         let leader_dir = DataDir::new(&format!("snapshot-leader{follower_head}"));
         let follower_dir = DataDir::new(&format!("snapshot-follower{follower_head}"));
-        seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
-        seed_shard(&follower_dir, 0..=follower_head, follower_head);
+        seed_shard(&leader_dir, DEFAULT_NAMESPACE, APPLIED + 1..=HEAD, APPLIED);
+        seed_shard(
+            &follower_dir,
+            DEFAULT_NAMESPACE,
+            0..=follower_head,
+            follower_head,
+        );
         let leader = Server::try_new(options(1, &leader_dir)).unwrap();
         let follower = Server::try_new(options(1, &follower_dir)).unwrap();
         let follower_address = format!("127.0.0.1:{}", follower.internal_port());
@@ -77,7 +82,13 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
 
         // The follower holds the records of the snapshot
         Runtime::block_on_compio(|runtime| async move {
-            let (db, wal) = open_shard(&runtime, &follower_dir, Encoder::Hierarchical).await;
+            let (db, wal) = open_shard(
+                &runtime,
+                &follower_dir,
+                DEFAULT_NAMESPACE,
+                Encoder::Hierarchical,
+            )
+            .await;
             assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
             assert_eq!(wal.first_offset(), APPLIED + 1);
             assert!(wal.last_offset() >= HEAD);
@@ -122,7 +133,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
     const CHILDREN: [i64; 2] = [1, 2];
     let _ports = ports();
     let dirs = ["split-parent", "split-left", "split-right"].map(DataDir::new);
-    seed_shard(&dirs[0], 0..=9, 9);
+    seed_shard(&dirs[0], DEFAULT_NAMESPACE, 0..=9, 9);
     for dir in &dirs[1..] {
         bind_instance(dir);
     }

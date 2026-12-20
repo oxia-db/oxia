@@ -112,15 +112,20 @@ pub(super) fn closed_calls() -> Status {
     Status::new(Code::Unavailable, "the shard closed")
 }
 
-/// Writes the shard 0 of the default namespace of the server in `dir`, before
-/// it starts: its log holds the writes of `entries`, of term 1, and its
-/// database applied those up to `applied`, as a trimming of the log leaves
-/// them. Each write puts `key-<offset>`. The server is bound to [`INSTANCE`].
-pub(super) fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i64) {
+/// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
+/// its log holds the writes of `entries`, of term 1, and its database applied
+/// those up to `applied`, as a trimming of the log leaves them. Each write
+/// puts `key-<offset>`. The server is bound to [`INSTANCE`].
+pub(super) fn seed_shard(
+    dir: &DataDir,
+    namespace: &str,
+    entries: RangeInclusive<i64>,
+    applied: i64,
+) {
     Runtime::block_on_compio(|runtime| async move {
         let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
-        let (db, wal) = open_shard(&runtime, dir, Encoder::Hierarchical).await;
+        let (db, wal) = open_shard(&runtime, dir, namespace, Encoder::Hierarchical).await;
         let mut previous_crc = Some(1);
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
@@ -142,11 +147,12 @@ pub(super) fn seed_shard(dir: &DataDir, entries: RangeInclusive<i64>, applied: i
     .unwrap();
 }
 
-/// Opens the database and the log of the shard 0 of the default namespace of
-/// the server in `dir`, as the server does.
+/// Opens the database and the log of the shard 0 of `namespace` of the server
+/// in `dir`, as the server does.
 pub(super) async fn open_shard(
     runtime: &Runtime,
     dir: &DataDir,
+    namespace: &str,
     encoder: Encoder,
 ) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
     let kv_factory = kvstore::Factory::new(
@@ -158,7 +164,7 @@ pub(super) async fn open_shard(
             sync_data: false,
         },
     );
-    let db = Db::open(&kv_factory, DEFAULT_NAMESPACE, 0, Some(encoder))
+    let db = Db::open(&kv_factory, namespace, 0, Some(encoder))
         .await
         .unwrap();
     let wal_factory = wal::Factory::new(
@@ -169,10 +175,7 @@ pub(super) async fn open_shard(
             ..wal::FactoryOptions::default()
         },
     );
-    let wal = wal_factory
-        .new_wal(DEFAULT_NAMESPACE, 0, NoTrimming)
-        .await
-        .unwrap();
+    let wal = wal_factory.new_wal(namespace, 0, NoTrimming).await.unwrap();
     (db, wal)
 }
 
