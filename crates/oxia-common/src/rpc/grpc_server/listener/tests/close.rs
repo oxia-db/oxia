@@ -121,9 +121,8 @@ fn test_grpc_server_close_waits_for_the_calls() {
 
 /// Close ends a connection whose client hasn't sent HTTP/2's preface at once,
 /// as grpc-go's `GracefulStop` does, which drains the connections that
-/// finished their handshake only: grpc-compio waits a second for it.
+/// finished their handshake only.
 #[test]
-#[ignore = "grpc-compio#155: a graceful stop waits 1 s for a connection without a preface, fixed in 0.8.3"]
 fn test_grpc_server_close_ends_a_connection_without_a_preface() {
     simulate(|runtime| async move {
         let server = start(&runtime, "127.0.0.1:0").await;

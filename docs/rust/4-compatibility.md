@@ -160,12 +160,6 @@ them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
   code of its HTTP status, even with gRPC's content type, where grpc-go reads it as
   gRPC's and gives `UNKNOWN` (grpc-compio#143).
 
-One bug of grpc-compio's differs from grpc-go too, fixed in its 0.8.3; Oxia's test
-keeps grpc-go's behavior, ignored until then: a graceful stop waits a second for a
-connection whose client hasn't sent HTTP/2's preface, where grpc-go's `GracefulStop`
-closes it at once, as it drains only the connections that finished their handshake
-(grpc-compio#155).
-
 **Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
 longer each time, up to a minute, without end. Its jitter adds up to a whole interval,

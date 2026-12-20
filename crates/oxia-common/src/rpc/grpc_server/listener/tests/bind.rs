@@ -182,7 +182,7 @@ fn retries_temporary_errors() {
             let mut files = exhaust();
             files.pop();
             let connected = std::time::Instant::now();
-            let stream = TcpStream::connect(address).await.unwrap();
+            let _waiting = TcpStream::connect(address).await.unwrap();
             // grpc-compio backs off as grpc-go does, but doesn't log the delays
             retries(&runtime, logs, 3).await;
             assert!(connected.elapsed() >= Duration::from_millis(15));
@@ -202,10 +202,7 @@ fn retries_temporary_errors() {
             let _stream = TcpStream::connect(address).await.unwrap();
             retries(&runtime, logs, before + 8).await;
 
-            // Close while the server waits to retry: it doesn't wait. The client
-            // that waited goes first: grpc-compio waits a second for a connection
-            // without a preface (grpc-compio#155)
-            drop(stream);
+            // Close while the server waits to retry: it doesn't wait
             let closing = std::time::Instant::now();
             server.close().await;
             assert!(closing.elapsed() < Duration::from_millis(320));
