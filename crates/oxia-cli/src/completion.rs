@@ -34,43 +34,4 @@ impl Cmd {
 }
 
 #[cfg(test)]
-mod tests {
-    use clap::error::ErrorKind;
-    use clap::{CommandFactory, Parser};
-
-    use super::*;
-
-    #[derive(Debug, Parser)]
-    #[command(name = "oxia-rs")]
-    struct Completion {
-        #[command(flatten)]
-        cmd: Cmd,
-    }
-
-    fn parse(args: &[&str]) -> Result<Cmd, clap::Error> {
-        Completion::try_parse_from(std::iter::once("oxia-rs").chain(args.iter().copied()))
-            .map(|c| c.cmd)
-    }
-
-    #[test]
-    fn test_cmd_writes_the_script_of_each_shell() {
-        for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-            let mut out = Vec::new();
-            parse(&[shell])
-                .unwrap()
-                .exec(&mut Completion::command(), &mut out);
-            assert!(
-                String::from_utf8(out).unwrap().contains("oxia-rs"),
-                "{shell}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_cmd_rejects_unknown_shell() {
-        assert_eq!(
-            parse(&["tcsh"]).unwrap_err().kind(),
-            ErrorKind::InvalidValue
-        );
-    }
-}
+mod tests;
