@@ -25,8 +25,8 @@ mod notifications;
 mod trimmer;
 
 pub(super) use self::notifications::{
-    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker, notification_key,
-    read_last_offset,
+    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker,
+    decode_notification_batch, notification_key, read_last_offset,
 };
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub(super) use self::trimmer::NotificationsTrimmer;

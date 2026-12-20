@@ -15,8 +15,8 @@
 use oxia_common::compare::Encoder;
 use oxia_common::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, Notification, NotificationEntry, NotificationType, PutRequest, SecondaryIndex,
-    WriteRequest,
+    DeleteRequest, Notification, NotificationBatch, NotificationEntry, NotificationType,
+    PutRequest, SecondaryIndex, WriteRequest,
 };
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;

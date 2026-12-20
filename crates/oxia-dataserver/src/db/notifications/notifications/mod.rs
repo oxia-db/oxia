@@ -25,8 +25,8 @@ pub use self::batches::NotificationBatches;
 pub use self::notifications::Notifications;
 pub(in crate::db::notifications) use self::notifications::{LAST_NOTIFICATION_KEY, offset_of};
 pub(in crate::db) use self::notifications::{
-    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, notification_key,
-    read_last_offset,
+    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, decode_notification_batch,
+    notification_key, read_last_offset,
 };
 pub use self::tracker::NotificationsReader;
 pub(in crate::db) use self::tracker::Tracker;

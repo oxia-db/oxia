@@ -31,7 +31,7 @@ use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::super::cache;
-use super::notifications::parse_notification_batch;
+use super::notifications::{decode_notification_batch, parse_notification_batch};
 use super::*;
 use crate::db::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
@@ -451,6 +451,29 @@ fn test_notifications_tracker_committed_wakes_the_waiting_readers() {
         assert_eq!(counts, [1, 1, 0]);
         db.close().await.unwrap();
     });
+}
+
+/// A batch decodes whatever the number of the notifications that it carries,
+/// and of the fields that this version doesn't know, as Go decodes it with no
+/// limit on them. Not in the Go tests.
+#[test]
+fn test_decode_notification_batch_of_any_size() {
+    // More notifications, empty, and unknown fields than buffa decodes by
+    // default
+    let notifications = buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
+    let mut batch = Vec::new();
+    for _ in 0..notifications {
+        // The field 4, of 0 bytes
+        batch.extend_from_slice(&[0x22, 0x00]);
+    }
+    for _ in 0..=buffa::DEFAULT_UNKNOWN_FIELD_LIMIT {
+        // The field 5, a varint of 0
+        batch.extend_from_slice(&[0x28, 0x00]);
+    }
+
+    let decoded = decode_notification_batch(&batch).unwrap();
+    assert_eq!(decoded.notifications.len(), notifications);
+    assert!(decode_notification_batch(&[0xff]).is_err());
 }
 
 #[test]
