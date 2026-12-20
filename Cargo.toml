@@ -82,7 +82,7 @@ compio-sim-buggify = "0.3.0"
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.8.2", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.8.3", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
 # as Go's net/http does, on the transport's TCP and TLS, and the body of its
 # responses; and its client, which fetches the discovery document and the keys
