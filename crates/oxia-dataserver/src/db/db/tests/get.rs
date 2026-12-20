@@ -178,6 +178,8 @@ fn test_db_get_reuses_response() {
                 include_value: true,
                 ..get_by("b", KeyComparisonType::FLOOR)
             },
+            // Without the key, the version and the value of the one before
+            get_value("missing"),
         ];
         let (mut response, mut buf) = (GetResponse::default(), GetBuf::new());
         for request in &requests {
