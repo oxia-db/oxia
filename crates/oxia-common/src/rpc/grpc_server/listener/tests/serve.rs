@@ -29,7 +29,6 @@ use crate::rpc::grpc_server::GrpcServer;
 use crate::rpc::grpc_server::listener::bind;
 use crate::rpc::grpc_server::listener::server::KEEP_ALIVE_MIN_TIME;
 use crate::security::TlsOptions;
-use crate::security::tests::TempDir;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
 /// h2's windows, both ways.
@@ -179,15 +178,11 @@ fn test_grpc_server_serve_checks_the_token_of_each_call() {
     });
 }
 
-/// The server's key pair is read from files, on the real disk, at each
-/// handshake, as Go does, which compio-sim doesn't simulate.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_grpc_server_start_serves_calls_over_tls() {
     simulate(|runtime| async move {
-        let dir = TempDir::new("listener-tls");
-        let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
         let service = Echo::new(&runtime);
+        let tls = Some(server_tls());
         let started = GrpcServer::start(&runtime, "test", "127.0.0.1:0", service, tls, None);
         let server = started.await.unwrap();
         let options = TlsOptions {

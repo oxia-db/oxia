@@ -23,9 +23,12 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
+use compio_tls::rustls::ServerConfig;
+use compio_tls::rustls::pki_types::PrivateKeyDer;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
 use oxia_runtime::{Runtime, dst};
+use rcgen::{CertificateParams, KeyPair};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::auth::{AuthError, Authenticated, AuthenticationProvider};
@@ -125,6 +128,29 @@ pub(super) const HANG: &str = "/test.Echo/Hang";
 pub(super) const HEAD: &str = "/test.Echo/Head";
 /// The method of [`Echo`] that answers once [`Echo::open`] lets it.
 pub(super) const GATED: &str = "/test.Echo/Gated";
+
+/// The configuration of a server of TLS, as `TlsOptions` makes it, with a
+/// self-signed key pair made in memory: `TlsOptions` reads its key pair from
+/// files through std at each handshake, which compio-sim doesn't simulate, and
+/// the tests of `security` and `rpc::connection` cover those files.
+pub(super) fn server_tls() -> Arc<ServerConfig> {
+    let key = KeyPair::generate().unwrap();
+    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let certificate = params.self_signed(&key).unwrap();
+    let key = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+    // ring's provider, as `TlsOptions` takes, which rustls deprecates for its
+    // lack of post-quantum key exchange
+    #[allow(deprecated)]
+    let provider = Arc::new(compio_tls::rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.der().clone()], key)
+        .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    Arc::new(config)
+}
 
 /// A server of [`Echo`] on `bind_address`.
 pub(super) async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
