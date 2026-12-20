@@ -427,6 +427,7 @@ fn test_db_stats() {
 /// The statistics don't fail, as Go's: a size that the walk of the files
 /// can't read is 0.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_db_stats_without_the_size_of_the_files() {
     on_disk("db-stats", async |factory, fs| {
         let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))

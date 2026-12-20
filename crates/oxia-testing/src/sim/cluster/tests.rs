@@ -21,13 +21,12 @@ use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_runtime::dst;
 
 use super::*;
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         assert_eq!(cluster.len(), 3);
         assert!(!cluster.is_empty());
@@ -50,7 +49,7 @@ fn test_cluster_starts_its_servers_on_the_network() {
 
 #[test]
 fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         cluster.crash(0);
@@ -71,7 +70,7 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
 
 #[test]
 fn test_cluster_start_fails_as_the_server() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.fs(0).fail_at(1);
         let error = cluster.start(0).await.unwrap_err();
@@ -79,13 +78,13 @@ fn test_cluster_start_fails_as_the_server() {
         assert!(!cluster.is_running(0));
 
         // The port taken on the server's machine, by another process
-        let taken = cluster.internal_address(1).parse().unwrap();
+        let taken: SocketAddr = cluster.internal_address(1).parse().unwrap();
         let (bound, binding) = oneshot::channel();
         let bound = Cell::new(Some(bound));
         process::spawn_on(cluster.machine(1), "squatter", move || {
             let bound = bound.take();
             async move {
-                let listener = TcpListener::bind(taken, NonZeroUsize::MIN).await;
+                let listener = std::net::TcpListener::bind(taken);
                 if let Some(bound) = bound {
                     let _ = bound.send(());
                 }
@@ -102,7 +101,7 @@ fn test_cluster_start_fails_as_the_server() {
 #[test]
 #[should_panic(expected = "server 0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let _ = cluster.start(0).await;

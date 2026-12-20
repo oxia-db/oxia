@@ -93,6 +93,7 @@ fn test_db_simple() {
 /// The database records Go's metrics of its writes and its reads, and of the
 /// notifications read, under the labels of its shard.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_db_records_its_metrics() {
     simulate(async move |stores| {
         let db = Db::open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural))

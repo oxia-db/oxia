@@ -291,19 +291,22 @@ rust-check-coverage fail_under="99":
 # release with the hooks compio-sim needs, so the build has a target directory
 # of its own. A test runs simulated when its body runs through
 # `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
-# so a test that starts real compio fails in this build: sim-test and
-# sim-shard run those in sim_tests, read from .github/scripts/rust/sim-tests.txt,
-# until every test passes there (compio-sim 0.3.0).
+# so a test that starts real compio fails in this build: it is ignored there,
+# with its reason.
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
-sim_tests := `grep -v '^#' .github/scripts/rust/sim-tests.txt | tr '\n' ' '`
+# What the simulated runs skip: the tests of the gRPC connection and listener
+# on h2 that start real compio (.github/scripts/rust/sim-skip-h2.txt), which go
+# with the h2 code. Every other test runs under the cfg; one that can't says why
+# with `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`).
+sim_tests := `grep -v '^#' .github/scripts/rust/sim-skip-h2.txt | sed 's/^/--skip /' | tr '\n' ' '`
 
 # The tests that need virtual time, which the normal build skips: those of
 # Oxia's gRPC server and connection on h2 (the files that grpc-compio
 # replaces), and of the router, the WAL and the checksums, that ran on Oxia's
 # own simulator and assert exact times or wait out minutes. They run in
 # sim_tests.
-sim_only := "rpc::grpc_server::grpc_server::tests:: rpc::connection::tests::test_keepalive_ rpc::grpc_server::listener::tests::test_grpc_server_serve_on_ checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure"
+sim_only := "rpc::grpc_server::grpc_server::tests:: rpc::connection::tests::test_keepalive_ rpc::grpc_server::listener::tests::test_grpc_server_serve_on_ checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim db::notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone db::notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes wal::factory::tests::test_factory_new_wal_trims_until_closed wal::trimmer::tests:: router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
 # Check the Rust workspace under compio-sim

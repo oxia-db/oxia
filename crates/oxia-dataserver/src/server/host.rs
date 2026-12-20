@@ -14,35 +14,31 @@
 
 use std::convert::Infallible;
 use std::iter;
-use std::num::NonZeroUsize;
+use std::net::TcpListener;
 use std::rc::Rc;
 
 use oxia_common::rpc::connection::Dialer;
-use oxia_common::rpc::grpc_server::{self, GrpcServer, Listener};
+use oxia_common::rpc::grpc_server;
 use oxia_runtime::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
 use crate::db::kvstore;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
-use crate::router::inbox::Sender;
-use crate::router::no_shard::CoordinatorRequest;
-use crate::router::service::{CoreState, InternalRouter, PublicRouter};
-use crate::router::shards::Shard;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 
 use super::control::Running;
 use super::core_parts::{Assignments, CoreParts, InstanceId, director_parts};
-use super::core_task::{Ended, Ports, run_core};
+use super::core_task::{Ended, TcpPorts, run_core};
 use super::error::StartError;
 use super::server::Server;
 use super::threads::both;
 
-/// What runs a data server in place of the threads, sockets and files of its
-/// own: a simulation, which runs every core of every server as tasks on one
-/// thread, over a network and disks of its own
+/// What runs a data server in place of the threads and files of its own: a
+/// simulation of compio-sim's, which runs every core of a server as tasks of
+/// its process, on a disk of its own. Its ports are the sockets of
+/// [`Server::try_new`], which compio-sim simulates
 /// ([implementation plan](../../../../docs/rust/implementation-plan.md) §3).
 ///
 /// A server started on a host with [`Server::start_on`] runs the same control
@@ -50,27 +46,12 @@ use super::threads::both;
 pub trait Host {
     /// The disk of the server's `MANIFEST`, databases and logs.
     type Fs: Fs + Clone + 'static;
-    /// What each core accepts the connections of a port from.
-    type Listener: Listener<Stream: AsyncRead + AsyncWrite + Unpin>;
 
     /// The server's disk.
     fn fs(&self) -> Self::Fs;
 
     /// What the leaders of the server's shards reach their followers through.
     fn dialer(&self) -> Rc<dyn Dialer>;
-
-    /// Binds the port `name` to `bind_address`, with a listener for each of the
-    /// `count` cores, as [`grpc_server::bind`] does on sockets.
-    ///
-    /// # Errors
-    ///
-    /// The address can't be bound.
-    fn bind(
-        &self,
-        name: &str,
-        bind_address: &str,
-        count: NonZeroUsize,
-    ) -> impl Future<Output = Result<Vec<Self::Listener>, grpc_server::StartError>>;
 
     /// The runtime of one more thread of the server: the control thread's,
     /// then each core's.
@@ -151,10 +132,13 @@ impl Server {
             .map_err(StartError::Snapshots)?;
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
-        let internal = host.bind("internal", &internal.bind_address, count).await?;
-        let public = host.bind("public", &public.bind_address, count).await?;
-        let public_port = public[0].local_addr().port();
-        let internal_port = internal[0].local_addr().port();
+        let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
+        let public = grpc_server::bind("public", &public.bind_address, count).await?;
+        let port = |sockets: &[TcpListener]| {
+            let address = sockets[0].local_addr();
+            address.expect("a bound socket has an address").port()
+        };
+        let (public_port, internal_port) = (port(&public), port(&internal));
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
         let dialer = host.dialer();
@@ -187,7 +171,15 @@ impl Server {
                     lead: None,
                 }
             };
-            (factory, HostPorts { public, internal })
+            let ports = TcpPorts {
+                public,
+                public_tls: None,
+                public_auth: None,
+                internal: Some(internal),
+                internal_tls: None,
+                internal_auth: None,
+            };
+            (factory, ports)
         });
         let control = host.runtime();
         let (running, cores, services) =
@@ -219,26 +211,5 @@ impl Server {
             close,
             tasks,
         })
-    }
-}
-
-struct HostPorts<L> {
-    public: L,
-    internal: L,
-}
-
-impl<L: Listener<Stream: AsyncRead + AsyncWrite + Unpin>> Ports for HostPorts<L> {
-    fn serve<S: Shard>(
-        self,
-        runtime: &Runtime,
-        state: &Rc<CoreState<S>>,
-        coordinator: Sender<CoordinatorRequest>,
-        authority_validation: bool,
-    ) -> Vec<GrpcServer> {
-        let router = Rc::new(InternalRouter::new(Rc::clone(state), coordinator));
-        let internal = GrpcServer::serve_on(runtime, "internal", self.internal, router);
-        let router = Rc::new(PublicRouter::new(Rc::clone(state), authority_validation));
-        let public = GrpcServer::serve_on(runtime, "public", self.public, router);
-        vec![public, internal]
     }
 }

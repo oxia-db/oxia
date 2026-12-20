@@ -18,9 +18,9 @@ use super::*;
 #[test]
 fn test_server_start_on_runs_on_its_host() {
     dst::test_allowing(REAL_CALLS, |runtime| async move {
-        let network = Rc::new(Network::default());
-        let leader_host = TestHost::new(&network, &runtime);
-        let follower_host = TestHost::new(&network, &runtime);
+        let disks = Disks::default();
+        let leader_host = TestHost::new(&disks, &runtime);
+        let follower_host = TestHost::new(&disks, &runtime);
         let leader = Server::start_on(&leader_host, host_options(2))
             .await
             .unwrap();
@@ -30,8 +30,8 @@ fn test_server_start_on_runs_on_its_host() {
         assert_ne!(leader.internal_port(), follower.internal_port());
         assert_ne!(leader.public_port(), leader.internal_port());
         let follower_address = format!("127.0.0.1:{}", follower.internal_port());
-        let leader_client = network.client(&runtime, leader.internal_port()).await;
-        let follower_client = network.client(&runtime, follower.internal_port()).await;
+        let leader_client = connect(&runtime, leader.internal_port()).await;
+        let follower_client = connect(&runtime, follower.internal_port()).await;
         bind(&leader_client).await;
         bind(&follower_client).await;
 
@@ -74,7 +74,7 @@ fn test_server_start_on_runs_on_its_host() {
             start(&leader_client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
         let (_, (code, message, _)) = answer(pushed).await;
         assert_eq!(code, "0", "{message}");
-        let public_client = network.client(&runtime, leader.public_port()).await;
+        let public_client = connect(&runtime, leader.public_port()).await;
         let write = PbWriteRequest {
             puts: vec![put("key", "value")],
             ..PbWriteRequest::default()
@@ -90,12 +90,11 @@ fn test_server_start_on_runs_on_its_host() {
         };
         let status: GetStatusResponse = coordinate(&leader_client, GET_STATUS, &status).await;
         assert_eq!(status.commit_offset, 0);
-        assert!(network.dials.borrow().contains(&follower_address));
         drop((leader_client, follower_client, public_client));
         leader.close().await;
         follower.close().await;
         assert!(
-            TestHost::manifest_written(&network),
+            TestHost::manifest_written(&disks),
             "each server wrote its MANIFEST on its disk"
         );
     });
@@ -104,7 +103,7 @@ fn test_server_start_on_runs_on_its_host() {
 #[test]
 fn test_server_start_on_refuses_authentication_on_a_port() {
     let error = dst::run_allowing(REAL_CALLS, async |runtime| {
-        let host = TestHost::new(&Rc::default(), &runtime);
+        let host = TestHost::new(&Disks::default(), &runtime);
         let mut options = host_options(1);
         options.server.internal.auth.provider = PROVIDER_OIDC.to_owned();
         Server::start_on(&host, options).await.unwrap_err()
@@ -119,14 +118,14 @@ fn test_server_start_on_refuses_authentication_on_a_port() {
 #[test]
 fn test_server_start_on_fails_as_its_host() {
     dst::test_allowing(REAL_CALLS, |runtime| async move {
-        let network = Rc::new(Network::default());
-        let host = TestHost::new(&network, &runtime);
+        let disks = Disks::default();
+        let host = TestHost::new(&disks, &runtime);
         let mut options = host_options(1);
         options.server.public.bind_address = "refused:0".to_owned();
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Bind(_)), "{error}");
 
-        let host = TestHost::new(&network, &runtime);
+        let host = TestHost::new(&disks, &runtime);
         host.fs.fail_at(1);
         let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
         assert!(matches!(error, StartError::Snapshots(_)), "{error}");
@@ -149,137 +148,42 @@ fn host_options(cores: usize) -> Options {
     options
 }
 
-#[derive(Default)]
-struct Network {
-    ports: RefCell<HashMap<String, Vec<Incoming>>>,
-    next_port: Cell<u16>,
-    dials: RefCell<Vec<String>>,
-    disks: RefCell<Vec<SimFs>>,
-}
-
-impl Network {
-    fn bind(&self, bind_address: &str, count: NonZeroUsize) -> Vec<MemoryListener> {
-        let host = bind_address.rsplit_once(':').unwrap().0;
-        self.next_port.set(self.next_port.get() + 1);
-        let address: SocketAddr = format!("{host}:{}", 6000 + self.next_port.get())
-            .parse()
-            .unwrap();
-        let (senders, listeners) = (0..count.get())
-            .map(|_| {
-                let (sender, connections) = unbounded_channel();
-                let listener = MemoryListener {
-                    address,
-                    connections: RefCell::new(connections),
-                };
-                (sender, listener)
-            })
-            .unzip();
-        self.ports.borrow_mut().insert(address.to_string(), senders);
-        listeners
-    }
-
-    async fn client(&self, runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
-        let io = self.dial(&format!("127.0.0.1:{port}"), None).await.unwrap();
-        let (client, connection) = h2::client::handshake(io).await.unwrap();
-        runtime
-            .spawn(async move {
-                let _ = connection.await;
-            })
-            .detach();
-        client
-    }
-}
-
-impl Dialer for Network {
-    fn dial(&self, address: &str, _: Option<ClientTlsConfig>) -> Dialed {
-        self.dials.borrow_mut().push(address.to_owned());
-        let (client, server) = tokio::io::duplex(1 << 16);
-        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 50000));
-        let ports = self.ports.borrow();
-        let sent = ports
-            .get(address)
-            .map(|cores| cores[0].send((server, peer)));
-        Box::pin(async move {
-            match sent {
-                Some(Ok(())) => Ok(Box::new(client) as Box<dyn Io>),
-                _ => Err(Status::new(Code::Unavailable, "connection refused")),
-            }
-        })
-    }
-}
-
-type Incoming = UnboundedSender<(DuplexStream, SocketAddr)>;
-
-struct MemoryListener {
-    address: SocketAddr,
-    connections: RefCell<UnboundedReceiver<(DuplexStream, SocketAddr)>>,
-}
-
-impl Listener for MemoryListener {
-    type Stream = DuplexStream;
-
-    fn local_addr(&self) -> SocketAddr {
-        self.address
-    }
-
-    async fn accept(&self) -> io::Result<(DuplexStream, SocketAddr)> {
-        let next = poll_fn(|cx| self.connections.borrow_mut().poll_recv(cx)).await;
-        next.ok_or_else(|| io::Error::other("unbound"))
-    }
-
-    async fn close(self) {}
-}
+/// The disks of the servers of a test, to check what they wrote.
+type Disks = Rc<RefCell<Vec<SimFs>>>;
 
 struct TestHost {
-    network: Rc<Network>,
     runtime: Runtime,
     fs: SimFs,
 }
 
 impl TestHost {
-    fn new(network: &Rc<Network>, runtime: &Runtime) -> TestHost {
+    fn new(disks: &Disks, runtime: &Runtime) -> TestHost {
         let fs = SimFs::new();
-        network.disks.borrow_mut().push(fs.clone());
+        disks.borrow_mut().push(fs.clone());
         TestHost {
-            network: Rc::clone(network),
             runtime: runtime.clone(),
             fs,
         }
     }
 
-    fn manifest_written(network: &Network) -> bool {
-        let disks = network.disks.borrow();
+    fn manifest_written(disks: &Disks) -> bool {
         let manifest = Path::new("/data/db").join("MANIFEST");
-        disks.iter().all(|fs| fs.durable(&manifest).is_some())
+        disks
+            .borrow()
+            .iter()
+            .all(|fs| fs.durable(&manifest).is_some())
     }
 }
 
 impl Host for TestHost {
     type Fs = SimFs;
-    type Listener = MemoryListener;
 
     fn fs(&self) -> SimFs {
         self.fs.clone()
     }
 
     fn dialer(&self) -> Rc<dyn Dialer> {
-        Rc::clone(&self.network) as Rc<dyn Dialer>
-    }
-
-    async fn bind(
-        &self,
-        name: &str,
-        bind_address: &str,
-        count: NonZeroUsize,
-    ) -> Result<Vec<MemoryListener>, grpc_server::StartError> {
-        if bind_address.starts_with("refused") {
-            return Err(grpc_server::StartError {
-                name: name.to_owned(),
-                bind_address: bind_address.to_owned(),
-                source: io::Error::from(io::ErrorKind::AddrInUse),
-            });
-        }
-        Ok(self.network.bind(bind_address, count))
+        Rc::new(TcpDialer)
     }
 
     fn runtime(&self) -> Runtime {

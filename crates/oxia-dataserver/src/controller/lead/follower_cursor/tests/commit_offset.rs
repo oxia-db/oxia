@@ -82,6 +82,7 @@ fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
 
 /// Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_follower_cursor_reports_its_ack_offset() {
     simulate(async |mut env| {
         env.append_entries(1).await;

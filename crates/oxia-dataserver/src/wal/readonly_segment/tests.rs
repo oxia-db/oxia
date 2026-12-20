@@ -281,6 +281,7 @@ fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
 /// start, then its end or its failure, and a failure to write the index. Not
 /// in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_read_only_segment_open_logs_index_rebuild() {
     let line = |level: &str, message: &str| {
         format!("{level} oxia_dataserver::wal::readonly_segment: {message} path={IDX}")
@@ -604,6 +605,7 @@ fn test_read_only_segment_delete() {
 /// formats, with the chain of CRCs across segments. The logs of
 /// `TestWalGolden`. Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: reads Go test data through std")]
 fn test_read_only_segment_reads_go_segments() {
     dst::test(|_| async move {
         let fs = SimFs::new();

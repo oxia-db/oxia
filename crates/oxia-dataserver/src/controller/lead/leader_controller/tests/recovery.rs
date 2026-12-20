@@ -34,7 +34,6 @@ use oxia_common::compare::Encoder;
 use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntry, ServingStatus};
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_leader_controller_crash_after_wal_trim() {
     simulate(async |env| {
         let env = Env {

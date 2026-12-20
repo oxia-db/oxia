@@ -246,6 +246,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_write_stream_sends_no_response_after_a_failed_write() {
     let mut both_written = 0;
     for n in 1..=10 {

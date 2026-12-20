@@ -127,6 +127,7 @@ fn test_inbox_run_ends_with_its_senders() {
 /// Two threads that answer each other's letters wake each other for each one,
 /// whose runtimes of compio's wait in between.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_inbox_run_wakes_across_threads() {
     const LETTERS: u32 = 1000;
     let (to_echo, echo) = inbox();

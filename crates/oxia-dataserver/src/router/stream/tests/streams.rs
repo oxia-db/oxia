@@ -194,6 +194,7 @@ fn test_streams_between_cores_in_any_order() {
 /// Two threads call each other's shards, each from its own runtime of
 /// compio's, where a lost wake would leave a call waiting.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_streams_between_threads() {
     const CALLS: usize = 200;
     let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();

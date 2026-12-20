@@ -140,6 +140,7 @@ fn test_wal_read_reports_release_failure() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_wal_read_latency_recorded_once_per_entry() {
     simulate(async |fs, runtime| {
         let labels = labels_for_shard("wal-read-latency", 1);

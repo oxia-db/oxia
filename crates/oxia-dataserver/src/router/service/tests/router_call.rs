@@ -282,6 +282,7 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
 /// wake would leave a call waiting: their clients open, ask for and delete the
 /// same shards, and none runs twice at once.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_router_call_between_threads() {
     let running: Arc<[AtomicBool; 2]> = Arc::default();
     let new_shard = move || {

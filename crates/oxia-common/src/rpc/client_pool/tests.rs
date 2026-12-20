@@ -21,16 +21,19 @@ use crate::rpc::connection::tests::{Fake, Health, MemoryDialer, UNARY, run, star
 use crate::rpc::grpc::Code;
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_after_health_failure() {
     removes_connection(Health::NotServing, Duration::from_millis(10));
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_when_health_ping_hangs() {
     removes_connection(Health::Blocking, Duration::from_millis(10));
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_on_transient_health_failures() {
     keeps_connection(
         Health::Failing(CONNECTION_HEALTH_FAILURE_THRESHOLD - 1),
@@ -39,16 +42,19 @@ fn test_client_pool_keeps_connection_on_transient_health_failures() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_after_consecutive_health_failures() {
     removes_connection(Health::Failing(1000), Duration::from_millis(10));
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_when_health_is_serving() {
     keeps_connection(Health::Serving, Duration::from_millis(250));
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
     keeps_connection(Health::Unimplemented, Duration::from_millis(100));
 }
@@ -93,6 +99,7 @@ fn test_client_pool_get_rpc_reuses_connection() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_close_closes_the_connections() {
     run(|runtime| async move {
         let fake = Fake::new();

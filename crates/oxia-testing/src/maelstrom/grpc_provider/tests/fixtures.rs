@@ -76,7 +76,7 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    Runtime::block_on_compio(|runtime| async move {
+    oxia_runtime::dst::run(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
         let server = GrpcServer::start(
             &runtime,
@@ -107,8 +107,7 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
         test(Rc::clone(&env)).await;
         env.provider.pool.close();
         server.close().await;
-    })
-    .unwrap();
+    });
 }
 
 pub(in crate::maelstrom::grpc_provider) async fn wait_for(

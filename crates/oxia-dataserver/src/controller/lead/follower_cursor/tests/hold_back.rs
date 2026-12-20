@@ -24,7 +24,6 @@ use crate::controller::lead::follower_cursor::follower_cursor::HOLD_BACK_COMMIT_
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_follower_cursor_holds_back_the_commit_advertisement() {
     let delay = Duration::from_millis(500);
     simulate(async |mut env| {
@@ -48,7 +47,6 @@ fn test_follower_cursor_holds_back_the_commit_advertisement() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
     simulate(async |mut env| {
         let _hold_back = HoldBack::enable(Duration::from_secs(3600));
@@ -78,7 +76,6 @@ fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_follower_cursor_ends_when_the_tracker_closes_while_holding_back() {
     simulate(async |mut env| {
         let _hold_back = HoldBack::enable(Duration::from_secs(3600));

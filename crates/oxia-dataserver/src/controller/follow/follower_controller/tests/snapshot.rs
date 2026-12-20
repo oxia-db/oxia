@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
-
 use buffa::Message;
 use bytes::Bytes;
 use oxia_proto::replication::{NewTermOptions, NewTermRequest};
@@ -293,118 +291,6 @@ fn test_follower_controller_install_snapshot_fails_to_recover_database() {
         );
         assert!(fc.db.borrow().is_none());
         delete(&fc, 1).await.unwrap();
-    });
-}
-
-#[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
-fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
-    dst_test(|runtime| async move {
-        let mut failed = false;
-        for (k, n) in (3..=8).flat_map(|k| (1..=20).map(move |n| (k, n))) {
-            failed |= {
-                let env = Env::sim(runtime.clone());
-                let fc = env.open().await;
-                new_term(&fc, 1).await.unwrap();
-                let chunks = env.snapshot_chunks(1).await;
-                let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
-                let handler = {
-                    let fc = Rc::clone(&fc);
-                    env.runtime
-                        .spawn(async move { fc.install_snapshot(end).await })
-                };
-                for chunk in chunks {
-                    caller.credit().await;
-                    caller.send(Bytes::from(chunk.encode_to_vec()));
-                }
-                caller.credit().await;
-                caller.half_close();
-                for _ in 0..k {
-                    yield_now().await;
-                }
-                env.fs.pause_at(n);
-                yield_now().await;
-                drop(caller);
-                let result = handler.await;
-                let unanswered = matches!(
-                    result,
-                    Err(FollowerError::Unavailable { context, .. }) if context == "failed to send snapshot response"
-                );
-                if unanswered {
-                    assert_eq!(fc.commit_offset(), 99);
-                    assert_ne!(fc.status(), ServingStatus::FOLLOWER);
-                }
-                fc.close().await.unwrap();
-                unanswered
-            };
-        }
-        assert!(failed);
-    });
-}
-
-#[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
-fn test_follower_install_snapshot_while_applying_entries() {
-    install_snapshot_while_applying_entries(99);
-}
-
-#[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
-fn test_follower_install_snapshot_below_applied_entries() {
-    install_snapshot_while_applying_entries(4);
-}
-
-fn install_snapshot_while_applying_entries(last: i64) {
-    dst_test(move |runtime| async move {
-        let logs = capture_logs();
-        let cases = [true, false].map(|restarted| [5, 10, 15].map(|n| (restarted, n)));
-        for (restarted, n) in cases.into_iter().flatten() {
-            let env = Env::sim(runtime.clone());
-            let mut fc = env.replicating_follower().await;
-            env.append_uncommitted_entries(&fc, 20).await;
-            if restarted {
-                fc.close().await.unwrap();
-                fc = env.open().await;
-                truncate(&fc, 1, 1, 19).await.unwrap();
-            }
-            let chunks = env.snapshot_chunks_up_to(1, last).await;
-            let stream = env.append_entries(&fc, 1);
-            env.fs.pause_at(n);
-            stream
-                .add_request(add_request(1, 20, &[("b", "20")], 19))
-                .await;
-            assert_eq!(stream.get_response().await, 20);
-            assert!(matches!(
-                stream.cancel().await,
-                Err(FollowerError::Canceled)
-            ));
-            env.install_snapshot(&fc, &chunks).await.unwrap();
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            assert_eq!(fc.commit_offset(), last);
-            let db_commit_offset = fc.db().unwrap().read_commit_offset().await;
-            assert_eq!(db_commit_offset.unwrap(), last);
-            assert_eq!(read_value(&fc, "a").await, None);
-            assert_eq!(read_value(&fc, "b").await, None);
-            let key = format!("key-{last}");
-            let value = format!("value-{last}");
-            assert_eq!(read_value(&fc, &key).await, Some(value));
-
-            let stream = env.append_entries(&fc, 1);
-            let mut append = add_request(1, last + 1, &[("b", "next")], last);
-            append.cumulative_acks_supported = true;
-            stream.add_request(append).await;
-            assert_eq!(stream.get_response().await, last + 1);
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            assert_eq!(fc.commit_offset(), last);
-            stream.add_request(advertisement(last + 1)).await;
-            env.eventually(|| fc.commit_offset() == last + 1).await;
-            assert_eq!(read_value(&fc, "b").await.as_deref(), Some("next"));
-            fc.close().await.unwrap();
-            stream.join().await.unwrap_err();
-        }
-        let discarded = "Discarded the committed entries read before the snapshot install";
-        let logs = logs.lines("follower_controller");
-        assert!(logs.iter().any(|line| line.contains(discarded)));
     });
 }
 

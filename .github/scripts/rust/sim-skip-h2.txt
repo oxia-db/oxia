@@ -1,0 +1,66 @@
+# The tests of the gRPC connection and listener on h2 that the simulated runs
+# skip (`sim_tests`, justfile): they start real compio, or read the real
+# machine. They go with the h2 code, which grpc-compio replaces, and these
+# files may only shrink, so they carry no `ignore = "sim: .."` of their own.
+# Every other test of the workspace runs under the cfg.
+rpc::connection::tests::test_connection_calls_a_server_of_tls
+rpc::connection::tests::test_connection_calls_a_server_of_tls_by_its_server_name
+rpc::connection::tests::test_connection_close_fails_the_calls
+rpc::connection::tests::test_connection_close_stops_health_ping_in_flight
+rpc::connection::tests::test_connection_close_while_dialing_fails_the_call
+rpc::connection::tests::test_connection_debug
+rpc::connection::tests::test_connection_dials_name_of_tls_target
+rpc::connection::tests::test_connection_drop_stops_the_health_checks
+rpc::connection::tests::test_connection_drop_while_dialing_completes_the_dial
+rpc::connection::tests::test_connection_fails_an_untrusted_server_of_tls
+rpc::connection::tests::test_connection_fails_a_server_of_tls_without_alpn
+rpc::connection::tests::test_connection_fails_a_server_of_tls_without_tls
+rpc::connection::tests::test_connection_fails_calls_with_a_server_name_that_tls_refuses
+rpc::connection::tests::test_connection_fails_the_call_when_a_server_of_tls_resets_the_connection
+rpc::connection::tests::test_connection_invoke_fails_with_deadline_exceeded
+rpc::connection::tests::test_connection_invoke_fails_with_deadline_exceeded_before_it_opens
+rpc::connection::tests::test_connection_invoke_fails_without_a_single_response
+rpc::connection::tests::test_connection_invoke_fails_with_unavailable_when_dial_fails
+rpc::connection::tests::test_connection_invoke_fails_with_unavailable_when_the_dial_times_out
+rpc::connection::tests::test_connection_invoke_reads_a_missing_grpc_status_as_unknown
+rpc::connection::tests::test_connection_invoke_refuses_a_malformed_method
+rpc::connection::tests::test_connection_invoke_returns_the_response
+rpc::connection::tests::test_connection_invoke_returns_the_status_of_the_server
+rpc::connection::tests::test_connection_invoke_sends_metadata_as_large_as_grpc_go_takes
+rpc::connection::tests::test_connection_invoke_sends_the_metadata
+rpc::connection::tests::test_connection_new_rejects_malformed_targets
+rpc::connection::tests::test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read
+rpc::connection::tests::test_connection_new_stream_streams_a_client_streaming_call
+rpc::connection::tests::test_connection_new_stream_streams_both_ways_with_backpressure
+rpc::connection::tests::test_connection_presents_its_certificate_to_a_server_of_mutual_tls
+rpc::connection::tests::test_connection_reconnects_to_new_address_of_restarted_server
+rpc::connection::tests::test_connection_reconnects_to_restarted_server
+rpc::connection::tests::test_connection_skips_the_verification_when_insecure
+rpc::connection::tests::test_connection_transport_shares_one_dial
+rpc::connection::tests::test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode
+rpc::connection::tests::test_generic_client_stream_recv_takes_the_messages
+rpc::grpc_server::listener::tests::test_bind_binds_one_port_for_each_server
+rpc::grpc_server::listener::tests::test_bind_returns_listen_error
+rpc::grpc_server::listener::tests::test_bind_shares_the_connections_of_the_port
+rpc::grpc_server::listener::tests::test_bind_shares_the_port_of_several_servers_only
+rpc::grpc_server::listener::tests::test_grpc_server_close_before_serve_starts
+rpc::grpc_server::listener::tests::test_grpc_server_close_ends_the_handshakes
+rpc::grpc_server::listener::tests::test_grpc_server_close_releases_port
+rpc::grpc_server::listener::tests::test_grpc_server_close_waits_for_the_calls
+rpc::grpc_server::listener::tests::test_grpc_server_drop_leaves_the_connections_open
+rpc::grpc_server::listener::tests::test_grpc_server_ends_a_connection_whose_handshake_fails
+rpc::grpc_server::listener::tests::test_grpc_server_ends_a_connection_whose_records_dont_decrypt
+rpc::grpc_server::listener::tests::test_grpc_server_logs_as_go
+rpc::grpc_server::listener::tests::test_grpc_server_serve_checks_the_token_of_each_call
+rpc::grpc_server::listener::tests::test_grpc_server_serve_retries_temporary_errors
+rpc::grpc_server::listener::tests::test_grpc_server_serve_serves_calls_on_a_socket_of_bind
+rpc::grpc_server::listener::tests::test_grpc_server_serve_stops_when_its_socket_fails
+rpc::grpc_server::listener::tests::test_grpc_server_start_binds_as_go
+rpc::grpc_server::listener::tests::test_grpc_server_start_gives_the_authority_as_the_client_sent_it
+rpc::grpc_server::listener::tests::test_grpc_server_start_listens_with_the_largest_backlog
+rpc::grpc_server::listener::tests::test_grpc_server_start_returns_address_error
+rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error
+rpc::grpc_server::listener::tests::test_grpc_server_start_serves_a_call_of_292_years
+rpc::grpc_server::listener::tests::test_grpc_server_start_serves_calls_over_tcp
+rpc::grpc_server::listener::tests::test_grpc_server_start_serves_calls_over_tls
+rpc::grpc_server::listener::tests::test_grpc_server_start_takes_the_pings_of_oxias_clients

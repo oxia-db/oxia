@@ -51,6 +51,7 @@ const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 const READINESS: &str = "oxia-readiness";
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_secondary_index_name_validation() {
     let dir = TestDir::new("index-name");
     let standalone = Standalone::try_new(dir.config()).unwrap();
@@ -78,6 +79,7 @@ fn test_standalone_secondary_index_name_validation() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_sequence_key_validation() {
     let dir = TestDir::new("sequence-key");
     let standalone = Standalone::try_new(dir.config()).unwrap();
@@ -136,6 +138,7 @@ fn test_standalone_rejects_same_wal_and_data_dir() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_corrupted_committed_wal_entry() {
     let dir = TestDir::new("corrupted");
     let standalone = Standalone::try_new(dir.config()).unwrap();
@@ -159,6 +162,7 @@ fn test_standalone_corrupted_committed_wal_entry() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_releases_what_it_started_on_error() {
     let dir = TestDir::new("release");
     let public = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -175,6 +179,7 @@ fn test_new_standalone_releases_what_it_started_on_error() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_fails_when_data_dir_is_file() {
     let dir = TestDir::new("data-file");
     let config = dir.config();
@@ -189,6 +194,7 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
     let dir = TestDir::new("feature");
     let config = dir.config();
@@ -225,6 +231,7 @@ fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_fails_when_shard_is_at_last_term() {
     let dir = TestDir::new("last-term");
     let config = dir.config();
@@ -242,6 +249,7 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
     let dir = TestDir::new("one-fails");
     let mut config = dir.config();
@@ -266,6 +274,7 @@ fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_fails_when_tls_cert_is_missing() {
     let dir = TestDir::new("tls");
     let missing = dir.0.join("missing");
@@ -296,6 +305,7 @@ fn test_new_standalone_fails_when_tls_cert_is_missing() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_authenticates_public_requests() {
     let dir = TestDir::new("authentication");
     fs::create_dir_all(&dir.0).unwrap();
@@ -340,6 +350,7 @@ fn test_new_standalone_authenticates_public_requests() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_new_standalone_fails_when_metrics_port_is_in_use() {
     let dir = TestDir::new("metrics-port");
     let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -357,6 +368,7 @@ fn test_new_standalone_fails_when_metrics_port_is_in_use() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_public_health_check() {
     let dir = TestDir::new("health");
     let standalone = Standalone::try_new(dir.config()).unwrap();
@@ -382,6 +394,7 @@ fn test_public_health_check() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_leads_every_shard_on_every_core() {
     let dir = TestDir::new("shards");
     let mut config = dir.config();
@@ -421,6 +434,7 @@ fn test_standalone_leads_every_shard_on_every_core() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_compat_public_rpc_server() {
     let dir = TestDir::new("compat");
     let standalone = Standalone::try_new(dir.config()).unwrap();
@@ -498,6 +512,7 @@ fn test_compat_public_rpc_server() {
     standalone.close().unwrap();
 }
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_config_default() {
     let config = StandaloneConfig::default();
     assert_eq!(config.num_shards, 1);

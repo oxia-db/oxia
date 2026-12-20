@@ -37,8 +37,7 @@ const IDLE_RETENTION: Duration = Duration::from_millis(1);
 /// The database trims its batches from its open on, every tenth of the
 /// retention, within 500 ms: Go's test moves its clock, this one waits.
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
-fn test_notifications_trimmer() {
+fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     for cached in [false, true] {
         simulate(async move |stores| {
             let factory = stores
@@ -71,6 +70,7 @@ fn test_notifications_trimmer() {
 
 /// A pass that fails is logged, and the next one runs all the same.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     assert_eq!(
         trimming_interval(Duration::from_millis(1)),
@@ -143,7 +143,6 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 /// pass, and the store closes: it opens again. So does dropping it. Not in the
 /// Go tests.
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_notifications_trimmer_stops_when_database_closes() {
     simulate(async move |stores| {
         let opened = stores.runtime.now();
@@ -161,7 +160,6 @@ fn test_notifications_trimmer_stops_when_database_closes() {
 
 /// The trimmer ends at its next pass once the store it trims is gone.
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_notifications_trimmer_ends_once_the_store_is_gone() {
     simulate(async move |stores| {
         let kv = stores.factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));

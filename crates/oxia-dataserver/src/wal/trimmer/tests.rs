@@ -32,7 +32,6 @@ pub(in crate::wal) const RETENTION: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_flushes_database_before_deleting_segments() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(1024)).await);
@@ -66,7 +65,6 @@ fn test_trimmer_flushes_database_before_deleting_segments() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(10 * 1024)).await);
@@ -87,7 +85,6 @@ fn test_trimmer() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_trims_up_to_commit_offset() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(128 * 1024)).await);
@@ -114,7 +111,6 @@ fn test_trimmer_trims_up_to_commit_offset() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_close_stops_the_trimming() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(1024)).await);
@@ -130,7 +126,6 @@ fn test_trimmer_close_stops_the_trimming() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_logs_failure() {
     let logs = crate::wal::segment_config::tests::capture_logs(|| {
         simulate(async |fs, runtime| {
@@ -150,7 +145,6 @@ fn test_trimmer_logs_failure() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_dropped_entries() {
     enum Dropping {
         Clear,
@@ -220,7 +214,6 @@ fn test_trimming_dropped_entries() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_skips_empty_wal() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(128)).await);
@@ -237,7 +230,6 @@ fn test_trimming_skips_empty_wal() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_deletes_last_read_only_segment_up_to_commit_offset() {
     simulate(async |fs, runtime| {
         let (wal, segments) = wal_with_expired_segments(&fs, &runtime).await;
@@ -261,7 +253,6 @@ fn test_trimming_deletes_last_read_only_segment_up_to_commit_offset() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_fails_when_first_entry_is_unreadable() {
     simulate(async |fs, runtime| {
         let (wal, segments) = wal_with_expired_segments(&fs, &runtime).await;
@@ -277,7 +268,6 @@ fn test_trimming_fails_when_first_entry_is_unreadable() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_fails_when_binary_search_hits_unreadable_entry() {
     simulate(async |fs, runtime| {
         let (wal, segments) = wal_with_expired_segments(&fs, &runtime).await;
@@ -297,7 +287,6 @@ fn test_trimming_fails_when_binary_search_hits_unreadable_entry() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimming_fails_when_binary_search_entry_is_trimmed() {
     simulate(async |fs, runtime| {
         let (wal, _) = wal_with_expired_segments(&fs, &runtime).await;
@@ -360,7 +349,6 @@ fn test_trimmer_options_default() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_uses_default_check_interval_for_zero() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(1024)).await);

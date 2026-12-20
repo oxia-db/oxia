@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Poll, Waker};
+use std::task::Waker;
 
 use crate::controller::lead::leader_controller::tests::{
     Env as LeaderEnv, Lc, become_leader, new_term,
@@ -38,17 +38,4 @@ pub(super) async fn cold_leader(env: &LeaderEnv) -> Rc<Lc> {
     new_term(&lc, 2).await.unwrap();
     become_leader(&lc, 2, 1, &[]).await.unwrap();
     lc
-}
-
-pub(super) async fn yield_now() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if yielded {
-            return Poll::Ready(());
-        }
-        yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await
 }

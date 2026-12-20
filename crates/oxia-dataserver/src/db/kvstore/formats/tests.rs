@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// sim: real disk, roble FileFs: these tests run in the normal build only
+#![cfg(not(compio_sim))]
+
 use std::cell::Cell;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;

@@ -140,6 +140,7 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
 /// the zeroing of the data past the last entry it recovers, as the Go segment
 /// does. Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_read_write_segment_open_logs_discarded_data() {
     let position = entry_position(Codec::V2, 0, 3);
     let logs = capture_logs(|| {

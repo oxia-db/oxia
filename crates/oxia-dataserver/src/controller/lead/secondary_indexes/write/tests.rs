@@ -462,6 +462,7 @@ fn test_wrapper_update_callback_on_delete_deletes_shadow_then_entries() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_wrapper_update_callback_allocations() {
     simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;

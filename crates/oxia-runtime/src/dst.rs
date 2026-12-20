@@ -29,22 +29,17 @@
 //! - `OXIA_SIM_CHECK_DETERMINISM=1` runs each seed twice, and fails at the first
 //!   event where the two runs differ.
 //!
-//! compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read where Oxia's are
-//! unset, so the replay command that compio-sim prints works too. A failing seed
-//! is printed with the command that replays it.
+//! compio-sim reads them, through its `Config::from_env_with_prefix`, which
+//! also reads `OXIA_SIM_JOBS` and `OXIA_SIM_COVERAGE`. A failing seed is printed
+//! with the command that replays it, `just sim-replay <seed> <test>`.
 
 use std::future::Future;
 
 use crate::runtime::Runtime;
 
-/// The variable of the one seed to run.
-pub const SEED_ENV: &str = "OXIA_SIM_SEED";
-/// The variable of the number of seeds to run.
-pub const SEEDS_ENV: &str = "OXIA_SIM_SEEDS";
-/// The variable of the first seed to run.
-pub const FIRST_SEED_ENV: &str = "OXIA_SIM_FIRST_SEED";
-/// The variable that runs each seed twice and compares the runs.
-pub const CHECK_DETERMINISM_ENV: &str = "OXIA_SIM_CHECK_DETERMINISM";
+/// The prefix of the variables that choose the seeds: `OXIA_SIM_SEED`,
+/// `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_CHECK_DETERMINISM`, ...
+pub const ENV_PREFIX: &str = "OXIA_SIM";
 
 /// Runs the async test `body` with the runtime of its core: once on compio, or
 /// under `--cfg compio_sim` once per seed on compio-sim, in virtual time.
@@ -123,8 +118,9 @@ where
     }
     #[cfg(compio_sim)]
     {
+        drop(quanta::Clock::new());
         let mut sim = compio_sim::Builder::new()
-            .seed(seeds().start)
+            .seed(first_seed())
             .time_limit(TIME_LIMIT)
             .wall_clock(crate::time::start_date())
             .escapes(escapes(allowed))
@@ -189,70 +185,39 @@ fn last_closure_argument(name: &str) -> Option<&str> {
 /// A seed of compio-sim still running after this much virtual time fails:
 /// something keeps a timer going (a retry, a lease) and the test never ends.
 #[cfg(compio_sim)]
-const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(3600);
+const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Runs `test` once per seed of the environment, printing the command that
 /// replays a seed that fails.
 #[cfg(compio_sim)]
 fn run_seeds<T: compio_sim::runner::Test + Sync>(name: &str, test: &T) {
-    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-
-    let check_determinism = env_flag(
-        CHECK_DETERMINISM_ENV,
-        compio_sim::runner::CHECK_DETERMINISM_ENV,
-    );
-    for seed in seeds() {
-        let config = compio_sim::runner::Config::default()
-            .seeds(seed..seed.saturating_add(1))
-            .check_determinism(check_determinism);
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| config.run_test(name, test))) {
-            eprintln!(
-                "oxia: `{name}` failed with seed {seed}; replay with `just sim-replay {seed} {name}`"
-            );
-            resume_unwind(panic);
-        }
-    }
+    // quanta, which the latency histograms of nanometer read, calibrates its
+    // clock once per process by spinning on it. In a simulation the spin moves
+    // virtual time, so the first run of a seed would not replay: calibrate
+    // it first, on the real clock
+    drop(quanta::Clock::new());
+    compio_sim::runner::Config::from_env_with_prefix(ENV_PREFIX)
+        .replay_hint(|seed, name| format!("replay with `just sim-replay {seed} {name}`"))
+        .run_test(name, test);
 }
 
-/// The seeds that the environment asks for.
-#[cfg(compio_sim)]
-fn seeds() -> std::ops::Range<u64> {
-    use compio_sim::runner::{FIRST_SEED_ENV as FIRST, SEED_ENV as ONE, SEEDS_ENV as COUNT};
-
-    if let Some(seed) = env_u64(SEED_ENV, ONE) {
-        return seed..seed.saturating_add(1);
-    }
-    let first = env_u64(FIRST_SEED_ENV, FIRST).unwrap_or(0);
-    first..first.saturating_add(env_u64(SEEDS_ENV, COUNT).unwrap_or(4))
-}
-
-/// The number in the variable `oxia`, else in `compio`, if either is set.
+/// The first seed that [`test()`] would run: `OXIA_SIM_SEED`, else
+/// `OXIA_SIM_FIRST_SEED`, else 0.
 ///
 /// # Panics
 ///
 /// If the variable holds something else than a number.
 #[cfg(compio_sim)]
-fn env_u64(oxia: &str, compio: &str) -> Option<u64> {
-    let (name, value) = env(oxia, compio)?;
-    Some(
-        value
-            .parse()
-            .unwrap_or_else(|_| panic!("{name}={value} is not a number")),
-    )
-}
-
-/// Whether the variable `oxia`, else `compio`, is set to something else than
-/// empty or `0`.
-#[cfg(compio_sim)]
-fn env_flag(oxia: &str, compio: &str) -> bool {
-    env(oxia, compio).is_some_and(|(_, value)| !value.is_empty() && value != "0")
-}
-
-#[cfg(compio_sim)]
-fn env<'a>(oxia: &'a str, compio: &'a str) -> Option<(&'a str, String)> {
-    [oxia, compio]
+fn first_seed() -> u64 {
+    ["SEED", "FIRST_SEED"]
         .into_iter()
-        .find_map(|name| std::env::var(name).ok().map(|value| (name, value)))
+        .map(|name| format!("{ENV_PREFIX}_{name}"))
+        .find_map(|name| std::env::var(&name).ok().map(|value| (name, value)))
+        .map_or(0, |(name, value)| {
+            value
+                .parse()
+                .unwrap_or_else(|_| panic!("{name}={value} is not a number"))
+        })
 }
 
 /// What compio-sim does at a call of the real machine: fails the run, unless

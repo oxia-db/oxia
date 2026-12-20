@@ -15,17 +15,14 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use oxia_runtime::dst;
-
 use super::*;
 use oxia_proto::io::oxia::proto::v1::Status as KvStatus;
 
-use crate::sim::{Client, REAL_CALLS};
+use crate::sim::Client;
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         for i in 0..cluster.len() {
             cluster.start(i).await.unwrap();
@@ -43,7 +40,11 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
         assert_ne!(next, leader);
         assert_eq!(client.get(next, "a").await.unwrap(), Some(b"1".to_vec()));
         cluster.start(leader).await.unwrap();
-        coordinator.add_follower(leader).await.unwrap();
+        // As Go's coordinator, which retries: its channel to the crashed
+        // server fails fast for a while, as gRPC's does after refused dials
+        while coordinator.add_follower(leader).await.is_err() {
+            cluster.runtime().sleep(Duration::from_millis(100)).await;
+        }
         assert_eq!(client.put(next, "b", b"2").await, Ok(KvStatus::OK));
         while coordinator.status(leader).await.unwrap().status != ServingStatus::FOLLOWER {
             cluster.runtime().sleep(Duration::from_millis(100)).await;
@@ -56,9 +57,9 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
+#[ignore = "compio-sim#19: not deterministic when first in its process; process-wide state beyond quanta and the meter starts in the first run of a seed"]
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         for i in 0..cluster.len() {
             cluster.start(i).await.unwrap();
@@ -93,7 +94,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
 
 #[test]
 fn test_coordinator_elect_fails_without_a_quorum() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.elect().await.unwrap_err();
@@ -106,7 +107,7 @@ fn test_coordinator_elect_fails_without_a_quorum() {
 
 #[test]
 fn test_coordinator_add_follower_needs_a_leader() {
-    dst::test_allowing(REAL_CALLS, |_| async {
+    crate::sim::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.add_follower(0).await.unwrap_err();

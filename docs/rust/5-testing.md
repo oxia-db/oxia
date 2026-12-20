@@ -213,13 +213,16 @@ or the other. The simulated build has its own target directory, `target/sim`.
   seed. `dst::test_allowing` and `dst::run_allowing` let the body make the calls of the
   real machine that they name, by compio-sim's names (`stat`), which otherwise fail the
   run: a server's options stat its directories through std.
-- compio-dst starts no runtime outside a simulation, so a test that starts real compio
-  (a real disk through roble's `FileFs`, threads, the servers' own listeners) fails in
-  the simulated build: `just sim-test` runs those whose paths are in `sim_tests`
-  (`justfile`), read from `.github/scripts/rust/sim-tests.txt`: the tests that pass
-  there. Those that open a Db, a kvstore or a WAL wait for compio-sim 0.3.0
-  ([compio-sim#16](https://github.com/mattisonchao/compio-sim/issues/16)), and
-  the ones of them that need virtual time are `#[ignore = "compio-sim#16: .."]`.
+- `just sim-test` runs every test of the workspace under the cfg. compio-dst starts no
+  runtime outside a simulation, so a test that starts real compio, or needs what
+  compio-sim doesn't simulate, is ignored there and says why:
+  `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`): a real
+  disk (roble's `FileFs`, until roble runs on compio-dst), the server's OS threads or
+  a child process (until the server has a cores seam under the cfg), `block_on_compio`
+  itself, the process metrics read from procfs, logs captured on the test's thread,
+  and what varies across seeds. The tests of the gRPC connection and listener on h2
+  that start real compio are skipped by name (`.github/scripts/rust/sim-skip-h2.txt`):
+  they go with the h2 code.
 - A test that needs virtual time, as one that sleeps an hour of the log's retention or
   asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
   `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.

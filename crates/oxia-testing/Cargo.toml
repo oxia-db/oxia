@@ -47,12 +47,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 # The simulated cluster (`sim`), built under `--cfg compio_sim` only: compio-sim's
-# machines, processes and network, and compio's sockets, which it simulates.
+# machines, processes and network.
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst = { workspace = true, features = ["net"] }
-compio-dst-io = { workspace = true, features = ["compat"] }
 compio-sim.workspace = true
-futures-io.workspace = true
 
 [build-dependencies]
 buffa-build.workspace = true

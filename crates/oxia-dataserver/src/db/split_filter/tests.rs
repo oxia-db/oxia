@@ -604,6 +604,7 @@ fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_filter_db_for_split_logs() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();

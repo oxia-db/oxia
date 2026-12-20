@@ -297,6 +297,7 @@ fn test_db_process_write_failure_clears_response() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_db_process_write_allocations() {
     // A put over a record, a sequential put, a deletion, and a range deletion
     // of a key
@@ -396,6 +397,7 @@ fn test_db_process_write_allocations() {
 /// messages: a put with the version it gives the record, a deletion, and a
 /// range deletion.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_db_process_write_logs_operations_at_debug_level() {
     // tracing caches, for each log, whether a subscriber wants it. While only
     // one subscriber is registered, a log that first runs on the thread of

@@ -297,7 +297,12 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
     io.shutdown().await.unwrap();
 }
 
-/// Runs `test` on a runtime of compio.
+/// Runs `test` once, as [`oxia_runtime::dst::run`] does: on compio, or in a
+/// simulation that lets it use the real filesystem, where its key files and
+/// certificates are, as the providers read them through std.
 pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
+    oxia_runtime::dst::run_allowing(REAL_FILES, test);
 }
+
+/// The calls of the real filesystem that compio-sim lets a test make.
+const REAL_FILES: &[&str] = &["open", "stat", "mkdir", "read", "write", "unlink", "rename"];

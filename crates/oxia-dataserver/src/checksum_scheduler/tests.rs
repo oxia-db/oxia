@@ -45,7 +45,6 @@ type Leader = LeaderController<SimFs, ReplicationRpcProvider>;
 /// Each tick proposes a record of the checksum to the leaders whose database
 /// has `FEATURE_DB_CHECKSUM` enabled, and to no other.
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_checksum_scheduler_record_checksums() {
     simulate(async |runtime, director, shards| {
         let with = lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
@@ -81,6 +80,7 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 /// A tick that the scheduler misses is dropped, as Go's ticker drops it:
 /// the next comes an interval after the late one.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
         let (director, shards) = director(&runtime);

@@ -22,14 +22,11 @@ use std::rc::Rc;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use oxia_common::rpc::connection::{Dialer, TcpDialer};
-use oxia_common::rpc::grpc_server;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
 use oxia_runtime::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
-
-use super::listener::TcpListener;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +40,20 @@ const INTERNAL_PORT: u16 = 6649;
 /// the validation of its options stats its directories, as Go's does, through
 /// std, which compio-sim doesn't simulate.
 pub const REAL_CALLS: &[&str] = &["stat"];
+
+/// Runs the simulated test `body` of a cluster, as
+/// [`oxia_runtime::dst::test_allowing`] with [`REAL_CALLS`], once the state
+/// that the process keeps for all its runs has started: the meter of Oxia's
+/// metrics, which the first run of a seed would otherwise start, and which the
+/// check of its replay would not (compio-sim#19).
+pub fn test<F, Fut>(body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    let _ = oxia_common::metric::meter();
+    oxia_runtime::dst::test_allowing(REAL_CALLS, body);
+}
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
@@ -175,7 +186,7 @@ impl Cluster {
         let host = Rc::new(SimHost {
             fs: slot.fs.clone(),
         });
-        let options = self.options(i);
+        let options = self.options();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -235,11 +246,13 @@ impl Cluster {
         slot.fs.crash();
     }
 
-    fn options(&self, i: usize) -> Options {
+    fn options(&self) -> Options {
         let mut options = Options::default();
         options.server.cores = self.cores.get();
-        options.server.public.bind_address = self.public_address(i);
-        options.server.internal.bind_address = self.internal_address(i);
+        // Every address of its machine, as a server binds by default: a socket of
+        // IPv6's that takes IPv4's clients too, where the system maps them
+        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
+        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
         options.storage.database.dir = PathBuf::from("/oxia/db");
         options.storage.wal.dir = PathBuf::from("/oxia/wal");
         options
@@ -255,40 +268,21 @@ impl std::fmt::Debug for Cluster {
     }
 }
 
-/// What a server of the cluster runs on, in its process: its disk, compio's
-/// sockets, which compio-sim simulates, and the runtime of the process.
+/// What a server of the cluster runs on, in its process: its disk and the
+/// runtime of the process. Its sockets are those of [`Server::try_new`], which
+/// compio-sim simulates.
 struct SimHost {
     fs: SimFs,
 }
 
 impl Host for SimHost {
     type Fs = SimFs;
-    type Listener = TcpListener;
-
     fn fs(&self) -> SimFs {
         self.fs.clone()
     }
 
     fn dialer(&self) -> Rc<dyn Dialer> {
         Rc::new(TcpDialer)
-    }
-
-    async fn bind(
-        &self,
-        name: &str,
-        bind_address: &str,
-        count: NonZeroUsize,
-    ) -> Result<Vec<TcpListener>, grpc_server::StartError> {
-        let address = bind_address
-            .parse()
-            .expect("a cluster binds addresses of its own");
-        TcpListener::bind(address, count)
-            .await
-            .map_err(|source| grpc_server::StartError {
-                name: name.to_owned(),
-                bind_address: bind_address.to_owned(),
-                source,
-            })
     }
 
     fn runtime(&self) -> Runtime {

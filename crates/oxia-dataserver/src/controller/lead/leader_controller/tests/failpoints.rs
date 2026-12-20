@@ -26,7 +26,6 @@ use super::fixtures::{Env, Lc, simulate};
 use super::requests::{capture_logs, read_value, write};
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_leader_controller_retries_failed_apply_past_wal_retention() {
     simulate(async |env| {
         let options = wal::FactoryOptions {
@@ -76,7 +75,6 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
 }
 
 #[test]
-#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read() {
     let logs = capture_logs(|| {
         simulate(async |env| {

@@ -375,6 +375,7 @@ fn test_database_generation_counts_replacements_and_deletions() {
 /// snapshots that a previous run left behind are removed at startup, and
 /// there are none to remove on the first.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_cleanup_snapshots() {
     let dir = std::env::temp_dir().join(format!("oxia-cleanup-snapshots-{}", std::process::id()));
     let snapshots = dir.join("snapshots");
@@ -396,6 +397,7 @@ fn test_cleanup_snapshots() {
 
 /// As Go's `TestNewPebbleKVFactoryFailsWhenSnapshotsCannotBeRemoved`.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     use std::os::unix::fs::PermissionsExt;
 

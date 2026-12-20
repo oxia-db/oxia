@@ -16,12 +16,10 @@
 //! from a runtime of compio's on the test's thread. The test closes a server
 //! on another thread when it has calls to read meanwhile.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
 use std::fs::{self, File};
-use std::future::{pending, poll_fn};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
-use std::num::NonZeroUsize;
+use std::future::pending;
+use std::net::{Ipv4Addr, TcpListener as StdListener};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -47,10 +45,9 @@ use oxia_common::rpc::auth::{
     AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, ProviderError, TOKEN_PREFIX,
 };
 use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::connection::{Dialed, Dialer, Io};
+use oxia_common::rpc::connection::{Dialer, TcpDialer};
 use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
-use oxia_common::rpc::grpc_server::{self, Listener};
-use oxia_common::security::{ClientTlsConfig, TlsError, TlsOptions};
+use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
@@ -70,8 +67,8 @@ use roble::FileFs;
 use roble::sim::SimFs;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
 use super::core_parts::{Assignments, CloseShared, InstanceId};

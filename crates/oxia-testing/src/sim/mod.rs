@@ -15,7 +15,8 @@
 //! The simulation of a cluster of data servers on compio-sim, built with
 //! `RUSTFLAGS="--cfg compio_sim"` only: each server runs as a process of
 //! compio-sim on a machine of its own, keeps its files on a simulated disk of
-//! its own, and listens on compio's sockets, which compio-sim simulates; the
+//! its own, and listens on the sockets of a server of its own, which compio-sim
+//! simulates; the
 //! servers and their clients reach each other over compio-sim's network,
 //! which a test can partition, clog and slow down (`compio_sim::net`)
 //! (docs/rust/5-testing.md §5).
@@ -23,9 +24,7 @@
 mod client;
 mod cluster;
 mod coordinator;
-mod listener;
 
 pub use client::Client;
-pub use cluster::{Cluster, REAL_CALLS};
+pub use cluster::{Cluster, REAL_CALLS, test};
 pub use coordinator::{Coordinator, SHARD};
-pub use listener::{TcpIo, TcpListener};

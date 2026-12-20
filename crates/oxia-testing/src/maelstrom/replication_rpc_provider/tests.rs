@@ -312,7 +312,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    Runtime::block_on_compio(|runtime| async move {
+    oxia_runtime::dst::run(|runtime| async move {
         let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
         test(Rc::new(Env {
             runtime,
@@ -320,8 +320,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
             provider,
         }))
         .await;
-    })
-    .unwrap();
+    });
 }
 
 /// Runs `answer` once `buffer` has a line, beside `call`.
