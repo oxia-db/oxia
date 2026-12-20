@@ -576,9 +576,9 @@ What the ported tests define (D5). The parts that no file or message shows:
     exports one once it is first recorded: nanometer makes the series of a counter or
     a histogram with its handle. A gauge that is set still waits for its first value,
     and its series goes once its last handle is dropped.
-  - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
-    Rust SDK sizes each instrument's table to its limit up front. Past it, the series
-    of a metric fold into one, `otel.metric.overflow`.
+  - **A metric has at most 65,536 series**, where Go has no limit: the Rust SDK can't
+    turn its limit off, and sizes each instrument's table to it up front. Past it, the
+    series of a metric fold into one, `otel.metric.overflow`.
   - **A unary call that authentication refuses counts no message received**, where Go
     counts one: Go decodes the request before its interceptors run, and the Rust
     server checks the token before it reads the message.
