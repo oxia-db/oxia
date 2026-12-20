@@ -69,8 +69,9 @@ pub(super) const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 ///
 /// Its writes are proposed one at a time: each takes the next offset, and is
 /// appended to the log and queued for the task that applies the committed
-/// entries, in their order, with no other proposal in between. The writer then
-/// syncs the log, and waits for its entry to be applied.
+/// entries, in their order, with no other proposal in between. A task syncs the
+/// log after them, as the writer does, which then waits for its entry to be
+/// applied: the entries proposed while a sync runs share the next one.
 ///
 /// An entry that fails to apply, as the store fails, is applied again from the
 /// log until it is, or the term ends: the next entries wait for it.
@@ -173,6 +174,8 @@ pub(super) struct State {
 pub(super) struct Leading {
     pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) proposals: Rc<Proposals>,
+    /// The task that syncs the entries proposed.
+    pub(super) syncer: JoinHandle<()>,
     /// The task that applies the committed entries.
     pub(super) applier: JoinHandle<()>,
     pub(super) sessions: Rc<Sessions>,

@@ -34,6 +34,7 @@ use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::controller::lead::session_manager::SessionError;
 use crate::db::DbError;
+use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::{Feature, ServingStatus};
@@ -237,6 +238,58 @@ fn test_leader_controller_concurrent_write() {
         versions.sort_unstable();
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
         assert_eq!(lc.applied_offset.get(), 9);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A write is synced and applied whether its caller waits for it or not, as Go's
+/// log syncs each entry that it appends: the client of a write stream may have
+/// left.
+#[test]
+fn test_leader_controller_applies_a_write_whose_caller_left() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        drop(lc.propose_write(puts(vec![put("a", "a")])).await.unwrap());
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(lc.commit_offset(), 0);
+        assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
+        lc.close().await.unwrap();
+    });
+}
+
+/// A write syncs its entry itself when the task that syncs the proposals failed
+/// to.
+#[test]
+fn test_leader_controller_write_syncs_again_after_a_failed_sync() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        env.fs.fail_at(1);
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        env.fs.stop_failing();
+        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
+
+        written.await.unwrap();
+        assert_eq!((lc.wal.last_offset(), lc.commit_offset()), (0, 0));
+        lc.close().await.unwrap();
+    });
+}
+
+/// The answer of a write that is applied doesn't wait for the sync of the writes
+/// proposed after it, such as the next ones of its stream.
+#[test]
+fn test_leader_controller_write_is_answered_during_a_later_sync() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let propose = |key| lc.propose_write(puts(vec![put(key, key)]));
+        let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
+        first.await.unwrap();
+        let third = propose("c").await.unwrap();
+        let held = lc.wal.hold_syncs().await;
+        let answered = env.runtime.timeout(Duration::from_secs(1), second).await;
+        assert!(matches!(answered, Ok(Ok(_))));
+        drop(held);
+        third.await.unwrap();
         lc.close().await.unwrap();
     });
 }

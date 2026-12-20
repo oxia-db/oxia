@@ -46,6 +46,57 @@ fn test_wal_syncs_one_at_a_time() {
     });
 }
 
+/// A sync that waited for another ends once its entries are synced: it leaves
+/// the ones appended since to their own writers. Otherwise each of the writers
+/// that wait for a sync would run one more, under a steady load.
+#[test]
+fn test_wal_sync_ends_once_its_entries_are_synced() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        wal.append_async(&entry(0, "A"), None).await.unwrap();
+        let mut first = pin!(wal.sync());
+        fs.pause_at(1);
+        assert!(poll_now(first.as_mut()).is_pending());
+        wal.append_async(&entry(1, "B"), None).await.unwrap();
+        let (mut second, mut third) = (pin!(wal.sync()), pin!(wal.sync()));
+        assert!(poll_now(second.as_mut()).is_pending());
+        assert!(poll_now(third.as_mut()).is_pending());
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(wal.last_offset(), 1);
+
+        wal.append_async(&entry(2, "C"), None).await.unwrap();
+        let ops = fs.ops();
+        third.await.unwrap();
+        assert_eq!((wal.last_offset(), fs.ops() - ops), (1, 0));
+        wal.sync().await.unwrap();
+        assert_eq!(wal.last_offset(), 2);
+    });
+}
+
+/// The entries appended after a truncation are synced, at offsets that the log
+/// had synced before.
+#[test]
+fn test_wal_sync_after_a_truncation_syncs_the_offsets_used_again() {
+    for last_safe_offset in [1, INVALID_OFFSET] {
+        simulate(async |fs, runtime| {
+            let wal = open(&fs, &runtime, OPTIONS).await;
+            append_entries(&wal, 0..10, "old").await;
+            wal.truncate(last_safe_offset).await.unwrap();
+            let offset = last_safe_offset + 1;
+            wal.append_async(&entry(offset, "new"), None).await.unwrap();
+            assert_eq!(wal.last_offset(), last_safe_offset);
+            wal.sync().await.unwrap();
+            assert_eq!(wal.last_offset(), offset);
+
+            fs.crash();
+            let wal = open(&fs, &runtime, OPTIONS).await;
+            assert_eq!(wal.last_offset(), offset);
+            assert_eq!(value(&wal, offset).await, "new");
+        });
+    }
+}
+
 #[test]
 fn test_wal_sync_failure_is_retried() {
     for n in 1.. {
