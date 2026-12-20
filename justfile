@@ -235,24 +235,33 @@ rust-module-files:
 
 alias module-files := rust-module-files
 
+# A code file has at most 500 lines and a test file at most 800, the tests are
+# in test files, and crates/*/src holds .rs files only (CLAUDE.md, "Files and
+# tests"): no build needed. --update lowers the numbers of the files that
+# predate the limits, in crates/file-size-allowlist.txt.
+
+# Check the size and the layout of the Rust files
+rust-source-files *args:
+    .github/scripts/rust/source-files.sh {{ args }}
+
 # The workspace denies unsafe code and warns on missing docs: -D warnings
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files
+rust-lint: rust-module-files rust-source-files
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests
 rust-test:
     cargo test --workspace --locked
 
-# A module's unit tests are in its tests.rs, which is test code and isn't
-# counted.
+# A module's unit tests are in its tests.rs, or in the files of its tests/
+# directory, which are test code and aren't counted.
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json
 rust-coverage:
     cargo llvm-cov --workspace --locked \
-        --ignore-filename-regex '(^|/)tests\.rs$' \
+        --ignore-filename-regex '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/' \
         --json --output-path target/coverage.json
 
 # Fail when the lines that target/coverage.json covers are below fail_under %

@@ -375,7 +375,10 @@ fn test_get_encoder() {
 /// checks on the Go side.
 #[test]
 fn test_encode_golden() {
-    let golden = include_str!("../../../../common/compare/testdata/encode.golden");
+    let golden = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../common/compare/testdata/encode.golden"
+    ));
     let mut lines = 0;
     for line in golden
         .lines()

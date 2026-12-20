@@ -1,0 +1,13 @@
+# The Rust code files that still hold their tests inline, in a
+# `#[cfg(test)] mod tests { .. }` (CLAUDE.md, "Files and tests"): their tests
+# move to a tests.rs. One file per line, sorted by path (LC_ALL=C). Never add
+# a file.
+
+crates/oxia-cli/src/common/banner.rs
+crates/oxia-cli/src/common/version.rs
+crates/oxia-cli/src/completion.rs
+crates/oxia-cli/src/health.rs
+crates/oxia-cli/src/main.rs
+crates/oxia-cli/src/server.rs
+crates/oxia-cli/src/standalone.rs
+crates/oxia-cli/src/version.rs

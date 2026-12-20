@@ -74,6 +74,10 @@ jobs:
       # lib.rs and mod.rs hold declarations only (CLAUDE.md, "Module files");
       # rust-lint runs it too, this step names the failure
       - run: just rust-module-files
+      # The size of the Rust files, and where their tests and test data are
+      # (CLAUDE.md, "Files and tests"); rust-lint runs it too, this step names
+      # the failure
+      - run: just rust-source-files
       - run: just rust-lint
 
   test:
