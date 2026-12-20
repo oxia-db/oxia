@@ -49,15 +49,10 @@ use super::{Call, ConnectionError, HANDSHAKE_TIMEOUT, Service, serve_connection_
 use crate::rpc::auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use crate::rpc::grpc::{MAX_HEADER_LIST_SIZE, Status};
 use crate::rpc::grpcmetrics::RpcType;
+use crate::time::backoff::new_accept_back_off;
 
 #[cfg(test)]
 mod tests;
-
-/// The delay after the first of the accepts that fail in a row: grpc-go's.
-const FIRST_DELAY: Duration = Duration::from_millis(5);
-
-/// The longest delay after an accept that failed: grpc-go's.
-const MAX_DELAY: Duration = Duration::from_secs(1);
 
 /// The most often that a client may ping the server: Go's
 /// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
@@ -328,12 +323,12 @@ async fn accept_loop<S, L>(
     L::Stream: AsyncRead + AsyncWrite + Unpin,
 {
     let waiter = Closing::waiter(&closing);
-    let mut backoff = Backoff::default();
+    let mut backoff = new_accept_back_off();
     loop {
         let error = match waiter.unless_closed(listener.accept()).await {
             None => break,
             Some(Ok((stream, peer))) => {
-                backoff.reset();
+                backoff = new_accept_back_off();
                 let waiter = Closing::waiter(&closing);
                 let service = Rc::clone(&service);
                 let task_runtime = runtime.clone();
@@ -349,7 +344,7 @@ async fn accept_loop<S, L>(
             }
             Some(Err(error)) => error,
         };
-        let Some(delay) = backoff.after(&error) else {
+        if !is_temporary(&error) {
             tracing::error!(
                 grpc_server = %name,
                 bind_address = %address,
@@ -357,7 +352,8 @@ async fn accept_loop<S, L>(
                 "Failed to serve"
             );
             break;
-        };
+        }
+        let delay = backoff.next().expect("the backoff of accepts never ends");
         tracing::debug!(
             grpc_server = %name,
             bind_address = %address,
@@ -401,42 +397,12 @@ impl<S: Service> Service for Authenticated<S> {
     }
 }
 
-/// How long the accept loop waits after an accept that failed, as grpc-go's
-/// `Serve`: 5 ms after the first failure, twice as long after each one that
-/// follows, up to a second, and 5 ms again once an accept succeeds.
-#[derive(Debug, Default)]
-pub(crate) struct Backoff {
-    /// The last delay, or zero since the last accept that succeeded.
-    delay: Duration,
-}
-
-impl Backoff {
-    /// The delay after `error`, or None when the error isn't temporary, and
-    /// the server stops accepting.
-    pub(crate) fn after(&mut self, error: &io::Error) -> Option<Duration> {
-        if !is_temporary(error) {
-            return None;
-        }
-        self.delay = if self.delay.is_zero() {
-            FIRST_DELAY
-        } else {
-            (self.delay * 2).min(MAX_DELAY)
-        };
-        Some(self.delay)
-    }
-
-    /// Starts again from the first delay, after an accept that succeeded.
-    pub(crate) fn reset(&mut self) {
-        self.delay = Duration::ZERO;
-    }
-}
-
 /// Whether an accept that failed is worth retrying: on the errors that Go's
 /// runtime retries itself, `EINTR`, `EAGAIN` and `ECONNABORTED`, though Go
 /// retries them at once, and on those that grpc-go retries, which Go 1.27
 /// calls temporary: `ECONNRESET`, `EMFILE`, `ENFILE` and `ETIMEDOUT`.
 /// `EWOULDBLOCK` is `EAGAIN` on Linux and macOS.
-fn is_temporary(error: &io::Error) -> bool {
+pub(crate) fn is_temporary(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
         Some(
