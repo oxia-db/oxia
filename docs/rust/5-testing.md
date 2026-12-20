@@ -295,6 +295,21 @@ virtual time become plain; CI simulates `oxia-integration` alone and counts the
 coverage of the normal build alone (§6); then each crate's unit tests drop `dst`, and
 `dst`, the allowlist and `sim_only` are deleted.
 
+**The gRPC faults** are interposed in `oxia-common` under the cfg (`rpc::sim_faults`):
+every channel of a `Connection` delays a call or aborts it before it opens (with
+grpc-compio-fault), and resets a stream between two responses. Every gRPC server
+delays a call, stalls it until its deadline, and loses a response after its handler
+ran. A scenario turns them on with `Cluster::set_grpc_faults`, a value of its
+simulation, which ends with it; the random numbers are compio-sim's, so a seed replays
+its faults. Each class of methods has a rate per thousand calls: write, read, session,
+notify, replication and coordinator. The defaults are 1%, and 2% for the coordinator's
+calls, with delays of up to 200 ms. `OXIA_SIM_GRPC_FAULTS=0` turns them off, and
+`OXIA_SIM_GRPC_FAULT_<CLASS>`, `_SCALE` (3 in the nightly run) and `_DELAY_MAX_MS`
+change them. A test's own checks carry the metadata `oxia-sim-no-faults`, which the
+faults leave alone. The scripted coordinator retries as Go's does, and only there: a
+new election a second after a failed one, a follower fenced again with backoff, and
+the assignments pushed after a handshake until they go through.
+
 ## 6. Coverage and CI
 
 - **Coverage.** The unit tests cover the Rust code 100%, in lines, regions and functions

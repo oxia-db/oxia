@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
+use oxia_common::rpc::sim_faults::GrpcFaults;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
 use oxia_runtime::Runtime;
@@ -69,6 +70,9 @@ pub struct Cluster {
     runtime: Runtime,
     cores: NonZeroUsize,
     servers: Vec<Slot>,
+    /// Whether [`set_grpc_faults`](Self::set_grpc_faults) set the faults of
+    /// the simulation, which the cluster turns off when it drops
+    grpc_faults: Cell<bool>,
 }
 
 /// A server of the cluster: its machine, its disk, and its process while it
@@ -106,6 +110,7 @@ impl Cluster {
             runtime: Runtime::compio(),
             cores,
             servers,
+            grpc_faults: Cell::new(false),
         }
     }
 
@@ -226,6 +231,16 @@ impl Cluster {
         }
     }
 
+    /// Sets the faults of the gRPC calls of the simulation
+    /// (`oxia_common::rpc::sim_faults`): those of its servers and of the
+    /// clients of the test, until set again. They are a value of the
+    /// simulation, so they end with it, and the cluster turns them off when it
+    /// drops: no other simulation sees them.
+    pub fn set_grpc_faults(&self, faults: GrpcFaults) {
+        self.grpc_faults.set(true);
+        compio_sim::buggify::force_value(GrpcFaults::SWITCH, faults);
+    }
+
     /// Crashes the machine of server `i`: its tasks end where they are, its
     /// sockets close, and its disk keeps only what it synced.
     pub fn crash(&self, i: usize) {
@@ -246,6 +261,14 @@ impl Cluster {
         options.storage.database.dir = PathBuf::from("/oxia/db");
         options.storage.wal.dir = PathBuf::from("/oxia/wal");
         options
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        if self.grpc_faults.get() && compio_sim::is_simulation() {
+            compio_sim::buggify::force_value(GrpcFaults::SWITCH, GrpcFaults::none());
+        }
     }
 }
 
