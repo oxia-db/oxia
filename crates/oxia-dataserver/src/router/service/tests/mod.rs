@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The routers serve their calls through the transport, from h2's client, to
+//! The routers serve their calls through their gRPC servers, from
+//! grpc-compio's client, to
 //! fake shards, on the same core and on others.
 
 mod fixtures;
@@ -21,9 +22,10 @@ mod refusals;
 mod router_call;
 
 pub(crate) use self::fixtures::{
-    Answer, FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
+    Answer, Client, FakeShard, Response, Sending, Task, answer, client_of, drop_call, expected,
+    serving, serving_and_closing, start,
 };
 pub(in crate::router) use self::fixtures::{
-    Core, connect, framed, now_and_then, on_two_threads, pause, request, server_on, simulate,
-    spawn_all, start_open,
+    Core, connect, framed, now_and_then, on_two_threads, pause, server_on, simulate, spawn_all,
+    start_open,
 };

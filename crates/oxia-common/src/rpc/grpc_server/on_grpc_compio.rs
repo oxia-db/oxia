@@ -23,7 +23,7 @@ use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
 use http::Request;
 use oxia_runtime::Instant;
 
-use super::{Call, Requests, RequestsInner, Responses, ResponsesInner, Service};
+use super::{Call, Requests, Responses, Service};
 use crate::constant::MAX_GRPC_FRAME_SIZE;
 use crate::rpc::grpc::code_of;
 use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
@@ -50,12 +50,8 @@ impl<S: Service> grpc_compio::server::Service for Adapter<S> {
             head,
             peer,
             deadline,
-            requests: Requests {
-                inner: RequestsInner::Compio(requests),
-            },
-            responses: Responses {
-                inner: ResponsesInner::Compio(responses),
-            },
+            requests: Requests { inner: requests },
+            responses: Responses { inner: responses },
         };
         self.0.call(call).await.into_compio()
     }

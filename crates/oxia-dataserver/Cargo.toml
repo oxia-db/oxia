@@ -44,7 +44,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 futures-io.workspace = true
-h2.workspace = true
+# The client of the tests that call the routers through their gRPC servers
+grpc-compio.workspace = true
 jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true

@@ -48,7 +48,7 @@ pub(super) async fn serve(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    mut call: Call<'_>,
+    mut call: Call,
 ) -> Result<(), Status> {
     let response = match method.name {
         "Watch" => return watch(message, assignments, &mut call.responses).await,
@@ -98,7 +98,7 @@ fn list(
 async fn watch(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    responses: &mut Responses<'_>,
+    responses: &mut Responses,
 ) -> Result<(), Status> {
     let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
     let mut sent = None;

@@ -17,24 +17,20 @@ use http::HeaderMap;
 use oxia_runtime::dst;
 
 use super::*;
-use crate::rpc::connection::tests::{Fake, Health, MemoryDialer, UNARY, run, start, until};
+use crate::rpc::connection::tests::{Fake, Health, UNARY, run, start, until};
 use crate::rpc::grpc::Code;
-use crate::rpc::grpcmetrics::RpcType;
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_after_health_failure() {
     removes_connection(Health::NotServing, Duration::from_millis(10));
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_when_health_ping_hangs() {
     removes_connection(Health::Blocking, Duration::from_millis(10));
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_on_transient_health_failures() {
     keeps_connection(
         Health::Failing(CONNECTION_HEALTH_FAILURE_THRESHOLD - 1),
@@ -43,63 +39,18 @@ fn test_client_pool_keeps_connection_on_transient_health_failures() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_removes_connection_after_consecutive_health_failures() {
     removes_connection(Health::Failing(1000), Duration::from_millis(10));
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_when_health_is_serving() {
     keeps_connection(Health::Serving, Duration::from_millis(250));
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
     keeps_connection(Health::Unimplemented, Duration::from_millis(100));
-}
-
-#[test]
-fn test_client_pool_with_dialer_dials_through_it() {
-    dst::test(|runtime| async move {
-        let dialer = MemoryDialer::new(&runtime);
-        let pool =
-            ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
-        let connection = pool.replication_rpc("follower:6649").unwrap();
-        let message = Bytes::from_static(b"replicated");
-        let response = connection
-            .invoke(UNARY, message.clone(), HeaderMap::new(), None)
-            .await;
-        assert_eq!(response, Ok(message));
-        assert_eq!(dialer.dials(), ["follower:6649"]);
-    });
-}
-
-/// A streaming call through the pool's dialer, which the server ends with no
-/// more messages, ends with none on the client too.
-#[test]
-fn test_client_pool_with_dialer_streams_a_call_to_its_end() {
-    dst::test(|runtime| async move {
-        let dialer = MemoryDialer::new(&runtime);
-        let pool =
-            ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
-        let connection = pool.replication_rpc("follower:6649").unwrap();
-        let stream = connection
-            .new_stream(
-                "/test.Fake/Bidi",
-                RpcType::BidiStream,
-                HeaderMap::new(),
-                None,
-            )
-            .await
-            .unwrap();
-        let message = Bytes::from_static(b"echoed");
-        stream.send_msg(message.clone()).await.unwrap();
-        stream.close_send();
-        assert_eq!(stream.recv_msg().await, Ok(Some(message)));
-        assert_eq!(stream.recv_msg().await, Ok(None));
-    });
 }
 
 #[test]
@@ -126,7 +77,6 @@ fn test_client_pool_get_rpc_reuses_connection() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_client_pool_close_closes_the_connections() {
     run(|runtime| async move {
         let fake = Fake::new();
@@ -267,7 +217,6 @@ async fn pool_with_connection(
         None,
         None,
         pool.remove_connection_callback(),
-        Rc::new(TcpDialer),
         Duration::from_millis(10),
         ping_timeout,
     )

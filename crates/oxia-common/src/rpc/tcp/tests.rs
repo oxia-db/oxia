@@ -28,7 +28,7 @@ use crate::security::tests::TempDir;
 /// reads, as Go's TLS reports the end of the connection; a record that
 /// doesn't decrypt fails the read.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_tls_io_reads_the_end_without_close_notify_and_fails_on_a_bad_record() {
     let dir = TempDir::new("tcp-tls-io");
     let server = dir

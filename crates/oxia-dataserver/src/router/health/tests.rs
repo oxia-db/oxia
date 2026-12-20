@@ -12,27 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests make their calls through h2 and the routers. The public one
+//! The tests make their calls through the routers' gRPC servers. The public one
 //! checks the authority of the calls, and no assignment allows the one that
 //! the tests name.
 
 use std::collections::BTreeMap;
-use std::future::{pending, poll_fn};
 use std::iter;
-use std::pin::Pin;
 use std::time::Duration;
 
-use bytes::Bytes;
-use h2::client::{ResponseFuture, SendRequest};
-use oxia_common::rpc::grpc_server::serve_connection;
 use roble::sim::SimFs;
-use tokio::io::duplex;
-use tokio::sync::oneshot;
 
 use super::ServingStatus::{NOT_SERVING, SERVICE_UNKNOWN, SERVING};
 use super::*;
 use crate::router::no_shard::tests::{ID, Push, leading, ok, serve, settle};
-use crate::router::service::tests::{Answer, answer, connect, expected, simulate, start};
+use crate::router::service::tests::{
+    Answer, Client, Response, answer, connect, expected, simulate, start,
+};
 
 #[test]
 fn test_internal_health_check_remains_open_while_uninitialized() {
@@ -215,42 +210,24 @@ fn test_serve_after_the_close() {
 
 /// A client that doesn't read gets, once it does, the status that waited to
 /// go, then the latest one, and not the one in between. Its watch ends only
-/// then, though the server has closed meanwhile.
+/// then, though the server has closed meanwhile. The client takes the first
+/// status, of 5 bytes, and no more until it reads.
 #[test]
 fn test_watch_busy_client_gets_latest_status() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 1);
-        let (client_io, server_io) = duplex(1 << 20);
-        let service = cores[0].public(true);
-        let served = serve_connection(runtime.clone(), server_io, service, pending());
-        runtime.spawn(served).detach();
-        let mut client = h2::client::Builder::new();
-        let client = client.initial_window_size(0).handshake(client_io).await;
-        let (client, mut connection) = client.unwrap();
-        let (open, mut opened) = oneshot::channel();
-        runtime
-            .spawn(async move {
-                let opened = poll_fn(|cx| {
-                    assert!(Pin::new(&mut connection).poll(cx).is_pending());
-                    Pin::new(&mut opened).poll(cx)
-                });
-                opened.await.unwrap();
-                connection.set_initial_window_size(1 << 16).unwrap();
-                let _ = connection.await;
-            })
-            .detach();
-
-        let mut answered = runtime.spawn(answer(watch(&client, READINESS).await));
+        let client = connect(&runtime, cores[0].public(true)).await;
+        let client = client.with_window(5);
+        let watching = watch(&client, READINESS).await;
         settle(&runtime).await;
         let mut push = Push::start(&runtime, &cores[0]).await;
         push.send(&leading("server1")).await;
         cores[0].state.assignments.close();
-        let waited = runtime.timeout(Duration::from_secs(60), &mut answered);
-        assert!(waited.await.is_err());
+        settle(&runtime).await;
+        runtime.sleep(Duration::from_secs(60)).await;
 
-        open.send(()).unwrap();
-        let sent = statuses(&[SERVICE_UNKNOWN, NOT_SERVING]);
-        assert_eq!(answered.await, sent);
+        let sent = statuses(&[SERVICE_UNKNOWN, SERVING, NOT_SERVING]);
+        assert_eq!(answer(watching).await, sent);
     });
 }
 
@@ -259,13 +236,13 @@ const LIST: &str = "/grpc.health.v1.Health/List";
 const WATCH: &str = "/grpc.health.v1.Health/Watch";
 
 /// The answer of the server of `client` to a check of `service`.
-async fn check(client: &SendRequest<Bytes>, service: &str) -> Answer {
+async fn check(client: &Client, service: &str) -> Answer {
     let (response, _send) = start(client, CHECK, &[], &[&request(service)]).await;
     answer(response).await
 }
 
 /// Starts a watch of `service`.
-async fn watch(client: &SendRequest<Bytes>, service: &str) -> ResponseFuture {
+async fn watch(client: &Client, service: &str) -> Response {
     let (response, _send) = start(client, WATCH, &[], &[&request(service)]).await;
     response
 }

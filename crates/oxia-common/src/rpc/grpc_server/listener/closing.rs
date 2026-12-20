@@ -14,18 +14,17 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::future::{Future, poll_fn};
-use std::pin::pin;
+use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-/// The close of a server, which its accept loop and its connections wait for.
+/// The close of a server, which the task that serves it waits for.
 ///
-/// The server owns it, and closes it. The accept loop and each connection
-/// borrow it through a [`Waiter`] of their own, which waits for the close, and
-/// which the server, once closed, waits for until it is dropped. They all run
-/// on the server's core, one at a time, and none holds the borrow across an
-/// await: a `RefCell` is all the guard it needs.
+/// The server owns it, and closes it. The task that serves it borrows it
+/// through a [`Waiter`], which waits for the close, and which the server, once
+/// closed, waits for until it is dropped. Both run on the server's core, one
+/// at a time, and neither holds the borrow across an await: a `RefCell` is all
+/// the guard it needs.
 #[derive(Debug, Default)]
 pub(super) struct Closing(RefCell<Waiters>);
 
@@ -79,8 +78,8 @@ impl Closing {
     }
 }
 
-/// A task that waits for the close of its server: the accept loop, or a
-/// connection. Dropped, it tells the server that it ended.
+/// A task that waits for the close of its server: the one that serves it.
+/// Dropped, it tells the server that it ended.
 #[derive(Debug)]
 pub(super) struct Waiter {
     closing: Rc<Closing>,
@@ -91,17 +90,6 @@ impl Waiter {
     /// Completes once the server closes.
     pub(super) async fn closed(&self) {
         poll_fn(|cx| self.poll_closed(cx)).await;
-    }
-
-    /// Runs `future` until it completes, or until the server closes, and then
-    /// returns None.
-    pub(super) async fn unless_closed<F: Future>(&self, future: F) -> Option<F::Output> {
-        let mut future = pin!(future);
-        poll_fn(|cx| match self.poll_closed(cx) {
-            Poll::Ready(()) => Poll::Ready(None),
-            Poll::Pending => future.as_mut().poll(cx).map(Some),
-        })
-        .await
     }
 
     fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {

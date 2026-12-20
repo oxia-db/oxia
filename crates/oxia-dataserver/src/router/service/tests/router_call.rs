@@ -23,15 +23,13 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h2::Reason;
-use h2::client::SendRequest;
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_runtime::{Runtime, dst};
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, Core, DELETE_SHARD, FREEZE_SHARD, FakeShard, GET_STATUS, Log,
-    NEW_TERM, READ, REMOVE_OBSERVER, REPLICATE, SEND_SNAPSHOT, TRUNCATE, Task, WRITE_STREAM,
+    ADD_FOLLOWER, BECOME_LEADER, Client, Core, DELETE_SHARD, FREEZE_SHARD, FakeShard, GET_STATUS,
+    Log, NEW_TERM, READ, REMOVE_OBSERVER, REPLICATE, SEND_SNAPSHOT, TRUNCATE, Task, WRITE_STREAM,
     answer, connect, drop_call, echoing, expected, now_and_then, on_one_core_and_two,
     on_two_threads, pause, server, serving, simulate, spawn_all, start,
 };
@@ -424,12 +422,7 @@ async fn live(runtime: Runtime, lives: Lives, number: u8, shard: Rc<FakeShard>, 
 
 /// Makes a few calls, one after the other, each to any method and any shard,
 /// and checks each answer against the `lives` of the shard.
-async fn call_any(
-    runtime: Runtime,
-    public: SendRequest<Bytes>,
-    internal: SendRequest<Bytes>,
-    lives: Lives,
-) {
+async fn call_any(runtime: Runtime, public: Client, internal: Client, lives: Lives) {
     let not_leader = ProtocolError::NodeIsNotLeader;
     for _ in 0..5 {
         let shard = u8::try_from(runtime.random_below(3)).unwrap();
@@ -457,7 +450,7 @@ async fn call_any(
         let (response, mut send) = start(client, path, &fields, messages).await;
         if runtime.random_below(8) == 0 {
             pause(&runtime).await;
-            send.send_reset(Reason::CANCEL);
+            send.cancel();
             continue;
         }
         let (responses, (code, message, _)) = answer(response).await;
@@ -496,7 +489,7 @@ fn deleting(running: Arc<[AtomicBool; 2]>) -> impl Fn(Rc<FakeShard>, ShardEnd) +
 }
 
 /// Opens, asks for and deletes two shards, again and again.
-async fn open_and_delete(client: SendRequest<Bytes>) {
+async fn open_and_delete(client: Client) {
     let ok = expected(&[], &Status::new(Code::Ok, ""));
     let gone = expected(&[], &ProtocolError::NodeIsNotMember.into());
     for i in 0..200 {

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! The server of a TCP address, which Go's `grpc_server.go` starts and closes:
-//! it accepts connections as grpc-go's `Serve` does, and serves each with
-//! [`serve_connection`](super::serve_connection), over TCP or TLS.
+//! grpc-compio accepts its connections as grpc-go's `Serve` does, and serves
+//! their calls over TCP or TLS.
 //!
 //! It binds its address as Go's `net.Listen("tcp", address)` does, so that a
 //! configuration binds the same socket in both servers: a wildcard address,
@@ -33,33 +33,6 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use self::accept::Listener;
 pub(crate) use self::accept::is_temporary;
 pub use self::bind::bind;
 pub use self::server::{GrpcServer, StartError};
-
-// What the tests, with `use super::*`, took from this module before its split
-#[cfg(test)]
-use std::future::{Future, poll_fn};
-#[cfg(test)]
-use std::io;
-#[cfg(test)]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-#[cfg(test)]
-use std::num::NonZeroUsize;
-#[cfg(test)]
-use std::rc::Rc;
-#[cfg(test)]
-use std::time::Duration;
-
-#[cfg(test)]
-use oxia_runtime::Runtime;
-#[cfg(test)]
-use socket2::{Domain, Socket, Type};
-
-#[cfg(test)]
-use self::bind::{maps_ipv4, preferred, socket_address, split_host_port};
-#[cfg(test)]
-use self::server::KEEP_ALIVE_MIN_TIME;
-#[cfg(test)]
-use crate::rpc::auth::AuthenticationProvider;

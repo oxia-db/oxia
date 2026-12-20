@@ -261,7 +261,7 @@ pub(crate) struct FakeDataServer {
 }
 
 impl FakeDataServer {
-    async fn serve(&self, call: &mut Call<'_>) -> Result<(), Status> {
+    async fn serve(&self, call: &mut Call) -> Result<(), Status> {
         let method = call.method().to_owned();
         self.calls
             .borrow_mut()
@@ -370,7 +370,7 @@ impl FakeDataServer {
 }
 
 impl Service for FakeDataServer {
-    async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+    async fn call(&self, mut call: Call) -> Status {
         match self.serve(&mut call).await {
             Ok(()) => Status::new(Code::Ok, ""),
             Err(status) => status,
