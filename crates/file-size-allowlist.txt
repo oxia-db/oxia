@@ -26,10 +26,6 @@ crates/oxia-dataserver/src/controller/lead/split_deferred_filter/tests.rs 1199
 crates/oxia-dataserver/src/controller/shards_director.rs 553
 crates/oxia-dataserver/src/db/notifications/notifications.rs 746
 crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115
-crates/oxia-dataserver/src/router/no_shard/tests.rs 973
-crates/oxia-dataserver/src/router/service/tests.rs 1498
-crates/oxia-dataserver/src/router/stream.rs 581
-crates/oxia-dataserver/src/router/stream/tests.rs 819
 crates/oxia-dataserver/src/rpc/rpc_provider/tests.rs 858
 crates/oxia-dataserver/src/server.rs 1495
 crates/oxia-dataserver/src/server/tests.rs 2244
