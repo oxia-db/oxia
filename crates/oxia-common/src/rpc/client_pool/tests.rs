@@ -170,6 +170,55 @@ fn test_client_pool_remove_connection_keeps_other_targets() {
     });
 }
 
+/// A pool closes its connections in the order of their targets, which two runs
+/// share: closing a connection fails its calls, so in the order of a hash map,
+/// whose keys differ between two runs of a process, the calls would fail in
+/// another order, and a seed of the simulation wouldn't replay.
+#[test]
+fn test_client_pool_close_closes_the_connections_in_target_order() {
+    let first = dst::run(failures_on_close);
+    assert_eq!(first.len(), 8);
+    assert_eq!(dst::run(failures_on_close), first);
+}
+
+/// A pool with a connection to each of 8 servers that never answer, and a call
+/// in flight on each: the ranks of their targets, in the order of the targets,
+/// in the order in which the calls fail as the pool closes. Ranks, and not the
+/// targets, as the ports differ between two runs on real compio.
+async fn failures_on_close(runtime: Runtime) -> Vec<usize> {
+    let pool = ClientPool::new(&runtime, None, None);
+    let failed = Rc::new(RefCell::new(Vec::new()));
+    let (mut targets, mut servers, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..8 {
+        let listener = compio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        servers.push(runtime.spawn(async move {
+            let accepted = listener.accept().await;
+            std::future::pending::<()>().await;
+            drop(accepted);
+        }));
+        let connection = pool.replication_rpc(&target).unwrap();
+        let failed = Rc::clone(&failed);
+        targets.push(target.clone());
+        calls.push(runtime.spawn(async move {
+            let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
+            assert_eq!(invoked.await.unwrap_err().code(), Code::Canceled);
+            failed.borrow_mut().push(target);
+        }));
+    }
+    runtime.sleep(Duration::from_millis(100)).await;
+
+    pool.close();
+
+    for call in calls {
+        call.await;
+    }
+    drop(servers);
+    targets.sort();
+    let rank = |target: &String| targets.binary_search(target).unwrap();
+    failed.take().iter().map(rank).collect()
+}
+
 /// The checks that fail in a row after which the connection is broken.
 const CONNECTION_HEALTH_FAILURE_THRESHOLD: u32 = 3;
 
