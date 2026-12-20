@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
-use std::{fs, io, thread};
+use std::{fs, thread};
 
 use clap::Args;
 use oxia_dataserver::option::Options;
@@ -23,6 +24,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tokio::sync::watch;
 
+use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
 
 #[derive(Debug, Args)]
@@ -62,11 +64,22 @@ pub(crate) struct Cmd {
 }
 
 impl Cmd {
-    pub(crate) fn exec(&self) -> io::Result<()> {
+    /// Runs the data server until SIGINT or SIGTERM, once it has printed its
+    /// banner to the output that `banner` opens, if any.
+    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
         let options = match &self.sconfig {
             Some(path) => Options::read(path).map_err(io::Error::other)?,
-            None => self.options(),
+            None => {
+                // Checked before the banner, as Go does
+                let mut options = self.options();
+                options.fill_defaults();
+                options.validate().map_err(io::Error::other)?;
+                options
+            }
         };
+        if let Some(out) = banner {
+            print_banner(&mut out(), &options);
+        }
         let (publish, options_watch) = watch::channel(options);
         if let Some(path) = &self.sconfig {
             watch_config(path.clone(), publish)?;
@@ -109,6 +122,23 @@ impl Cmd {
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
         options
     }
+}
+
+fn print_banner(out: &mut impl Write, options: &Options) {
+    let fields = vec![
+        Field::new("Component", "DATASERVER"),
+        banner::instance_id_field(&options.storage.database.dir),
+        Field::new("Public Endpoint", &options.server.public.bind_address),
+        Field::new("Internal Endpoint", &options.server.internal.bind_address),
+        banner::metrics_field(&options.observability.metric),
+        banner::pprof_field(),
+        Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
+        Field::new(
+            "Data Dir",
+            options.storage.database.dir.display().to_string(),
+        ),
+    ];
+    banner::print(out, Info::current().version, fields);
 }
 
 /// How often the configuration file is read for its changes.

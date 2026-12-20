@@ -100,12 +100,14 @@ fn main() -> ExitCode {
 }
 
 /// Runs the command of `cli`, which prints to the output that `out` opens.
-/// The data server and the standalone one print nothing: they log from all
-/// their threads, and stdout stays unlocked.
+/// The data server and the standalone one print only their banner, before
+/// they start: they log from all their threads, and stdout stays unlocked.
+/// They print none when the logs are in JSON, since it would break their
+/// parsing.
 fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
-        Some(Command::Server(cmd)) => cmd.exec(),
-        Some(Command::Standalone(cmd)) => cmd.exec(),
+        Some(Command::Server(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
+        Some(Command::Standalone(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
         Some(Command::Health(cmd)) => cmd.exec(),
         _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
         Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),

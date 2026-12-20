@@ -47,6 +47,8 @@ oxia-dataserver.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 oxia-runtime.workspace = true
+# The MANIFEST of the data server, whose instance id the banner shows
+roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # SIGINT and SIGTERM, which shut the data server down

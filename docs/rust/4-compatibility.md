@@ -580,7 +580,9 @@ What the ported tests define (D5). The parts that no file or message shows:
     server checks the token before it reads the message.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
-  are logged at start, as the Go server's banner and `oxia version` give them today.
+  are logged at start, as `oxia version` gives them today. `server` and `standalone`
+  print Go's banner to stdout before they start, byte for byte, and none with JSON
+  logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
   Tests that start a server in a container wait for a line of the log today. The Rust
   server is ready when `oxia-readiness` serves, which is what they are to wait for
   instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).

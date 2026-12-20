@@ -30,6 +30,19 @@ TestCall_LogLevel = { ported = "oxia_rs::tests::test_call_log_level" }
 TestLogLevelErrorListsTheLevels = { ported = "oxia_rs::tests::test_log_level_error_lists_the_levels" }
 TestRootPrintsTheBuild = { ported = "oxia_rs::tests::test_root_prints_the_build" }
 
+["cmd/common/banner"]
+TestMetricsFieldShowsEndpoint = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_endpoint" }
+TestMetricsFieldShowsTLSEndpoint = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_tls_endpoint" }
+TestMetricsFieldShowsDisabled = { ported = "oxia_rs::common::banner::tests::test_metrics_field_shows_disabled" }
+TestPprofFieldShowsAddress = { not_applicable = "oxia-rs has no pprof server: it takes --profile only for compatibility, so the banner always shows pprof disabled, which test_pprof_field_shows_disabled checks." }
+TestPprofFieldShowsDisabled = { ported = "oxia_rs::common::banner::tests::test_pprof_field_shows_disabled" }
+TestInstanceIDFieldShowsInstanceID = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_instance_id" }
+TestInstanceIDFieldShowsUnassigned = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_unassigned" }
+TestInstanceIDFieldShowsUnknown = { ported = "oxia_rs::common::banner::tests::test_instance_id_field_shows_unknown" }
+TestPrintShowsFieldsNextToLogo = { ported = "oxia_rs::common::banner::tests::test_print_shows_fields_next_to_logo" }
+TestPrintUnknownVersion = { ported = "oxia_rs::common::banner::tests::test_print_unknown_version" }
+TestPrintSkipsJSONLogs = { ported = "oxia-cli tests/oxia_rs.rs::test_server_prints_no_banner_with_json_logs" }
+
 ["cmd/common/version"]
 TestGetReportsVersionAndRuntime = { ported = "oxia_rs::common::version::tests::test_get_reports_version_and_runtime" }
 TestNewInfoReadsVCSSettings = { not_applicable = "Go reads the commit from the settings that the Go toolchain records in the binary. Rust records none: the build script asks git, and test_get_reports_version_and_runtime checks that it set them." }

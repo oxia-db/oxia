@@ -102,6 +102,17 @@ fn test_server_stops_on_sigterm() {
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(logs.contains("Shutting down the data server"), "{logs}");
+    let fields = [
+        ("Component", "DATASERVER"),
+        ("InstanceID", "unassigned"),
+        ("Public Endpoint", "127.0.0.1:0"),
+        ("Internal Endpoint", "127.0.0.1:0"),
+        ("Metrics Endpoint", "http://127.0.0.1:0/metrics"),
+        ("Pprof Endpoint", "disabled"),
+        ("WAL Dir", &wal),
+        ("Data Dir", &data),
+    ];
+    assert_banner(&logs, &fields);
 }
 
 /// The data server of --sconfig takes the changes of the file, and leaves
@@ -166,6 +177,8 @@ fn test_server_returns_its_errors() {
     for (args, expected) in cases {
         let out = oxia_rs(&[&["server"][..], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}");
+        // No banner for options that are refused, as in Go
+        assert!(out.stdout.is_empty(), "{args:?}: {}", stdout(&out));
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
             stderr.starts_with("Error: ") && stderr.contains(expected),
@@ -204,6 +217,15 @@ fn test_standalone_stops_on_sigterm() {
         logs.contains("Shutting down the standalone server"),
         "{logs}"
     );
+    let fields = [
+        ("Component", "STANDALONE"),
+        ("Public Endpoint", "127.0.0.1:0"),
+        ("Metrics Endpoint", "http://127.0.0.1:0/metrics"),
+        ("Pprof Endpoint", "disabled"),
+        ("WAL Dir", &wal),
+        ("Data Dir", &data),
+    ];
+    assert_banner(&logs, &fields);
 }
 
 #[cfg(target_os = "linux")]
@@ -277,6 +299,87 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
 
     let out = health(&[]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+/// With JSON logs, the data server prints no banner, which would break their
+/// parsing.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_server_prints_no_banner_with_json_logs() {
+    let dir = TempDir::new("server-json");
+    let server = RunningServer::start(&[
+        "-j",
+        "server",
+        "-p",
+        "127.0.0.1:0",
+        "-i",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--db-cache-size-mb",
+        "1",
+    ]);
+    server.wait_for("Started the data server");
+    let logs = server.stop("TERM");
+    assert_no_banner(&logs);
+}
+
+/// With JSON logs, the standalone server prints no banner either.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_prints_no_banner_with_json_logs() {
+    let dir = TempDir::new("standalone-json");
+    let server = RunningServer::start(&[
+        "standalone",
+        "--log-json",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--db-cache-size-mb",
+        "1",
+    ]);
+    server.wait_for("Started the standalone server");
+    let logs = server.stop("TERM");
+    assert_no_banner(&logs);
+}
+
+/// The banner is in `output`, with `fields` and the version, aligned as Go
+/// aligns them.
+#[cfg(target_os = "linux")]
+fn assert_banner(output: &str, fields: &[(&str, &str)]) {
+    assert!(output.starts_with("\n      ⣼⣦⡀   ⣀⣀⣀⣀⣀⣀"), "{output}");
+    let build = stdout(&oxia_rs(&["version"]));
+    let version = build
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("oxia-rs version ");
+    let version = ("Version", version.unwrap());
+    let width = fields.iter().map(|(name, _)| name.len()).max().unwrap();
+    for (name, value) in fields.iter().chain([&version]) {
+        let line = format!("    {name:<width$}  {value}");
+        assert!(
+            output.lines().any(|l| l.ends_with(&line)),
+            "no {line:?} in {output}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn assert_no_banner(output: &str) {
+    assert!(
+        !output.contains("Component") && !output.contains('⣿'),
+        "{output}"
+    );
 }
 
 /// A process of `oxia-rs`, whose output is collected as it comes.
