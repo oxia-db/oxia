@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
-use oxia_common::rpc::connection::TcpDialer;
 use oxia_proto::replication::{KeySortingType, NewTermOptions};
 use oxia_runtime::Runtime;
 use roble::FileFs;
@@ -60,12 +57,7 @@ impl Server {
             let options = term_options.clone();
             Box::new(
                 move |runtime: &Runtime, _: &InstanceId, assignments: &Assignments| {
-                    let rpc = ReplicationRpcProvider::new(
-                        runtime.clone(),
-                        None,
-                        Rc::new(TcpDialer),
-                        String::new,
-                    );
+                    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
                     let director =
                         new_director(runtime, &FileFs, &storage, cores, &rpc, assignments);
                     let lead: Lead<StandaloneShard> = Box::new(move |shard| {

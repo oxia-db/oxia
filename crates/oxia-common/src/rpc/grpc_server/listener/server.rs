@@ -21,9 +21,8 @@ use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
 use oxia_runtime::{JoinHandle, Runtime};
-use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::accept::{Authenticated, Listener, accept_loop};
+use super::accept::Authenticated;
 use super::bind::bind;
 use super::closing::Closing;
 use crate::rpc::auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
@@ -113,35 +112,6 @@ impl GrpcServer {
                 let service = Rc::new(Authenticated { delegator, service });
                 GrpcServer::on_grpc_compio(runtime, name, socket, address, service, tls)
             }
-        }
-    }
-
-    /// Starts a server of `service` on the connections of `listener`, which
-    /// it accepts on a task of `runtime`, as [`serve`](Self::serve) does on a
-    /// socket, without TLS or authentication: the connections of a
-    /// simulation, in memory.
-    pub fn serve_on<S, L>(runtime: &Runtime, name: &str, listener: L, service: Rc<S>) -> GrpcServer
-    where
-        S: Service,
-        L: Listener,
-        L::Stream: AsyncRead + AsyncWrite + Unpin,
-    {
-        let address = listener.local_addr();
-        let closing = Rc::<Closing>::default();
-        let accepting = runtime.spawn(accept_loop(
-            runtime.clone(),
-            name.to_owned(),
-            address,
-            listener,
-            service,
-            Rc::clone(&closing),
-        ));
-        tracing::info!(target: LOG_TARGET, grpc_server = %name, bind_address = %address, "Started Grpc server");
-        GrpcServer {
-            name: name.to_owned(),
-            address,
-            closing,
-            accepting,
         }
     }
 

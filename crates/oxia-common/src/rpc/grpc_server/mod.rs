@@ -12,43 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The server side of gRPC over HTTP/2: the calls of a connection, each run by
-//! a task of its own, on h2 used directly (D44).
+//! The server side of gRPC: grpc-compio serves the calls of a connection,
+//! each on a task of its own, and a [`Service`] answers them.
 //!
-//! The Go server leaves this to grpc-go 1.85, and this module does what grpc-go
-//! does where a client can tell. It checks the head of a request in grpc-go's
-//! order, and refuses it with the same HTTP status and code (D46). It answers
-//! with the same headers: `:status` and `content-type` before the first
-//! message, then `grpc-status` and `grpc-message` in the trailers, or all four
-//! in one block when no message went out. A read or a send of a message that
-//! fails ends the call at once with its status, whatever the service returns
-//! after, and a deadline that passes resets the call with `CANCEL`.
+//! The Go server leaves this to grpc-go 1.85, and grpc-compio does what
+//! grpc-go does where a client can tell: it checks the head of a request in
+//! grpc-go's order, refuses it with the same HTTP status and code (D46), and
+//! answers with the same headers. A read or a send of a message that fails
+//! ends the call at once with its status, whatever the service returns after,
+//! and a deadline that passes resets the call with `CANCEL`.
 //!
-//! The frames of a request are read as they arrive, so that h2 doesn't keep
-//! them (D44), but their window goes back to the client only as the service
-//! takes their messages: a service that doesn't read holds its client back
-//! after a window. The window of the message that the service waits for goes
-//! back as it arrives, so a message longer than the window still arrives whole.
-//!
-//! h2's windows, and its limit on the streams of a connection, are its
-//! defaults for now: 65,535 bytes for a stream and as much for the connection,
-//! so a call that holds its window holds back the other calls of its
-//! connection (routing §8 and §13).
+//! The windows of HTTP/2 are h2's defaults, as grpc-go's: 65,535 bytes for a
+//! stream and as much for the connection, so a call that holds its window
+//! holds back the other calls of its connection (routing §8 and §13).
 
 mod grpc_server;
-mod head;
 mod listener;
 mod on_grpc_compio;
 
-pub use self::grpc_server::{
-    Call, ConnectionError, Requests, Responses, Service, serve_connection,
-};
+pub use self::grpc_server::{Call, Requests, Responses, Service};
 pub(crate) use listener::is_temporary;
-pub use listener::{GrpcServer, Listener, StartError, bind};
+pub use listener::{GrpcServer, StartError, bind};
 
 // What the submodules use of the code of `grpc_server`, which was in this file
-use self::grpc_server::{HANDSHAKE_TIMEOUT, RequestsInner, ResponsesInner, serve_connection_from};
-
-// The tests of `grpc_server`, whose helpers the tests of other modules use
-#[cfg(test)]
-use self::grpc_server::tests;
+use self::grpc_server::HANDSHAKE_TIMEOUT;

@@ -182,10 +182,6 @@ impl Host for TestHost {
         self.fs.clone()
     }
 
-    fn dialer(&self) -> Rc<dyn Dialer> {
-        Rc::new(TcpDialer)
-    }
-
     fn runtime(&self) -> Runtime {
         self.runtime.clone()
     }

@@ -221,9 +221,9 @@ compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine
   disk (roble's `FileFs`, until roble runs on compio-dst), the server's OS threads or
   a child process (until the server has a cores seam under the cfg), `block_on_compio`
   itself, the process metrics read from procfs, logs captured on the test's thread,
-  and what varies across seeds. The tests of the gRPC connection and listener on h2
-  that start real compio are skipped by name (`.github/scripts/rust/sim-skip-h2.txt`):
-  they go with the h2 code.
+  the system's sockets through std and socket2, key pairs read from the real disk,
+  and what varies across seeds. A test that needs machines of their own, as the gRPC
+  connection's with a server that moves or stops answering, is `#[cfg(compio_sim)]`.
 - A test that needs virtual time, as one that sleeps an hour of the log's retention or
   asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
   `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
@@ -282,8 +282,8 @@ compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine
   run on main posted on its base commit (D43). If that run hasn't posted yet, the job
   waits for it, then fails. The job's compiler is pinned, since the number moves between
   compiler versions.
-  The job runs the tests twice, in the normal build and in the simulated one
-  (`sim_tests`), and a line counts as covered when either runs it: the tests that force
+  The job runs the tests twice, in the normal build and in the simulated one,
+  and a line counts as covered when either runs it: the tests that force
   a failpoint, and the simulated cluster, run in the simulated build only.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, the ledger check, and the size and layout of the files

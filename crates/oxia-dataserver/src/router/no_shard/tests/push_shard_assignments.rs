@@ -15,9 +15,6 @@
 use std::iter;
 
 use buffa::Message;
-use bytes::Bytes;
-use h2::Reason;
-use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_runtime::dst;
 use roble::sim::SimFs;
@@ -86,30 +83,31 @@ fn test_push_shard_assignments_reaches_every_core() {
     });
 }
 
-/// A message that doesn't decode, or that the transport can't read, ends the
-/// call: the messages before it are applied, and those after it are not.
+/// A message that doesn't decode ends the call: the messages before it are
+/// applied, and those after it are not. A request that the transport fails to
+/// read, as its client resets it, ends the call too, with what came before it
+/// applied.
 #[test]
 fn test_internal_push_shard_assignments_error() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 2);
         let client = connect(&runtime, cores[0].internal(Some("cluster-a"))).await;
-        // A compressed message, on a call with no encoding
-        let compressed = Bytes::from_static(b"\x01\0\0\0\0");
-        let message = "compressed message on a call with no encoding";
-        let unreadable = expected(&[], &Status::new(Code::Internal, message));
-        for (leader, bad, error) in [
-            ("server1", framed(&[b"\xff"]), not_decoded()),
-            ("server2", compressed, unreadable),
-        ] {
-            let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
-            let before = framed(&[&leading(leader).encode_to_vec()]);
-            let after = framed(&[&leading("server3").encode_to_vec()]);
-            send.send_data([before, bad, after].concat().into(), true)
-                .unwrap();
-            assert_eq!(answer(response).await, error);
-            settle(&runtime).await;
-            assert_eq!(leaders(&cores), [leader; 2]);
-        }
+        let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
+        let before = framed(&[&leading("server1").encode_to_vec()]);
+        let after = framed(&[&leading("server3").encode_to_vec()]);
+        send.send_data([before, framed(&[b"\xff"]), after].concat().into(), true)
+            .unwrap();
+        assert_eq!(answer(response).await, not_decoded());
+        settle(&runtime).await;
+        assert_eq!(leaders(&cores), ["server1"; 2]);
+
+        let (_response, mut send) = start_open(&client, PUSH, &[ID]).await;
+        let before = framed(&[&leading("server2").encode_to_vec()]);
+        send.send_data(before, false).unwrap();
+        settle(&runtime).await;
+        send.cancel();
+        settle(&runtime).await;
+        assert_eq!(leaders(&cores), ["server2"; 2]);
     });
 }
 
@@ -143,7 +141,7 @@ fn test_push_shard_assignments_coordinator_gone() {
         let (cores, coordinator) = serve_without_the_coordinator(&runtime, 2);
         let mut gone = Push::start(&runtime, &cores[0]).await;
         gone.send(&leading("server1")).await;
-        gone.send.send_reset(Reason::CANCEL);
+        gone.send.cancel();
         settle(&runtime).await;
         runtime.spawn(coordinator).detach();
         settle(&runtime).await;

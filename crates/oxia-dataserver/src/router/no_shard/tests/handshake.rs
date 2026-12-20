@@ -15,7 +15,6 @@
 use std::iter;
 use std::path::Path;
 
-use h2::Reason;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_runtime::{Runtime, dst};
 use roble::sim::SimFs;
@@ -184,7 +183,7 @@ fn test_internal_handshake_coordinator_gone() {
             instance_ids(&cores),
             [Some("cluster-a"), Some("cluster-a"), None]
         );
-        send.send_reset(Reason::CANCEL);
+        send.cancel();
 
         let retry = runtime.spawn(async move { shake(&client, "cluster-a").await });
         settle(&runtime).await;

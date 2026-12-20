@@ -12,17 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::fmt;
 
-use base64::engine::DecodePaddingMode;
-use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD_NO_PAD};
-use base64::{Engine, alphabet};
 use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use bytes::Bytes;
-
-use super::is_valid_bin_value;
 
 #[cfg(test)]
 mod tests;
@@ -143,124 +137,6 @@ impl Status {
     }
 }
 
-/// `message` as `grpc-message` carries it, as grpc-go's `encodeGrpcMessage`
-/// writes it: a byte outside the printable ASCII, or `%`, becomes `%` and its
-/// two hexadecimal digits, in upper case.
-///
-/// A message of Go's is any bytes, and Go writes a byte that isn't UTF-8 as
-/// the encoding of U+FFFD. A message here is UTF-8, so that never happens.
-pub fn encode_message(message: &str) -> Cow<'_, str> {
-    fn printable(byte: u8) -> bool {
-        (b' '..=b'~').contains(&byte) && byte != b'%'
-    }
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-    if message.bytes().all(printable) {
-        return Cow::Borrowed(message);
-    }
-    let mut encoded = String::with_capacity(message.len() * 3);
-    for byte in message.bytes() {
-        if printable(byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-            encoded.push(char::from(HEX[usize::from(byte & 0xf)]));
-        }
-    }
-    Cow::Owned(encoded)
-}
-
-/// `grpc-status-details-bin` for `status`, as grpc-go writes it: the
-/// `google.rpc.Status` of its code, its message and its details, in base64
-/// without padding. None when the status has no details, for which grpc-go
-/// writes no header.
-#[must_use]
-pub fn encode_details(status: &Status) -> Option<String> {
-    if status.details.is_empty() {
-        return None;
-    }
-    let status = oxia_proto::google::rpc::Status {
-        code: status.code as i32,
-        message: status.message.clone(),
-        details: status.details.clone(),
-        ..Default::default()
-    };
-    Some(STANDARD_NO_PAD.encode(status.encode_to_vec()))
-}
-
-/// The message of `grpc-message`, as grpc-go's `decodeGrpcMessage` reads it:
-/// `%` and two hexadecimal digits become their byte, and any other `%` stays
-/// as it is. Bytes that aren't UTF-8 become U+FFFD, where Go keeps them.
-#[must_use]
-pub fn decode_message(value: &[u8]) -> String {
-    fn hex(digit: u8) -> Option<u8> {
-        char::from(digit).to_digit(16).map(|value| value as u8)
-    }
-    let mut decoded = Vec::with_capacity(value.len());
-    let mut i = 0;
-    while i < value.len() {
-        let escaped = match value[i..] {
-            [b'%', high, low, ..] => hex(high).zip(hex(low)),
-            _ => None,
-        };
-        match escaped {
-            Some((high, low)) => {
-                decoded.push(high << 4 | low);
-                i += 3;
-            }
-            None => {
-                decoded.push(value[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
-/// The status that ends a call, from the values of its trailers, as grpc-go's
-/// `NewWithProto` makes it: `code` and `message`, with the details of the one
-/// `grpc-status-details-bin` in `details`, when it is a `google.rpc.Status`
-/// of the same code. Its message then replaces `message`. Details of another
-/// code make the status `Internal`, and any other value is ignored.
-#[must_use]
-pub fn decode_details(code: Code, message: String, details: &[&[u8]]) -> Status {
-    let [value] = details else {
-        return Status::new(code, message);
-    };
-    let decoded = decode_bin_value(value)
-        .and_then(|bytes| oxia_proto::google::rpc::Status::decode_from_slice(&bytes).ok());
-    let Some(proto) = decoded else {
-        return Status::new(code, message);
-    };
-    if proto.code != code as i32 {
-        let message = format!(
-            "grpc-status-details-bin mismatch: grpc-status={code}, grpc-message={message:?}, \
-             grpc-status-details-bin code={}",
-            proto.code
-        );
-        return Status::new(Code::Internal, message);
-    }
-    Status {
-        code,
-        message: proto.message,
-        details: proto.details,
-    }
-}
-
-/// The bytes of the value of a binary header, as grpc-go's `decodeBinHeader`
-/// decodes them, or None for one that [`is_valid_bin_value`] refuses.
-fn decode_bin_value(value: &[u8]) -> Option<Vec<u8>> {
-    const CONFIG: GeneralPurposeConfig = GeneralPurposeConfig::new()
-        .with_decode_allow_trailing_bits(true)
-        .with_decode_padding_mode(DecodePaddingMode::Indifferent);
-    const ENGINE: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, CONFIG);
-    if !is_valid_bin_value(value) {
-        return None;
-    }
-    ENGINE.decode(value).ok()
-}
-
 /// The code of the number that `grpc-status` carries, or `Unknown` for a
 /// number that no code has: grpc-go keeps the number, which no code of
 /// Oxia's is.
@@ -290,8 +166,8 @@ pub fn code_of(number: u32) -> Code {
 
 impl Status {
     /// The status that grpc-compio ended a call with, its details decoded as
-    /// those of a `google.rpc.Status`, as [`decode_details`] does from the
-    /// trailers.
+    /// those of a `google.rpc.Status` of the same code; other details are left
+    /// out, as grpc-go leaves them out.
     #[must_use]
     pub fn from_compio(status: grpc_compio::Status) -> Self {
         let code = code_of(status.code() as u32);
@@ -310,7 +186,7 @@ impl Status {
     }
 
     /// The status for grpc-compio to end a call with, its details encoded as
-    /// a `google.rpc.Status`, as [`encode_details`] does for the trailers.
+    /// a `google.rpc.Status`, as grpc-go writes them in its trailers.
     #[must_use]
     pub fn into_compio(self) -> grpc_compio::Status {
         let code = grpc_compio::Code::from_i32(self.code as i32);

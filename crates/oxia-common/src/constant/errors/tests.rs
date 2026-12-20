@@ -16,7 +16,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 use super::*;
-use crate::rpc::grpc::encode_details;
 
 /// Each error, with the code, the text and the `grpc-status-details-bin` of
 /// the status that a run of Go's `IntoGrpcStatusError` gave it.
@@ -344,4 +343,12 @@ fn decode_details(details: &str) -> (i32, String, Vec<(String, ErrorInfo)>) {
         })
         .collect();
     (status.code, status.message, infos)
+}
+
+/// The `grpc-status-details-bin` that a call ending with `status` carries:
+/// the `google.rpc.Status` that grpc-compio sends, in base64 without padding,
+/// as grpc-go writes it. None when the status has no details.
+fn encode_details(status: &Status) -> Option<String> {
+    let details = status.clone().into_compio().details().to_vec();
+    (!details.is_empty()).then(|| STANDARD_NO_PAD.encode(details))
 }

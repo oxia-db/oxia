@@ -23,7 +23,6 @@ use std::{io, iter, thread};
 use oxia_common::logging::reconfigure_logger;
 use oxia_common::metric::PrometheusMetrics;
 use oxia_common::option::MetricOptions;
-use oxia_common::rpc::connection::TcpDialer;
 use oxia_runtime::Runtime;
 use roble::FileFs;
 use tokio::sync::{oneshot, watch};
@@ -98,12 +97,7 @@ impl Server {
         options.validate()?;
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
         Server::try_new_with_replication_rpc(options, move |runtime, instance_id| {
-            ReplicationRpcProvider::new(
-                runtime.clone(),
-                replication_tls.clone(),
-                Rc::new(TcpDialer),
-                instance_id,
-            )
+            ReplicationRpcProvider::new(runtime.clone(), replication_tls.clone(), instance_id)
         })
     }
 

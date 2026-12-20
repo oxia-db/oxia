@@ -47,8 +47,8 @@ since clients act on the codes (D46). The head of a request is checked in grpc-g
 order, with its HTTP statuses: more than one `host`, the content type, a malformed
 header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
 whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
-ended is followed by a reset with `NO_ERROR`, as grpc-go does. Where it differs, because
-of `h2`:
+ended is followed by a reset with `NO_ERROR`, as grpc-go does. The server is
+grpc-compio's, on `h2`; where it differs, it is because of `h2`:
 
 - `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
   any check. grpc-go does so only for `connection`, and lets `te` other than
@@ -127,7 +127,7 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   keeps Go's text.
 
 **The gRPC client.** The connections that a server dials, such as to replicate, are
-gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
+grpc-compio's `Channel`, as the server side is grpc-compio's, and do what grpc-go's
 `ClientConn` does with Oxia's options: a target is dialed when a call first needs it,
 and again after its connection broke; `tls://host:port` is dialed with TLS, with the
 system's authorities unless options are given; a dial gives up after 20 s; and the
@@ -147,6 +147,24 @@ Rust ones send no token. The replication's calls carry the `namespace`, `shard-i
 `term` and `instance-id` headers, and the split headers that the caller gives; a
 `Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
 (§1, errors), where Go converts them with `FromGrpcError`.
+
+Three malformed or abnormal responses fail with gRPC C++'s codes, as grpc-compio gives
+them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
+
+- A `grpc-status` that isn't a code of 32 bits, such as `abc`, an empty one, `-1` or
+  `2147483647` and more, fails the call with `INTERNAL`, where grpc-go gives
+  `UNKNOWN` (grpc-compio#141).
+- A stream reset with `FLOW_CONTROL_ERROR` fails with `INTERNAL`, as the HTTP/2 spec's
+  table maps it, where grpc-go gives `RESOURCE_EXHAUSTED` (grpc-compio#142).
+- A response with an HTTP status other than 200 and no `grpc-status` fails with the
+  code of its HTTP status, even with gRPC's content type, where grpc-go reads it as
+  gRPC's and gives `UNKNOWN` (grpc-compio#143).
+
+One bug of grpc-compio's differs from grpc-go too, fixed in its 0.8.3; Oxia's test
+keeps grpc-go's behavior, ignored until then: a graceful stop waits a second for a
+connection whose client hasn't sent HTTP/2's preface, where grpc-go's `GracefulStop`
+closes it at once, as it drains only the connections that finished their handshake
+(grpc-compio#155).
 
 **Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times

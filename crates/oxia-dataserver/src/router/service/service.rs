@@ -78,7 +78,7 @@ impl<S: Shard> Service for PublicRouter<S> {
         rpc_type(Port::Public, method)
     }
 
-    async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+    async fn call(&self, mut call: Call) -> Status {
         let core = &*self.core;
         let found = async {
             let method = method::find(Port::Public, call.method())?;
@@ -140,7 +140,7 @@ impl<S: Shard> Service for InternalRouter<S> {
         rpc_type(Port::Internal, method)
     }
 
-    async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+    async fn call(&self, mut call: Call) -> Status {
         let core = &*self.core;
         let found = async {
             let method = method::find(Port::Internal, call.method())?;
@@ -261,7 +261,7 @@ impl Target {
 /// the handler.
 async fn request_message(
     method: &Method,
-    requests: &mut Requests<'_>,
+    requests: &mut Requests,
 ) -> Result<Option<Bytes>, Status> {
     if method.kind.client_streaming() {
         return Ok(None);
@@ -270,7 +270,7 @@ async fn request_message(
 }
 
 /// The head of the stream of `call` to `method`, with the call's headers.
-fn head(method: &'static Method, target: Target, call: &mut Call<'_>) -> Open {
+fn head(method: &'static Method, target: Target, call: &mut Call) -> Open {
     Open {
         method,
         shard: target.shard,
@@ -295,7 +295,7 @@ async fn pass<S: Shard>(
     assignments: Option<&ShardAssignmentsDispatcher>,
     mut head: Open,
     mut message: Option<Bytes>,
-    mut call: Call<'_>,
+    mut call: Call,
 ) -> Status {
     let mut hint = shards.get(head.shard);
     loop {
@@ -361,7 +361,7 @@ type Relayed = ControlFlow<Status, Box<(Open, Option<Bytes>)>>;
 /// Relays the frames of `call` between its client and its shard, until the
 /// stream ends. The requests of a `client_streaming` method come while the
 /// responses go.
-async fn relay(caller: &CallerEnd, client_streaming: bool, call: &mut Call<'_>) -> Relayed {
+async fn relay(caller: &CallerEnd, client_streaming: bool, call: &mut Call) -> Relayed {
     let mut responses = pin!(relay_responses(caller, &mut call.responses));
     if !client_streaming {
         return responses.await;
@@ -380,10 +380,7 @@ async fn relay(caller: &CallerEnd, client_streaming: bool, call: &mut Call<'_>) 
 /// Passes the request messages of a call to its shard, as the shard grants
 /// credit for them, and then the end of the request. Returns only the status
 /// of a read that failed.
-async fn relay_requests(
-    caller: &CallerEnd,
-    requests: &mut Requests<'_>,
-) -> Result<Infallible, Status> {
+async fn relay_requests(caller: &CallerEnd, requests: &mut Requests) -> Result<Infallible, Status> {
     loop {
         caller.credit().await;
         match requests.next().await? {
@@ -399,7 +396,7 @@ async fn relay_requests(
 /// Sends the response messages of the shard of a call to its client, and
 /// grants the shard the credit of each back as it goes, until the stream
 /// ends, or a send fails, whose status ends the call.
-async fn relay_responses(caller: &CallerEnd, responses: &mut Responses<'_>) -> Relayed {
+async fn relay_responses(caller: &CallerEnd, responses: &mut Responses) -> Relayed {
     loop {
         match caller.next().await {
             ToCaller::Message(message) => {

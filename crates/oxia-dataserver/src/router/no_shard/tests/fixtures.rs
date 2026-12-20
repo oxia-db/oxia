@@ -12,13 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use buffa::Message;
 use std::time::Duration;
 
-use buffa::Message;
-use bytes::Bytes;
-use h2::client::{ResponseFuture, SendRequest};
-use h2::{RecvStream, SendStream};
-use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
+use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardAssignmentsRequest,
 };
@@ -30,8 +27,8 @@ use tracing::Level;
 use crate::db::tests::Logs;
 use crate::router::method::decode_status;
 use crate::router::service::tests::{
-    Answer, Core, Task, answer, connect, drop_call, expected, framed, now_and_then, server_on,
-    serving, spawn_all, start, start_open,
+    Answer, Client as RouterClient, Core, Response, Sending, Task, answer, connect, drop_call,
+    expected, framed, now_and_then, server_on, serving, spawn_all, start, start_open,
 };
 
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
@@ -84,8 +81,8 @@ pub(in crate::router) async fn settle(runtime: &Runtime) {
 /// open.
 pub(in crate::router) struct Push {
     runtime: Runtime,
-    pub(super) send: SendStream<Bytes>,
-    pub(super) response: ResponseFuture,
+    pub(super) send: Sending,
+    pub(super) response: Response,
 }
 
 impl Push {
@@ -110,10 +107,7 @@ impl Push {
 
 /// The stream of a client that asks for the assignments, and reads them one
 /// message at a time.
-pub(super) struct Client {
-    body: RecvStream,
-    deframer: MessageDeframer,
-}
+pub(super) struct Client(Response);
 
 impl Client {
     /// Asks `core` for the assignments of `namespace`.
@@ -125,37 +119,23 @@ impl Client {
         };
         let request = request.encode_to_vec();
         let (response, _send) = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[&request]).await;
-        Self::of(response).await
+        Self::of(response)
     }
 
     /// The client that gets `response`.
-    pub(super) async fn of(response: ResponseFuture) -> Self {
-        Self::new(response.await.unwrap().into_body())
-    }
-
-    pub(super) fn new(body: RecvStream) -> Self {
-        Client {
-            body,
-            deframer: MessageDeframer::new(usize::MAX),
-        }
+    pub(super) fn of(response: Response) -> Self {
+        Client(response)
     }
 
     /// The next assignments, or `None` at the end of the stream.
     pub(super) async fn next(&mut self) -> Option<ShardAssignments> {
-        loop {
-            if let Some(message) = self.deframer.take_message().unwrap() {
-                return Some(ShardAssignments::decode_from_slice(&message).unwrap());
-            }
-            let data = self.body.data().await?.unwrap();
-            let flow_control = self.body.flow_control();
-            flow_control.release_capacity(data.len()).unwrap();
-            self.deframer.push(data);
-        }
+        let message = self.0.next().await?;
+        Some(ShardAssignments::decode_from_slice(&message).unwrap())
     }
 }
 
 /// The answer of the server of `client` to a handshake of the instance `id`.
-pub(super) async fn shake(client: &SendRequest<Bytes>, id: &str) -> Answer {
+pub(super) async fn shake(client: &RouterClient, id: &str) -> Answer {
     let message = handshake_request(id);
     let (response, _send) = start(client, HANDSHAKE, &[], &[&message]).await;
     answer(response).await
@@ -245,6 +225,17 @@ pub(super) fn capture_logs(level: Level, run: impl FnOnce()) -> Vec<String> {
     logs.text()
         .lines()
         .filter(|line| line.contains(module))
-        .map(|line| line.trim_start().replacen(module, " ", 1))
+        .map(|line| without_span(&line.trim_start().replacen(module, " ", 1)))
         .collect()
+}
+
+/// `line` without the spans of grpc-compio's server, `grpc.server..{..}`, which
+/// the logs of a call are in.
+fn without_span(line: &str) -> String {
+    match (line.find(" grpc.server"), line.find("}: ")) {
+        (Some(start), Some(end)) if start < end => {
+            format!("{}{}", &line[..start], &line[end + 2..])
+        }
+        _ => line.to_owned(),
+    }
 }

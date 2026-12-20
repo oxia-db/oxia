@@ -29,7 +29,7 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use crate::runtime::{Runtime, panic_message};
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_returns_the_output_of_main() {
     let output = Runtime::block_on_compio(|rt| async move { rt.spawn(async { 7 }).await });
     assert_eq!(output.unwrap(), 7);
@@ -38,7 +38,7 @@ fn test_runtime_block_on_compio_returns_the_output_of_main() {
 /// The first task that panics ends the run with its message, though nobody
 /// awaits it, as in a simulation. The second is too late.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
     let panicked = catch_unwind(|| {
         Runtime::block_on_compio(|rt| async move {
@@ -56,7 +56,7 @@ fn test_runtime_block_on_compio_panics_with_the_first_task_panic() {
 /// A task that panics in compio's last run of the tasks, once `main` has
 /// finished, ends the run with its message too.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_panics_with_a_task_panic_after_main() {
     let panicked = catch_unwind(|| {
         Runtime::block_on_compio(|rt| async move {
@@ -68,7 +68,7 @@ fn test_runtime_block_on_compio_panics_with_a_task_panic_after_main() {
 
 /// Once a task has panicked, `main` doesn't run again.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_runs_main_no_more_once_a_task_panicked() {
     let polls = Rc::new(Cell::new(0));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
@@ -88,7 +88,7 @@ fn test_runtime_block_on_compio_runs_main_no_more_once_a_task_panicked() {
 /// The tasks that still run when a task panics are dropped before the panic
 /// goes on: compio leaks the tasks that it drops while a thread panics.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
     let dropped = Rc::new(Cell::new(false));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
@@ -112,7 +112,7 @@ fn test_runtime_block_on_compio_drops_the_tasks_before_the_panic() {
 /// The panic of `main` ends the run with it, and the tasks that still run
 /// are dropped before it goes on too.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
     let dropped = Rc::new(Cell::new(false));
     let panicked = catch_unwind(AssertUnwindSafe(|| {
@@ -137,7 +137,7 @@ fn test_runtime_block_on_compio_panics_with_the_panic_of_main() {
 /// compio doesn't start once the process may open no more files: its driver
 /// opens one. It runs in a process of its own, whose limit of files it lowers.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_returns_the_error_of_compio() {
     if !in_child_process("test_runtime_block_on_compio_returns_the_error_of_compio") {
         return;
@@ -155,7 +155,7 @@ fn test_runtime_block_on_compio_returns_the_error_of_compio() {
 /// It runs in a process of its own, whose probe no other test has made.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
     use std::net::{TcpListener, TcpStream};
 
@@ -179,7 +179,7 @@ fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
 /// files on it.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: block_on_compio itself")]
 fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
     use std::net::{TcpListener, TcpStream};
 

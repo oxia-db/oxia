@@ -15,17 +15,14 @@
 use std::time::Duration;
 
 use buffa::Message;
-use http::header::HOST;
-use http::{HeaderValue, Uri};
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use roble::sim::SimFs;
 
 use super::fixtures::{
     Client, GET_SHARD_ASSIGNMENTS, Push, assignments, leading, not_decoded, ok, serve, settle,
 };
-use crate::router::service::tests::{answer, connect, expected, framed, request, simulate, start};
+use crate::router::service::tests::{answer, connect, expected, simulate, start};
 
 #[test]
 fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
@@ -134,25 +131,36 @@ fn test_get_shard_assignments_of_a_namespace() {
     });
 }
 
+/// As Go's `TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments`,
+/// through the transport: a client that doesn't read holds its core's send
+/// back once grpc-compio has queued 32 KiB of its responses, as grpc-go's
+/// write quota does, where Go's fake stream queues none. The update that the
+/// core waits to send goes out, and of those that arrive meanwhile, only the
+/// latest.
 #[test]
 fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 2);
         let mut push = Push::start(&runtime, &cores[0]).await;
         // More than the window of the client, which doesn't read them yet
-        let large = leading(&"server1".repeat(10_000));
+        let large = leading(&"server1".repeat(100_000));
         push.send(&large).await;
         let mut client = Client::start(&runtime, &cores[1], "default").await;
-        // So the core stays busy sending the next ones, and two updates arrive
-        // in the meantime
-        for leader in ["server2", "server3", "server4"] {
+        // Once the call has reached its core
+        settle(&runtime).await;
+        // More than the 32 KiB that grpc-compio queues: the core waits to
+        // send the next one, and two updates arrive in the meantime
+        let queued = leading(&"server2".repeat(5_000));
+        push.send(&queued).await;
+        for leader in ["server3", "server4", "server5"] {
             push.send(&leading(leader)).await;
         }
 
         assert_eq!(client.next().await, Some(large));
-        assert_eq!(client.next().await, Some(leading("server2")));
-        // The client is not cut off: it gets the latest ones then
-        assert_eq!(client.next().await, Some(leading("server4")));
+        assert_eq!(client.next().await, Some(queued));
+        assert_eq!(client.next().await, Some(leading("server3")));
+        // The client is not cut off: it gets the latest one then
+        assert_eq!(client.next().await, Some(leading("server5")));
         let next = runtime.timeout(Duration::from_secs(1), client.next());
         assert!(next.await.is_err());
     });
@@ -166,7 +174,7 @@ fn test_get_shard_assignments_client_gone() {
         let cores = serve(&runtime, &SimFs::new(), 1);
         let mut push = Push::start(&runtime, &cores[0]).await;
         // More than the window of a client
-        let large = leading(&"server1".repeat(10_000));
+        let large = leading(&"server1".repeat(100_000));
         push.send(&large).await;
         let [mut waiting, busy, mut other] = [
             Client::start(&runtime, &cores[0], "").await,
@@ -205,41 +213,21 @@ fn test_get_shard_assignments_ends_when_the_server_closes() {
 }
 
 /// A standalone server gives each client the authority that it named as the
-/// leader of every shard. It refuses the one that it can't tell, with the codes
-/// of Go's TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority,
-/// and TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority.
+/// leader of every shard. The authorities that it refuses are those of Go's
+/// TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority, and
+/// TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority, which the
+/// tests of the dispatcher check: a gRPC client sends a valid `:authority`.
 #[test]
 fn test_get_shard_assignments_of_a_standalone_server() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 1);
         let client = connect(&runtime, cores[0].standalone()).await;
-        // A call whose authority comes in its `host`, as from a proxy of
-        // HTTP/1.1's: `:authority` can't carry those that are refused
-        let get = async |host: &'static [u8]| {
-            let mut request = request(GET_SHARD_ASSIGNMENTS, &[]);
-            *request.uri_mut() = Uri::from_static(GET_SHARD_ASSIGNMENTS);
-            let host = HeaderValue::from_bytes(host).unwrap();
-            request.headers_mut().insert(HOST, host);
-            let mut client = client.clone().ready().await.unwrap();
-            let (response, mut send) = client.send_request(request, false).unwrap();
-            send.send_data(framed(&[b""]), true).unwrap();
-            (response, send)
-        };
-        let (response, _send) = get(b"server1:6648").await;
-        let mut stream = Client::of(response).await;
+        let client = client.with_authority("server1:6648");
+        let (response, _send) = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b""]).await;
+        let mut stream = Client::of(response);
         let response = stream.next().await.unwrap();
         let shards = &response.namespaces[DEFAULT_NAMESPACE].assignments;
         let leaders: Vec<_> = shards.iter().map(|s| s.leader.as_slice()).collect();
         assert_eq!(leaders, [b"server1:6648"; 2]);
-
-        // Not UTF-8, so the transport can't tell it
-        let status = Status::new(Code::Internal, "oxia: authority not identified");
-        let (response, _send) = get(b"\xff:1").await;
-        assert_eq!(answer(response).await, expected(&[], &status));
-        let message = "oxia: invalid authority address: authority address \
-                       \"http://server1:6648\" must not contain a scheme";
-        let status = Status::new(Code::InvalidArgument, message);
-        let (response, _send) = get(b"http://server1:6648").await;
-        assert_eq!(answer(response).await, expected(&[], &status));
     });
 }

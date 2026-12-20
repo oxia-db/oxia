@@ -23,8 +23,6 @@ use oxia_runtime::dst;
 use roble::sim::SimFs;
 use std::future::pending;
 
-use oxia_common::rpc::connection::TcpDialer;
-
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shards_director::ShardDirector;
@@ -145,7 +143,7 @@ fn director(
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
     let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc, Rc::default());
     let shards = Shards::new(CoreId(0), inbox().0, {
         let director = Rc::clone(&director);

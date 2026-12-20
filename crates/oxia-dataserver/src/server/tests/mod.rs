@@ -22,21 +22,15 @@ use std::future::pending;
 use std::net::{Ipv4Addr, TcpListener as StdListener};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{io, thread};
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
-use compio_io::compat::AsyncStream;
-use futures_io::AsyncBufRead;
-use h2::RecvStream;
-use h2::client::{ResponseFuture, SendRequest};
 use http::HeaderMap;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
@@ -45,8 +39,8 @@ use oxia_common::rpc::auth::{
     AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, ProviderError, TOKEN_PREFIX,
 };
 use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::connection::{Dialer, TcpDialer};
-use oxia_common::rpc::grpc::{Code, MessageDeframer, Status};
+
+use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::security::{TlsError, TlsOptions};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
@@ -67,7 +61,6 @@ use roble::FileFs;
 use roble::sim::SimFs;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
@@ -83,7 +76,8 @@ use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::router::no_shard::tests::ok;
 use crate::router::service::tests::{
-    FakeShard, Task, answer, drop_call, expected, serving, serving_and_closing, start,
+    Client, FakeShard, Response, Task, answer, client_of, drop_call, expected, serving,
+    serving_and_closing, start,
 };
 use crate::router::shards::Entry;
 use crate::router::stream::ShardEnd;

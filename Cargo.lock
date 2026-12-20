@@ -1326,9 +1326,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.8.1"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cb8bc5b68327978b07180b76aa0eb9518bbcb10adbf17cf7ff1c0b40197a614"
+checksum = "2fd32f932e6e18d2160d060d20346df548653fec69fba9e517f6c2d499f06e58"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1930,11 +1930,11 @@ dependencies = [
  "compio-dst-io",
  "compio-dst-tls",
  "compio-io",
+ "compio-sim",
  "compio-tls",
  "crc-fast",
  "futures-io",
  "grpc-compio",
- "h2",
  "http",
  "http-body-util",
  "hyper",
@@ -1978,7 +1978,7 @@ dependencies = [
  "compio-sim",
  "compio-sim-buggify",
  "futures-io",
- "h2",
+ "grpc-compio",
  "http",
  "jsonwebtoken",
  "nanometer",

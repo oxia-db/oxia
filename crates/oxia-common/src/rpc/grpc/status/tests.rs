@@ -12,13 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
-
-use std::hint::black_box;
-
-#[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
-
 use super::*;
 
 /// Every code, with its number and its name, as grpc-go 1.85's
@@ -44,28 +37,6 @@ const GO_CODES: &[(Code, u32, &str)] = &[
 ];
 
 /// Messages, and their `grpc-message`, as a run of grpc-go 1.85's
-/// `encodeGrpcMessage` wrote them.
-const GO_ENCODED_MESSAGES: &[(&str, &str)] = &[
-    ("", ""),
-    ("key not found", "key not found"),
-    ("%", "%25"),
-    ("a%b", "a%25b"),
-    ("~", "~"),
-    (" ", " "),
-    ("\u{1f}", "%1F"),
-    ("\u{7f}", "%7F"),
-    ("\t", "%09"),
-    ("\n", "%0A"),
-    ("\r\n", "%0D%0A"),
-    ("\0", "%00"),
-    ("\u{e9}", "%C3%A9"),
-    ("\u{2603}", "%E2%98%83"),
-    ("\u{1f600}", "%F0%9F%98%80"),
-    ("\u{fffd}", "%EF%BF%BD"),
-    ("\u{2028}", "%E2%80%A8"),
-    ("\u{80}", "%C2%80"),
-    ("oxia \u{2028} x%", "oxia %E2%80%A8 x%25"),
-];
 
 #[test]
 fn test_code_numbers_and_names() {
@@ -109,40 +80,6 @@ fn test_status_with_detail() {
     );
 }
 
-/// A status with details has the `google.rpc.Status` of its code, its message
-/// and its details, in base64 without padding. The tests of Oxia's errors
-/// check the values against Go's.
-#[test]
-fn test_encode_details() {
-    assert_eq!(encode_details(&Status::new(Code::Aborted, "x")), None);
-    let detail = detail("a/b", &[1, 2]);
-    let status = Status::new(Code::Aborted, "x").with_detail(detail.clone());
-    let encoded = encode_details(&status).unwrap();
-    // Sixteen bytes, which base64 with padding would end with "=="
-    let bytes = STANDARD_NO_PAD.decode(&encoded).unwrap();
-    assert_eq!(bytes.len(), 16);
-    let decoded = oxia_proto::google::rpc::Status::decode_from_slice(&bytes).unwrap();
-    assert_eq!(decoded.code, Code::Aborted as i32);
-    assert_eq!(decoded.message, "x");
-    assert_eq!(decoded.details, [detail]);
-}
-
-#[test]
-fn test_encode_message() {
-    for &(message, encoded) in GO_ENCODED_MESSAGES {
-        assert_eq!(encode_message(message), encoded, "{message:?}");
-    }
-}
-
-#[test]
-#[cfg(not(target_env = "msvc"))]
-fn test_encode_message_borrows_a_printable_message() {
-    let message = "oxia: key not found ~ !";
-    let (n, encoded) = allocated_bytes(|| encode_message(black_box(message)));
-    assert_eq!(n, 0);
-    assert!(matches!(encoded, Cow::Borrowed(m) if m == message));
-}
-
 /// A detail that holds `value` as a message of the type at `type_url`.
 fn detail(type_url: &str, value: &[u8]) -> Any {
     Any {
@@ -150,45 +87,6 @@ fn detail(type_url: &str, value: &[u8]) -> Any {
         value: Bytes::copy_from_slice(value),
         ..Default::default()
     }
-}
-
-#[test]
-fn test_decode_message() {
-    for &(message, encoded) in GO_ENCODED_MESSAGES {
-        assert_eq!(decode_message(encoded.as_bytes()), message, "{encoded:?}");
-    }
-    for (value, decoded) in [
-        ("", ""),
-        ("100%", "100%"),
-        ("100%2", "100%2"),
-        ("%zz", "%zz"),
-        ("%FF", "\u{fffd}"),
-    ] {
-        assert_eq!(decode_message(value.as_bytes()), decoded, "{value:?}");
-    }
-}
-
-#[test]
-fn test_decode_details() {
-    let detail = detail("a/b", &[1, 2]);
-    let status = Status::new(Code::Aborted, "x").with_detail(detail);
-    let encoded = encode_details(&status).unwrap();
-    let encoded = encoded.as_bytes();
-    let decoded = decode_details(Code::Aborted, "y".to_owned(), &[encoded]);
-    assert_eq!(decoded, status);
-    let plain = Status::new(Code::Aborted, "y");
-    for details in [&[][..], &[encoded, encoded], &[b"a"], &[b"AAAA"]] {
-        let decoded = decode_details(Code::Aborted, "y".to_owned(), details);
-        assert_eq!(decoded, plain, "{details:?}");
-    }
-    let mismatch = decode_details(Code::NotFound, "y".to_owned(), &[encoded]);
-    assert_eq!(mismatch.code(), Code::Internal);
-    assert!(
-        mismatch
-            .message()
-            .starts_with("grpc-status-details-bin mismatch: grpc-status=NotFound"),
-        "{mismatch}"
-    );
 }
 
 #[test]
@@ -202,7 +100,7 @@ fn test_code_of() {
 
 /// A status goes to grpc-compio and back with its code, its message and its
 /// details; details that aren't the `google.rpc.Status` of its code are left
-/// out, as `decode_details` leaves out those that don't decode.
+/// out.
 #[test]
 fn test_status_from_compio() {
     let plain = Status::new(Code::Aborted, "x");

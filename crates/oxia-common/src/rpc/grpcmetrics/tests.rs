@@ -23,8 +23,8 @@ use oxia_runtime::allocation::allocated_bytes;
 use super::*;
 use crate::metric::gather;
 use crate::rpc::auth::{AuthError, Authenticated, AuthenticationProvider};
+use crate::rpc::connection::Connection;
 use crate::rpc::connection::tests::{run, until};
-use crate::rpc::connection::{Connection, TcpDialer};
 use crate::rpc::grpc::Status;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service};
 
@@ -39,7 +39,7 @@ const CANCELED_CALL: &str = "/grpc.testing.TestService/CanceledCall";
 const UNOPENED_CALL: &str = "/grpc.testing.TestService/UnopenedCall";
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_unary() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -60,7 +60,7 @@ fn test_unary() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_server_stream() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -99,7 +99,7 @@ fn test_server_stream() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_bidi_stream() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -127,7 +127,7 @@ fn test_bidi_stream() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_unauthenticated() {
     run(|runtime| async move {
         let provider: Rc<dyn AuthenticationProvider> = Rc::new(RejectingProvider);
@@ -142,15 +142,7 @@ fn test_unauthenticated() {
         );
         let server = server.await.unwrap();
         let target = format!("127.0.0.1:{}", server.port());
-        let connection = Connection::new(
-            &runtime,
-            &target,
-            None,
-            None,
-            Rc::new(|_| {}),
-            Rc::new(TcpDialer),
-        )
-        .unwrap();
+        let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {})).unwrap();
 
         let stream = connection
             .new_stream(
@@ -171,17 +163,10 @@ fn test_unauthenticated() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_stream_that_doesnt_open() {
     run(|runtime| async move {
-        let connection = Connection::new(
-            &runtime,
-            "127.0.0.1:1",
-            None,
-            None,
-            Rc::new(|_| {}),
-            Rc::new(TcpDialer),
-        );
+        let connection = Connection::new(&runtime, "127.0.0.1:1", None, None, Rc::new(|_| {}));
         let connection = connection.unwrap();
         let timeout = Some(Duration::ZERO);
         let opened = connection.new_stream(
@@ -198,7 +183,7 @@ fn test_stream_that_doesnt_open() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_stream_that_expires() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -230,7 +215,7 @@ fn test_stream_that_expires() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_stream_that_the_client_cancels() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -411,22 +396,14 @@ async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
     let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
     let server = server.await.unwrap();
     let target = format!("127.0.0.1:{}", server.port());
-    let connection = Connection::new(
-        runtime,
-        &target,
-        None,
-        None,
-        Rc::new(|_| {}),
-        Rc::new(TcpDialer),
-    )
-    .unwrap();
+    let connection = Connection::new(runtime, &target, None, None, Rc::new(|_| {})).unwrap();
     (server, connection)
 }
 
 struct TestService;
 
 impl Service for TestService {
-    async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+    async fn call(&self, mut call: Call) -> Status {
         let method = call.method().to_owned();
         let served = async {
             match method.as_str() {

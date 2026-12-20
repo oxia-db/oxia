@@ -320,7 +320,7 @@ fn test_start_closes_connections_in_error() {
 /// An accept that fails for good stops the serving, which logs it: here on a
 /// socket that doesn't listen.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, on the system's sockets")]
 fn test_accept_loop_stops_when_an_accept_fails_for_good() {
     crate::rpc::connection::tests::logging(|| {
         Runtime::block_on_compio(async |runtime| {

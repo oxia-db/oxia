@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use oxia_runtime::Runtime;
 
-use crate::rpc::connection::{Connection, ConnectionFailureCallback, Dialer, TcpDialer};
+use crate::rpc::connection::{Connection, ConnectionFailureCallback};
 use crate::rpc::grpc::Status;
 use crate::rpc::metadata::MetadataValueSupplier;
 use crate::security::ClientTlsConfig;
@@ -51,7 +51,6 @@ pub struct ClientPool {
     connections: Rc<RefCell<BTreeMap<String, Rc<Connection>>>>,
     tls: Option<ClientTlsConfig>,
     metadata: Option<MetadataValueSupplier>,
-    dialer: Rc<dyn Dialer>,
 }
 
 impl fmt::Debug for ClientPool {
@@ -78,16 +77,7 @@ impl ClientPool {
             connections: Rc::default(),
             tls,
             metadata,
-            dialer: Rc::new(TcpDialer),
         }
-    }
-
-    /// The pool, whose connections reach their servers through `dialer`, in
-    /// place of [`TcpDialer`], as grpc-go's `WithContextDialer`.
-    #[must_use]
-    pub fn with_dialer(mut self, dialer: Rc<dyn Dialer>) -> Self {
-        self.dialer = dialer;
-        self
     }
 
     /// Closes every connection of the pool, as Go's `Close`.
@@ -129,7 +119,6 @@ impl ClientPool {
             self.tls.clone(),
             self.metadata.clone(),
             self.remove_connection_callback(),
-            Rc::clone(&self.dialer),
         )?;
         let mut connections = self.connections.borrow_mut();
         connections.insert(target.to_owned(), Rc::clone(&connection));

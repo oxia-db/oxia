@@ -164,17 +164,19 @@ fn test_calls_between_threads() {
                 let (runtime, router) = (runtime.clone(), core.public(false));
                 async move {
                     let client = connect(&runtime, router).await;
-                    // The assignments may not have arrived yet
-                    let mut stream = loop {
+                    // The assignments may not have arrived yet, which ends
+                    // the call: ask again
+                    let last = leading(&(VERSIONS - 1).to_string());
+                    'calls: loop {
                         let (response, _send) =
                             start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b""]).await;
-                        let response = response.await.unwrap();
-                        if !response.headers().contains_key("grpc-status") {
-                            break Client::new(response.into_body());
+                        let mut stream = Client::of(response);
+                        while let Some(assignments) = stream.next().await {
+                            if assignments == last {
+                                break 'calls;
+                            }
                         }
-                    };
-                    let last = leading(&(VERSIONS - 1).to_string());
-                    while stream.next().await.unwrap() != last {}
+                    }
                 }
             })
         });

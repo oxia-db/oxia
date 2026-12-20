@@ -225,7 +225,7 @@ fn test_health_cmd_rejects_invalid_target() {
 struct FakeHealth;
 
 impl Service for FakeHealth {
-    async fn call<'a>(&'a self, mut call: Call<'a>) -> Status {
+    async fn call(&self, mut call: Call) -> Status {
         let request = call.requests.single().await.unwrap();
         let request = HealthCheckRequest::decode_from_slice(&request).unwrap();
         let status = match request.service.as_str() {
