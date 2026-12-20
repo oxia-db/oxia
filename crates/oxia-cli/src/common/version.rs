@@ -25,7 +25,7 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Info {
-    version: &'static str,
+    pub(crate) version: &'static str,
     commit: &'static str,
     commit_time: &'static str,
     rust_version: &'static str,

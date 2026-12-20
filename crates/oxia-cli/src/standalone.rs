@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::builder::{PossibleValue, TypedValueParser};
@@ -24,6 +24,7 @@ use oxia_dataserver::option::Options;
 use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
 use oxia_proto::replication::KeySortingType;
 
+use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
 use crate::server::catch_signals;
 
@@ -76,10 +77,16 @@ pub(crate) struct Cmd {
 }
 
 impl Cmd {
-    pub(crate) fn exec(&self) -> io::Result<()> {
+    /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
+    /// its banner to the output that `banner` opens, if any.
+    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+        let config = self.config();
+        if let Some(out) = banner {
+            print_banner(&mut out(), &config.data_server_options);
+        }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let standalone = Standalone::new(self.config()).map_err(io::Error::other)?;
+        let standalone = Standalone::new(config).map_err(io::Error::other)?;
         tracing::info!(
             public_port = standalone.public_port(),
             wal_dir = %self.wal_dir.display(),
@@ -116,6 +123,21 @@ impl Cmd {
             key_sorting: self.key_sorting,
         }
     }
+}
+
+fn print_banner(out: &mut impl Write, options: &Options) {
+    let fields = vec![
+        Field::new("Component", "STANDALONE"),
+        Field::new("Public Endpoint", &options.server.public.bind_address),
+        banner::metrics_field(&options.observability.metric),
+        banner::pprof_field(),
+        Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
+        Field::new(
+            "Data Dir",
+            options.storage.database.dir.display().to_string(),
+        ),
+    ];
+    banner::print(out, Info::current().version, fields);
 }
 
 /// The error of a key sorting that isn't one, as Go's `ParseKeySortingType`.
