@@ -35,13 +35,25 @@ use super::*;
 const GOLDEN: [(Codec, &[u8], &[u8]); 2] = [
     (
         Codec::V1,
-        include_bytes!("../../../../../oxiad/dataserver/wal/codec/testdata/0.txn"),
-        include_bytes!("../../../../../oxiad/dataserver/wal/codec/testdata/0.idx"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../oxiad/dataserver/wal/codec/testdata/0.txn"
+        )),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../oxiad/dataserver/wal/codec/testdata/0.idx"
+        )),
     ),
     (
         Codec::V2,
-        include_bytes!("../../../../../oxiad/dataserver/wal/codec/testdata/0.txnx"),
-        include_bytes!("../../../../../oxiad/dataserver/wal/codec/testdata/0.idxx"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../oxiad/dataserver/wal/codec/testdata/0.txnx"
+        )),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../oxiad/dataserver/wal/codec/testdata/0.idxx"
+        )),
     ),
 ];
 

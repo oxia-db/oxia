@@ -21,8 +21,9 @@ just docker           # Build Docker image (oxia:latest)
 just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
-just rust-lint        # Run clippy on the Rust workspace with -D warnings, and rust-module-files
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files and rust-source-files
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only
+just rust-source-files # Check the size of the Rust files, and where their tests and test data are
 just rust-test        # Run the Rust tests
 ```
 
@@ -126,6 +127,36 @@ it.
 - **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
   methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
   tests named after the Go test that they port.
+
+### Files and tests
+
+Each file stays small enough to read whole, and the tests stay apart from the code:
+
+- **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
+  license header and docs included. A test file is a `tests.rs`, or a file under a `tests/` directory.
+- **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
+  `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
+  module, and the tests keep their Go names.
+- **Tests follow their code**: the tests of `bar.rs` are in `bar/tests.rs` (`#[cfg(test)] mod tests;`), so each
+  submodule of a split brings its own. Tests that outgrow 800 lines, e.g. those of a whole module through its API,
+  become `bar/tests/mod.rs`, which holds declarations only, with a file per behavior (`bar/tests/<behavior>.rs`)
+  and the shared fixtures in `bar/tests/fixtures.rs`. For Rust, these replace the rule against test files per
+  feature in "Test Structure".
+- **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
+  to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
+- **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
+  `pub(crate)`, and never `pub` for a split.
+- **Test paths**: a move that changes the path of a ported test updates `crates/ledger.toml`.
+- **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
+  `crates/<crate>/testdata/<module path>/`, loaded with
+  `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
+  tests share byte for byte stays in the Go tree, its single source, loaded with
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
+- **Checked in CI**: `just rust-source-files` checks the size, the inline tests and the test data, and
+  `just rust-lint` and CI run it. The files that predate the rules are listed, one per line and sorted by path,
+  in `crates/file-size-allowlist.txt` and `crates/inline-tests-allowlist.txt`: a listed file may shrink, never
+  grow, and leaves the list once it fits (`just rust-source-files --update` lowers the numbers). Split a file
+  rather than add it to a list.
 
 ## Changes
 

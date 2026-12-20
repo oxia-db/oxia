@@ -220,8 +220,9 @@ each change (D27).
   waits for it, then fails. The job's compiler is pinned, since the number moves between
   compiler versions.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
-  simulation with a new seed, and the ledger check. A job with both builds: the golden
-  files, the bytes of a write, the mixed clusters, Maelstrom. Longer
+  simulation with a new seed, the ledger check, and the size and layout of the files
+  (`just rust-source-files`). A job with both builds: the golden files, the bytes of a
+  write, the mixed clusters, Maelstrom. Longer
   simulations and Maelstrom runs go nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
   the races it looks for inside a shard, and leaves the queues between cores. These are

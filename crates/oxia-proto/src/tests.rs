@@ -34,7 +34,10 @@ use crate::replication::{Feature, KeySortingType, LogEntry};
 
 /// The messages that a data server keeps in its log and its database, as the Go
 /// code encodes them, written by `TestStoredMessagesGolden` in `proto_test.go`.
-const GOLDEN: &str = include_str!("../../../common/proto/testdata/stored_messages.golden");
+const GOLDEN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../common/proto/testdata/stored_messages.golden"
+));
 
 /// A line of [`GOLDEN`]: the message's full name, the case, and its encoding.
 type Golden = (&'static str, &'static str, Vec<u8>);

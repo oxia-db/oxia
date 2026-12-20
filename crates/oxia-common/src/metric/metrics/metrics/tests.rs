@@ -27,12 +27,12 @@ use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
 /// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
-/// same metrics recorded the same way: testdata/go-metrics.txt, with Go's unit
-/// `count`, which the official exporter leaves out, in the name. The samples
-/// are the same as Prometheus keeps them: the text differs only in the labels
-/// with an empty value, the scope's version and schema, which Prometheus drops,
-/// the order of the labels, and the bounds of the buckets, written as Rust
-/// writes a float, `1000000` where Go writes `1e+06`.
+/// same metrics recorded the same way: testdata/metric/metrics/go-metrics.txt,
+/// with Go's unit `count`, which the official exporter leaves out, in the name.
+/// The samples are the same as Prometheus keeps them: the text differs only in
+/// the labels with an empty value, the scope's version and schema, which
+/// Prometheus drops, the order of the labels, and the bounds of the buckets,
+/// written as Rust writes a float, `1000000` where Go writes `1e+06`.
 #[test]
 fn test_gather_matches_go() {
     let shard = labels_for_shard("default", 3);
@@ -93,7 +93,10 @@ fn test_gather_matches_go() {
     let text = gather();
 
     let actual = samples(&text);
-    for sample in samples(include_str!("../testdata/go-metrics.txt")) {
+    for sample in samples(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testdata/metric/metrics/go-metrics.txt"
+    ))) {
         assert!(actual.contains(&sample), "missing {sample:?} in:\n{text}");
     }
     let target = text

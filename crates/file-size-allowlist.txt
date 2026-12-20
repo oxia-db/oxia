@@ -1,0 +1,57 @@
+# The Rust files over the size limits that .github/scripts/rust/source-files.sh
+# checks (CLAUDE.md, "Files and tests"): 500 lines for code, 800 for tests.
+# Each line is a file's path, then the most lines it may have; one file per
+# line, sorted by path (LC_ALL=C). A file may shrink, never grow, and leaves
+# the list once it fits: `just rust-source-files --update` lowers the numbers.
+# Never add a file: split it.
+#
+# The HTTP/2 transport stays until the move onto compio-sim removes it:
+# rpc/connection.rs, rpc/connection/tests.rs, rpc/grpc_server/grpc_server.rs,
+# rpc/grpc_server/grpc_server/tests.rs and rpc/grpc_server/listener/tests.rs
+# in oxia-common.
+
+crates/oxia-common/src/rpc/connection.rs 1596
+crates/oxia-common/src/rpc/connection/tests.rs 2003
+crates/oxia-common/src/rpc/grpc.rs 690
+crates/oxia-common/src/rpc/grpc_server/grpc_server.rs 674
+crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1100
+crates/oxia-common/src/rpc/grpc_server/listener.rs 671
+crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1295
+crates/oxia-common/src/security.rs 559
+crates/oxia-dataserver/src/controller/follow/follower_controller.rs 1544
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests.rs 3500
+crates/oxia-dataserver/src/controller/lead/follower_cursor.rs 821
+crates/oxia-dataserver/src/controller/lead/follower_cursor/tests.rs 1040
+crates/oxia-dataserver/src/controller/lead/leader_controller.rs 2483
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests.rs 5442
+crates/oxia-dataserver/src/controller/lead/quorum_ack_tracker/tests.rs 827
+crates/oxia-dataserver/src/controller/lead/secondary_indexes.rs 1020
+crates/oxia-dataserver/src/controller/lead/secondary_indexes/tests.rs 2825
+crates/oxia-dataserver/src/controller/lead/session_manager.rs 674
+crates/oxia-dataserver/src/controller/lead/session_manager/tests.rs 2099
+crates/oxia-dataserver/src/controller/lead/split_deferred_filter/tests.rs 1199
+crates/oxia-dataserver/src/controller/shards_director.rs 553
+crates/oxia-dataserver/src/db/db.rs 2142
+crates/oxia-dataserver/src/db/db/tests.rs 4882
+crates/oxia-dataserver/src/db/kvstore/kvstore.rs 1474
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests.rs 3391
+crates/oxia-dataserver/src/db/notifications/notifications.rs 746
+crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115
+crates/oxia-dataserver/src/internal_rpc_server/tests.rs 1141
+crates/oxia-dataserver/src/public_rpc_server.rs 505
+crates/oxia-dataserver/src/public_rpc_server/tests.rs 1294
+crates/oxia-dataserver/src/router/no_shard/tests.rs 973
+crates/oxia-dataserver/src/router/service/tests.rs 1498
+crates/oxia-dataserver/src/router/stream.rs 581
+crates/oxia-dataserver/src/router/stream/tests.rs 819
+crates/oxia-dataserver/src/rpc/rpc_provider/tests.rs 858
+crates/oxia-dataserver/src/server.rs 1495
+crates/oxia-dataserver/src/server/tests.rs 2244
+crates/oxia-dataserver/src/wal/log.rs 873
+crates/oxia-dataserver/src/wal/log/tests.rs 2054
+crates/oxia-dataserver/src/wal/readwrite_segment.rs 625
+crates/oxia-dataserver/src/wal/readwrite_segment/tests.rs 1191
+crates/oxia-runtime/src/sim.rs 677
+crates/oxia-testing/src/maelstrom/grpc_provider.rs 630
+crates/oxia-testing/src/maelstrom/grpc_provider/tests.rs 1013
+crates/oxia-testing/src/maelstrom/messages.rs 641
