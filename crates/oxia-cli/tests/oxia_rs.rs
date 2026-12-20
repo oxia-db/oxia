@@ -300,6 +300,15 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
         stderr.starts_with("Error: ") && stderr.contains("unknown service"),
         "{stderr}"
     );
+    // A local server is never behind the proxy of the environment
+    for variable in ["HTTPS_PROXY", "HTTP_PROXY"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
+            .args(["health", "--host=127.0.0.1", &port])
+            .env(variable, "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{variable}: {out:?}");
+    }
     server.stop("TERM");
 
     let out = health(&[]);

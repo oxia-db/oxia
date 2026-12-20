@@ -61,7 +61,7 @@ use crate::rpc::grpc::{
 };
 use crate::rpc::grpcmetrics::{self, MethodMetrics, RpcType};
 use crate::rpc::metadata::{MetadataValueSupplier, with_outgoing_metadata};
-use crate::rpc::tcp;
+use crate::rpc::{proxy, tcp};
 use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
@@ -617,7 +617,7 @@ impl TcpDialer {
                     .domain_name(tls.server_name.clone());
             endpoint = endpoint.tls_config(config)?;
         }
-        tcp::dial_with_go_keepalive(endpoint)
+        tcp::dial_with_go_keepalive(proxy::connect_as_go(endpoint))
             .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)
             .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
