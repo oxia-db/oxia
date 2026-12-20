@@ -45,7 +45,9 @@ pub type CommitOffset = Rc<dyn Fn() -> i64>;
 /// truncation lock, a method waits for its turn: the appends, a truncation, a
 /// clear and the close take turns, one at a time; the reads and the syncs run
 /// beside the appends and beside each other, but not beside a truncation, a
-/// clear or the close, which wait for them to end.
+/// clear or the close, which wait for them to end. Without
+/// [`Options::sync_data`], an append that rolls a segment over closes it in a
+/// turn of the syncs, as a sync would.
 pub struct Wal<F: Fs> {
     pub(super) fs: F,
     pub(super) runtime: Runtime,
@@ -70,6 +72,8 @@ pub struct Wal<F: Fs> {
 
 pub(super) struct State<F: Fs> {
     pub(super) current: Option<Rc<ReadWriteSegment<F>>>,
+    /// The segments rolled over, oldest first, not handed over to `read_only`
+    /// yet: until their records are in their files, the reads find them here.
     pub(super) pending_close: Vec<Rc<ReadWriteSegment<F>>>,
     pub(super) read_only: Rc<ReadOnlySegments<F>>,
     pub(super) first_offset: i64,

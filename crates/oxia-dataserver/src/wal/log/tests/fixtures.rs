@@ -244,6 +244,20 @@ pub(in crate::wal::log) async fn fill_segment(wal: &Wal<SimFs>) -> i64 {
     offset
 }
 
+/// Fills the segment as [`fill_segment`] does, without syncing the entries:
+/// the segment holds their records, and its file doesn't yet.
+pub(in crate::wal::log) async fn fill_segment_unsynced(wal: &Wal<SimFs>) -> i64 {
+    let mut offset = wal.state.borrow().last_appended + 1;
+    let len = entry(offset, PAYLOAD).encoded_len() as usize;
+    while wal.current().unwrap().has_space(len) {
+        wal.append_async(&entry(offset, PAYLOAD), None)
+            .await
+            .unwrap();
+        offset += 1;
+    }
+    offset
+}
+
 pub(in crate::wal::log) fn wal_metric(name: &str, namespace: &str) -> Option<f64> {
     let namespace = format!("oxia_namespace=\"{namespace}\"");
     metric::gather().lines().find_map(|line| {
