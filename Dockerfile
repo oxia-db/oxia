@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM golang:1.27-alpine AS build
 
-RUN apk add --no-cache make git build-base bash
+RUN apk add --no-cache just git build-base bash
 
 WORKDIR /src/oxia
 
@@ -41,7 +41,7 @@ COPY . .
 # Build using cache mounts for build cache and module cache
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    make
+    just build
 
 FROM alpine:3.22 AS runtime
 

@@ -8,14 +8,21 @@ Oxia is a distributed metadata store and coordination system written in Go, desi
 
 ## Build Commands
 
+The tasks are recipes of the [`justfile`](justfile), run with [just](https://github.com/casey/just)
+(`brew install just`, `cargo install just`, or see its
+[installation guide](https://just.systems/man/en/packages.html)). `just` lists them all.
+
 ```bash
-make build          # Build bin/oxia binary
-make test           # Run all tests with coverage and race detection
-make lint           # Run golangci-lint across all workspace modules
-make proto          # Regenerate gRPC code from .proto files
-make docker         # Build Docker image (oxia:latest)
-make license-check  # Verify copyright headers
-make license-format # Auto-format copyright headers
+just build            # Build bin/oxia binary
+just test             # Run all tests with coverage and race detection
+just lint             # Run golangci-lint across all workspace modules
+just proto            # Regenerate gRPC code from .proto files
+just docker           # Build Docker image (oxia:latest)
+just license-check    # Verify copyright headers
+just license-format   # Auto-format copyright headers
+just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
+just rust-lint        # Run clippy on the Rust workspace with -D warnings
+just rust-test        # Run the Rust tests
 ```
 
 ## Running a Single Test
@@ -74,8 +81,8 @@ Key components:
 The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
 [Google Rust style guide](https://google.github.io/styleguide/rustguide.html):
 
-- Format with `cargo fmt --all`; CI checks the format with stable rustfmt. The guide's unstable rustfmt
-  options are reviewed by convention, not enforced: one `use` per module (`imports_granularity = "Module"`),
+- Format with `just rust-fmt` (`cargo fmt --all`); CI checks the format with stable rustfmt. The guide's unstable
+  rustfmt options are reviewed by convention, not enforced: one `use` per module (`imports_granularity = "Module"`),
   lowercase hex literals (`hex_literal_case = "Lower"`), and formatted macro matchers
   (`format_macro_matchers = true`).
 - The rules that clippy can check are lints in `[workspace.lints.clippy]` (`Cargo.toml`) and `clippy.toml`;
@@ -130,7 +137,7 @@ The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
 ## Validation
 
 - Add a regression test to every bug fix.
-- Report the checks that actually ran and their results, e.g. `make test` and `make lint`, and the checks that were
+- Report the checks that actually ran and their results, e.g. `just test` and `just lint`, and the checks that were
   skipped.
 - Verify the cause of a failure before calling it unrelated to the change.
 
@@ -191,7 +198,7 @@ Only when none of these fit should you add shared mutable state, and then make o
 
 Protocol buffer definitions are in `common/proto/`. After modifying `.proto` files:
 ```bash
-make proto
+just proto
 ```
 
 Requires: `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-go-vtproto`

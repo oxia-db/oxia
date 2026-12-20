@@ -43,7 +43,7 @@ The kinds of tests, and what each relies on:
 | End to end | `tests/coordinator`, `tests/control`, `tests/client`, `tests/security` | Data servers and a coordinator started in the test's own process. |
 | Scenarios in text | `tests/kvscript`, with `testdata/{common,hierarchical,natural}` | A standalone server in process, and `cockroachdb/datadriven`. |
 | Maelstrom | `oxiad/maelstrom`, the `lin-kv` workload with partitions, on every pull request | The data server with Maelstrom's messages in place of gRPC. |
-| The model | `tlaplus/OxiaReplication.tla` | TLC, by hand (`make tla`): no CI job runs it. |
+| The model | `tlaplus/OxiaReplication.tla` | TLC, by hand (`just tla`): no CI job runs it. |
 
 Two facts shape the conversion. Only five test files use the fake clock
 (`common/time.MockedClock`); the rest wait in real time, with about 230 `Eventually`

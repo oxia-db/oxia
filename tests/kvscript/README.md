@@ -172,14 +172,14 @@ retried by the test adapter.
 From the repository root:
 
 ```sh
-make test-kv
+just test-kv
 go test -v -timeout 10m ./tests/kvscript/...
 go test -v ./tests/kvscript/... -run 'TestKVScripts/natural/shards-4/cas$'
 go test -v ./tests/kvscript/... -run 'TestKVClusterScripts/natural/shards-4/follower_catchup$'
 ```
 
-`make test-kv` enables race detection. The suite is also included in the existing
-`make test` and CI through `./tests/...`.
+`just test-kv` enables race detection. The suite is also included in the existing
+`just test` and CI through `./tests/...`.
 
 Files in `testdata/common` run with both hierarchical and natural sorting, each
 with one and four shards. Sorting-specific fixtures live in
