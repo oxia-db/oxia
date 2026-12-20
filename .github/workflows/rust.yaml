@@ -113,6 +113,24 @@ jobs:
           cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       - run: just rust-test
 
+  # The tests' ledger (docs/rust/5-testing.md §2). It builds the tests twice,
+  # normal and simulated, as some are in one of the builds only.
+  ledger:
+    name: Tests' ledger
+    runs-on: cncf-ubuntu-4-16-x86
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The history, for the Go tests at the baseline commit
+          fetch-depth: 0
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      # target holds both builds, the simulated one in target/sim
+      - uses: Swatinem/rust-cache@v2
+      - run: just rust-ledger
+
   # The workspace under compio-sim (`--cfg compio_sim`, docs/rust/5-testing.md):
   # clippy here, the tests built once by sim-build and run in shards by sim.
   sim-check:

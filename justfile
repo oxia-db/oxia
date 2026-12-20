@@ -350,6 +350,22 @@ sim-shard first seeds *args=sim_tests:
 sim-replay seed *args:
     {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo test --workspace --locked -- {{ args }}
 
+# The tests' ledger, tests/compat/ledger.toml (docs/rust/5-testing.md §2): each
+# Go test of a package that has a table, at the baseline commit of Cargo.toml,
+# has an entry, and each Rust test that it names exists. A Rust test can be in
+# one build only: on Linux alone, under compio-sim alone, or outside it alone.
+# So it lists the tests of the normal and the simulated builds, and runs on
+# Linux only, as the simulated build does. It reads the Go tests with git, at
+# the baseline, which a shallow clone lacks.
+
+# Check the tests' ledger against the Go tests and the Rust tests, on Linux
+rust-ledger:
+    @mkdir -p target/sim
+    cargo test --workspace --locked --no-run --message-format=json-render-diagnostics > target/test-build.json
+    {{ sim_env }} cargo test --workspace --locked --no-run --message-format=json-render-diagnostics \
+        > target/sim/test-build.json
+    python3 .github/scripts/rust/ledger.py target/test-build.json target/sim/test-build.json
+
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
     cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs

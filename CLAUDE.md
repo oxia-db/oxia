@@ -26,6 +26,7 @@ just rust-module-files # Check that lib.rs and mod.rs hold declarations only
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
 just rust-test        # Run the Rust tests
+just rust-ledger      # Check the tests' ledger against the Go tests of the baseline and the Rust tests (Linux)
 ```
 
 ## Running a Single Test
@@ -148,7 +149,8 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
   `pub(crate)`, and never `pub` for a split.
-- **Test paths**: a move that changes the path of a ported test updates `tests/compat/ledger.toml`.
+- **Test paths**: a move that changes the path of a ported test updates `tests/compat/ledger.toml`, which
+  `just rust-ledger` checks, on Linux.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
   `crates/<crate>/testdata/<module path>/`, loaded with
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go

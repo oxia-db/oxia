@@ -62,9 +62,14 @@ point a test at a server that is already running.
   asserts doesn't: the same inputs, the same expected values, the same error codes.
 - **A ledger.** A file, `tests/compat/ledger.toml`, lists every Go test function of
   the baseline commit with one of two states: ported, with the name of the Rust
-  test, or not applicable, with the reason. CI fails when a Go test of the baseline has no entry. It is the test half of
-  following `main` ([compatibility](4-compatibility.md) §6): a Go change that adds a
-  test adds a line that is owed.
+  test, or not applicable, with the reason. CI fails when a Go test of the baseline
+  has no entry in its package's table, nor an `# Owed` comment, and when a Rust test
+  that the ledger names isn't among those that `cargo test -- --list` lists
+  (`just rust-ledger`). Some Rust tests build on Linux alone, some under compio-sim
+  alone and some outside it alone, so the check lists the tests of the normal and the
+  simulated builds, on Linux. It is the test half of following `main`
+  ([compatibility](4-compatibility.md) §6): a Go change that adds a test adds a line
+  that is owed.
 - **With its source file.** A Go source file and its `_test.go` are ported in one
   change ([implementation plan](implementation-plan.md) §1).
 - **The Go tests go in the end** (D24). While the Go server is what ships, its tests
@@ -286,9 +291,9 @@ compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine
   (`sim_tests`), and a line counts as covered when either runs it: the tests that force
   a failpoint, and the simulated cluster, run in the simulated build only.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
-  simulation with a new seed, the ledger check, and the size and layout of the files
-  (`just rust-source-files`). A job with both builds: the golden files, the bytes of a
-  write, the mixed clusters, Maelstrom. Longer
+  simulation with a new seed, the ledger check (`just rust-ledger`), and the size and
+  layout of the files (`just rust-source-files`). A job with both builds: the golden
+  files, the bytes of a write, the mixed clusters, Maelstrom. Longer
   simulations and Maelstrom runs go nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
   the races it looks for inside a shard, and leaves the queues between cores. These are
