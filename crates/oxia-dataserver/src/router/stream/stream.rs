@@ -12,53 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The frames of a call that the router passes to the shard of the call, and
-//! back ([routing](../../../../../docs/rust/3-routing.md) §4, §8): the head
-//! of the call, its request messages, the end of its request, or its cancel,
-//! to the shard; its response messages, and its status, back; and the credit
-//! that each side grants the other.
-//!
-//! A call that the router passes on is a stream with two ends: the router's,
-//! [`CallerEnd`], on the core that accepted the call, and the shard's,
-//! [`ShardEnd`], on the core that runs the shard, which may be the same one.
-//! Each end reads its own half of the stream, which its core keeps in its
-//! [`Streams`]: the frames that came for it, and the credit that it has.
-//!
-//! What an end passes to the other goes into the other's half: at once if
-//! both are on one core, and else through the inbox of the other's core,
-//! which then does the same. So the two cases run the same code, and the
-//! cores share nothing but their inboxes.
-//!
-//! A router can be behind on where a shard runs
-//! ([`shards`](super::shards)): a core that gets a call for a shard that it
-//! doesn't run opens no end for it, and sends the call back.
-//!
-//! The credit bounds what a stream holds, in its halves and in the inboxes.
-//! The router reads a request message from the client only with the credit of
-//! the shard, in messages, so that the others keep their window in HTTP/2 and
-//! hold the client back. The shard sends a response only with the credit of
-//! the router, in bytes, which the router grants as HTTP/2 takes the
-//! responses: no message is copied, and no stream holds more than the credit
-//! and a message.
-
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
-use std::future::poll_fn;
-use std::mem;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Waker};
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::{Code, PREFIX_LEN, Status};
+use oxia_common::rpc::grpc::{PREFIX_LEN, Status};
 use oxia_runtime::Instant;
 use slotmap::{SecondaryMap, SlotMap, new_key_type};
 
-use super::inbox::{Sender, ToCore};
-use super::method::Method;
-
-#[cfg(test)]
-mod tests;
+use super::caller_end::CallerEnd;
+use super::shard_end::ShardEnd;
+use crate::router::inbox::{Sender, ToCore};
+use crate::router::method::Method;
 
 /// The credit that a stream starts with for its responses, in bytes: what
 /// grpc-go lets the `Send`s of a stream have on their way to the connection,
@@ -127,7 +95,7 @@ pub struct CoreId(pub usize);
 new_key_type! {
     /// A stream between two cores, or on one, as the core that accepted its
     /// call names it.
-    struct StreamId;
+    pub(super) struct StreamId;
 }
 
 /// What a core sends to another: something of a stream between the two.
@@ -148,7 +116,7 @@ enum Content {
 
 /// What an end of a stream passes to the half of the other.
 #[derive(Debug)]
-enum Passed {
+pub(super) enum Passed {
     ToShard(ToShard),
     /// Room for more responses, in bytes.
     ResponseCredit(i64),
@@ -166,12 +134,12 @@ enum Passed {
 /// [`take`](Self::take).
 #[derive(Debug)]
 pub struct Streams {
-    core: CoreId,
+    pub(super) core: CoreId,
     /// The senders to the inboxes of all the cores, in order. A core sends
     /// nothing to its own.
     inboxes: Vec<Sender<ToCore>>,
     /// The halves, by the core of the other end.
-    halves: Vec<RefCell<Halves>>,
+    pub(super) halves: Vec<RefCell<Halves>>,
 }
 
 impl Streams {
@@ -276,7 +244,7 @@ impl Streams {
     }
 
     /// Passes something to the half of the other end of `stream`, on `core`.
-    fn pass(&self, core: CoreId, stream: StreamId, passed: Passed) {
+    pub(super) fn pass(&self, core: CoreId, stream: StreamId, passed: Passed) {
         if core == self.core {
             self.halves(core).take(stream, passed);
         } else {
@@ -292,50 +260,50 @@ impl Streams {
         }));
     }
 
-    fn halves(&self, core: CoreId) -> RefMut<'_, Halves> {
+    pub(super) fn halves(&self, core: CoreId) -> RefMut<'_, Halves> {
         self.halves[core.0].borrow_mut()
     }
 }
 
 /// The halves, on a core, of its streams with another, or with itself.
 #[derive(Debug, Default)]
-struct Halves {
+pub(super) struct Halves {
     /// The halves of the routers, for calls to shards of the other core. The
     /// key of a half names its stream, and is never that of an earlier one,
     /// so what comes late for a stream that has ended finds no half.
-    callers: SlotMap<StreamId, CallerHalf>,
+    pub(super) callers: SlotMap<StreamId, CallerHalf>,
     /// The halves of the shards, for calls that the other core accepted,
     /// until the shard ends the call or the router cancels it.
-    shards: SecondaryMap<StreamId, ShardHalf>,
+    pub(super) shards: SecondaryMap<StreamId, ShardHalf>,
 }
 
 /// What a router reads of a stream.
 #[derive(Debug, Default)]
-struct CallerHalf {
-    frames: VecDeque<ToCaller>,
+pub(super) struct CallerHalf {
+    pub(super) frames: VecDeque<ToCaller>,
     /// Whether the last frame has come, read or not: the status, or the call
     /// that came back. The shard has no end then.
-    closed: bool,
+    pub(super) closed: bool,
     /// The request messages that the router may still pass on.
-    credit: u32,
+    pub(super) credit: u32,
     /// The credit of the responses that HTTP/2 has taken, until the router
     /// grants it.
-    taken: i64,
+    pub(super) taken: i64,
     /// The waker of the router's task, which waits for a frame or for credit.
-    waker: Option<Waker>,
+    pub(super) waker: Option<Waker>,
 }
 
 /// What a shard reads of a stream.
 #[derive(Debug)]
-struct ShardHalf {
-    frames: VecDeque<ToShard>,
+pub(super) struct ShardHalf {
+    pub(super) frames: VecDeque<ToShard>,
     /// The bytes of the responses that the shard may still send: below zero
     /// after a message that took more than was left.
-    credit: i64,
+    pub(super) credit: i64,
     /// The waker of the shard's task that waits for a frame.
-    reader: Option<Waker>,
+    pub(super) reader: Option<Waker>,
     /// The waker of the shard's task that waits for credit to send.
-    sender: Option<Waker>,
+    pub(super) sender: Option<Waker>,
 }
 
 impl Halves {
@@ -380,190 +348,8 @@ impl Halves {
     }
 }
 
-/// The router's end of a stream: the call that it passed to the shard.
-/// Dropped before the shard closes the stream, it cancels it.
-#[derive(Debug)]
-pub struct CallerEnd {
-    streams: Rc<Streams>,
-    /// The core of the shard.
-    core: CoreId,
-    stream: StreamId,
-}
-
-impl CallerEnd {
-    /// Waits for the shard to grant credit for a request message.
-    pub async fn credit(&self) {
-        poll_fn(|cx| {
-            let mut half = self.half();
-            if half.credit > 0 {
-                return Poll::Ready(());
-            }
-            register(&mut half.waker, cx);
-            Poll::Pending
-        })
-        .await;
-    }
-
-    /// Passes a request message to the shard, with one of its credit, which
-    /// [`credit`](Self::credit) has waited for.
-    pub fn send(&self, message: Bytes) {
-        self.half().credit -= 1;
-        self.pass(Passed::ToShard(ToShard::Message(message)));
-    }
-
-    /// Tells the shard that the client has sent all its request messages.
-    pub fn half_close(&self) {
-        self.pass(Passed::ToShard(ToShard::HalfClose));
-    }
-
-    /// The next frame of the shard: a response message, or the status that
-    /// ends the call. Or the call itself, which its core sent back, as the
-    /// only one.
-    pub async fn next(&self) -> ToCaller {
-        poll_fn(|cx| {
-            let mut half = self.half();
-            if let Some(frame) = half.frames.pop_front() {
-                return Poll::Ready(frame);
-            }
-            register(&mut half.waker, cx);
-            Poll::Pending
-        })
-        .await
-    }
-
-    /// Grants the shard `credit` more for its responses: that of a message
-    /// that HTTP/2 has taken ([`credit_of`]).
-    ///
-    /// It reaches the shard once half of what a stream starts with has been
-    /// taken, so that a call with short responses sends nothing back for
-    /// them, and the shard doesn't wait for a client that reads.
-    pub fn grant(&self, credit: i64) {
-        let mut half = self.half();
-        half.taken += credit;
-        if half.taken < RESPONSE_CREDIT / 2 {
-            return;
-        }
-        let credit = mem::take(&mut half.taken);
-        drop(half);
-        self.pass(Passed::ResponseCredit(credit));
-    }
-
-    fn half(&self) -> RefMut<'_, CallerHalf> {
-        RefMut::map(self.streams.halves(self.core), |halves| {
-            &mut halves.callers[self.stream]
-        })
-    }
-
-    fn pass(&self, passed: Passed) {
-        self.streams.pass(self.core, self.stream, passed);
-    }
-}
-
-impl Drop for CallerEnd {
-    fn drop(&mut self) {
-        let closed = self.half().closed;
-        self.streams.halves(self.core).callers.remove(self.stream);
-        if !closed {
-            self.pass(Passed::ToShard(ToShard::Cancel));
-        }
-    }
-}
-
-/// The shard's end of a stream: a call that a router passed to it.
-/// Dropped before [`close`](Self::close), it ends the call with `Internal`:
-/// a shard that stops serving its calls answers them as the Go server does.
-#[derive(Debug)]
-pub struct ShardEnd {
-    streams: Rc<Streams>,
-    /// The core of the router.
-    core: CoreId,
-    stream: StreamId,
-    head: Open,
-}
-
-impl ShardEnd {
-    /// The head of the call.
-    #[must_use]
-    pub fn head(&self) -> &Open {
-        &self.head
-    }
-
-    /// The next frame of the router: a request message, the end of the
-    /// request, or the cancel of the call, which comes before what the stream
-    /// still holds, and again after.
-    pub async fn next(&self) -> ToShard {
-        poll_fn(|cx| {
-            let Some(mut half) = self.half() else {
-                return Poll::Ready(ToShard::Cancel);
-            };
-            if let Some(frame) = half.frames.pop_front() {
-                return Poll::Ready(frame);
-            }
-            register(&mut half.reader, cx);
-            Poll::Pending
-        })
-        .await
-    }
-
-    /// Grants the router `credit` more request messages.
-    pub fn grant(&self, credit: u32) {
-        self.pass(Passed::RequestCredit(credit));
-    }
-
-    /// Sends a response message, once some of the router's credit is left,
-    /// however little: the message takes all of its own.
-    pub async fn send(&self, message: Bytes) -> Result<(), Cancelled> {
-        let credit = credit_of(&message);
-        poll_fn(|cx| {
-            let Some(mut half) = self.half() else {
-                return Poll::Ready(Err(Cancelled));
-            };
-            if half.credit <= 0 {
-                register(&mut half.sender, cx);
-                return Poll::Pending;
-            }
-            half.credit -= credit;
-            Poll::Ready(Ok(()))
-        })
-        .await?;
-        self.pass(Passed::ToCaller(ToCaller::Message(message)));
-        Ok(())
-    }
-
-    /// Ends the call with `status`, after the response messages sent.
-    pub fn close(self, status: Status) {
-        self.end(|| status);
-    }
-
-    /// Ends the call, unless it has ended: the shard closed it, or the router
-    /// cancelled it.
-    fn end(&self, status: impl FnOnce() -> Status) {
-        let half = self.streams.halves(self.core).shards.remove(self.stream);
-        if half.is_some() {
-            self.pass(Passed::ToCaller(ToCaller::Close(status())));
-        }
-    }
-
-    /// The half of this end, until the router cancels the call.
-    fn half(&self) -> Option<RefMut<'_, ShardHalf>> {
-        let halves = self.streams.halves(self.core);
-        RefMut::filter_map(halves, |halves| halves.shards.get_mut(self.stream)).ok()
-    }
-
-    fn pass(&self, passed: Passed) {
-        self.streams.pass(self.core, self.stream, passed);
-    }
-}
-
-impl Drop for ShardEnd {
-    fn drop(&mut self) {
-        let message = "the shard ended the call without a status";
-        self.end(|| Status::new(Code::Internal, message));
-    }
-}
-
 /// Keeps the waker of `cx` in `slot`, unless it is there already.
-fn register(slot: &mut Option<Waker>, cx: &Context<'_>) {
+pub(super) fn register(slot: &mut Option<Waker>, cx: &Context<'_>) {
     if !slot
         .as_ref()
         .is_some_and(|waker| waker.will_wake(cx.waker()))

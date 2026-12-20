@@ -12,14 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The router of each port of a data server, as the transport's service, as
-//! Go's `publicRpcServer` and `internalRpcServer` are
-//! ([routing](../../../../../docs/rust/3-routing.md) §2, §6, §7): it finds
-//! the shard of a call, in Go's order, and the core that runs it, and passes
-//! the call to it as a stream, whose frames it relays until the shard ends
-//! the call. [`serve_inbox`] is the other side of it, on the core of the
-//! shard. The calls for no shard stay on the core ([`no_shard`]).
-
 use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::future::{pending, poll_fn};
@@ -34,16 +26,13 @@ use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
 use oxia_common::rpc::grpcmetrics::{self, RpcType};
 
-use super::inbox::{Inbox, Sender, ToCore};
-use super::method::{self, Kind, Lookup, Method, Port};
-use super::no_shard::{self, CoordinatorRequest};
-use super::shards::{Place, Shard, Shards};
-use super::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
-use super::{Route, refusal, route_internal, route_public};
 use crate::assignment::ShardAssignmentsDispatcher;
-
-#[cfg(test)]
-pub(crate) mod tests;
+use crate::router::inbox::{Inbox, Sender, ToCore};
+use crate::router::method::{self, Kind, Lookup, Method, Port};
+use crate::router::no_shard::{self, CoordinatorRequest};
+use crate::router::shards::{Place, Shard, Shards};
+use crate::router::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
+use crate::router::{Route, refusal, route_internal, route_public};
 
 /// What a core has of the server, for the calls that it accepts.
 ///

@@ -12,17 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls for no shard
-//! ([routing](../../../../../docs/rust/3-routing.md) §9), which the core that
-//! accepts them serves: `GetShardAssignments` from its copy of the
-//! assignments, and `GetInfo` from the features of the binary. Those of the
-//! health service are in [`health`].
-//!
-//! `PushShardAssignments` and `Handshake` change the whole server. The core
-//! passes what they ask to the control thread ([`serve_coordinator`]), which
-//! does one thing at a time and tells every core, as Go does under the locks
-//! of its dispatcher and of its manifest.
-
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
@@ -41,14 +30,11 @@ use oxia_proto::replication::{
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::health;
-use super::inbox::{Inbox, Sender, ToCore};
-use super::method::{Method, decode_status};
 use crate::assignment::{Assignments, ShardAssignmentsDispatcher};
 use crate::manifest::{Manifest, ManifestError};
-
-#[cfg(test)]
-pub(crate) mod tests;
+use crate::router::health;
+use crate::router::inbox::{Inbox, Sender, ToCore};
+use crate::router::method::{Method, decode_status};
 
 /// What the coordinator asks of the whole server, which the core that accepts
 /// the call passes to the control thread.
@@ -144,7 +130,7 @@ async fn bind<F: Fs>(
 
 /// Serves a call for no shard to `method`, of the public port, whose request
 /// is `message`.
-pub(super) async fn serve_public(
+pub(in crate::router) async fn serve_public(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
@@ -187,7 +173,7 @@ async fn get_shard_assignments(
 /// Serves a call for no shard to `method`, of the internal port, whose request
 /// is `message` unless it is a stream: `coordinator` is the inbox of
 /// [`serve_coordinator`].
-pub(super) async fn serve_internal(
+pub(in crate::router) async fn serve_internal(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
