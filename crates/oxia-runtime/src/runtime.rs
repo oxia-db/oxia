@@ -120,12 +120,14 @@ impl Runtime {
     pub fn sleep_until(&self, deadline: Instant) -> impl Future<Output = ()> + use<> {
         async move {
             // compio-sim's clock moves only while every task waits, so the time
-            // left, read when the wait starts, ends it on the deadline
+            // left, read when the wait starts, ends it on the deadline. compio-dst
+            // runs no task outside a simulation
             #[cfg(compio_sim)]
-            if let Some(now) = Instant::simulated_now() {
+            {
+                let now = Instant::simulated_now().expect("compio-dst runs in a simulation");
                 compio::time::sleep(deadline - now).await;
-                return;
             }
+            #[cfg(not(compio_sim))]
             compio::time::sleep_until(deadline.to_std()).await;
         }
     }

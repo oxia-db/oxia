@@ -209,10 +209,21 @@ fn run_seeds<T: compio_sim::runner::Test + Sync>(name: &str, test: &T) {
 /// If the variable holds something else than a number.
 #[cfg(compio_sim)]
 fn first_seed() -> u64 {
+    seed_of(|name| std::env::var(name).ok())
+}
+
+/// The first seed that the variables that `var` reads ask for, as
+/// [`first_seed`].
+///
+/// # Panics
+///
+/// If the variable holds something else than a number.
+#[cfg(compio_sim)]
+fn seed_of(var: impl Fn(&str) -> Option<String>) -> u64 {
     ["SEED", "FIRST_SEED"]
         .into_iter()
         .map(|name| format!("{ENV_PREFIX}_{name}"))
-        .find_map(|name| std::env::var(&name).ok().map(|value| (name, value)))
+        .find_map(|name| var(&name).map(|value| (name, value)))
         .map_or(0, |(name, value)| {
             value
                 .parse()

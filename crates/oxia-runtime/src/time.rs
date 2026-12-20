@@ -51,6 +51,7 @@ impl Instant {
         compio_sim::is_simulation().then(|| Instant(compio_sim::time::elapsed()))
     }
 
+    #[cfg(not(compio_sim))]
     pub(crate) fn to_std(self) -> std::time::Instant {
         *EPOCH + self.0
     }

@@ -195,11 +195,9 @@ impl Server {
         let (report, reported) = oneshot::channel();
         let run = async move {
             let mut running = running;
-            let serving = matches!(running.started().await, Ok(None));
-            let _ = report.send(serving);
-            if serving {
-                let _ = running.serve(closing).await;
-            }
+            // A host's cores run as long as this start does: they all serve
+            let _ = report.send(matches!(running.started().await, Ok(None)));
+            let _ = running.serve(closing).await;
         };
         let control = control.spawn(both(run, services));
         let tasks: Vec<_> = iter::once(control).chain(cores).collect();

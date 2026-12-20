@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::future::pending;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -84,7 +83,7 @@ struct Slot {
 /// The process of a server that runs, and what closes it.
 struct Running {
     process: Process,
-    close: Cell<Option<oneshot::Sender<oneshot::Sender<()>>>>,
+    close: oneshot::Sender<oneshot::Sender<()>>,
 }
 
 impl Cluster {
@@ -194,17 +193,14 @@ impl Cluster {
             .spawn(move || {
                 let (main, host, options) = (main.take(), Rc::clone(&host), options.clone());
                 async move {
-                    let Some((started, closing)) = main else {
-                        return;
-                    };
+                    let (started, closing) = main.expect("the cluster boots a process once");
                     match Server::start_on(&*host, options).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
-                            if let Ok(closed) = closing.await {
-                                server.close().await;
-                                let _ = closed.send(());
-                            }
-                            pending::<()>().await;
+                            // Closed by [`Cluster::close`], or once the cluster is gone
+                            let closed = closing.await;
+                            server.close().await;
+                            let _ = closed.map(|closed| closed.send(()));
                         }
                         Err(error) => {
                             let _ = started.send(Err(error));
@@ -215,10 +211,7 @@ impl Cluster {
         starting
             .await
             .expect("a server's process reports its start")?;
-        *slot.running.borrow_mut() = Some(Running {
-            process,
-            close: Cell::new(Some(close)),
-        });
+        *slot.running.borrow_mut() = Some(Running { process, close });
         Ok(())
     }
 
@@ -227,11 +220,9 @@ impl Cluster {
         let running = self.servers[i].running.borrow_mut().take();
         if let Some(running) = running {
             let (closed, closing) = oneshot::channel();
-            if let Some(close) = running.close.take()
-                && close.send(closed).is_ok()
-            {
-                let _ = closing.await;
-            }
+            // Answered once the server closed, or at once if its process ended
+            let _ = running.close.send(closed);
+            let _ = closing.await;
             process::kill(running.process);
         }
     }

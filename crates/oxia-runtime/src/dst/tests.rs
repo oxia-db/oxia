@@ -85,3 +85,26 @@ fn test_test_runs_in_virtual_time_from_the_start_date() {
         assert_eq!(runtime.system_time(), date + Duration::from_secs(600));
     });
 }
+
+#[cfg(compio_sim)]
+#[test]
+fn test_seed_of_reads_the_seed_then_the_first_seed() {
+    let env = |vars: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            vars.iter()
+                .find(|(var, _)| *var == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    };
+    assert_eq!(super::seed_of(env(&[])), 0);
+    assert_eq!(super::seed_of(env(&[("OXIA_SIM_FIRST_SEED", "7")])), 7);
+    let both = env(&[("OXIA_SIM_FIRST_SEED", "7"), ("OXIA_SIM_SEED", "3")]);
+    assert_eq!(super::seed_of(both), 3);
+}
+
+#[cfg(compio_sim)]
+#[test]
+#[should_panic(expected = "OXIA_SIM_SEED=x is not a number")]
+fn test_seed_of_rejects_a_seed_that_is_not_a_number() {
+    let _ = super::seed_of(|name| (name == "OXIA_SIM_SEED").then(|| "x".to_owned()));
+}
