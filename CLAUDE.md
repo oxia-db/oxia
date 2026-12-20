@@ -21,7 +21,8 @@ just docker           # Build Docker image (oxia:latest)
 just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
-just rust-lint        # Run clippy on the Rust workspace with -D warnings
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, and rust-module-files
+just rust-module-files # Check that lib.rs and mod.rs hold declarations only
 just rust-test        # Run the Rust tests
 ```
 
@@ -89,6 +90,42 @@ The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
   CI runs clippy with `-D warnings`.
 - The other rules of the guide are checked in review: e.g. borrow rather than clone, prefer named fields to
   tuples and an `enum` to a `bool` parameter, and don't abbreviate.
+
+On top of the guide, the module files and the names of the API follow the conventions of grpc-compio
+(its `style/api.md`), the gRPC library that the Rust servers use.
+
+### Module files
+
+`lib.rs` and every `mod.rs` hold declarations only:
+- the module's doc comment;
+- `mod` declarations, `use` lines and `pub use` re-exports;
+- public trait definitions and type aliases.
+
+They contain no implementation: no `impl` blocks, no functions, no structs or enums, no statics or constants. A
+module with submodules is `foo/mod.rs`, not `foo.rs` beside `foo/`, and its code lives in `foo/foo.rs`, named after
+the module (as `db.go` in the Go package `database`), or in a file named after a type; `foo/mod.rs` re-exports
+it. A module without submodules stays `foo.rs`, with its tests in `foo/tests.rs`, so the tests of `foo/foo.rs` are
+in `foo/foo/tests.rs`. Anyone opening a module file sees its API at a glance, and a change of the implementation
+never touches the files that define the API. `just rust-module-files` checks it, and `just rust-lint` and CI run
+it.
+
+### Names of the API
+
+- **Getters**: `foo(&self) -> &T`, or `-> T` if `T: Copy`; `foo_mut(&mut self) -> &mut T`; `is_foo()` or
+  `has_foo()` for a boolean, named for the positive case; `foo(&self) -> Option<&T>` for a value that can be
+  missing. No `get_` prefix, and a getter never panics.
+- **Setters**: `set_foo(&mut self, value)`; `take_foo(&mut self) -> Option<T>` to take a value out; on a
+  builder, `foo(self, value) -> Self`, with no `set_`/`with_` prefix; `with_foo(self, value) -> Self` to copy a
+  value type with a change.
+- **Constructors**: `new` is the main one, `try_new` when it can fail (`try_new_*` for its variants), `from_*`
+  to build from another form, and `builder()` returns a builder.
+- **Conversions**: `as_*` is a cheap borrow, `to_*` an expensive or owned copy, `into_*` consumes. Implement
+  `From`/`TryFrom`/`FromStr` instead of look-alike methods.
+- **Fields**: private fields with accessors by default; public fields only on passive records, such as options,
+  configurations and results.
+- **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
+  methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
+  tests named after the Go test that they port.
 
 ## Changes
 

@@ -226,11 +226,20 @@ rust-fmt:
 rust-fmt-check:
     cargo fmt --all --check
 
+# lib.rs and mod.rs hold declarations only, and a module with submodules is
+# foo/mod.rs (CLAUDE.md, "Module files"): no build needed.
+
+# Check that the Rust module files hold declarations only
+rust-module-files:
+    .github/scripts/rust/module-files.sh
+
+alias module-files := rust-module-files
+
 # The workspace denies unsafe code and warns on missing docs: -D warnings
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint:
+rust-lint: rust-module-files
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests
