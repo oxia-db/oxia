@@ -21,7 +21,7 @@
 //! the Rust code calls have a getter yet.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -46,7 +46,9 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// the connections that no call holds.
 pub struct ClientPool {
     runtime: Runtime,
-    connections: Rc<RefCell<HashMap<String, Rc<Connection>>>>,
+    /// Ordered by target, and not hashed: closing the connections wakes their
+    /// tasks in this order, which a simulation must replay.
+    connections: Rc<RefCell<BTreeMap<String, Rc<Connection>>>>,
     tls: Option<ClientTlsConfig>,
     metadata: Option<MetadataValueSupplier>,
     dialer: Rc<dyn Dialer>,
@@ -143,7 +145,7 @@ impl ClientPool {
 
 /// Removes the connection to `target` from `connections`, and closes it, as
 /// Go's `removeConnection`.
-fn remove_connection(connections: &Weak<RefCell<HashMap<String, Rc<Connection>>>>, target: &str) {
+fn remove_connection(connections: &Weak<RefCell<BTreeMap<String, Rc<Connection>>>>, target: &str) {
     let Some(connections) = connections.upgrade() else {
         return;
     };
