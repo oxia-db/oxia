@@ -12,131 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The controllers of the shards of a data server, from
-//! `shards_director.go`.
-//!
-//! The router keeps the table of the shards and their cores
-//! ([`Shards`](crate::router::shards::Shards)), which is the map of Go's
-//! director. What is left of the director is each shard's own slot: the
-//! controller that serves it, a leader or a follower, which the coordinator's
-//! and the leaders' calls create and switch, as Go's `GetOrCreateLeader` and
-//! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
+//! The slot of a shard: the controller that serves it, a leader or a follower.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
-use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
 use oxia_runtime::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use super::director_error::DirectorError;
+use super::shards_director::ShardsDirector;
 use crate::assignment::ShardAssignmentsDispatcher;
-use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::db::{Checkpoint, kvstore};
+use crate::controller::follow::follower_controller::FollowerController;
+use crate::controller::lead::leader_controller::LeaderController;
+use crate::db::Checkpoint;
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::{internal_rpc_server, public_rpc_server, wal};
-
-/// What the shards of a core share: the factories of their databases and of
-/// their logs, on the core's runtime, and the calls of their leaders to their
-/// followers.
-#[derive(Debug)]
-pub struct ShardsDirector<F: Fs, R> {
-    runtime: Runtime,
-    kv_factory: Rc<kvstore::Factory<F>>,
-    wal_factory: wal::Factory<F>,
-    rpc: Rc<R>,
-    assignments: Rc<ShardAssignmentsDispatcher>,
-    /// The leaders of the core's shards, by shard, as Go's director's
-    /// `leaders`: each shard's slot keeps its own entry.
-    leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
-    /// The leaders and the followers of the core's shards, which the cores add
-    /// up, as Go's director counts those of the server.
-    leaders_count: UpDownCounter,
-    followers_count: UpDownCounter,
-}
-
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
-    /// The director of the shards of a core, whose databases and logs the
-    /// factories open, on `runtime`, and whose leaders call their followers
-    /// through `rpc`. The public calls that reach a shard it doesn't lead get
-    /// the leader that the core's `assignments` name, as Go's `resolveLeader`.
-    pub fn new(
-        runtime: Runtime,
-        kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: wal::Factory<F>,
-        rpc: Rc<R>,
-        assignments: Rc<ShardAssignmentsDispatcher>,
-    ) -> Rc<Self> {
-        Rc::new(ShardsDirector {
-            runtime,
-            kv_factory,
-            wal_factory,
-            rpc,
-            assignments,
-            leaders: RefCell::default(),
-            leaders_count: new_up_down_counter(
-                "oxia_server_leaders_count",
-                "The number of leader controller in a dataserver",
-                Unit::NONE,
-                &[],
-            ),
-            followers_count: new_up_down_counter(
-                "oxia_server_followers_count",
-                "The number of follower controller in a dataserver",
-                Unit::NONE,
-                &[],
-            ),
-        })
-    }
-
-    /// The leaders of the core's shards, in the order of the shards, as Go's
-    /// `GetAllLeaders`.
-    pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
-        self.leaders
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect()
-    }
-
-    /// The shard `shard`, which the router places on the core, and which
-    /// leaves the table by `entry`.
-    pub fn new_shard(
-        self: &Rc<Self>,
-        shard: i64,
-        entry: Entry<ShardDirector<F, R>>,
-    ) -> ShardDirector<F, R> {
-        ShardDirector {
-            director: Rc::clone(self),
-            shard,
-            entry: Cell::new(Some(entry)),
-            controller: RefCell::new(Controller::None),
-            lock: Mutex::new(()),
-            closed: Cell::new(false),
-        }
-    }
-}
+use crate::{internal_rpc_server, public_rpc_server};
 
 /// A shard of the server, and the controller that serves it.
 pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    director: Rc<ShardsDirector<F, R>>,
-    shard: i64,
+    pub(super) director: Rc<ShardsDirector<F, R>>,
+    pub(super) shard: i64,
     /// What the shard leaves the table by, once it is deleted.
-    entry: Cell<Option<Entry<ShardDirector<F, R>>>>,
-    controller: RefCell<Controller<F, R>>,
+    pub(super) entry: Cell<Option<Entry<ShardDirector<F, R>>>>,
+    pub(super) controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
-    lock: Mutex<()>,
+    pub(super) lock: Mutex<()>,
     /// Whether the server shut down: the shard refuses every call.
-    closed: Cell<bool>,
+    pub(super) closed: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDirector<F, R> {
@@ -149,7 +60,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDire
 }
 
 #[derive(Debug)]
-enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(super) enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
     None,
     Leader(Rc<LeaderController<F, R>>),
     Follower(Rc<FollowerController<F>>),
@@ -498,54 +409,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R>
 
     async fn close(self: Rc<Self>) {
         self.close_controller().await;
-    }
-}
-
-/// Why the director fails to give a controller.
-#[derive(Debug, thiserror::Error)]
-pub enum DirectorError {
-    /// The server shut down, as Go's `ErrResourceUnavailable`.
-    #[error("{}", ProtocolError::ResourceUnavailable)]
-    Closed,
-    /// The shard has no controller, as Go's `ErrNodeIsNotMember`.
-    #[error("{}", ProtocolError::NodeIsNotMember)]
-    NotMember,
-    /// The shard has no follower, as Go's `ErrShardNotMember`.
-    #[error("not found: not member: shard {shard}")]
-    ShardNotMember {
-        /// The shard.
-        shard: i64,
-    },
-    /// The shard leads another term than the follower's, as Go's
-    /// `ErrInvalidTerm`.
-    #[error("{}", ProtocolError::InvalidTerm)]
-    InvalidTerm {
-        /// The term of the follower.
-        term: i64,
-        /// The term of the leader.
-        current: i64,
-    },
-    /// The leader failed.
-    #[error("{0}")]
-    Leader(#[from] LeaderError),
-    /// The follower failed.
-    #[error("{0}")]
-    Follower(#[from] FollowerError),
-}
-
-impl From<DirectorError> for oxia_common::rpc::grpc::Status {
-    fn from(error: DirectorError) -> Self {
-        match error {
-            DirectorError::Closed => ProtocolError::ResourceUnavailable.into(),
-            DirectorError::InvalidTerm { .. } => ProtocolError::InvalidTerm.into(),
-            DirectorError::NotMember => ProtocolError::NodeIsNotMember.into(),
-            DirectorError::ShardNotMember { .. } => oxia_common::rpc::grpc::Status::new(
-                oxia_common::rpc::grpc::Code::Unknown,
-                error.to_string(),
-            ),
-            DirectorError::Leader(error) => error.into(),
-            DirectorError::Follower(error) => error.into(),
-        }
     }
 }
 
