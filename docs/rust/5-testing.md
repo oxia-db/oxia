@@ -227,11 +227,29 @@ or the other. The simulated build has its own target directory, `target/sim`.
   asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
   `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
 - `just sim-check` runs clippy on the simulated build. `just sim-test [seeds]` runs the
-  simulated tests, each seed twice to check that it replays; `just sim-shard <first>
-  <seeds>` runs a range of seeds; `just sim-replay <seed> <test>` replays one. They set
+  simulated tests as a pull request does, 8 seeds and the first twice to check that it
+  replays (`OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 just sim-test 64` runs main's tier);
+  `just sim-shard <first> <seeds>` runs a range of seeds, each twice, as the nightly run; `just sim-replay <seed> <test>` replays one. They set
   `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
   where Oxia's are unset. A failing seed is printed with its replay command.
+- `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
+  per test: `seeds` seeds per test, the first `checked` of them twice
+  (`OXIA_SIM_CHECK_DETERMINISM_SEEDS`). `just sim-archive` builds the tests once into
+  an archive that nextest runs in shards (`--archive-file .. --partition count:k/n`).
+- **Seed tiers.** The seeds grow with the distance from a change:
+
+  | Run | Seeds per test | Checked to replay | Where | Locally |
+  |---|---|---|---|---|
+  | Pull request | 8 | the first | `rust.yaml`, 8 shards | `just sim-test` or `just sim-nextest` |
+  | Push to main | 64 | the first 8 | `rust.yaml`, 8 shards | `just sim-nextest 64 8` |
+  | Nightly | 4,096 | all | `sim-nightly.yaml`, 8 shards | `just sim-shard 0 4096` |
+  | Coverage | 1 | none | `rust.yaml` | `just rust-coverage` |
+
+  A pull request finds what most seeds find; main finds a rarer seed before the next
+  nightly run, which searches deep. No test runs fewer seeds than the others: the
+  slowest take under a minute of a shard per pull request (`final-status-level` of
+  nextest's `sim` profile lists them).
 - Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
   servers' own listeners stay out of the simulated tests until then. The simulated
   cluster of `oxia-testing` (`sim`, built under the cfg only) runs each server as a
