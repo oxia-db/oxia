@@ -128,11 +128,14 @@ END { exit(bad > 0) }
 ' "${files[@]}" || status=1
 
 # A module with submodules is foo/mod.rs, not foo.rs beside foo/: a foo/
-# that holds only foo's tests (foo/tests.rs) is the exception.
+# that holds only foo's tests, foo/tests.rs or the files under foo/tests/, is
+# the exception (foo/tests/mod.rs is a module file, checked above).
 if [ "$#" -eq 0 ]; then
   while IFS= read -r f; do
     dir="${f%.rs}"
-    if git ls-files "$dir/" | grep '\.rs$' | grep -qv "^$dir/tests\.rs$"; then
+    if git ls-files "$dir/" | awk -v d="$dir/" '
+      /\.rs$/ && $0 != d "tests.rs" && index($0, d "tests/") != 1 { found = 1 }
+      END { exit !found }'; then
       echo "$f: a module with submodules; move it to $dir/mod.rs"
       status=1
     fi

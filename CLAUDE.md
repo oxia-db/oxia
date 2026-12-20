@@ -105,10 +105,11 @@ On top of the guide, the module files and the names of the API follow the conven
 They contain no implementation: no `impl` blocks, no functions, no structs or enums, no statics or constants. A
 module with submodules is `foo/mod.rs`, not `foo.rs` beside `foo/`, and its code lives in `foo/foo.rs`, named after
 the module (as `db.go` in the Go package `database`), or in a file named after a type; `foo/mod.rs` re-exports
-it. A module without submodules stays `foo.rs`, with its tests in `foo/tests.rs`, so the tests of `foo/foo.rs` are
-in `foo/foo/tests.rs`. Anyone opening a module file sees its API at a glance, and a change of the implementation
-never touches the files that define the API. `just rust-module-files` checks it, and `just rust-lint` and CI run
-it.
+it. A module without submodules stays `foo.rs`, with its tests in `foo/tests.rs` or in a `foo/tests/` directory
+(see "Files and tests"): a `foo/` beside `foo.rs` holds nothing else, and `foo/tests/mod.rs`, like every `mod.rs`,
+holds declarations only. So the tests of `foo/foo.rs` are in `foo/foo/tests.rs` or `foo/foo/tests/`. Anyone opening
+a module file sees its API at a glance, and a change of the implementation never touches the files that define the
+API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
 ### Names of the API
 
@@ -140,8 +141,8 @@ Each file stays small enough to read whole, and the tests stay apart from the co
 - **Tests follow their code**: the tests of `bar.rs` are in `bar/tests.rs` (`#[cfg(test)] mod tests;`), so each
   submodule of a split brings its own. Tests that outgrow 800 lines, e.g. those of a whole module through its API,
   become `bar/tests/mod.rs`, which holds declarations only, with a file per behavior (`bar/tests/<behavior>.rs`)
-  and the shared fixtures in `bar/tests/fixtures.rs`. For Rust, these replace the rule against test files per
-  feature in "Test Structure".
+  and the shared fixtures in `bar/tests/fixtures.rs`; `bar.rs` stays `bar.rs`. For Rust, these replace the rule
+  against test files per feature in "Test Structure".
 - **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before

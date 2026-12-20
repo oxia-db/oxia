@@ -227,10 +227,12 @@ rust-fmt-check:
     cargo fmt --all --check
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
-# foo/mod.rs (CLAUDE.md, "Module files"): no build needed.
+# foo/mod.rs (CLAUDE.md, "Module files"): no build needed. It tests the
+# check first, on scratch repositories.
 
 # Check that the Rust module files hold declarations only
 rust-module-files:
+    .github/scripts/rust/module-files-test.sh
     .github/scripts/rust/module-files.sh
 
 alias module-files := rust-module-files
