@@ -60,9 +60,9 @@ point a test at a server that is already running.
   case, beside the Rust code that replaces its source file.
 - **The same assertions.** What a test sets up changes with the code under it. What it
   asserts doesn't: the same inputs, the same expected values, the same error codes.
-- **A ledger.** A file lists every Go test function of the baseline commit with one of
-  two states: ported, with the name of the Rust test, or not applicable, with the
-  reason. CI fails when a Go test of the baseline has no entry. It is the test half of
+- **A ledger.** A file, `tests/compat/ledger.toml`, lists every Go test function of
+  the baseline commit with one of two states: ported, with the name of the Rust
+  test, or not applicable, with the reason. CI fails when a Go test of the baseline has no entry. It is the test half of
   following `main` ([compatibility](4-compatibility.md) §6): a Go change that adds a
   test adds a line that is owed.
 - **With its source file.** A Go source file and its `_test.go` are ported in one

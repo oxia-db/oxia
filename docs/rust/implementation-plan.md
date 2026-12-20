@@ -163,7 +163,7 @@ three checkpoints are met. What is met, and what isn't:
   freezing and feature negotiation (PR #2104) are ported. The ledger is closed: the
   ledger's baseline has 1,401 Go tests in `oxiad/dataserver`, `oxiad/common` and
   `common` (top-level `func Test…`, `TestMain` left out, counted by package and name),
-  and each has an entry in `crates/ledger.toml`, 1,081 `ported` and 320
+  and each has an entry in `tests/compat/ledger.toml`, 1,081 `ported` and 320
   `not_applicable`, with no `# Owed` comment left. Over every package, the ledger has
   1,164 `ported` entries and 359 `not_applicable`. PR #2121, PR #2122, PR #2123,
   PR #2135 and PR #2138 closed the last of it. The ported tests found bugs, each fixed

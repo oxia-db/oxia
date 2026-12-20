@@ -34,6 +34,8 @@ on:
       - '*rustfmt.toml'
       - '*clippy.toml'
       - 'docs/rust/**'
+      # The tests' ledger
+      - 'tests/compat/**'
       - 'common/proto/**'
       - '**/testdata/**'
       # The recipes that the jobs run
