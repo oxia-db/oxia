@@ -76,8 +76,8 @@ def main():
     entered = sum(len(go.get(package, ())) for package in tables)
     ported = sum(state == "ported" for table in tables.values() for _, state, _ in table["entries"].values())
     print(
-        f"Ledger held: the {entered} Go tests at {baseline[:8]} have an entry, and the {ported} ported are "
-        f"among the {len(rust)} Rust tests listed."
+        f"Ledger held: each of the {entered} Go tests at {baseline[:8]} has an entry or an # Owed comment, "
+        f"and each of the {ported} ported is among the {len(rust)} Rust tests listed."
     )
 
 
