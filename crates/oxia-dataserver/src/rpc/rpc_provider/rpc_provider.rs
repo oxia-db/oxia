@@ -12,14 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of a shard's leader to its followers, as Go's
-//! `oxiad/dataserver/rpc/rpc_provider.go`: the streams of `Replicate` and
-//! `SendSnapshot`, and `Truncate`, on the core's pool of connections.
-//!
-//! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
-//! they stay statuses, which a caller reads with
-//! [`ProtocolError::from_status`](oxia_common::constant::ProtocolError::from_status).
-
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -39,15 +31,12 @@ use oxia_proto::replication::{
 };
 use oxia_runtime::Runtime;
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 /// Opens the streams of a leader to its followers, as Go's
 /// `ReplicateStreamProvider`.

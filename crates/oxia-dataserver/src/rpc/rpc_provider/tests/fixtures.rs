@@ -13,239 +13,41 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-use std::future::{Future, poll_fn};
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::pin::pin;
-use std::task::Poll;
+use std::rc::Rc;
 
 use buffa::Message;
-use oxia_common::constant::{DEFAULT_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MIN, ProtocolError};
+use oxia_common::constant::{
+    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM, ProtocolError,
+};
+use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
-use oxia_proto::replication::{Ack, EntryId, LogEntry};
+use oxia_proto::replication::{
+    Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
+    TruncateResponse,
+};
+use oxia_runtime::Runtime;
 use tokio::sync::Notify;
 
-use oxia_common::rpc::connection::TcpDialer;
+use crate::rpc::rpc_provider::rpc_provider::*;
 
-use super::*;
-
-const FOLLOWER: &str = "follower-1:6649";
+pub(super) const FOLLOWER: &str = "follower-1:6649";
 
 /// A target that isn't `host:port`, to fail making the connection.
-const INVALID_TARGET: &str = "%zz://invalid";
-
-#[test]
-fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let stream = provider.get_replicate_stream(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
-        assert!(stream.await.is_err());
-        provider.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_send_snapshot_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let stream = provider.send_snapshot(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
-        assert!(stream.await.is_err());
-        provider.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_truncate() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), || {
-            "instance-1".to_owned()
-        });
-        let request = TruncateRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: 1,
-            term: 2,
-            head_entry_id: EntryId {
-                term: 1,
-                offset: 10,
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        };
-        let response = provider.truncate(&target(&server), &request).await.unwrap();
-        let head = response.head_entry_id.as_option().unwrap();
-        assert_eq!((head.term, head.offset), (2, 9));
-        // The same, through the trait of the leaders' calls
-        let response = ReplicationRpc::truncate(&*provider, &target(&server), &request)
-            .await
-            .unwrap();
-        assert_eq!(response.head_entry_id.offset, 9);
-        assert_eq!(fake.events(), [r#"truncate Some("instance-1")"#; 2]);
-        provider.close().await;
-        server.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_truncate_error() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
-        fake.fail.set(true);
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let request = TruncateRequest {
-            term: 1,
-            ..Default::default()
-        };
-        let status = provider
-            .truncate(&target(&server), &request)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            ProtocolError::from_status(&status),
-            Some(ProtocolError::InvalidTerm)
-        );
-        provider.close().await;
-        server.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_truncate_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let request = TruncateRequest {
-            term: 1,
-            ..Default::default()
-        };
-        assert!(provider.truncate(INVALID_TARGET, &request).await.is_err());
-        provider.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_the_acks() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), || {
-            "instance-1".to_owned()
-        });
-        let metadata = [("split-hash-range-min", "5".to_owned())];
-        let follower = target(&server);
-        let stream = provider
-            .get_replicate_stream(&follower, "ns", 3, 4, &metadata)
-            .await
-            .unwrap();
-        for offset in [7, 8] {
-            let append = Append {
-                commit_offset: offset,
-                ..Default::default()
-            };
-            ReplicateClient::send(&stream, &append).await.unwrap();
-            assert_eq!(
-                ReplicateClient::recv(&stream)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .offset,
-                offset
-            );
-        }
-        assert_eq!(ReplicateClient::recv(&stream).await, Ok(None));
-        assert_eq!(
-            fake.events(),
-            [
-                r#"replicate Some("ns") Some("3") Some("4") Some("5") Some("instance-1")"#,
-                "replicate ended"
-            ]
-        );
-        provider.close().await;
-        server.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_metadata() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let metadata = [("split-hash-range-min", "bad\nvalue".to_owned())];
-        let stream = provider.get_replicate_stream("127.0.0.1:1", "ns", 3, 4, &metadata);
-        assert_eq!(stream.await.unwrap_err().code(), Code::Internal);
-        provider.close().await;
-    });
-}
-
-#[test]
-fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new);
-        let follower = target(&server);
-        let stream = provider
-            .send_snapshot(&follower, "ns", 3, 4, &[])
-            .await
-            .unwrap();
-        for _ in 0..3 {
-            let chunk = SnapshotChunk {
-                content: vec![1; 100_000],
-                ..Default::default()
-            };
-            SendSnapshotClient::send(&stream, &chunk).await.unwrap();
-        }
-        let response = SendSnapshotClient::close_and_recv(stream).await.unwrap();
-        assert_eq!(response.ack_offset, 3);
-        assert_eq!(
-            fake.events(),
-            [r#"snapshot Some("ns") Some("3") Some("4") None Some("")"#]
-        );
-        provider.close().await;
-        server.close().await;
-    });
-}
-
-#[test]
-fn test_replicate_client_drop_cancels_the_call() {
-    run(|runtime| async move {
-        let (server, fake) = start(&runtime).await;
-        let provider =
-            ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
-        let follower = target(&server);
-        let stream = provider
-            .get_replicate_stream(&follower, "ns", 3, 4, &[])
-            .await
-            .unwrap();
-        let append = Append {
-            commit_offset: 1,
-            ..Default::default()
-        };
-        ReplicateClient::send(&stream, &append).await.unwrap();
-        assert!(ReplicateClient::recv(&stream).await.unwrap().is_some());
-        drop(stream);
-        for _ in 0..10_000 {
-            if fake
-                .events()
-                .last()
-                .is_some_and(|event| event == "replicate ended")
-            {
-                break;
-            }
-            runtime.sleep(Duration::from_millis(1)).await;
-        }
-        assert_eq!(fake.events().last().unwrap(), "replicate ended");
-        provider.close().await;
-        server.close().await;
-    });
-}
+pub(super) const INVALID_TARGET: &str = "%zz://invalid";
 
 /// A follower's replication service, which records what it sees.
 #[derive(Default)]
-struct FakeReplicationServer {
+pub(super) struct FakeReplicationServer {
     /// Whether `Truncate` fails with `ErrInvalidTerm`.
-    fail: Cell<bool>,
+    pub(super) fail: Cell<bool>,
     events: RefCell<Vec<String>>,
 }
 
 impl FakeReplicationServer {
-    fn events(&self) -> Vec<String> {
+    pub(super) fn events(&self) -> Vec<String> {
         self.events.borrow().clone()
     }
 
@@ -340,177 +142,18 @@ impl Drop for Ends<'_> {
 }
 
 /// Starts a follower's replication service on a port of 127.0.0.1.
-async fn start(runtime: &Runtime) -> (GrpcServer, Rc<FakeReplicationServer>) {
+pub(super) async fn start(runtime: &Runtime) -> (GrpcServer, Rc<FakeReplicationServer>) {
     let fake = Rc::new(FakeReplicationServer::default());
     let server =
         GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(&fake), None, None).await;
     (server.unwrap(), fake)
 }
 
-fn target(server: &GrpcServer) -> String {
+pub(super) fn target(server: &GrpcServer) -> String {
     format!("127.0.0.1:{}", server.port())
 }
 
-/// Runs `test` on a runtime of compio's.
-
-#[test]
-fn test_fake_replication_rpc_get_replicate_stream_acks_each_entry() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        let metadata = [(METADATA_SPLIT_HASH_RANGE_MIN, "5".to_owned())];
-        let stream = rpc
-            .get_replicate_stream(FOLLOWER, DEFAULT_NAMESPACE, 3, 4, &metadata)
-            .await
-            .unwrap();
-        assert_eq!(rpc.open.get(), 1);
-        let opened = rpc.streams.borrow()[0].clone();
-        assert_eq!(opened.follower, FOLLOWER);
-        assert_eq!(opened.namespace, DEFAULT_NAMESPACE);
-        assert_eq!((opened.shard, opened.term), (3, 4));
-        assert_eq!(opened.metadata, metadata);
-        stream.send(&append(7)).await.unwrap();
-        stream.send(&append(8)).await.unwrap();
-        assert_eq!(stream.recv().await.unwrap().unwrap().offset, 7);
-        assert_eq!(stream.recv().await.unwrap().unwrap().offset, 8);
-        assert_eq!(rpc.sent(FOLLOWER), [7, 8]);
-        assert_eq!(rpc.append(FOLLOWER, 1).await.commit_offset, 7);
-        drop(stream);
-        assert_eq!(rpc.open.get(), 0);
-    });
-}
-
-#[test]
-fn test_fake_replication_rpc_get_replicate_stream_fails_from_the_hook() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        *rpc.get_replicate_stream.borrow_mut() =
-            Box::new(|_| Err(Status::new(Code::Unavailable, "down")));
-        let stream = rpc.get_replicate_stream(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[]);
-        assert_eq!(stream.await.err().unwrap().code(), Code::Unavailable);
-        assert_eq!(rpc.streams.borrow().len(), 1);
-        assert_eq!(rpc.open.get(), 0);
-    });
-}
-
-#[test]
-fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        rpc.manual_acks.set(true);
-        rpc.ack(FOLLOWER, 1);
-        let stream = rpc
-            .get_replicate_stream(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[])
-            .await
-            .unwrap();
-        stream.send(&append(2)).await.unwrap();
-        rpc.reply(FOLLOWER, Ok(None));
-        rpc.reply(FOLLOWER, Err(Status::new(Code::Canceled, "gone")));
-        assert_eq!(stream.recv().await.unwrap().unwrap().offset, 1);
-        assert_eq!(stream.recv().await, Ok(None));
-        assert_eq!(stream.recv().await.unwrap_err().code(), Code::Canceled);
-        assert_eq!(rpc.entries(FOLLOWER)[0].offset, 2);
-    });
-}
-
-#[test]
-fn test_fake_replicate_client_send_fails_from_the_hook() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        *rpc.send.borrow_mut() = Box::new(|_| Err(Status::new(Code::Aborted, "closed")));
-        let stream = rpc
-            .get_replicate_stream(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[])
-            .await
-            .unwrap();
-        assert_eq!(
-            stream.send(&append(1)).await.unwrap_err().code(),
-            Code::Aborted
-        );
-        assert!(rpc.appends(FOLLOWER).is_empty());
-    });
-}
-
-#[test]
-fn test_fake_replication_rpc_send_snapshot_fails_by_default() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        let snapshot = rpc.send_snapshot(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[]);
-        assert_eq!(snapshot.await.err().unwrap().code(), Code::Unimplemented);
-        assert_eq!(rpc.snapshots.borrow()[0].follower, FOLLOWER);
-        assert_eq!(rpc.open.get(), 0);
-    });
-}
-
-#[test]
-fn test_fake_send_snapshot_client_sends_the_chunks_then_the_end() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        *rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        let snapshot = rpc
-            .send_snapshot(FOLLOWER, DEFAULT_NAMESPACE, 1, 2, &[])
-            .await
-            .unwrap();
-        assert_eq!(rpc.open.get(), 1);
-        let chunk = SnapshotChunk {
-            content: vec![1; 10],
-            ..Default::default()
-        };
-        snapshot.send(&chunk).await.unwrap();
-        assert!(matches!(rpc.snapshot_event().await, SnapshotEvent::Chunk(sent) if sent == chunk));
-        assert!(rpc.try_snapshot_event().is_none());
-        rpc.respond_snapshot(Ok(SnapshotResponse {
-            ack_offset: 9,
-            ..Default::default()
-        }));
-        assert_eq!(snapshot.close_and_recv().await.unwrap().ack_offset, 9);
-        assert!(matches!(rpc.try_snapshot_event(), Some(SnapshotEvent::End)));
-        assert_eq!(rpc.snapshot_sends.get(), 1);
-        assert_eq!(rpc.open.get(), 0);
-    });
-}
-
-#[test]
-fn test_fake_send_snapshot_client_send_blocks_while_the_snapshot_is_blocked() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        *rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        rpc.block_snapshot.set(true);
-        let snapshot = rpc
-            .send_snapshot(FOLLOWER, DEFAULT_NAMESPACE, 1, 2, &[])
-            .await
-            .unwrap();
-        let chunk = SnapshotChunk::default();
-        let mut send = pin!(snapshot.send(&chunk));
-        assert!(poll_fn(|cx| Poll::Ready(send.as_mut().poll(cx).is_pending())).await);
-        assert_eq!(rpc.snapshot_sends.get(), 1);
-        assert!(rpc.try_snapshot_event().is_none());
-    });
-}
-
-#[test]
-fn test_fake_replication_rpc_truncate_returns_the_head_by_default() {
-    run(|_| async {
-        let rpc = FakeReplicationRpc::default();
-        let request = TruncateRequest {
-            term: 2,
-            head_entry_id: EntryId {
-                term: 1,
-                offset: 10,
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        };
-        let response = rpc.truncate(FOLLOWER, &request).await.unwrap();
-        assert_eq!(response.head_entry_id, request.head_entry_id);
-        *rpc.truncate.borrow_mut() = Box::new(|_, _| Err(Status::new(Code::Internal, "failed")));
-        let status = rpc.truncate(FOLLOWER, &request).await.unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
-        assert_eq!(rpc.truncates.borrow().len(), 2);
-        assert_eq!(rpc.truncates.borrow()[1], (FOLLOWER.to_owned(), request));
-    });
-}
-
-fn append(offset: i64) -> Append {
+pub(super) fn append(offset: i64) -> Append {
     Append {
         commit_offset: offset - 1,
         entry: LogEntry {
@@ -522,7 +165,8 @@ fn append(offset: i64) -> Append {
     }
 }
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+/// Runs `test` on a runtime of compio's.
+pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     Runtime::block_on_compio(test).unwrap();
 }
 
