@@ -200,6 +200,37 @@ fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() 
     });
 }
 
+/// A burst of thousands of small messages on one stream, with the windows of
+/// 65,535 bytes that Oxia's servers and clients both set, reaches a handler
+/// slower than its client whole, and the connection stays: grpc-go takes such
+/// a burst. grpc-compio 0.8.1's server ended the connection with h2's GOAWAY
+/// `too_many_data_frames` (grpc-compio#152, fixed in 0.8.2).
+#[test]
+fn test_connection_new_stream_takes_a_burst_of_small_messages() {
+    run(|runtime| async move {
+        const MESSAGES: usize = 5_000;
+        let (server, connection) = serve(&runtime).await;
+        let stream = connection
+            .new_stream(COUNT, RpcType::ClientStream, HeaderMap::new(), None)
+            .await
+            .unwrap();
+        for i in 0..MESSAGES {
+            let message = Bytes::copy_from_slice(&(i as u32).to_be_bytes());
+            stream.send_msg(message).await.unwrap();
+        }
+        stream.close_send();
+        let counted = Bytes::from(MESSAGES.to_string());
+        assert_eq!(stream.recv_msg().await, Ok(Some(counted)));
+        assert_eq!(stream.recv_msg().await, Ok(None));
+        let message = Bytes::from_static(b"after");
+        let answered = connection
+            .invoke(UNARY, message.clone(), HeaderMap::new(), None)
+            .await;
+        assert_eq!(answered, Ok(message));
+        server.close().await;
+    });
+}
+
 /// Metadata past gRPC C++'s 16 KiB, such as a large bearer token, goes
 /// through both ways, as grpc-go takes up to 16 MiB.
 #[test]
