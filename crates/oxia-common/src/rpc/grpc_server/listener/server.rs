@@ -185,7 +185,12 @@ impl GrpcServer {
         let accepting = runtime.spawn(async move {
             let closed = async { waiter.closed().await };
             if let Err(error) = router.serve_with_listener(listener, closed).await {
-                tracing::warn!(target: LOG_TARGET, grpc_server = %server_name, %error, "Grpc server failed");
+                tracing::error!(target: LOG_TARGET,
+                    grpc_server = %server_name,
+                    bind_address = %address,
+                    %error,
+                    "Failed to serve"
+                );
             }
             drop(waiter);
         });

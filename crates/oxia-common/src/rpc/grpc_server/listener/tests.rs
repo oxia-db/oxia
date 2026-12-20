@@ -599,38 +599,33 @@ fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
     });
 }
 
-/// A server whose socket fails for good, as one shut down does on Linux,
-/// stops serving and says why, as Go's `Serve` returns the error.
-#[cfg(target_os = "linux")]
+/// An accept that fails for good stops the server, which logs it, and the
+/// server still closes, as in Go: here on a socket that doesn't listen.
 #[test]
-fn test_grpc_server_serve_stops_when_its_socket_fails() {
+fn test_grpc_server_serve_logs_failure() {
     let lines = logging(|logs| {
         run(async {
             let runtime = Runtime::compio();
-            let socket = StdListener::bind("127.0.0.1:0").unwrap();
-            let clone = socket.try_clone().unwrap();
-            let server =
-                GrpcServer::serve(&runtime, "test", socket, Echo::new(&runtime), None, None);
-            SockRef::from(&clone)
-                .shutdown(std::net::Shutdown::Read)
-                .unwrap();
-            let failed = || {
-                logs.lines()
-                    .iter()
-                    .any(|line| line.contains("Grpc server failed"))
-            };
-            until(&runtime, failed).await;
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(&address.into()).unwrap();
+            let echo = Echo::new(&runtime);
+            let server = GrpcServer::serve(&runtime, "test", socket.into(), echo, None, None);
+            until(&runtime, || logs.lines().len() > 1).await;
             server.close().await;
         });
         logs.lines()
     });
-    let failed: Vec<_> = lines
-        .iter()
-        .filter(|line| line.contains("failed"))
-        .collect();
-    assert_eq!(failed.len(), 1, "{lines:?}");
-    assert!(failed[0].starts_with("WARN "), "{lines:?}");
-    assert!(failed[0].contains("grpc_server=test"), "{lines:?}");
+    let server = "grpc_server=test bind_address=127.0.0.1:";
+    let expected = [
+        "INFO oxia_common::rpc::grpc_server::listener: Started Grpc server ",
+        "ERROR oxia_common::rpc::grpc_server::listener: Failed to serve ",
+        "INFO oxia_common::rpc::grpc_server::listener: Stopped Grpc server ",
+    ];
+    assert_eq!(lines.len(), expected.len(), "{lines:?}");
+    for (line, start) in lines.iter().zip(expected) {
+        assert!(line.starts_with(&format!("{start}{server}")), "{lines:?}");
+    }
 }
 
 /// On a listener of its own, an accept that fails for a while is retried

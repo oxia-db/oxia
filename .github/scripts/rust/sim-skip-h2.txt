@@ -52,9 +52,9 @@ rpc::grpc_server::listener::tests::test_grpc_server_ends_a_connection_whose_hand
 rpc::grpc_server::listener::tests::test_grpc_server_ends_a_connection_whose_records_dont_decrypt
 rpc::grpc_server::listener::tests::test_grpc_server_logs_as_go
 rpc::grpc_server::listener::tests::test_grpc_server_serve_checks_the_token_of_each_call
+rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure
 rpc::grpc_server::listener::tests::test_grpc_server_serve_retries_temporary_errors
 rpc::grpc_server::listener::tests::test_grpc_server_serve_serves_calls_on_a_socket_of_bind
-rpc::grpc_server::listener::tests::test_grpc_server_serve_stops_when_its_socket_fails
 rpc::grpc_server::listener::tests::test_grpc_server_start_binds_as_go
 rpc::grpc_server::listener::tests::test_grpc_server_start_gives_the_authority_as_the_client_sent_it
 rpc::grpc_server::listener::tests::test_grpc_server_start_listens_with_the_largest_backlog
