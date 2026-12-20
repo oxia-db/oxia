@@ -275,7 +275,7 @@ coverage_ignore := '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/'
 rust-coverage:
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/coverage.json -- {{ sim_only_skips }}
-    {{ sim_env }} OXIA_SIM_SEEDS=4 OXIA_SIM_CHECK_DETERMINISM=0 \
+    {{ sim_env }} OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
         cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/sim/coverage.json -- {{ sim_tests }}
 
@@ -313,15 +313,34 @@ sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 sim-check:
     {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Run the Rust tests under compio-sim, `seeds` seeds per test, each twice to
-# check that it replays (OXIA_SIM_CHECK_DETERMINISM=0 runs each once): those of
-# sim_tests, or those that the arguments filter, e.g. `just sim-test 1000 jitter`
-sim-test seeds="16" *args=sim_tests:
+# Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
+# pull request's CI does: 8, the first twice to check that it replays
+# (OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 checks 8, as main's, and
+# OXIA_SIM_CHECK_DETERMINISM=0 none): those of sim_tests, or those that the
+# arguments filter, e.g. `just sim-test 1000 jitter`
+sim-test seeds="8" *args=sim_tests:
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
+        OXIA_SIM_CHECK_DETERMINISM_SEEDS=${OXIA_SIM_CHECK_DETERMINISM_SEEDS:-1} \
         cargo test --workspace --locked -- {{ args }}
 
-# Run `seeds` seeds per test from seed `first`, as CI shards a deep run, e.g.
-# `just sim-shard 4096 1024`
+# Build the simulated tests into target/sim/sim-tests.tar.zst, which CI builds
+# once and its shards run (`sim-nextest` with `--archive-file`); needs
+# cargo-nextest
+sim-archive:
+    {{ sim_env }} cargo nextest archive --workspace --locked --archive-file target/sim/sim-tests.tar.zst
+
+# Run the simulated tests on cargo-nextest, a process per test, as CI does:
+# `seeds` seeds per test, the first `checked` of them twice to check that they
+# replay. The other arguments go to nextest, e.g. a CI shard runs
+# `just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst
+# --workspace-remap . --partition count:1/4`. Needs cargo-nextest.
+sim-nextest seeds="8" checked="1" *args="--workspace --locked":
+    {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
+        OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
+        cargo nextest run --profile sim {{ args }} -- {{ sim_tests }}
+
+# Run `seeds` seeds per test from seed `first`, as the nightly run shards a deep
+# run, e.g. `just sim-shard 4096 1024`
 sim-shard first seeds *args=sim_tests:
     {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
         OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
