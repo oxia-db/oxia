@@ -92,12 +92,23 @@ impl Drop for ReadGuard<'_> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
+    /// Starts a read of the shard, which its caller has let through the gate
+    /// of the role.
     fn start_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
         if self.state.borrow().status != ServingStatus::LEADER {
             return Err(LeaderError::NotLeader);
         }
         self.reads.count.set(self.reads.count.get() + 1);
         Ok(ReadGuard(&self.reads))
+    }
+
+    /// Starts a read through the gate of the role, as Go's `Read`, `List` and
+    /// `RangeScan` check the status under the read lock: a read that comes
+    /// during a change of term or role waits for it, and sees its result. The
+    /// read goes on past the gate, which the next change of role waits for.
+    async fn start_gated_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
+        let _role = self.role.read().await;
+        self.start_read()
     }
 
     /// Reads the records of the gets of `request`, in their order, as Go's
@@ -112,7 +123,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         request: &ReadRequestView<'_>,
         mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
-        let _read = self.start_read()?;
+        let _read = self.start_gated_read().await?;
         tracing::debug!(
             namespace = self.namespace,
             shard = self.shard,
@@ -276,7 +287,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         request: &ListRequestView<'_>,
         mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
-        let _read = self.start_read()?;
+        let _read = self.start_gated_read().await?;
         tracing::debug!(
             namespace = self.namespace,
             shard = self.shard,
@@ -313,7 +324,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         request: &RangeScanRequestView<'_>,
         mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), LeaderError>,
     ) -> Result<(), LeaderError> {
-        let _read = self.start_read()?;
+        let _read = self.start_gated_read().await?;
         tracing::debug!(
             namespace = self.namespace,
             shard = self.shard,
