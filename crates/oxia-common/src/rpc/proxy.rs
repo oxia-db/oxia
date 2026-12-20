@@ -14,6 +14,7 @@
 
 //! The proxy that a client connects through, as grpc-go chooses it.
 
+use std::ffi::OsString;
 use std::net::IpAddr;
 
 use grpc_compio::client::Endpoint;
@@ -22,8 +23,9 @@ use grpc_compio::client::Endpoint;
 /// On its own, grpc-compio takes the proxy of `http_proxy` too, and for a
 /// local host; it applies `no_proxy` as Go does.
 pub(super) fn connect_as_go(endpoint: Endpoint) -> Endpoint {
-    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    if can_use_proxy(endpoint.uri().host().unwrap_or_default(), is_set) {
+    if can_use_proxy(endpoint.uri().host().unwrap_or_default(), |name| {
+        std::env::var_os(name)
+    }) {
         endpoint
     } else {
         endpoint.proxy(None)
@@ -33,14 +35,18 @@ pub(super) fn connect_as_go(endpoint: Endpoint) -> Endpoint {
 /// Whether Go's `httpproxy` can choose a proxy for a gRPC connection to
 /// `host`: only `https_proxy` or `HTTPS_PROXY` name it, whether the connection
 /// has TLS or not, and `localhost` and the loopback addresses are never behind
-/// one. `is_set` tells whether a variable of the environment has a value.
-fn can_use_proxy(host: &str, is_set: impl Fn(&str) -> bool) -> bool {
+/// one. `var` reads a variable of the environment, which counts only with a
+/// value, as in Go.
+fn can_use_proxy(host: &str, var: impl Fn(&str) -> Option<OsString>) -> bool {
     let address = host.trim_start_matches('[').trim_end_matches(']');
     let is_local = host == "localhost"
         || address
             .parse::<IpAddr>()
             .is_ok_and(|address| address.to_canonical().is_loopback());
-    !is_local && ["https_proxy", "HTTPS_PROXY"].into_iter().any(is_set)
+    !is_local
+        && ["https_proxy", "HTTPS_PROXY"]
+            .into_iter()
+            .any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
 #[cfg(test)]

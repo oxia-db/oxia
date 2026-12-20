@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::ffi::OsString;
+
 use super::can_use_proxy;
 
 #[test]
@@ -37,7 +39,13 @@ fn test_can_use_proxy_as_go() {
         ("[::1]", &["HTTPS_PROXY"], false),
         ("[::ffff:127.0.0.1]", &["HTTPS_PROXY"], false),
     ] {
-        let found = can_use_proxy(host, |name| set.contains(&name));
+        let found = can_use_proxy(host, |name| {
+            set.contains(&name)
+                .then(|| OsString::from("http://proxy.example:3128"))
+        });
         assert_eq!(found, expected, "{host} with {set:?}");
     }
+    // Go takes a variable without a value for one that isn't set
+    let empty = |name: &str| (name == "HTTPS_PROXY").then(OsString::new);
+    assert!(!can_use_proxy("oxia-0.oxia-svc", empty));
 }
