@@ -46,8 +46,9 @@ impl<F: Fs> Wal<F> {
     /// doesn't wait for the ones appended since.
     ///
     /// The segments rolled over since the last sync are synced and closed
-    /// first. Without [`Options::sync_data`], the entries are written to the
-    /// segment, and not synced.
+    /// first. Without [`Options::sync_data`], the entries are written to their
+    /// segments, and not synced, and a roll-over closes its segment itself: a
+    /// sync closes it only when the roll-over failed or was dropped first.
     ///
     /// # Errors
     ///
@@ -92,21 +93,40 @@ impl<F: Fs> Wal<F> {
         current: Rc<ReadWriteSegment<F>>,
         pending: Vec<Rc<ReadWriteSegment<F>>>,
     ) -> Result<(), WalError> {
+        self.close_pending(pending).await?;
+        if self.options.sync_data {
+            current.sync_file_if_needed().await?;
+            current.flush().await?;
+        } else {
+            current.write().await?;
+        }
+        Ok(())
+    }
+
+    /// Closes the segments rolled over, `pending`, oldest first, once their
+    /// records are synced, or without [`Options::sync_data`] written to their
+    /// files: until then a segment stays pending, and readable, for the next
+    /// sync to close if this fails or is dropped. The caller holds the turn of
+    /// the syncs.
+    ///
+    /// [`Options::sync_data`]: crate::wal::Options::sync_data
+    pub(super) async fn close_pending(
+        &self,
+        pending: Vec<Rc<ReadWriteSegment<F>>>,
+    ) -> Result<(), WalError> {
         for segment in pending {
             segment.sync_file_if_needed().await?;
-            segment.flush().await?;
+            if self.options.sync_data {
+                segment.flush().await?;
+            } else {
+                segment.write().await?;
+            }
             {
                 let mut state = self.state.borrow_mut();
                 state.pending_close.remove(0);
                 state.read_only.add(segment.base_offset());
             }
             release(segment).await?;
-        }
-        if self.options.sync_data {
-            current.sync_file_if_needed().await?;
-            current.flush().await?;
-        } else {
-            current.write().await?;
         }
         Ok(())
     }
