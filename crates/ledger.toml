@@ -838,8 +838,8 @@ TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataser
 TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_cursor_acker_ack_after_tracker_close" }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait ends when its context is canceled. A wait of a ProgressWaiter has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_progress_waiter_wait_dropped_while_pending checks that the next wait of the waiter ends once the entry is committed." }
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
-TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_name_validation" }
+TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_secondary_index_name_validation" }
 TestSecondaryIndices_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list" }
 TestSecondaryIndices_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_range_scan" }
 TestSecondaryIndexRangeScanWithoutValues = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_without_values" }
@@ -848,30 +848,30 @@ TestSecondaryIndexRangeScanSkipsLeakedEntries = { ported = "oxia_dataserver::con
 TestSecondaryIndices_MultipleKeysForSameIdx = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_multiple_keys_for_same_idx" }
 TestSecondaryIndices_GetBoundedToRequestedIndex = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_bounded_to_requested_index" }
 TestSecondaryIndices_GetFollowsKeySorting = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_follows_key_sorting" }
-TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_returns_record_as_of_entry" }
+TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_returns_record_as_of_entry" }
 TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_skips_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
-TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
-TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
+TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
+TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
+TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
 TestSecondaryIndices_ListFollowsKeySorting = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list_follows_key_sorting" }
 TestSecondaryIndexListAndRangeScanEndInclusive = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_list_and_range_scan_end_inclusive" }
-TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
+TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::list::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
 TestSecondaryIndices_SecondaryKeyWithSeparator = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_secondary_key_with_separator" }
 TestSecondaryIndices_SessionEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_session_end" }
-TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
-TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_unsupported_comparison_type" }
+TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
+TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_unsupported_comparison_type" }
 TestSecondaryIndexesUpdateCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the deletions and the writes of the entries of the indexes: roble's batch fails a write only past the 4 GiB of a memtable, as for TestPebbleBatchPutFailsWhenSetFails of the kvstore. The callback reads nothing from the store for the indexes." }
 TestWrapperUpdateCallbackValidatePutStopsAtSessionRejection = { not_applicable = "Go's session callback validates nothing: its ValidatePut returns OK, which the test replaces to reach the wrapper's check of the status. The Rust callback validates the names of the indexes only, as test_secondary_index_name_validation checks." }
-TestWrapperUpdateCallbackGolden = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_wrapper_update_callback_golden" }
-TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
+TestWrapperUpdateCallbackGolden = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden" }
+TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
 TestSecondaryIndexListIteratorPanicsOnUnsupportedCalls = { not_applicable = "Go's iterator of a list refuses the Prev, SeekGE and SeekLT of the interface of its iterators, which the Rust one doesn't have, and its Key panics on a key that is not one of an entry: the Rust list reads the keys of an entry as it moves onto it, and fails the move with InvalidIndexEntryKey, as test_secondary_index_list_fails_on_malformed_entry checks." }
-TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
+TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::range_scan::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
 TestSecondaryIndexQueriesFailWhenIteratorCreationFails = { not_applicable = "Go's hook fails the making of the iterator of the list, the range scan and the get through an index: making a prefix iterator reads nothing here, as for TestDBKeyPrefixIteratorFailsWhenScanFails. test_secondary_index_reads_fail_on_read_error checks that the three fail as their reads do." }
-TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
-TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_get_skips_entries_without_primary_key" }
+TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
+TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
 TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_higher_skips_shared_secondary_key" }
 TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_higher_returns_longer_key_with_separator" }
 TestSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_key" }
@@ -1257,8 +1257,8 @@ TestNotificationsTrimmerGetFirstLastWhenBatchesVanish = { not_applicable = "Go's
 TestNotificationsTrimmerTrimNotificationsSkipsVanishedFirstBatch = { not_applicable = "As TestNotificationsTrimmerGetFirstLastWhenBatchesVanish, for the first batch, whose time a pass reads from the scan that finds it." }
 TestNotificationsTrimmerTrimNotificationsWithSparseOffsets = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_with_sparse_offsets" }
 TestNotificationsTrimmerReadFromPastLastBatch = { not_applicable = "Go's readFrom finds no batch from an offset once the batches after it were deleted, as in TestNotificationsTrimmerGetFirstLastWhenBatchesVanish: a pass reads from an offset at or before the last batch, which isn't deleted while it runs. test_notifications_trimmer_get_first_last_fails_on_invalid_key checks a read of the binary search that finds a key that holds no offset." }
-TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key" }
-TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_parse_secondary_index_key_rejects_malformed_key" }
+TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::keys::tests::test_parse_secondary_index_key" }
+TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 
 ["oxiad/dataserver/database/kvstore"]
 TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }
