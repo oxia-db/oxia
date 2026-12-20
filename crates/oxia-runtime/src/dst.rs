@@ -27,13 +27,19 @@
 //! - otherwise `OXIA_SIM_SEEDS` seeds run (4 by default), from
 //!   `OXIA_SIM_FIRST_SEED` (0 by default);
 //! - `OXIA_SIM_CHECK_DETERMINISM=1` runs each seed twice, and fails at the first
-//!   event where the two runs differ.
+//!   event where the two runs differ; with it,
+//!   `OXIA_SIM_CHECK_DETERMINISM_SEEDS=<n>` runs only the first `n` seeds
+//!   twice, and the others once, as the CI of a pull request does.
 //!
 //! compio-sim reads them, through its `Config::from_env_with_prefix`, which
-//! also reads `OXIA_SIM_JOBS` and `OXIA_SIM_COVERAGE`. A failing seed is printed
+//! also reads `OXIA_SIM_JOBS` and `OXIA_SIM_COVERAGE`. It reads
+//! `OXIA_SIM_CHECK_DETERMINISM_SEEDS` from 0.4.0 on
+//! (mattisonchao/compio-sim#26); until then, `sweeps` splits the seeds. A failing seed is printed
 //! with the command that replays it, `just sim-replay <seed> <test>`.
 
 use std::future::Future;
+#[cfg(compio_sim)]
+use std::ops::Range;
 
 use crate::runtime::Runtime;
 
@@ -196,10 +202,58 @@ fn run_seeds<T: compio_sim::runner::Test + Sync>(name: &str, test: &T) {
     // virtual time, so the first run of a seed would not replay: calibrate
     // it first, on the real clock
     drop(quanta::Clock::new());
-    compio_sim::runner::Config::from_env_with_prefix(ENV_PREFIX)
-        .replay_hint(|seed, name| format!("replay with `just sim-replay {seed} {name}`"))
-        .run_test(name, test);
+    // TODO(compio-sim#26): compio-sim 0.4.0 reads
+    // OXIA_SIM_CHECK_DETERMINISM_SEEDS itself; drop `sweeps` then
+    let config = compio_sim::runner::Config::from_env_with_prefix(ENV_PREFIX)
+        .replay_hint(|seed, name| format!("replay with `just sim-replay {seed} {name}`"));
+    for (seeds, check) in sweeps(|name| std::env::var(name).ok()) {
+        if !seeds.is_empty() {
+            config
+                .clone()
+                .seeds(seeds)
+                .check_determinism(check)
+                .run_test(name, test);
+        }
+    }
 }
+
+/// The seeds that the variables that `var` reads ask for, as compio-sim reads
+/// them, in two sweeps: the seeds that run twice to check that they replay,
+/// then those that run once. Either may be empty.
+///
+/// # Panics
+///
+/// If a variable holds something else than a number.
+#[cfg(compio_sim)]
+fn sweeps(var: impl Fn(&str) -> Option<String>) -> [(Range<u64>, bool); 2] {
+    let number = |suffix: &str| {
+        let name = format!("{ENV_PREFIX}_{suffix}");
+        var(&name).map(|value| {
+            value
+                .trim()
+                .parse::<u64>()
+                .unwrap_or_else(|_| panic!("{name}={value} is not a number"))
+        })
+    };
+    let first = seed_of(&var);
+    let count = match var(&format!("{ENV_PREFIX}_SEED")) {
+        Some(_) => 1,
+        None => number("SEEDS").unwrap_or(DEFAULT_SEEDS),
+    };
+    let check = var(&format!("{ENV_PREFIX}_CHECK_DETERMINISM"))
+        .is_some_and(|value| !matches!(value.trim(), "" | "0" | "false"));
+    let checked = if check {
+        number("CHECK_DETERMINISM_SEEDS").map_or(count, |seeds| seeds.min(count))
+    } else {
+        0
+    };
+    let (split, end) = (first.saturating_add(checked), first.saturating_add(count));
+    [(first..split, true), (split..end, false)]
+}
+
+/// The seeds that compio-sim runs when `OXIA_SIM_SEEDS` is unset.
+#[cfg(compio_sim)]
+const DEFAULT_SEEDS: u64 = 4;
 
 /// The first seed that [`test()`] would run: `OXIA_SIM_SEED`, else
 /// `OXIA_SIM_FIRST_SEED`, else 0.
