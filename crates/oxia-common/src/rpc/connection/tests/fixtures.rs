@@ -40,6 +40,10 @@ pub(super) const BIDI: &str = "/test.Fake/Bidi";
 pub(super) const HANG: &str = "/test.Fake/Hang";
 /// The method of [`Fake`] that records the metadata of its request.
 pub(super) const METADATA: &str = "/test.Fake/Metadata";
+/// The method of [`Fake`] that counts the messages of its request, taking them
+/// one at a time and pausing after each hundred: a handler that is slower than
+/// its client.
+pub(super) const COUNT: &str = "/test.Fake/Count";
 
 /// What [`Fake`] answers to the checks of its health.
 #[derive(Debug, Clone, Copy)]
@@ -116,6 +120,16 @@ impl Fake {
             HANG => {
                 let _ends = Ends(self, "hang ended");
                 pending().await
+            }
+            COUNT => {
+                let mut count = 0usize;
+                while call.requests.next().await?.is_some() {
+                    count += 1;
+                    if count.is_multiple_of(100) {
+                        Runtime::compio().sleep(Duration::from_millis(1)).await;
+                    }
+                }
+                call.responses.send(Bytes::from(count.to_string())).await
             }
             METADATA => {
                 let metadata = call.metadata();
