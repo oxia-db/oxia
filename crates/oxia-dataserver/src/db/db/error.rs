@@ -104,6 +104,8 @@ pub enum DbError {
     #[error("{0}")]
     Store(#[from] roble::Error),
     /// [`Kv::seek`] with a comparison it doesn't take.
+    ///
+    /// [`Kv::seek`]: crate::db::kvstore::Kv::seek
     #[error("unsupported comparison type: {0:?}")]
     UnsupportedSeek(Comparison),
     /// The record at `key` doesn't decode: it is damaged.

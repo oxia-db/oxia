@@ -30,6 +30,8 @@ use crate::db::{DeferredSplitFilter, KeptRecordsIter, kvstore, split_deferred_fi
 
 /// The keys of a list, from [`Db::list`], as Go's `listIterator`: the iterator of
 /// the records kept, which records the latency of the list once dropped.
+///
+/// [`Db::list`]: crate::db::Db::list
 #[derive(Debug)]
 pub struct ListIter<F: Fs = FileFs> {
     pub(super) it: KeptRecordsIter<F>,
@@ -59,6 +61,8 @@ impl<F: Fs> Drop for ListIter<F> {
 /// The keys of the list of an index, from [`Db::list_prefix`], as Go's
 /// `listPrefixIterator`: a [`PrefixIter`] that records the latency of the list
 /// once dropped.
+///
+/// [`Db::list_prefix`]: crate::db::Db::list_prefix
 #[derive(Debug)]
 pub struct ListPrefixIter<F: Fs = FileFs> {
     pub(super) it: PrefixIter<F>,
@@ -88,6 +92,8 @@ impl<F: Fs> Drop for ListPrefixIter<F> {
 /// The records of a range scan, from [`Db::range_scan`]. A method that moves
 /// it returns whether it is on a record: it is on none past the end of the
 /// range, and after an error.
+///
+/// [`Db::range_scan`]: crate::db::Db::range_scan
 #[derive(Debug)]
 pub struct RangeScanIter<F: Fs = FileFs> {
     pub(super) it: KeptRecordsIter<F>,
@@ -140,6 +146,8 @@ impl<F: Fs> RangeScanIter<F> {
 /// also reads the records as the store held them when the iterator was made:
 /// the reads of an index find the records of its entries at the same point in
 /// time as the entries. A method that moves it returns whether it is on a key.
+///
+/// [`Db::key_prefix_iterator`]: crate::db::Db::key_prefix_iterator
 #[derive(Debug)]
 pub struct PrefixIter<F: Fs = FileFs> {
     pub(super) it: kvstore::PrefixIter<F>,

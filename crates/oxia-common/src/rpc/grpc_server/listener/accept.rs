@@ -30,12 +30,14 @@ use crate::time::backoff::new_accept_back_off;
 
 /// What a [`GrpcServer`] accepts its connections from, in place of a socket
 /// of TCP: the connections in memory of a simulation.
+///
+/// [`GrpcServer`]: crate::rpc::grpc_server::GrpcServer
 pub trait Listener: 'static {
     /// A connection that it accepts.
     type Stream: 'static;
 
     /// The address that it listens on, which the server's logs and
-    /// [`port`](GrpcServer::port) give.
+    /// [`port`](crate::rpc::grpc_server::GrpcServer::port) give.
     fn local_addr(&self) -> SocketAddr;
 
     /// The next connection, and the address of its client. An error that the
