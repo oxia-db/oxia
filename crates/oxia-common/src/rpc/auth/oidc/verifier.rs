@@ -47,6 +47,8 @@ const ALGORITHMS: [Algorithm; 9] = [
 pub struct IdTokenVerifier {
     issuer: String,
     audiences: Vec<String>,
+    /// The keys, by their key id: none for a static key, and an empty one for
+    /// a key of a JWK set without an id.
     keys: Vec<(Option<String>, DecodingKey)>,
 }
 
@@ -75,7 +77,7 @@ impl IdTokenVerifier {
     pub fn from_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
         let keys = jwk_set.keys.iter().filter_map(|jwk| {
             let key = DecodingKey::from_jwk(jwk).ok()?;
-            Some((jwk.common.key_id.clone(), key))
+            Some((Some(jwk.common.key_id.clone().unwrap_or_default()), key))
         });
         IdTokenVerifier::new(issuer, audiences, keys.collect())
     }
@@ -92,19 +94,18 @@ impl IdTokenVerifier {
         }
     }
 
-    /// Whether a key may verify a token of `key_id`: one of that key id, or
-    /// one without a key id, or any key for a token without one.
+    /// Whether a key may verify a token of `key_id`: any key for a token
+    /// without one, and else a key of that id or a static key, as go-oidc's
+    /// key sets try them.
     #[must_use]
     pub fn has_key(&self, key_id: Option<&str>) -> bool {
-        self.keys
-            .iter()
-            .any(|(id, _)| id.is_none() || key_id.is_none() || id.as_deref() == key_id)
+        self.keys.iter().any(|(id, _)| tries(id.as_deref(), key_id))
     }
 
-    /// Verifies `raw`, a JWT in its compact form: its signature with the
-    /// key of its `kid`, or with any key when it has none; its issuer; that
-    /// one of its audiences is allowed; and its expiry and `nbf`, with
-    /// `jsonwebtoken`'s leeway of 60 seconds.
+    /// Verifies `raw`, a JWT in its compact form: its signature with a key of
+    /// its `kid` or a static key, or with any key when it has none; its
+    /// issuer; that one of its audiences is allowed; and its expiry and `nbf`,
+    /// with `jsonwebtoken`'s leeway of 60 seconds.
     ///
     /// # Errors
     ///
@@ -123,9 +124,11 @@ impl IdTokenVerifier {
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&self.audiences);
         validation.validate_nbf = true;
-        let candidates = self.keys.iter().filter(|(key_id, _)| {
-            key_id.is_none() || header.kid.is_none() || *key_id == header.kid
-        });
+        let key_id = header.kid.as_deref();
+        let candidates = self
+            .keys
+            .iter()
+            .filter(|(id, _)| tries(id.as_deref(), key_id));
         for (_, key) in candidates {
             match jsonwebtoken::decode::<Map<String, Value>>(raw, key, &validation) {
                 Ok(token) => {
@@ -144,6 +147,13 @@ impl IdTokenVerifier {
             "oidc: no key able to verify the token".to_owned(),
         ))
     }
+}
+
+/// Whether the key of `id` may verify a token of `key_id`: a static key, which
+/// has no id, any token, and a key of a JWK set the tokens of its id. A token
+/// without a key id, or with an empty one, tries every key.
+fn tries(id: Option<&str>, key_id: Option<&str>) -> bool {
+    id.is_none() || key_id.is_none_or(str::is_empty) || id == key_id
 }
 
 fn verify_error(error: jsonwebtoken::errors::Error) -> AuthError {

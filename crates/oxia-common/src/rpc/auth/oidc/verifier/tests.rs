@@ -87,6 +87,50 @@ fn test_id_token_verifier_verify_with_jwk_set() {
     assert_eq!(error.to_string(), "oidc: no key able to verify the token");
 }
 
+/// A key of a JWK set without a key id verifies the tokens without one, and
+/// not a token that names a key id, which the keys don't have, as go-oidc's
+/// remote key set tries them: such a token makes the issuer's keys fetched
+/// again. A static key verifies any token, as go-oidc's static key set. Not in
+/// the Go tests.
+#[test]
+fn test_id_token_verifier_key_without_id() {
+    let key = SigningKey::new(RSA_1);
+    let mut jwk = key.jwk("");
+    jwk.as_object_mut().unwrap().remove("kid");
+    let remote = |jwk: Value| {
+        let jwk_set: JwkSet = serde_json::from_value(json!({"keys": [jwk]})).unwrap();
+        IdTokenVerifier::from_jwk_set(ISSUER, &audiences(), &jwk_set)
+    };
+    let (remote, with_id) = (remote(jwk), remote(key.jwk("rsa")));
+    let rsa = vec![DecodingKey::from_rsa_der(&key.pkcs1())];
+    let static_keys = IdTokenVerifier::from_keys(ISSUER, &audiences(), rsa);
+    let payload = claims().to_string();
+    let sign = |kid: Option<&str>| {
+        let mut header = json!({"alg": "RS256"});
+        if let Some(kid) = kid {
+            header["kid"] = Value::from(kid);
+        }
+        key.sign_with(&RSA_PKCS1_SHA256, &header, payload.as_bytes())
+    };
+
+    // An empty key id is none
+    for kid in [None, Some("")] {
+        for verifier in [&remote, &with_id] {
+            assert!(verifier.has_key(kid));
+            verifier.verify(&sign(kid)).unwrap();
+        }
+    }
+    for verifier in [&remote, &with_id] {
+        assert!(!verifier.has_key(Some("new")));
+        let error = verifier.verify(&sign(Some("new"))).unwrap_err();
+        assert_eq!(error.to_string(), "oidc: no key able to verify the token");
+    }
+    for kid in [None, Some("new")] {
+        assert!(static_keys.has_key(kid));
+        static_keys.verify(&sign(kid)).unwrap();
+    }
+}
+
 #[test]
 fn test_id_token_verifier_verify_errors() {
     let key = SigningKey::new(RSA_1);
