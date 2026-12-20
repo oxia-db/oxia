@@ -18,5 +18,3 @@ crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1295
 crates/oxia-dataserver/src/controller/lead/follower_cursor.rs 821
 crates/oxia-dataserver/src/controller/lead/follower_cursor/tests.rs 1040
 crates/oxia-dataserver/src/controller/shards_director.rs 553
-crates/oxia-dataserver/src/server.rs 1495
-crates/oxia-dataserver/src/server/tests.rs 2244
