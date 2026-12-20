@@ -227,8 +227,9 @@ fn test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_respons
             .unwrap_err();
 
         assert_eq!(error, "timed out");
+        // The answer that comes late is still one to a call of the node's
+        assert!(env.provider.handle_response(1, Err(String::new())));
         assert!(env.provider.lock_requests().is_empty());
-        assert!(!env.provider.handle_response(1, Err(String::new())));
         let line: Value = serde_json::from_str(&env.buffer.lines()[0]).unwrap();
         assert_eq!(line["dest"], json!("n3"));
     });

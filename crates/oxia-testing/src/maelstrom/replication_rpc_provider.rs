@@ -150,10 +150,9 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
         }
         match runtime.timeout(RPC_REQUEST_TIMEOUT, answered).await {
             Ok(Ok(response)) => response,
-            _ => {
-                self.lock_requests().remove(&msg_id);
-                Err("timed out".to_owned())
-            }
+            // The request stays for an answer that comes late, as one to no
+            // request stops the node
+            _ => Err("timed out".to_owned()),
         }
     }
 
