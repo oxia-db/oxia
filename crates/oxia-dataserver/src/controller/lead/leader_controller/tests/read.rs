@@ -20,6 +20,7 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetResponse, GetSequenceUpdatesRequestView, ReadRequest};
 #[cfg(not(target_env = "msvc"))]
 use oxia_runtime::allocation::allocated_bytes;
+use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -36,6 +37,7 @@ use crate::db::kvstore::GetBuf;
 use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
+use oxia_proto::replication::ServingStatus;
 use oxia_runtime::JoinHandle;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -244,40 +246,56 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
 
 /// A read, a list and a range scan that come while the shard takes a new term
 /// wait for it, then fail, as the shard no longer leads: Go's `NewTerm` holds
-/// the lock under which they check the status. The new term stores itself, and
-/// then waits for the tasks of the term it ends. Not in the Go tests.
+/// the lock under which they check the status. Not in the Go tests.
 #[test]
 fn test_leader_controller_reads_wait_for_a_new_term() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
 
-        let new_term = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move { new_term(&lc, 2).await }
-        });
-        let read = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move { read_all(&lc, vec![get_value("a")]).await.map(drop) }
-        });
-        let list = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move {
-                let request = ListRequestView::default();
-                lc.list(&request, async |_: &[u8]| Ok(())).await
-            }
-        });
-        let range_scan = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move {
-                let request = RangeScanRequestView::default();
-                lc.range_scan(&request, async |_: &GetResponse| Ok(()))
-                    .await
-            }
-        });
+        // The new term stores itself, then waits for the tasks of the term it
+        // ends, before it fences the shard: it stays there until polled again
+        let mut taking = pin!(new_term(&lc, 2));
+        assert!(poll_now(taking.as_mut()).is_pending());
+        assert_eq!(lc.db().unwrap().read_term().await.unwrap().0, 2);
+        assert_eq!(lc.status(), ServingStatus::LEADER);
 
-        new_term.await.unwrap();
-        for result in [read.await, list.await, range_scan.await] {
+        let ended = Rc::new(Cell::new(0));
+        let spawn = |read: Pin<Box<dyn Future<Output = Result<(), LeaderError>>>>| {
+            let ended = Rc::clone(&ended);
+            env.runtime.spawn(async move {
+                let result = read.await;
+                ended.set(ended.get() + 1);
+                result
+            })
+        };
+        let reads = [
+            spawn(Box::pin({
+                let lc = Rc::clone(&lc);
+                async move { read_all(&lc, vec![get_value("a")]).await.map(drop) }
+            })),
+            spawn(Box::pin({
+                let lc = Rc::clone(&lc);
+                async move {
+                    let request = ListRequestView::default();
+                    lc.list(&request, async |_: &[u8]| Ok(())).await
+                }
+            })),
+            spawn(Box::pin({
+                let lc = Rc::clone(&lc);
+                async move {
+                    let request = RangeScanRequestView::default();
+                    let on_next = async |_: &GetResponse| Ok(());
+                    lc.range_scan(&request, on_next).await
+                }
+            })),
+        ];
+        env.runtime.sleep(Duration::from_secs(1)).await;
+        assert_eq!(ended.get(), 0, "served during the new term");
+
+        taking.await.unwrap();
+        for read in reads {
+            let result = read.await;
             assert!(matches!(result, Err(LeaderError::NotLeader)), "{result:?}");
         }
         lc.close().await.unwrap();
