@@ -1,0 +1,290 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::path::Path;
+
+use crate::wal::WalError;
+use crate::wal::readwrite_segment::ReadWriteSegment;
+use crate::wal::readwrite_segment::tests::fixtures::{
+    TXN, file_record, open, poll_now, run_with_disk_waits,
+};
+use crate::wal::segment_config::tests::{
+    DIR, Fault, FaultFs, INJECTED, append_entries, read_text, simulate,
+};
+
+/// Appends and reads go on while a flush waits on the disk, and the reads see
+/// what the flush is writing, and what it isn't: the flusher must not block
+/// the appends or the tailing reads for the duration of the sync. From
+/// `TestReadWriteSegment_ConcurrentAppendReadFlush`, with the disk waits of a
+/// simulation rather than goroutines.
+#[test]
+fn test_read_write_segment_concurrent_append_read_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 10 * 1024 * 1024, None).await;
+        rw.append(0, b"entry-0").unwrap();
+        let mut next = 1;
+        for _ in 0..50 {
+            let flush = rw.flush();
+            let (flushed, waits) = run_with_disk_waits(&fs, flush, async |_| {
+                for _ in 0..3 {
+                    rw.append(next, format!("entry-{next}").as_bytes()).unwrap();
+                    next += 1;
+                }
+                let last = rw.last_offset();
+                assert_eq!(read_text(&rw, last).await, format!("entry-{last}"));
+                assert_eq!(
+                    read_text(&rw, last / 2).await,
+                    format!("entry-{}", last / 2)
+                );
+            })
+            .await;
+            flushed.unwrap();
+            // The write and the sync
+            assert!(waits >= 1);
+        }
+        for i in 0..next {
+            assert_eq!(read_text(&rw, i).await, format!("entry-{i}"));
+        }
+        rw.close().await.unwrap();
+
+        let rw = open(&fs, 0, 10 * 1024 * 1024, None).await;
+        assert_eq!(rw.last_offset(), next - 1);
+    });
+}
+
+/// A flush that starts while one runs waits for it, then writes what was
+/// appended since. Not in the Go tests, whose msyncs run side by side.
+#[test]
+fn test_read_write_segment_flush_waits_for_running_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        rw.append(0, b"entry-0").unwrap();
+        let mut second = None;
+        let (first, _) = run_with_disk_waits(&fs, rw.flush(), async |wait| {
+            if wait == 1 {
+                rw.append(1, b"entry-1").unwrap();
+                let mut flush = Box::pin(rw.flush());
+                assert!(poll_now(flush.as_mut()).is_pending());
+                second = Some(flush);
+            }
+        })
+        .await;
+        first.unwrap();
+        // The first flush wrote entry 0 only
+        let durable = fs.durable(Path::new(TXN)).unwrap();
+        assert_eq!(&durable[..19], &file_record(0)[..]);
+        assert!(durable[19..].iter().all(|&b| b == 0));
+
+        // The second writes entry 1 after it
+        second.unwrap().await.unwrap();
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 1);
+        assert_eq!(read_text(&rw, 1).await, "entry-1");
+    });
+}
+
+/// What a flush synced survives a crash, and what was appended after it
+/// doesn't. A new segment's file survives a crash once
+/// `sync_file_if_needed` has synced it, and its directory (D22). Not in the
+/// Go tests.
+#[test]
+fn test_read_write_segment_flush_is_durable() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        fs.crash();
+        assert_eq!(fs.durable(Path::new(TXN)), None);
+
+        let rw2 = open(&fs, 0, 1024, None).await;
+        drop(rw);
+        rw2.sync_file_if_needed().await.unwrap();
+        // Once
+        let ops = fs.ops();
+        rw2.sync_file_if_needed().await.unwrap();
+        assert_eq!(fs.ops(), ops);
+
+        append_entries(&rw2, 0..3);
+        rw2.flush().await.unwrap();
+        append_entries(&rw2, 3..5);
+        fs.crash();
+        drop(rw2);
+
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 2);
+        assert_eq!(read_text(&rw, 2).await, "entry-2");
+        let ops = fs.ops();
+        rw.sync_file_if_needed().await.unwrap();
+        assert_eq!(fs.ops(), ops + 2);
+        rw.sync_file_if_needed().await.unwrap();
+        assert_eq!(fs.ops(), ops + 2);
+    });
+}
+
+/// A flush syncs the file's data, as the Go segment's msync does, and
+/// the sync of a new file is a full one, as the Go segment's fsync. [`SimFs`]
+/// doesn't tell the two apart: failing the data syncs alone fails the flush,
+/// and not the sync of the new file. Not in the Go tests.
+#[test]
+fn test_read_write_segment_flush_syncs_data() {
+    simulate(async |fs| {
+        let fs = FaultFs::new(fs, TXN, Fault::SyncData);
+        let rw = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
+            .await
+            .unwrap();
+        rw.sync_file_if_needed().await.unwrap();
+        rw.append(0, b"entry-0").unwrap();
+
+        let err = rw.flush().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WalError::Io {
+                    context: "failed to sync segment file",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains(INJECTED), "{err}");
+    });
+}
+
+/// A flush with nothing new to write or sync does nothing. Not in the Go
+/// tests, whose flush always syncs the mapping.
+#[test]
+fn test_read_write_segment_flush_without_new_records() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        let ops = fs.ops();
+        rw.flush().await.unwrap();
+        assert_eq!(fs.ops(), ops);
+        append_entries(&rw, 0..1);
+        rw.flush().await.unwrap();
+        // The write, then the sync
+        assert_eq!(fs.ops(), ops + 2);
+        rw.flush().await.unwrap();
+        assert_eq!(fs.ops(), ops + 2);
+    });
+}
+
+/// A flush whose write or sync fails leaves its records to the next one, which
+/// writes them again before it syncs. Not in the Go tests.
+#[test]
+fn test_read_write_segment_flush_failure_is_retried() {
+    for n in [1, 2] {
+        simulate(async |fs| {
+            let rw = open(&fs, 0, 1024, None).await;
+            rw.sync_file_if_needed().await.unwrap();
+            append_entries(&rw, 0..3);
+            fs.fail_at(n);
+            let err = rw.flush().await.unwrap_err();
+            fs.stop_failing();
+            let expected = [
+                "failed to write segment file",
+                "failed to sync segment file",
+            ];
+            assert!(
+                err.to_string().starts_with(expected[n as usize - 1]),
+                "{err}"
+            );
+            assert_eq!(read_text(&rw, 2).await, "entry-2");
+
+            let ops = fs.ops();
+            rw.flush().await.unwrap();
+            assert_eq!(fs.ops(), ops + 2);
+            fs.crash();
+            let rw = open(&fs, 0, 1024, None).await;
+            assert_eq!(rw.last_offset(), 2);
+        });
+    }
+}
+
+#[test]
+fn test_read_write_segment_write_leaves_sync_to_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        let ops = fs.ops();
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        assert_eq!(read_text(&rw, 2).await, "entry-2");
+
+        let ops = fs.ops();
+        rw.flush().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 2);
+    });
+}
+
+#[test]
+fn test_read_write_segment_write_is_lost_without_flush() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        rw.write().await.unwrap();
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), -1);
+    });
+}
+
+#[test]
+fn test_read_write_segment_write_failure_is_retried() {
+    simulate(async |fs| {
+        let rw = open(&fs, 0, 1024, None).await;
+        rw.sync_file_if_needed().await.unwrap();
+        append_entries(&rw, 0..3);
+        fs.fail_at(1);
+        let err = rw.write().await.unwrap_err();
+        fs.stop_failing();
+        assert!(
+            err.to_string().starts_with("failed to write segment file"),
+            "{err}"
+        );
+
+        let ops = fs.ops();
+        rw.write().await.unwrap();
+        assert_eq!(fs.ops(), ops + 1);
+        rw.flush().await.unwrap();
+        fs.crash();
+        let rw = open(&fs, 0, 1024, None).await;
+        assert_eq!(rw.last_offset(), 2);
+    });
+}
+
+/// A sync of a new file that fails is done again by the next call: the sync
+/// of the file, or of its directory.
+#[test]
+fn test_read_write_segment_sync_file_if_needed_reports_sync_failure() {
+    for n in [1, 2] {
+        simulate(async |fs| {
+            let rw = open(&fs, 0, 1024, None).await;
+            fs.fail_at(n);
+            rw.sync_file_if_needed().await.unwrap_err();
+            fs.stop_failing();
+            let ops = fs.ops();
+            rw.sync_file_if_needed().await.unwrap();
+            assert_eq!(fs.ops(), ops + 2);
+            fs.crash();
+            assert_eq!(fs.durable(Path::new(TXN)).map(|b| b.len()), Some(1025));
+        });
+    }
+}
