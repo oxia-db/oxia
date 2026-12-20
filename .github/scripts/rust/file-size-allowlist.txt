@@ -13,5 +13,5 @@
 crates/oxia-common/src/rpc/connection.rs 1595
 crates/oxia-common/src/rpc/connection/tests.rs 2002
 crates/oxia-common/src/rpc/grpc_server/grpc_server.rs 674
-crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1099
+crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1098
 crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1289

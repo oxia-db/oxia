@@ -44,18 +44,17 @@ pub(in crate::rpc::grpc_server) const OK: &str = r#"grpc-status="0" grpc-message
 /// (D46): `|` marks the end of a pause of the client's.
 #[test]
 fn test_serve_connection_answers_as_grpc_go() {
-    for seed in SEEDS {
-        for (name, steps, expected) in go_calls() {
-            let log = simulate(seed, |runtime| async move {
-                play(&runtime, &Echo::new(&runtime), steps).await
-            });
-            assert_eq!(log, expected, "{name}, seed {seed}");
-        }
+    for (name, steps, expected) in go_calls() {
+        let log = simulate(0, |runtime| async move {
+            let connection = connect(&runtime, &Echo::new(&runtime), pending()).await;
+            play(&runtime, &connection.requests, steps).await
+        });
+        assert_eq!(log, expected, "{name}");
     }
 }
 
 #[rustfmt::skip]
-fn go_calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
+pub(in crate::rpc::grpc_server) fn go_calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
     let over = 256 * 1024 * 1024 + 1;
     vec![
         ("unary ok",
@@ -154,18 +153,17 @@ fn go_calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
 /// of their own.
 #[test]
 fn test_serve_connection_answers() {
-    for seed in SEEDS {
-        for (name, steps, expected) in calls() {
-            let log = simulate(seed, |runtime| async move {
-                play(&runtime, &Echo::new(&runtime), steps).await
-            });
-            assert_eq!(log, expected, "{name}, seed {seed}");
-        }
+    for (name, steps, expected) in calls() {
+        let log = simulate(0, |runtime| async move {
+            let connection = connect(&runtime, &Echo::new(&runtime), pending()).await;
+            play(&runtime, &connection.requests, steps).await
+        });
+        assert_eq!(log, expected, "{name}");
     }
 }
 
 #[rustfmt::skip]
-fn calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
+pub(in crate::rpc::grpc_server) fn calls() -> Vec<(&'static str, Vec<Step>, &'static str)> {
     let text = |end| headers(grpc_request("/test.Echo/Unary", &[("content-type", "text/plain")]), end);
     let proto = |fields: &[_]| grpc_request("/test.Echo/Unary", &[&[("content-type", "application/grpc+proto")], fields].concat());
     vec![
@@ -224,7 +222,8 @@ fn test_serve_connection_drops_the_handler_of_a_call_that_ends() {
     for (steps, events) in calls {
         simulate(0, |runtime| async move {
             let service = Echo::new(&runtime);
-            play(&runtime, &service, steps).await;
+            let connection = connect(&runtime, &service, pending()).await;
+            play(&runtime, &connection.requests, steps).await;
             assert_eq!(service.events(), events);
         });
     }
@@ -807,7 +806,7 @@ impl Wake for OwnWaker {
 }
 
 /// A step of a call of a client's, as the Go oracle scripts them.
-enum Step {
+pub(in crate::rpc::grpc_server) enum Step {
     /// Opens the call with a request, which this ends too if `true`.
     Headers(Box<Request<()>>, bool),
     /// Sends bytes of the request, the last if `true`.
@@ -837,16 +836,19 @@ fn send(bytes: Vec<u8>, end: bool) -> Step {
     Step::Data(bytes, end)
 }
 
-/// Plays the steps of a call on a connection of its own to `service`, and
-/// returns what the server sent, as the Go oracle logs it.
-async fn play(runtime: &Runtime, service: &Rc<Echo>, steps: Vec<Step>) -> String {
-    let connection = connect(runtime, service, pending()).await;
+/// Plays the steps of a call on the connection of `requests`, and returns what
+/// the server sent, as the Go oracle logs it.
+pub(in crate::rpc::grpc_server) async fn play(
+    runtime: &Runtime,
+    requests: &SendRequest<Bytes>,
+    steps: Vec<Step>,
+) -> String {
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut stream = None;
     for step in steps {
         match step {
             Step::Headers(request, end) => {
-                let (response, send) = start(&connection.requests, *request, end).await;
+                let (response, send) = start(requests, *request, end).await;
                 let send = Rc::new(RefCell::new(send));
                 runtime
                     .spawn(read(response, send.clone(), log.clone()))
@@ -862,11 +864,8 @@ async fn play(runtime: &Runtime, service: &Rc<Echo>, steps: Vec<Step>) -> String
                 log.borrow_mut().push("|".to_owned());
             }
             Reset => {
-                stream
-                    .as_ref()
-                    .unwrap()
-                    .borrow_mut()
-                    .send_reset(Reason::CANCEL);
+                let mut send = stream.as_ref().unwrap().borrow_mut();
+                send.send_reset(Reason::CANCEL);
                 log.borrow_mut()
                     .push("(client RST_STREAM[CANCEL])".to_owned());
             }
