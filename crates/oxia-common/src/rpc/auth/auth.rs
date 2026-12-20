@@ -41,7 +41,7 @@ pub type SendProvider = Box<dyn AuthenticationProvider + Send>;
 /// # Errors
 ///
 /// [`ProviderError::NotImplemented`] for a provider other than
-/// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::new`].
+/// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::try_new`].
 pub async fn new_authentication_provider(
     runtime: &Runtime,
     client: &HttpClient,
@@ -49,7 +49,7 @@ pub async fn new_authentication_provider(
 ) -> Result<SendProvider, ProviderError> {
     match options.provider.as_str() {
         PROVIDER_OIDC => {
-            let provider = OidcProvider::new(runtime, client, &options.provider_params).await?;
+            let provider = OidcProvider::try_new(runtime, client, &options.provider_params).await?;
             Ok(Box::new(provider))
         }
         _ => Err(ProviderError::NotImplemented),

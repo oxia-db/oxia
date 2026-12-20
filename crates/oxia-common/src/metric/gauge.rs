@@ -16,7 +16,7 @@ use nanometer::{GaugeDef, ObservableGauge};
 use opentelemetry::KeyValue;
 
 use super::Unit;
-use super::meters::get_meter;
+use super::meters::meter;
 
 /// A gauge read from a callback at each collection, as Go's `Gauge`, until it
 /// is unregistered, or dropped.
@@ -45,11 +45,7 @@ pub fn new_gauge(
     callback: impl Fn() -> i64 + Send + Sync + 'static,
 ) -> Gauge {
     Gauge {
-        _observed: get_meter().observable_gauge(
-            gauge_def(name, description, unit),
-            labels,
-            callback,
-        ),
+        _observed: meter().observable_gauge(gauge_def(name, description, unit), labels, callback),
     }
 }
 
@@ -76,7 +72,7 @@ pub fn new_sync_gauge(
     unit: Unit,
     labels: &[KeyValue],
 ) -> SyncGauge {
-    SyncGauge(get_meter().gauge(gauge_def(name, description, unit), labels))
+    SyncGauge(meter().gauge(gauge_def(name, description, unit), labels))
 }
 
 fn gauge_def(name: &'static str, description: &'static str, unit: Unit) -> GaugeDef {

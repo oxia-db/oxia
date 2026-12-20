@@ -109,7 +109,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         fs.mkdir_all(base_path)
             .await
             .map_err(io_error("failed to create wal directory", base_path))?;
-        let config = SegmentConfig::new(&fs, base_path, base_offset).await?;
+        let config = SegmentConfig::try_new(&fs, base_path, base_offset).await?;
         let disk = open_or_create(&fs, &config.txn_path)
             .await
             .map_err(io_error("failed to open segment file", &config.txn_path))?;

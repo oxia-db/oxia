@@ -199,7 +199,7 @@ impl Responses<'_> {
                 return responses.send(message).await.map_err(Status::from_compio);
             }
         };
-        let chunk = Chunk::new(message).map_err(|status| call.borrow_mut().fail(status))?;
+        let chunk = Chunk::try_new(message).map_err(|status| call.borrow_mut().fail(status))?;
         let mut chunk = Some(chunk);
         poll_fn(|cx| call.borrow_mut().poll_send(cx, &mut chunk)).await;
         if let Some(metrics) = &call.borrow().metrics {

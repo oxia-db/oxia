@@ -449,7 +449,7 @@ pub(crate) struct Chunk {
 impl Chunk {
     /// `message` after its prefix, or the status of [`message_prefix`] for a
     /// message longer than [`MAX_SEND_MESSAGE_LEN`].
-    pub(crate) fn new(message: Bytes) -> Result<Self, Status> {
+    pub(crate) fn try_new(message: Bytes) -> Result<Self, Status> {
         Ok(Chunk {
             prefix: message_prefix(message.len())?,
             sent: 0,

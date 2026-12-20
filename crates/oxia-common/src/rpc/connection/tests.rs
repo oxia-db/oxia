@@ -1335,7 +1335,7 @@ fn test_client_stream_recv_msg_takes_a_message_longer_than_the_window() {
         let (_, mut respond) = server.next(&runtime).await;
         let head = response(&[("content-type", "application/grpc")]);
         let mut send = respond.send_response(head, false).unwrap();
-        let message = Chunk::new(Bytes::from(vec![1; 200_000])).unwrap();
+        let message = Chunk::try_new(Bytes::from(vec![1; 200_000])).unwrap();
         let mut data = Vec::new();
         data.extend_from_slice(bytes::Buf::chunk(&message));
         data.extend_from_slice(&[1; 200_000]);

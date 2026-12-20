@@ -543,9 +543,9 @@ TestRemoveFileIfExists = { ported = "oxia_dataserver::wal::segment_config::tests
 TestOSFSMapRejectsFileNotOpenedByIt = { not_applicable = "The Rust log reads and writes its files through roble's Fs, without mmap: there is no Map, to give a file that another filesystem opened." }
 
 ["oxiad/common/watch"]
-TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::new_with_options_watch takes the options as they change." }
+TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
 TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is created with its value, so it always holds one: only a Go Watch not built by New has none." }
-TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::new_with_options_watch takes the options as they change." }
+TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
 
 ["oxiad/dataserver"]
 TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::health::tests::test_internal_health_check_remains_open_while_uninitialized" }

@@ -103,12 +103,12 @@ impl Standalone {
     ///
     /// # Errors
     ///
-    /// Those of [`Server::new`]; and [`StartError::Lead`] when a shard can't
+    /// Those of [`Server::try_new`]; and [`StartError::Lead`] when a shard can't
     /// be opened or refuses to lead, such as one whose log is corrupted, one
     /// that has enabled a feature that this binary doesn't support, or one
     /// at the last term. What the server started has then ended, and its
     /// ports are free.
-    pub fn new(config: StandaloneConfig) -> Result<Standalone, StartError> {
+    pub fn try_new(config: StandaloneConfig) -> Result<Standalone, StartError> {
         let shards = StandaloneShards {
             count: config.num_shards.max(1),
             key_sorting: config.key_sorting,
@@ -119,7 +119,7 @@ impl Standalone {
             key_sorting: config.key_sorting.into(),
             ..NewTermOptions::default()
         };
-        let server = Server::new_standalone(config.data_server_options, shards, term_options)?;
+        let server = Server::try_new_standalone(config.data_server_options, shards, term_options)?;
         Ok(Standalone { server })
     }
 

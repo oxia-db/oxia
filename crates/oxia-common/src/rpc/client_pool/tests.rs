@@ -62,7 +62,7 @@ fn test_client_pool_with_dialer_dials_through_it() {
         let dialer = MemoryDialer::new(&runtime);
         let pool =
             ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
-        let connection = pool.get_replication_rpc("follower:6649").unwrap();
+        let connection = pool.replication_rpc("follower:6649").unwrap();
         let message = Bytes::from_static(b"replicated");
         let response = connection
             .invoke(UNARY, message.clone(), HeaderMap::new(), None)
@@ -76,7 +76,7 @@ fn test_client_pool_with_dialer_dials_through_it() {
 fn test_client_pool_get_rpc_returns_connection_error() {
     run(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
-        let status = pool.get_health_rpc("localhost").unwrap_err();
+        let status = pool.health_rpc("localhost").unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument);
         assert!(pool.connections.borrow().is_empty());
     });
@@ -86,8 +86,8 @@ fn test_client_pool_get_rpc_returns_connection_error() {
 fn test_client_pool_get_rpc_reuses_connection() {
     run(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
-        let health = pool.get_health_rpc("localhost:1").unwrap();
-        let replication = pool.get_replication_rpc("localhost:1").unwrap();
+        let health = pool.health_rpc("localhost:1").unwrap();
+        let replication = pool.replication_rpc("localhost:1").unwrap();
         assert!(Rc::ptr_eq(&health, &replication));
         assert_eq!(pool.connections.borrow().len(), 1);
         assert_eq!(format!("{pool:?}"), "ClientPool { connections: 1, .. }");
@@ -102,7 +102,7 @@ fn test_client_pool_close_closes_the_connections() {
         let server = start(&runtime, &fake).await;
         let pool = ClientPool::new(&runtime, None, None);
         let target = format!("127.0.0.1:{}", server.port());
-        let connection = pool.get_replication_rpc(&target).unwrap();
+        let connection = pool.replication_rpc(&target).unwrap();
         pool.close();
         let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
         assert_eq!(invoked.await.unwrap_err().code(), Code::Canceled);
@@ -115,11 +115,11 @@ fn test_client_pool_close_closes_the_connections() {
 fn test_client_pool_remove_connection_ignores_connection_close_error() {
     run(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
-        let connection = pool.get_replication_rpc("localhost:1").unwrap();
+        let connection = pool.replication_rpc("localhost:1").unwrap();
         connection.close();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:1");
         assert!(pool.connections.borrow().is_empty());
-        let next = pool.get_replication_rpc("localhost:1").unwrap();
+        let next = pool.replication_rpc("localhost:1").unwrap();
         assert!(!Rc::ptr_eq(&connection, &next));
         assert_eq!(pool.connections.borrow().len(), 1);
     });
@@ -129,9 +129,9 @@ fn test_client_pool_remove_connection_ignores_connection_close_error() {
 fn test_client_pool_remove_connection_keeps_other_targets() {
     run(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
-        let connection = pool.get_replication_rpc("localhost:1").unwrap();
+        let connection = pool.replication_rpc("localhost:1").unwrap();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:2");
-        let kept = pool.get_replication_rpc("localhost:1").unwrap();
+        let kept = pool.replication_rpc("localhost:1").unwrap();
         assert!(Rc::ptr_eq(&connection, &kept));
         let connections = Rc::downgrade(&pool.connections);
         drop(pool);

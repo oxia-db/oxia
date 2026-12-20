@@ -33,7 +33,7 @@ fn test_id_token_verifier_verify_with_keys() {
         DecodingKey::from_ec_der(ec.public_key().as_ref()),
         DecodingKey::from_rsa_der(&key.pkcs1()),
     ];
-    let verifier = IdTokenVerifier::with_keys(ISSUER, &audiences(), keys);
+    let verifier = IdTokenVerifier::from_keys(ISSUER, &audiences(), keys);
     let claims = claims();
 
     let token = verifier.verify(&key.sign(&claims)).unwrap();
@@ -64,7 +64,7 @@ fn test_id_token_verifier_verify_with_jwk_set() {
         {"kty": "oct", "k": ""},
     ]});
     let jwk_set: JwkSet = serde_json::from_value(jwk_set).unwrap();
-    let verifier = IdTokenVerifier::with_jwk_set(ISSUER, &audiences(), &jwk_set);
+    let verifier = IdTokenVerifier::from_jwk_set(ISSUER, &audiences(), &jwk_set);
     let payload = claims().to_string();
 
     let es256 = token(
@@ -90,7 +90,7 @@ fn test_id_token_verifier_verify_with_jwk_set() {
 #[test]
 fn test_id_token_verifier_verify_errors() {
     let key = SigningKey::new(RSA_1);
-    let verifier = IdTokenVerifier::with_keys(
+    let verifier = IdTokenVerifier::from_keys(
         ISSUER,
         &audiences(),
         vec![DecodingKey::from_rsa_der(&key.pkcs1())],
@@ -139,7 +139,7 @@ fn test_id_token_verifier_verify_errors() {
 fn test_id_token_verifier_verify_takes_one_allowed_audience() {
     let key = SigningKey::new(RSA_1);
     let audiences = ["other".to_owned(), "audience".to_owned()];
-    let verifier = IdTokenVerifier::with_keys(
+    let verifier = IdTokenVerifier::from_keys(
         ISSUER,
         &audiences,
         vec![DecodingKey::from_rsa_der(&key.pkcs1())],

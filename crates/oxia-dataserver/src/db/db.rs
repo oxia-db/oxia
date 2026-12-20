@@ -857,7 +857,7 @@ impl<F: Fs> Db<F> {
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
             .await?;
         Ok(ListIter {
-            it: KeptRecordsIter::new(it, filter).await?,
+            it: KeptRecordsIter::try_new(it, filter).await?,
             timer: self.list_timer(),
         })
     }
@@ -883,7 +883,7 @@ impl<F: Fs> Db<F> {
             .range_scan(request.start_inclusive, request.end_exclusive, opts)
             .await?;
         Ok(RangeScanIter {
-            it: KeptRecordsIter::new(it, filter).await?,
+            it: KeptRecordsIter::try_new(it, filter).await?,
             // Unset is true: the clients that don't know the field want them
             include_values: request.include_values.unwrap_or(true),
             timer: self.list_timer(),

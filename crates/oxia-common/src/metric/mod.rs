@@ -39,7 +39,7 @@ pub use gauge::{Gauge, SyncGauge, new_gauge, new_sync_gauge};
 pub use histogram::{
     Histogram, LatencyHistogram, new_bytes_histogram, new_count_histogram, new_latency_histogram,
 };
-pub use meters::{METER_NAME, get_meter, labels_for_shard};
+pub use meters::{METER_NAME, labels_for_shard, meter};
 pub use metrics::{PrometheusMetrics, StartError, gather, meter_provider};
 pub use opentelemetry::KeyValue;
 pub use unit::Unit;

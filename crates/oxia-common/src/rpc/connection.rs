@@ -1100,7 +1100,7 @@ impl H2Stream {
     /// `ResourceExhausted` for a message over
     /// [`MAX_SEND_MESSAGE_LEN`](crate::rpc::grpc::MAX_SEND_MESSAGE_LEN).
     async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
-        let mut chunk = Some(Chunk::new(message)?);
+        let mut chunk = Some(Chunk::try_new(message)?);
         let sent = self
             .with_deadline(|state, cx| state.poll_send(cx, &mut chunk, &self.http2))
             .await;

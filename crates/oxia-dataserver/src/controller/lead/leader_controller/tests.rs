@@ -3974,7 +3974,7 @@ fn test_get_log_state_fails_when_the_commit_offset_cant_be_read() {
             let wal = env.wal.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
 
             let (state, failed) = env
-                .failing_at(n, async || get_log_state::<_, LeaderError>(&wal, &db).await)
+                .failing_at(n, async || log_state::<_, LeaderError>(&wal, &db).await)
                 .await;
             match state {
                 Ok((head, commit_offset)) => assert_eq!((head.offset, commit_offset), (0, 0)),

@@ -169,7 +169,7 @@ impl OidcProvider {
     /// Parameters that aren't JSON, or that [`OidcOptions::validate`]
     /// refuses; a file of static keys that can't be loaded, or an issuer whose
     /// discovery document can't be fetched.
-    pub async fn new(
+    pub async fn try_new(
         runtime: &Runtime,
         client: &HttpClient,
         json_param: &str,
@@ -266,7 +266,7 @@ fn static_key_verifier(
             reason,
         }
     })?;
-    Ok(IdTokenVerifier::with_keys(url, audiences, keys))
+    Ok(IdTokenVerifier::from_keys(url, audiences, keys))
 }
 
 fn load_public_keys_from_file(path: &str) -> Result<Vec<DecodingKey>, String> {

@@ -53,7 +53,7 @@ const READINESS: &str = "oxia-readiness";
 #[test]
 fn test_standalone_secondary_index_name_validation() {
     let dir = TestDir::new("index-name");
-    let standalone = Standalone::new(dir.config()).unwrap();
+    let standalone = Standalone::try_new(dir.config()).unwrap();
     let response = write(
         standalone.public_port(),
         0,
@@ -80,7 +80,7 @@ fn test_standalone_secondary_index_name_validation() {
 #[test]
 fn test_standalone_sequence_key_validation() {
     let dir = TestDir::new("sequence-key");
-    let standalone = Standalone::new(dir.config()).unwrap();
+    let standalone = Standalone::try_new(dir.config()).unwrap();
     let port = standalone.public_port();
     let sequential = |key: &str, partition: Option<&str>, delta: &[u64]| PutRequest {
         key: key.as_bytes().to_vec(),
@@ -127,7 +127,7 @@ fn test_standalone_rejects_same_wal_and_data_dir() {
         .dir
         .clone_from(&same);
 
-    let error = Standalone::new(config).unwrap_err();
+    let error = Standalone::try_new(config).unwrap_err();
     assert!(
         error.to_string().contains("are the same directory"),
         "{error}"
@@ -138,7 +138,7 @@ fn test_standalone_rejects_same_wal_and_data_dir() {
 #[test]
 fn test_standalone_corrupted_committed_wal_entry() {
     let dir = TestDir::new("corrupted");
-    let standalone = Standalone::new(dir.config()).unwrap();
+    let standalone = Standalone::try_new(dir.config()).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
     standalone.close().unwrap();
@@ -151,7 +151,7 @@ fn test_standalone_corrupted_committed_wal_entry() {
     bytes[payload] ^= 0xff;
     fs::write(&segment, bytes).unwrap();
 
-    let error = Standalone::new(dir.config()).unwrap_err();
+    let error = Standalone::try_new(dir.config()).unwrap_err();
     let StartError::Lead { shard: 0, source } = &error else {
         panic!("{error:?}");
     };
@@ -167,10 +167,10 @@ fn test_new_standalone_releases_what_it_started_on_error() {
     config.data_server_options.server.public.bind_address = public_address.clone();
     config.data_server_options.server.cores = 2;
 
-    let error = Standalone::new(config.clone()).unwrap_err();
+    let error = Standalone::try_new(config.clone()).unwrap_err();
     assert!(error.to_string().contains(&public_address), "{error}");
     config.data_server_options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    let standalone = Standalone::new(config).unwrap();
+    let standalone = Standalone::try_new(config).unwrap();
     standalone.close().unwrap();
 }
 
@@ -181,7 +181,7 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(&config.data_server_options.storage.database.dir, b"").unwrap();
 
-    let error = Standalone::new(config).unwrap_err();
+    let error = Standalone::try_new(config).unwrap_err();
     assert!(
         matches!(error, StartError::Lead { shard: 0, .. }),
         "{error:?}"
@@ -192,7 +192,10 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
 fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
     let dir = TestDir::new("feature");
     let config = dir.config();
-    Standalone::new(config.clone()).unwrap().close().unwrap();
+    Standalone::try_new(config.clone())
+        .unwrap()
+        .close()
+        .unwrap();
     with_db(&config, async |db| {
         let offset = db.read_commit_offset().await.unwrap();
         let request = ControlRequest {
@@ -210,7 +213,7 @@ fn test_new_standalone_fails_when_shard_has_unsupported_feature() {
             .unwrap();
     });
 
-    let error = Standalone::new(config).unwrap_err();
+    let error = Standalone::try_new(config).unwrap_err();
     let StartError::Lead { shard: 0, source } = &error else {
         panic!("{error:?}");
     };
@@ -231,7 +234,7 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
             .unwrap();
     });
 
-    let error = Standalone::new(config).unwrap_err();
+    let error = Standalone::try_new(config).unwrap_err();
     let StartError::Lead { shard: 0, source } = &error else {
         panic!("{error:?}");
     };
@@ -250,13 +253,13 @@ fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
             .unwrap();
     });
 
-    let error = Standalone::new(config.clone()).unwrap_err();
+    let error = Standalone::try_new(config.clone()).unwrap_err();
     assert!(
         matches!(error, StartError::Lead { shard: 1, .. }),
         "{error:?}"
     );
     config.num_shards = 1;
-    let standalone = Standalone::new(config).unwrap();
+    let standalone = Standalone::try_new(config).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
     standalone.close().unwrap();
@@ -284,10 +287,10 @@ fn test_new_standalone_fails_when_tls_cert_is_missing() {
     for configure in configures {
         let mut config = dir.config();
         configure(&mut config);
-        let error = Standalone::new(config).unwrap_err();
+        let error = Standalone::try_new(config).unwrap_err();
         assert!(error.to_string().contains("No such file"), "{error}");
 
-        let standalone = Standalone::new(dir.config()).unwrap();
+        let standalone = Standalone::try_new(dir.config()).unwrap();
         standalone.close().unwrap();
     }
 }
@@ -309,7 +312,7 @@ fn test_new_standalone_authenticates_public_requests() {
         provider_params: params.to_string(),
         ..AuthOptions::default()
     };
-    let standalone = Standalone::new(config).unwrap();
+    let standalone = Standalone::try_new(config).unwrap();
     let port = standalone.public_port();
     let request = WriteRequest {
         shard: Some(0),
@@ -346,17 +349,17 @@ fn test_new_standalone_fails_when_metrics_port_is_in_use() {
     metric.enabled = Some(true);
     metric.bind_address.clone_from(&metrics_address);
 
-    let error = Standalone::new(config.clone()).unwrap_err();
+    let error = Standalone::try_new(config.clone()).unwrap_err();
     assert!(error.to_string().contains(&metrics_address), "{error}");
     config.data_server_options.observability.metric.enabled = Some(false);
-    let standalone = Standalone::new(config).unwrap();
+    let standalone = Standalone::try_new(config).unwrap();
     standalone.close().unwrap();
 }
 
 #[test]
 fn test_public_health_check() {
     let dir = TestDir::new("health");
-    let standalone = Standalone::new(dir.config()).unwrap();
+    let standalone = Standalone::try_new(dir.config()).unwrap();
     let request = HealthCheckRequest {
         service: READINESS.to_owned(),
         ..HealthCheckRequest::default()
@@ -387,7 +390,7 @@ fn test_standalone_leads_every_shard_on_every_core() {
     config.notifications_enabled = false;
     config.data_server_options.server.cores = 3;
     for _ in 0..2 {
-        let standalone = Standalone::new(config.clone()).unwrap();
+        let standalone = Standalone::try_new(config.clone()).unwrap();
         let port = standalone.public_port();
         for shard in 0..4 {
             let key = format!("key-{shard}");
@@ -420,7 +423,7 @@ fn test_standalone_leads_every_shard_on_every_core() {
 #[test]
 fn test_compat_public_rpc_server() {
     let dir = TestDir::new("compat");
-    let standalone = Standalone::new(dir.config()).unwrap();
+    let standalone = Standalone::try_new(dir.config()).unwrap();
     let port = standalone.public_port();
     let compat = |method: &str, request: &[u8]| {
         let path = format!("/io.streamnative.oxia.proto.OxiaClient/{method}");
@@ -504,7 +507,7 @@ fn test_standalone_config_default() {
     let dir = TestDir::new("no-shards");
     let mut config = dir.config();
     config.num_shards = 0;
-    let standalone = Standalone::new(config).unwrap();
+    let standalone = Standalone::try_new(config).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
     standalone.close().unwrap();
@@ -537,7 +540,7 @@ fn call(port: u16, method: &str, request: &[u8], metadata: HeaderMap) -> Result<
     let request = Bytes::copy_from_slice(request);
     Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
-        let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+        let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
         let timeout = Some(Duration::from_secs(10));
         let response = connection.invoke(method, request, metadata, timeout).await;
         pool.close();

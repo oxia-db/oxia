@@ -58,7 +58,7 @@ impl<F: Fs> ReadOnlySegment<F> {
     /// - [`WalError::Recovery`]: the rebuilt index found a corrupted record.
     /// - [`WalError::Record`]: the last record is corrupted.
     pub async fn open(fs: F, base_path: &Path, base_offset: i64) -> Result<Self, WalError> {
-        let config = SegmentConfig::new(&fs, base_path, base_offset).await?;
+        let config = SegmentConfig::try_new(&fs, base_path, base_offset).await?;
         let disk = fs
             .open(&config.txn_path, Access::ReadOnly)
             .await

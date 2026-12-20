@@ -141,11 +141,11 @@ impl Server {
     /// # Errors
     ///
     /// Those of [`start`](Self::start).
-    pub fn new(mut options: Options) -> Result<Server, StartError> {
+    pub fn try_new(mut options: Options) -> Result<Server, StartError> {
         options.fill_defaults();
         options.validate()?;
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
-        Server::new_with_replication_rpc(options, move |runtime, instance_id| {
+        Server::try_new_with_replication_rpc(options, move |runtime, instance_id| {
             ReplicationRpcProvider::new(
                 runtime.clone(),
                 replication_tls.clone(),
@@ -155,7 +155,7 @@ impl Server {
         })
     }
 
-    /// Starts a data server with `options`, as [`new`](Self::new), whose
+    /// Starts a data server with `options`, as [`try_new`](Self::try_new), whose
     /// leaders call their followers through the provider that
     /// `new_replication_rpc` makes for each core, as Go's
     /// `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from the
@@ -166,7 +166,7 @@ impl Server {
     /// # Errors
     ///
     /// Those of [`start`](Self::start).
-    pub fn new_with_replication_rpc<R: ReplicationRpc + 'static>(
+    pub fn try_new_with_replication_rpc<R: ReplicationRpc + 'static>(
         mut options: Options,
         new_replication_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R>
         + Clone
@@ -201,7 +201,7 @@ impl Server {
         )
     }
 
-    /// Starts a data server with `options` on `host`, as [`new`](Self::new)
+    /// Starts a data server with `options` on `host`, as [`try_new`](Self::try_new)
     /// does on threads of its own, and returns once every core serves: its
     /// control thread and its cores run as tasks of the host's runtimes, on
     /// the host's disk, its ports on the host's listeners, and its leaders
@@ -210,7 +210,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Those of [`new`](Self::new) but the threads', and `Unsupported` when the
+    /// Those of [`try_new`](Self::try_new) but the threads', and `Unsupported` when the
     /// options ask for TLS or authentication on a port, which a host doesn't
     /// serve. `Stopped` if a core stops as it starts, such as when the host
     /// ends its task: the server has then stopped.
@@ -312,7 +312,7 @@ impl Server {
     /// serves no internal port and keeps no `MANIFEST`, and leads the shards of
     /// `shards` itself, in the term of `term_options`, each on the core that
     /// the table places it on, before any core serves its public port.
-    pub(crate) fn new_standalone(
+    pub(crate) fn try_new_standalone(
         mut options: Options,
         shards: StandaloneShards,
         term_options: NewTermOptions,
@@ -357,9 +357,11 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Those of [`new`](Self::new).
-    pub fn new_with_options_watch(options: watch::Receiver<Options>) -> Result<Server, StartError> {
-        let mut server = Server::new(options.borrow().clone())?;
+    /// Those of [`try_new`](Self::try_new).
+    pub fn try_new_with_options_watch(
+        options: watch::Receiver<Options>,
+    ) -> Result<Server, StartError> {
+        let mut server = Server::try_new(options.borrow().clone())?;
         let (close, closed) = oneshot::channel();
         server.options_close = Some(close);
         server
@@ -412,7 +414,7 @@ impl Server {
 /// ([implementation plan](../../../../docs/rust/implementation-plan.md) §3).
 ///
 /// A server started on a host with [`Server::start_on`] runs the same control
-/// and cores as one started with [`Server::new`], on the host's runtimes.
+/// and cores as one started with [`Server::try_new`], on the host's runtimes.
 pub trait Host {
     /// The disk of the server's `MANIFEST`, databases and logs.
     type Fs: Fs + Clone + 'static;

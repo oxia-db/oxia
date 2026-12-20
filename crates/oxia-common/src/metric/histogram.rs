@@ -18,7 +18,7 @@ use nanometer::{HistogramDef, LatencyDef, LocalHistogram, LocalLatency, Timer};
 use opentelemetry::KeyValue;
 
 use super::Unit;
-use super::meters::get_meter;
+use super::meters::meter;
 
 const SIZE_BUCKETS_BYTES: &[u64] = &[
     0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000,
@@ -80,7 +80,7 @@ fn new_histogram(
         .unit(unit.0)
         .description(description)
         .buckets(buckets);
-    Histogram(get_meter().histogram(def, labels))
+    Histogram(meter().histogram(def, labels))
 }
 
 /// A histogram of latencies, as Go's `LatencyHistogram`, owned by the thread
@@ -117,7 +117,7 @@ pub fn new_latency_histogram(
     labels: &[KeyValue],
 ) -> LatencyHistogram {
     let def = LatencyDef::new(name).description(description);
-    LatencyHistogram(get_meter().latency(def, labels))
+    LatencyHistogram(meter().latency(def, labels))
 }
 
 #[cfg(test)]

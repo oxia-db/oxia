@@ -26,7 +26,7 @@ use std::{io, mem};
 use oxia_runtime::Runtime;
 use serde::Serialize;
 
-use crate::maelstrom::assignments::get_default_namespace_leader;
+use crate::maelstrom::assignments::default_namespace_leader;
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, Message, MessageError, MsgType, Output, OxiaProto, Parsed, ReadResponse,
@@ -133,7 +133,7 @@ impl<W: io::Write + Send + 'static> Dispatcher<W> {
                 self.apply_shard_assignments(
                     stream_id,
                     msg_id,
-                    get_default_namespace_leader(&assignments),
+                    default_namespace_leader(&assignments),
                 );
                 self.output
                     .send_shard_assignments_ack(&msg.src, stream_id, msg_id)?;

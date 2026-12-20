@@ -57,6 +57,6 @@ fn test_shard_assignments_leader() {
         ),
     ];
     for (name, assignments, want) in cases {
-        assert_eq!(get_default_namespace_leader(&assignments), want, "{name}");
+        assert_eq!(default_namespace_leader(&assignments), want, "{name}");
     }
 }

@@ -438,7 +438,7 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
 fn test_server_new_serves_its_metrics() {
     let _ports = ports();
     let dir = DataDir::new("metrics");
-    let server = Server::new(options(1, &dir)).unwrap();
+    let server = Server::try_new(options(1, &dir)).unwrap();
     let port = server.metrics.as_ref().unwrap().port();
 
     let response = get_metrics(port);
@@ -452,7 +452,7 @@ fn test_server_new_serves_its_metrics() {
 
     let mut disabled = options(1, &dir);
     disabled.observability.metric.enabled = Some(false);
-    let server = Server::new(disabled).unwrap();
+    let server = Server::try_new(disabled).unwrap();
     assert!(server.metrics.is_none());
     server.close().unwrap();
 }
@@ -464,7 +464,7 @@ fn test_server_new_without_the_checksums() {
     let dir = DataDir::new("no-checksums");
     let mut options = options(1, &dir);
     options.scheduler.checksum.interval = oxia_common::option::Duration::from_secs(-1);
-    let server = Server::new(options).unwrap();
+    let server = Server::try_new(options).unwrap();
     server.close().unwrap();
 }
 
@@ -680,7 +680,7 @@ fn test_server_new_fails_when_snapshots_cannot_be_removed() {
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(dir.0.join("snapshots"), b"not a directory").unwrap();
 
-    let error = Server::new(options(1, &dir)).unwrap_err();
+    let error = Server::try_new(options(1, &dir)).unwrap_err();
 
     assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
     assert!(
@@ -708,8 +708,8 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         let follower_dir = DataDir::new(&format!("snapshot-follower{follower_head}"));
         seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
         seed_shard(&follower_dir, 0..=follower_head, follower_head);
-        let leader = Server::new(options(1, &leader_dir)).unwrap();
-        let follower = Server::new(options(1, &follower_dir)).unwrap();
+        let leader = Server::try_new(options(1, &leader_dir)).unwrap();
+        let follower = Server::try_new(options(1, &follower_dir)).unwrap();
         let follower_address = format!("127.0.0.1:{}", follower.internal_port());
         let (leader_port, follower_port) = (leader.internal_port(), follower.internal_port());
         Runtime::block_on_compio(|runtime| async move {
@@ -803,7 +803,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
     let servers = dirs.each_ref().map(|dir| {
         let mut options = options(1, dir);
         options.feature_flags.authority_validation = Some(false);
-        Server::new(options).unwrap()
+        Server::try_new(options).unwrap()
     });
     let internal = servers.each_ref().map(Server::internal_port);
     let public = servers.each_ref().map(Server::public_port);
@@ -1097,8 +1097,8 @@ fn test_server_serves_the_go_metrics() {
     let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
-    let server = Server::new(options).unwrap();
-    let follower = Server::new(self::options(1, &follower_dir)).unwrap();
+    let server = Server::try_new(options).unwrap();
+    let follower = Server::try_new(self::options(1, &follower_dir)).unwrap();
     let follower_address = format!("127.0.0.1:{}", follower.internal_port());
     let (internal, public) = (server.internal_port(), server.public_port());
     let follower_port = follower.internal_port();
@@ -1323,7 +1323,7 @@ fn test_server_start_serves_tls() {
         let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
         let plain = ClientPool::new(&runtime, None, None);
         let check = |pool: &ClientPool, port: u16| {
-            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
             async move {
                 let timeout = Some(Duration::from_secs(10));
                 let request = Bytes::new();
@@ -1386,7 +1386,7 @@ fn test_server_start_authenticates_public_requests() {
     Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let check = |port: u16, token: Option<&str>| {
-            let connection = pool.get_health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
             let mut metadata = HeaderMap::new();
             if let Some(token) = token {
                 let value = format!("{TOKEN_PREFIX}{token}").parse().unwrap();
@@ -1443,7 +1443,7 @@ fn test_server_start_rejects_invalid_auth_options() {
             error.to_string(),
             "not implemented: authentication provider"
         );
-        let error = Server::new(options).unwrap_err();
+        let error = Server::try_new(options).unwrap_err();
         assert!(matches!(error, StartError::Auth(_)), "{error}");
     }
     let mut oidc = options(1, &dir);
@@ -1465,7 +1465,7 @@ fn test_server_new_with_replication_rpc_calls_the_followers_through_it() {
     let _ports = ports();
     let dir = DataDir::new("replication-rpc");
     let (events, received) = mpsc::channel();
-    let server = Server::new_with_replication_rpc(options(1, &dir), move |_, instance_id| {
+    let server = Server::try_new_with_replication_rpc(options(1, &dir), move |_, instance_id| {
         let rpc = FakeReplicationRpc::default();
         let opened = events.clone();
         *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
@@ -1522,7 +1522,7 @@ fn test_server_new_rejects_invalid_replication_tls() {
         ..TlsOptions::default()
     };
 
-    let error = Server::new(options).unwrap_err();
+    let error = Server::try_new(options).unwrap_err();
 
     assert!(
         matches!(
@@ -1543,7 +1543,7 @@ fn test_server_new_fails_without_the_replication_ca() {
         ..TlsOptions::default()
     };
 
-    let error = Server::new(options).unwrap_err();
+    let error = Server::try_new(options).unwrap_err();
 
     assert!(
         matches!(
@@ -1564,7 +1564,7 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
     let mut options = options(1, &dir);
     options.storage.database.dir = file.join("db");
 
-    let error = Server::new(options).unwrap_err();
+    let error = Server::try_new(options).unwrap_err();
 
     assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
 }
@@ -1596,7 +1596,7 @@ fn test_server_reconfigures_log_level() {
     let options = options(1, &dir);
     oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
     let (publish, watch) = tokio::sync::watch::channel(options.clone());
-    let server = Server::new_with_options_watch(watch).unwrap();
+    let server = Server::try_new_with_options_watch(watch).unwrap();
     assert!(!tracing::enabled!(tracing::Level::DEBUG));
     let publish_log_level = |level: &str| {
         let mut updated = options.clone();

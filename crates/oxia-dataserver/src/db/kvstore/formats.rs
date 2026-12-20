@@ -99,7 +99,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
 
     /// Puts the backup of the store back in its place when the store is
     /// missing, which is how a conversion that stopped between its two renames
-    /// leaves it. It runs before [`get_key_encoder`], which reads the marker of
+    /// leaves it. It runs before [`key_encoder`], which reads the marker of
     /// the store.
     pub(super) async fn restore_backup(&self) -> Result<(), DbError> {
         let backup = make_db_backup_path(self.db_path);
@@ -305,7 +305,7 @@ async fn copy_data<F: Fs>(
 /// The key encoding of the store in `dir`, as Go's `getKeyEncoder`:
 /// `key_sorting`, or else the one that its marker names, and the hierarchical
 /// one without a marker, as the stores before the markers have.
-pub(super) async fn get_key_encoder<F: Fs>(
+pub(super) async fn key_encoder<F: Fs>(
     fs: &F,
     dir: &Path,
     key_sorting: Option<Encoder>,

@@ -155,7 +155,7 @@ fn test_new_oidc_provider_with_static_key_file() {
 #[test]
 fn test_new_oidc_provider_rejects_invalid_json() {
     run(|runtime| async move {
-        let error = OidcProvider::new(&runtime, &HttpClient::system(), "{not json").await;
+        let error = OidcProvider::try_new(&runtime, &HttpClient::system(), "{not json").await;
 
         assert!(matches!(error.unwrap_err(), OidcError::Json(_)));
     });
@@ -404,7 +404,7 @@ fn test_load_public_keys_from_file_verifies_with_certificate() {
         .self_signed(&ec)
         .unwrap();
     let keys = load_public_keys_from_file(&dir.write("cert.pem", &certificate.pem())).unwrap();
-    let verifier = IdTokenVerifier::with_keys(ISSUER, &["audience".to_owned()], keys);
+    let verifier = IdTokenVerifier::from_keys(ISSUER, &["audience".to_owned()], keys);
     let rng = SystemRandom::new();
     let signer =
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &ec.serialize_der(), &rng)
@@ -424,7 +424,7 @@ fn test_load_public_keys_from_file_verifies_with_certificate() {
 const ISSUER: &str = "https://issuer.example.com";
 
 async fn new_provider(runtime: &Runtime, params: &Value) -> Result<OidcProvider, OidcError> {
-    OidcProvider::new(runtime, &HttpClient::system(), &params.to_string()).await
+    OidcProvider::try_new(runtime, &HttpClient::system(), &params.to_string()).await
 }
 
 async fn authenticate(

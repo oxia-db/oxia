@@ -101,9 +101,7 @@ impl<'c> Client<'c> {
         rpc_type: RpcType,
         request: &impl Message,
     ) -> Result<bytes::Bytes, Status> {
-        let connection = self
-            .pool
-            .get_replication_rpc(&self.cluster.public_address(i))?;
+        let connection = self.pool.replication_rpc(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let stream = connection
             .new_stream(&method, rpc_type, HeaderMap::new(), Some(REQUEST_TIMEOUT))

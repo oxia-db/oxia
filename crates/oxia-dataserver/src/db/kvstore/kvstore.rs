@@ -260,7 +260,7 @@ impl<F: Fs> Factory<F> {
         let dir = self.database_dir(namespace, shard);
         let conversion = DbConversion::new(&self.env, &self.caches, &dir);
         conversion.restore_backup().await?;
-        let encoder = formats::get_key_encoder(&self.env.fs, &dir, key_sorting).await?;
+        let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
         conversion.check_convert_db(encoder).await?;
         formats::create_marker(&self.env.fs, &dir, encoder)
             .await

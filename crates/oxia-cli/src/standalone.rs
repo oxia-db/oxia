@@ -86,7 +86,7 @@ impl Cmd {
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let standalone = Standalone::new(config).map_err(io::Error::other)?;
+        let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
         tracing::info!(
             public_port = standalone.public_port(),
             wal_dir = %self.wal_dir.display(),

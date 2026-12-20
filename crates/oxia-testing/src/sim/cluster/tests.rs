@@ -98,7 +98,7 @@ async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
         .network()
         .dialer(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 200)));
     let pool = ClientPool::new(cluster.runtime(), None, None).with_dialer(dialer);
-    let connection = pool.get_health_rpc(address)?;
+    let connection = pool.health_rpc(address)?;
     let timeout = Some(Duration::from_secs(30));
     let response = connection
         .invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout)

@@ -66,7 +66,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
     }
 
     fn record_checksums(&self, shards_director: &ShardsDirector<F, R>) {
-        for leader in shards_director.get_all_leaders() {
+        for leader in shards_director.all_leaders() {
             if leader.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM) {
                 self.runtime
                     .spawn(async move { leader.propose_record_checksum().await })

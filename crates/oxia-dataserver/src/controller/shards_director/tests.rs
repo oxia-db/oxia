@@ -80,7 +80,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             .await
             .unwrap();
         assert_eq!(dir, kv.database_dir(NAMESPACE, 1));
-        let leaders = env.director.get_all_leaders();
+        let leaders = env.director.all_leaders();
         assert_eq!(leaders.len(), 1);
         assert!(Rc::ptr_eq(&leaders[0], &leader));
 
@@ -105,7 +105,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             .with_database(checkpoint.generation, async |_: &Path| {})
             .await
             .unwrap();
-        assert_eq!(env.director.get_all_leaders().len(), 1);
+        assert_eq!(env.director.all_leaders().len(), 1);
 
         // A shard not hosted here
         let absent = env.shard(3);
@@ -187,11 +187,11 @@ fn test_shards_director_with_database_fails_when_closed() {
 fn test_shards_director_delete_shard_leader() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let leader = sd.get_leader().unwrap();
+        let leader = sd.leader().unwrap();
         leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
 
         sd.delete_shard(&delete_request(1)).await.unwrap();
-        let err = sd.get_leader().unwrap_err();
+        let err = sd.leader().unwrap_err();
         assert_eq!(err, ProtocolError::ResourceUnavailable);
 
         // Reopen
@@ -205,7 +205,7 @@ fn test_shards_director_delete_shard_leader() {
 fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        let leader = sd.get_leader().unwrap();
+        let leader = sd.leader().unwrap();
         assert_eq!(leader.status(), ServingStatus::LEADER);
         assert_eq!(leader.term(), 2);
 
@@ -222,11 +222,11 @@ fn test_shards_director_get_or_create_follower() {
         assert_eq!(leader.status(), ServingStatus::NOT_MEMBER);
         let again = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
         assert!(Rc::ptr_eq(&again, &follower));
-        assert_eq!(sd.get_leader().unwrap_err(), ProtocolError::NodeIsNotLeader);
+        assert_eq!(sd.leader().unwrap_err(), ProtocolError::NodeIsNotLeader);
 
         let leader = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
         assert!(matches!(
-            sd.get_follower(),
+            sd.follower(),
             Err(DirectorError::ShardNotMember { .. })
         ));
         let again = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
@@ -242,7 +242,7 @@ fn test_shards_director_get_or_create_follower_invalid_namespace() {
         sd.get_or_create_follower(INVALID_NAMESPACE, 1, None)
             .await
             .unwrap_err();
-        let err = sd.get_follower().unwrap_err();
+        let err = sd.follower().unwrap_err();
         assert!(matches!(err, DirectorError::ShardNotMember { .. }), "{err}");
         sd.close_controller().await;
     });
@@ -263,9 +263,9 @@ fn test_shards_director_get_or_create_leader_follower_close_error() {
             env.fs.stop_failing();
             failed.set(env.fs.ops() - ops >= n);
             if let Err(DirectorError::Follower(_)) = result {
-                assert!(Rc::ptr_eq(&sd.get_follower().unwrap(), &follower), "{n}");
+                assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower), "{n}");
                 assert!(
-                    matches!(sd.get_leader(), Err(ProtocolError::NodeIsNotLeader)),
+                    matches!(sd.leader(), Err(ProtocolError::NodeIsNotLeader)),
                     "{n}"
                 );
                 close_failures.set(close_failures.get() + 1);
@@ -288,7 +288,7 @@ fn test_shards_director_get_or_create_follower_leader_close_error() {
         let close_failed = Cell::new(false);
         simulate(async |env| {
             let sd = lead(&env, 1, 2, None).await;
-            let leader = sd.get_leader().unwrap();
+            let leader = sd.leader().unwrap();
             leader.write(puts(vec![put("k", "v")])).await.unwrap();
             let ops = env.fs.ops();
             env.fs.fail_at(n);
@@ -296,7 +296,7 @@ fn test_shards_director_get_or_create_follower_leader_close_error() {
             env.fs.stop_failing();
             failed.set(env.fs.ops() - ops >= n);
             if let Err(DirectorError::Leader(_)) = result {
-                assert!(Rc::ptr_eq(&sd.get_leader().unwrap(), &leader), "{n}");
+                assert!(Rc::ptr_eq(&sd.leader().unwrap(), &leader), "{n}");
                 close_failures.set(close_failures.get() + 1);
                 close_failed.set(true);
             }
@@ -313,12 +313,12 @@ fn test_shards_director_get_or_create_follower_leader_close_error() {
 fn test_shards_director_delete_shard_leader_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        let leader = sd.get_leader().unwrap();
+        let leader = sd.leader().unwrap();
         let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
         assert!(matches!(err, DirectorError::Leader(_)), "{err}");
 
         // The leader stays in place
-        assert!(Rc::ptr_eq(&sd.get_leader().unwrap(), &leader));
+        assert!(Rc::ptr_eq(&sd.leader().unwrap(), &leader));
         sd.close_controller().await;
     });
 }
@@ -336,7 +336,7 @@ fn test_shards_director_delete_shard_without_controller() {
         let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
         assert!(matches!(err, DirectorError::Follower(_)), "{err}");
         assert!(matches!(
-            sd.get_follower(),
+            sd.follower(),
             Err(DirectorError::ShardNotMember { .. })
         ));
 
@@ -353,7 +353,7 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
             simulate(async |env| {
                 let sd = if leading {
                     let sd = lead(&env, 1, 1, None).await;
-                    let leader = sd.get_leader().unwrap();
+                    let leader = sd.leader().unwrap();
                     leader.write(puts(vec![put("k", "v")])).await.unwrap();
                     sd
                 } else {
@@ -369,7 +369,7 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
                 fs.fail_at(n);
                 sd.close_controller().await;
                 fs.stop_failing();
-                assert!(sd.get_leader().is_err());
+                assert!(sd.leader().is_err());
             });
         }
     }
@@ -399,7 +399,7 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
                 fs.fail_at(n);
                 sd.close_controller().await;
                 fs.stop_failing();
-                assert!(sd.get_follower().is_err());
+                assert!(sd.follower().is_err());
             });
         });
         failed = captured
@@ -425,11 +425,11 @@ fn test_shards_director_delete_shard_follower_error() {
         assert!(matches!(err, DirectorError::Follower(_)), "{err}");
 
         // The follower stays in place
-        assert!(Rc::ptr_eq(&sd.get_follower().unwrap(), &follower));
+        assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower));
 
         // Of the right term
         sd.delete_shard(&delete_request(2)).await.unwrap();
-        assert!(matches!(sd.get_follower(), Err(DirectorError::Closed)));
+        assert!(matches!(sd.follower(), Err(DirectorError::Closed)));
     });
 }
 
@@ -440,13 +440,13 @@ fn test_shards_director_delete_shard_not_hosted() {
     simulate(async |env| {
         // A previous instance of the node wrote an entry in the shard
         let sd = lead(&env, 1, 1, None).await;
-        let leader = sd.get_leader().unwrap();
+        let leader = sd.leader().unwrap();
         leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
         sd.close_controller().await;
 
         let sd = env.shard(1);
         sd.delete_shard(&delete_request(1)).await.unwrap();
-        assert!(matches!(sd.get_follower(), Err(DirectorError::Closed)));
+        assert!(matches!(sd.follower(), Err(DirectorError::Closed)));
 
         // The shard starts over empty
         let sd = env.shard(1);
@@ -482,7 +482,7 @@ fn test_shards_director_get_or_create_leader_with_key_sorting() {
     ] {
         simulate(async |env| {
             let sd = lead(&env, 1, 1, Some(key_sorting)).await;
-            let leader = sd.get_leader().unwrap();
+            let leader = sd.leader().unwrap();
             leader
                 .write(puts(vec![put("aa", "v"), put("a/b", "v")]))
                 .await
