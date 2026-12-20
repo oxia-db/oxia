@@ -15,4 +15,3 @@ crates/oxia-common/src/rpc/connection/tests.rs 2003
 crates/oxia-common/src/rpc/grpc_server/grpc_server.rs 674
 crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1100
 crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1295
-crates/oxia-dataserver/src/controller/shards_director.rs 553
