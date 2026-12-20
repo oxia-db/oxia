@@ -14,7 +14,8 @@
 
 use std::path::Path;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 
 use super::*;
@@ -109,8 +110,9 @@ fn test_find_unknown_methods() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_find_allocations() {
-    let (n, found) = allocations(|| find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read"));
+    let (n, found) = allocated_bytes(|| find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read"));
     assert_eq!(found.unwrap().name, "Read");
     assert_eq!(n, 0);
 }

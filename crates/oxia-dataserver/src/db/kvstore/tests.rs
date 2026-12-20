@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::path::Path;
@@ -31,8 +33,9 @@ use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{
     InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
 };
-use oxia_alloc_counter::allocations;
 use oxia_proto::proto::StorageEntry;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use oxia_runtime::{Runtime, Simulation};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
@@ -139,6 +142,7 @@ fn test_factory_uses_default_options() {
 /// provider in the process that it was created with, and the reader of a
 /// second provider would find none.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_factory_meter_provider_exports_roble_metrics() {
     let reader = Reader(Arc::new(
         ManualReader::builder()
@@ -190,13 +194,13 @@ fn test_factory_meter_provider_exports_roble_metrics() {
         }
         for comparison in comparisons {
             let (n, poll) =
-                allocations(|| poll_now(kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)));
+                allocated_bytes(|| poll_now(kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)));
             assert!(matches!(poll, Poll::Ready(Ok(true))), "{comparison:?}");
-            assert_eq!(n, 0, "the allocations of a get {comparison:?}");
+            assert_eq!(n, 0, "the bytes that a get allocates {comparison:?}");
         }
-        let (n, poll) = allocations(|| poll_now(moves(&mut it)));
+        let (n, poll) = allocated_bytes(|| poll_now(moves(&mut it)));
         assert!(matches!(poll, Poll::Ready(Ok(true))));
-        assert_eq!(n, 0, "the allocations of the moves of an iterator");
+        assert_eq!(n, 0, "the bytes that the moves of an iterator allocate");
         drop(it);
         kv.close().await.unwrap();
     });
@@ -800,6 +804,7 @@ fn test_kv_get_past_internal_keys_reads_one_view() {
 /// on their other side: it reads again on a snapshot, and allocates what
 /// making the snapshot does. Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_kv_get_allocations() {
     // The gets that read again on a snapshot, without the internal keys. With
     // the natural encoding, Floor and Lower land on "__oxia/a" from the keys
@@ -830,7 +835,7 @@ fn test_kv_get_allocations() {
             )
             .await;
             kv.flush().await.unwrap();
-            let (made, _) = allocations(|| kv.db.snapshot().unwrap());
+            let (made, _) = allocated_bytes(|| kv.db.snapshot().unwrap());
 
             let mut buf = GetBuf::new();
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
@@ -839,14 +844,14 @@ fn test_kv_get_allocations() {
                     for opts in [NO_INTERNAL_KEYS, SHOW_INTERNAL_KEYS] {
                         kv.get(key, comparison, opts, &mut buf).await.unwrap();
                         let (n, poll) =
-                            allocations(|| poll_now(kv.get(key, comparison, opts, &mut buf)));
+                            allocated_bytes(|| poll_now(kv.get(key, comparison, opts, &mut buf)));
                         let context =
                             format!("{} {comparison:?} {} {opts:?}", encoder.name(), text(key));
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
                         let snapshot = opts == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
                         let expected = if snapshot { made } else { 0 };
-                        assert_eq!(n, expected, "{context}: allocations");
+                        assert_eq!(n, expected, "{context}: bytes allocated");
                     }
                 }
             }
@@ -1473,6 +1478,7 @@ fn test_kv_prefix_iterator_lookup_reads_at_iterator_view() {
 /// and in the memtable, with writes since the iterator was made (D39). Not in
 /// the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_kv_prefix_iterator_lookup_allocations() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
@@ -1504,14 +1510,14 @@ fn test_kv_prefix_iterator_lookup_allocations() {
             // The first round grows the buffers and reads the blocks
             for round in 0..2 {
                 for (key, found) in keys {
-                    let (n, poll) = allocations(|| poll_now(it.lookup(key)));
+                    let (n, poll) = allocated_bytes(|| poll_now(it.lookup(key)));
                     let context = format!("{} round {round} {}", encoder.name(), text(key));
                     let Poll::Ready(Ok(value)) = poll else {
                         panic!("{context}");
                     };
                     let want = found.then(|| format!("v-{}", text(key)));
                     assert_eq!(value.map(text), want, "{context}");
-                    assert!(round == 0 || n == 0, "{context}: {n} allocations");
+                    assert!(round == 0 || n == 0, "{context}: {n} bytes allocated");
                 }
             }
             kv.close().await.unwrap();
@@ -1709,6 +1715,7 @@ fn test_kv_iterator_read_failures() {
 /// iterator allocates nothing to seek or to step to a key of its range, over
 /// the internal keys that it hides too (D39). Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_key_iter_allocations() {
     simulate(async |factory, _| {
         for (shard, encoder) in ENCODERS.into_iter().enumerate() {
@@ -1736,18 +1743,18 @@ fn test_key_iter_allocations() {
             // own from one key to another, and a buffer can meet the longest
             // key only in the second round
             for round in 0..3 {
-                let mut moves = vec![allocations(|| poll_now(it.seek_ge(&keys[0])))];
+                let mut moves = vec![allocated_bytes(|| poll_now(it.seek_ge(&keys[0])))];
                 for _ in 1..keys.len() {
-                    moves.push(allocations(|| poll_now(it.next())));
+                    moves.push(allocated_bytes(|| poll_now(it.next())));
                 }
                 for _ in 1..keys.len() {
-                    moves.push(allocations(|| poll_now(it.prev())));
+                    moves.push(allocated_bytes(|| poll_now(it.prev())));
                 }
-                moves.push(allocations(|| poll_now(it.seek_lt(last))));
+                moves.push(allocated_bytes(|| poll_now(it.seek_lt(last))));
                 for (i, (n, poll)) in moves.into_iter().enumerate() {
                     let context = format!("{} round {round} move {i}", encoder.name());
                     assert!(matches!(poll, Poll::Ready(Ok(true))), "{context}");
-                    assert!(round < 2 || n == 0, "{context}: {n} allocations");
+                    assert!(round < 2 || n == 0, "{context}: {n} bytes allocated");
                 }
             }
             drop(it);

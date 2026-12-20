@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::hint::black_box;
 use std::thread;
 use std::time::Duration;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::gather;
@@ -111,11 +114,12 @@ fn test_timer_records_elapsed_time() {
 
 /// Recording allocates nothing (D39).
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_histogram_record_allocates_nothing() {
     let sizes = new_bytes_histogram("test_histogram_allocations", "", &[]);
     let latencies = new_latency_histogram("test_histogram_allocations_latency", "", &[]);
 
-    let (n, ()) = allocations(|| {
+    let (n, ()) = allocated_bytes(|| {
         sizes.record(black_box(100));
         drop(latencies.timer());
     });

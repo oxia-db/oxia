@@ -25,7 +25,8 @@ use std::time::Duration;
 use std::{iter, thread};
 
 use http::HeaderValue;
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use oxia_runtime::{Runtime, Simulation};
 use tokio::sync::Semaphore;
 
@@ -232,6 +233,7 @@ fn test_streams_between_threads() {
 /// Once its queues have room, a stream passes messages both ways without
 /// allocating, between two cores too.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_streams_allocations() {
     on_one_core_and_two(|cores| {
         let (caller, end) = cores.open(head(REPLICATE), None);
@@ -258,7 +260,7 @@ fn test_streams_allocations() {
         // Past a grant of the credit of the responses
         let rounds = || (0..5000).for_each(|_| round());
         rounds();
-        let (n, ()) = allocations(rounds);
+        let (n, ()) = allocated_bytes(rounds);
         assert_eq!(n, 0);
     });
 }

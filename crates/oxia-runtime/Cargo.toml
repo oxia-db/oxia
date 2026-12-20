@@ -29,11 +29,24 @@ publish.workspace = true
 compio = { workspace = true, features = ["polling", "time"] }
 thiserror.workspace = true
 
+[features]
+# The counter of the bytes that a thread allocates, and the allocator that keeps
+# it, for the tests of the crates on the data path (D39). Nothing that ships
+# turns it on.
+test-util = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemallocator"]
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemalloc-ctl = { workspace = true, optional = true }
+tikv-jemallocator = { workspace = true, optional = true }
+
 [dev-dependencies]
 compio = { workspace = true, features = ["fs", "macros", "net"] }
 libc.workspace = true
-oxia-alloc-counter.workspace = true
 rustix = { workspace = true, features = ["thread"] }
+
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemalloc-ctl.workspace = true
+tikv-jemallocator.workspace = true
 
 [lints]
 workspace = true

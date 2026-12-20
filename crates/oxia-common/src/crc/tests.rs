@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::hint::black_box;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -91,9 +94,10 @@ fn test_checksum_matches_go() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_checksum_does_not_allocate() {
     let data = large_data();
-    let (n, value) = allocations(|| Checksum(1).update(black_box(&data)).value());
+    let (n, value) = allocated_bytes(|| Checksum(1).update(black_box(&data)).value());
     assert_eq!(n, 0);
     assert_eq!(value, Checksum(1).update(&data).value());
 }

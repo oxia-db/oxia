@@ -15,7 +15,6 @@
 use std::rc::Weak;
 
 use buffa::{Message, MessageView};
-use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_common::hash::xxh332;
 use oxia_common::metric::labels_for_shard;
@@ -27,6 +26,8 @@ use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use oxia_proto::replication::{
     DeleteShardRequest, DeleteShardRequestView, LogEntryView, ServingStatus,
 };
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
@@ -142,10 +143,11 @@ fn test_session_manager_close_session() {
 
 /// The keep-alive of a session allocates nothing.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_session_manager_keep_alive_allocations() {
     let mut manager = SessionManager::new(&[]);
     manager.start_session(1, 10_000, b"client", at(0));
-    let (n, result) = allocations(|| manager.keep_alive(1, at(1)));
+    let (n, result) = allocated_bytes(|| manager.keep_alive(1, at(1)));
     assert_eq!(result, Ok(()));
     assert_eq!(n, 0);
 }

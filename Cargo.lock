@@ -1709,10 +1709,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-alloc-counter"
-version = "0.0.0-dev"
-
-[[package]]
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
@@ -1760,7 +1756,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-alloc-counter",
  "oxia-proto",
  "oxia-runtime",
  "pem 3.0.6",
@@ -1798,7 +1793,6 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-alloc-counter",
  "oxia-common",
  "oxia-proto",
  "oxia-runtime",
@@ -1838,7 +1832,7 @@ dependencies = [
  "buffa",
  "buffa-build",
  "buffa-types",
- "oxia-alloc-counter",
+ "oxia-runtime",
  "protox",
 ]
 
@@ -1848,9 +1842,10 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "libc",
- "oxia-alloc-counter",
  "rustix",
  "thiserror",
+ "tikv-jemalloc-ctl",
+ "tikv-jemallocator",
 ]
 
 [[package]]
@@ -2804,6 +2799,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tikv-jemalloc-ctl"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5b50d3cfa5fa92c25ad5eb648d3a05163042e2289c7119b866e729aa3926bc4"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

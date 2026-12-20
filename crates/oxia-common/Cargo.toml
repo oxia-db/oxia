@@ -66,7 +66,8 @@ twox-hash.workspace = true
 failpoints = []
 
 [dev-dependencies]
-oxia-alloc-counter.workspace = true
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-runtime = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

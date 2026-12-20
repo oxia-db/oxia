@@ -15,7 +15,6 @@
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
 members = [
-    "crates/oxia-alloc-counter",
     "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
@@ -106,7 +105,6 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_custom_reader",
     "experimental_metrics_producer",
 ] }
-oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-proto = { path = "crates/oxia-proto" }
@@ -169,9 +167,13 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # The format of the logs (D23), which only the tests read yet. Its default
 # features add the colours, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-# The global allocator of oxia-rs: musl's, which the image links, is slow and
-# contends across the threads of the cores.
+# The global allocator of oxia-rs and of the tests, on every target that
+# jemalloc supports (all but MSVC's): musl's, which the image links, is slow
+# and contends across the threads of the cores.
 tikv-jemallocator = "0.8.0"
+# The bytes that a thread has allocated, which jemalloc counts, for the tests
+# that check that the data path allocates nothing (D39).
+tikv-jemalloc-ctl = "0.8.0"
 # The hash of the keys that places them in the shards, as Go's `xxh3` truncated
 # to 32 bits: only the 64-bit XXH3.
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }

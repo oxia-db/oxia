@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Wake, Waker};
 use std::thread;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -152,8 +153,10 @@ fn test_inbox_run_wakes_across_threads() {
 }
 
 /// Once a queue is warm, as many letters as two blocks hold don't allocate. A
-/// longer queue allocates no more than a block for 32 letters.
+/// longer queue allocates blocks of 32 letters, whose headers add less than the
+/// letters themselves.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_inbox_allocations() {
     let (sender, inbox) = inbox();
     let mut run = pin!(inbox.run(|_: u64| {}));
@@ -165,10 +168,11 @@ fn test_inbox_allocations() {
         }
     };
     (0..10).for_each(|_| round(64));
-    let (n, ()) = allocations(|| (0..100).for_each(|_| round(64)));
+    let (n, ()) = allocated_bytes(|| (0..100).for_each(|_| round(64)));
     assert_eq!(n, 0);
-    let (n, ()) = allocations(|| round(32_000));
-    assert!((900..=1000).contains(&n), "{n}");
+    let (n, ()) = allocated_bytes(|| round(32_000));
+    let letters = 32_000 * size_of::<u64>() as u64;
+    assert!((letters..2 * letters).contains(&n), "{n}");
 }
 
 /// A waker that counts how many times it is woken.

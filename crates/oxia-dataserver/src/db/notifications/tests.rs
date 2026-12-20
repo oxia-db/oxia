@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use buffa::{Message, MessageField, MessageView};
-use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, Status, WriteRequest, WriteRequestView,
     WriteResponse,
 };
 use oxia_proto::replication::Feature;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
@@ -585,10 +588,11 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
 }
 
 /// Once the cache holds its most batches, a write that caches its batch
-/// allocates as many times as one that doesn't (D39): it encodes the batch
+/// allocates as many bytes as one that doesn't (D39): it encodes the batch
 /// into a buffer that it reuses, which the cache copies into the room of the
 /// batch that it drops. Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_notifications_tracker_cached_write_allocations() {
     simulate(async |stores| {
         let mut dbs = Vec::new();
@@ -614,7 +618,7 @@ fn test_notifications_tracker_cached_write_allocations() {
         for db in &mut dbs {
             let view = WriteRequestView::decode_view(&bytes).unwrap();
             let mut response = WriteResponse::default();
-            let (n, poll) = allocations(|| {
+            let (n, poll) = allocated_bytes(|| {
                 poll_now(db.process_write(view, total, 0, &mut NoOpCallback, &mut response))
             });
             assert!(matches!(poll, Poll::Ready(Ok(()))));
@@ -631,6 +635,7 @@ fn test_notifications_tracker_cached_write_allocations() {
 /// A read from the cache, into batches whose buffers have grown, allocates
 /// nothing (D39). Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_notifications_tracker_cached_read_allocations() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -642,7 +647,7 @@ fn test_notifications_tracker_cached_read_allocations() {
                 write_notification(&db, offset).await;
             }
             let (n, read) =
-                allocations(|| poll_now(db.read_next_notifications(&mut reader, &mut batches)));
+                allocated_bytes(|| poll_now(db.read_next_notifications(&mut reader, &mut batches)));
             assert!(matches!(read, Poll::Ready(Ok(true))));
             let read: Vec<i64> = batches.iter().map(|(offset, _)| offset).collect();
             assert_eq!(read, Vec::from_iter(offsets.clone()));

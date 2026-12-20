@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use buffa::{EnumValue, Message};
-use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
@@ -25,6 +26,8 @@ use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
 };
 use oxia_proto::replication::{Feature, LogEntry};
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
@@ -515,7 +518,7 @@ fn test_notifications_trimmer_gap_from_control_requests() {
 }
 
 /// Once the buffers of the database and the response have grown, an entry
-/// allocates nothing of its own (D39): as many times as the decoding of its
+/// allocates nothing of its own (D39): as many bytes as the decoding of its
 /// value and the writes of the database, which allocate. Not in the Go tests.
 #[test]
 fn test_apply_proposal_write() {
@@ -616,6 +619,7 @@ fn test_apply_proposal_then_apply_log_entry() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_apply_log_entry_allocations() {
     simulate(async |stores| {
         let mut dbs = Vec::new();
@@ -647,7 +651,7 @@ fn test_apply_log_entry_allocations() {
         }
 
         let entry = &entries[1];
-        let (n, poll) = allocations(|| {
+        let (n, poll) = allocated_bytes(|| {
             poll_now(apply_log_entry(
                 &db,
                 entry,
@@ -668,7 +672,7 @@ fn test_apply_log_entry_allocations() {
             }
             Ok(())
         };
-        let (raw_n, poll) = allocations(|| poll_now(raw_apply()));
+        let (raw_n, poll) = allocated_bytes(|| poll_now(raw_apply()));
         assert!(matches!(poll, Poll::Ready(Ok(()))));
         assert_eq!(n, raw_n);
         db.close().await.unwrap();

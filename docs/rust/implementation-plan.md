@@ -33,8 +33,10 @@ the [README](README.md) §2.
 - **The data path doesn't allocate** (D39). What a shard does for every request, key
   and log entry allocates nothing unless it has to: it writes into buffers that it
   reuses, and borrows bytes that already exist rather than copy them. Tests count the
-  allocations, as the Go tests do with `testing.AllocsPerRun`. The coordinator is off
-  the data path, and is written to be simple and readable first (D40).
+  bytes that it allocates with jemalloc's counter of each thread, as the Go tests count
+  the allocations with `testing.AllocsPerRun`, on every target that jemalloc supports
+  (all but MSVC's). The coordinator is off the data path, and is written to be simple
+  and readable first (D40).
 - **Follow `main`** (D8). The port records the commit of `main` it matches, and every
   later change to the Go code being converted is ported or marked as not applying
   ([compatibility](4-compatibility.md) §6).
@@ -50,14 +52,13 @@ the Go code is gone:
 | Crate | Contents | Shipped |
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto`, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
-| `oxia-runtime` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
+| `oxia-runtime` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-common` | What both servers use, as `common` and `oxiad/common` are in Go. The `rpc` module: gRPC over HTTP/2 on compio, both sides, with TLS, authentication, keep-alive and the frames of [routing](3-routing.md) §4. Metrics, failpoints, options. The admin client, which lives in this repository (D33); this crate is proposed for it ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
 | `oxia-dataserver` | The data server. The `wal` module, a shard's log ([architecture](2-architecture.md) §4). The `db` module, a shard's database on roble ([architecture](2-architecture.md) §5). Shards with their leader and follower roles, sessions, the cores and their queues, the router, the control thread, the assignments, health, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
 | `oxia-grpc-interop` | gRPC's interop tests, run between the `rpc` module and grpc-go both ways, over TCP and TLS, with the Go side in a module of its own beside the crate. | No |
-| `oxia-alloc-counter` | The allocator of the tests, which counts the allocations of each thread, for the tests of the data path (D39). A crate of its own, which the others take as a dev-dependency, so that nothing that ships links it. | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
 `oxiad/coordinator`, `cmd`), and inside a crate the modules follow the Go packages, which
@@ -185,7 +186,7 @@ Every milestone that adds code, once done:
 
 - has ported the tests of the Go files it replaces, and they pass;
 - tests its failure paths, with the failpoints and the simulated disk;
-- on the data path, has tests that count its allocations (D39);
+- on the data path, has tests that count the bytes it allocates (D39);
 - adds the metrics of what it builds, under the Go server's names;
 - leaves the documents describing the code.
 

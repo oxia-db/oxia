@@ -16,12 +16,13 @@ use std::sync::Arc;
 
 use buffa::Message;
 use http::HeaderValue;
-use oxia_alloc_counter::allocations;
 use oxia_common::constant::{DEFAULT_NAMESPACE, METADATA_INSTANCE_ID, METADATA_TERM};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ShardAssignments, ShardAssignmentsRequest, WriteRequest,
 };
 use oxia_proto::replication::{GetStatusRequest, NewTermRequest};
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::router::method::{Port, find};
@@ -518,6 +519,7 @@ fn test_route_health() {
 
 /// The checks of the calls that the router routes allocate nothing.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_route_allocations() {
     let assignments = assignments_allowing(&[AUTHORITY]);
     let write = write_request(Some(2));
@@ -533,7 +535,7 @@ fn test_route_allocations() {
         internal("Replicate"),
     );
 
-    let (n, routes) = allocations(|| {
+    let (n, routes) = allocated_bytes(|| {
         [
             route_public(
                 write_method,

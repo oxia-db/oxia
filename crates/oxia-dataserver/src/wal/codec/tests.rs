@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::path::Path;
 use std::{fs, ptr};
 
 use buffa::Message;
-use oxia_alloc_counter::allocations;
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::LogEntry;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -208,33 +211,35 @@ fn test_codec_extensions() {
 /// Reading, writing and recovering allocate nothing once the caller's vectors
 /// have room, and a record's payload is in the segment, not a copy (D39).
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_codec_does_not_allocate() {
     for codec in Codec::SUPPORTED {
         let mut segment = Vec::with_capacity(1024);
-        let (n, crc) = allocations(|| codec.append_record(&mut segment, 1, &[7; 100]));
+        let (n, crc) = allocated_bytes(|| codec.append_record(&mut segment, 1, &[7; 100]));
         assert_eq!(n, 0);
         segment.resize(segment.len() + codec.header_size() as usize, 0);
 
-        let (n, record) = allocations(|| codec.read_record(black_box(&segment), 0));
+        let (n, record) = allocated_bytes(|| codec.read_record(black_box(&segment), 0));
         assert_eq!(n, 0);
         let payload = record.unwrap().payload;
         assert!(ptr::eq(
             payload,
             &segment[codec.header_size() as usize..][..100]
         ));
-        let (n, error) = allocations(|| codec.read_record(black_box(&segment), 1000));
+        let (n, error) = allocated_bytes(|| codec.read_record(black_box(&segment), 1000));
         assert_eq!(n, 0);
         assert!(error.is_err());
 
         let mut index = Vec::with_capacity(16);
-        let (n, recovery) = allocations(|| codec.recover_index(&segment, 0, 0, None, &mut index));
+        let (n, recovery) =
+            allocated_bytes(|| codec.recover_index(&segment, 0, 0, None, &mut index));
         assert_eq!(n, 0);
         assert_eq!(recovery.map(|recovery| recovery.last_crc), Ok(crc));
 
         let mut file = Vec::with_capacity(16);
-        let (n, ()) = allocations(|| codec.encode_index(&index, &mut file));
+        let (n, ()) = allocated_bytes(|| codec.encode_index(&index, &mut file));
         assert_eq!(n, 0);
-        let (n, decoded) = allocations(|| codec.decode_index(black_box(&file)));
+        let (n, decoded) = allocated_bytes(|| codec.decode_index(black_box(&file)));
         assert_eq!(n, 0);
         assert_eq!(decoded, Ok(&index[..]));
     }

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -24,11 +26,12 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, UNIX_EPOCH};
 
-use oxia_alloc_counter::allocations;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::{Runtime, panic_message};
+#[cfg(not(target_env = "msvc"))]
+use crate::allocation::allocated_bytes;
 use crate::{Elapsed, Instant, Simulation};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -50,6 +53,7 @@ async fn test_runtime_compio_sleeps_times_out_and_spawns() {
 }
 
 #[compio::test]
+#[cfg(not(target_env = "msvc"))]
 async fn test_runtime_compio_does_not_allocate() {
     assert_no_allocations(&Runtime::compio());
 }
@@ -301,6 +305,7 @@ fn test_runtime_spawn_returns_the_output() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_runtime_does_not_allocate() {
     let sim = Simulation::new(1);
     assert_no_allocations(&sim.runtime());
@@ -432,8 +437,9 @@ impl Drop for Dropped {
 
 /// Reads the clocks, draws random numbers, clones the runtime and runs a timeout
 /// whose future is ready at once, none of which allocates (D39).
+#[cfg(not(target_env = "msvc"))]
 fn assert_no_allocations(rt: &Runtime) {
-    let (allocations, poll) = allocations(|| {
+    let (allocated, poll) = allocated_bytes(|| {
         black_box((
             rt.now(),
             rt.system_time(),
@@ -446,7 +452,7 @@ fn assert_no_allocations(rt: &Runtime) {
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
     });
-    assert_eq!((allocations, poll), (0, Poll::Ready(Ok(7))));
+    assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
 }
 
 /// Fails `io_uring_setup` on this thread with `errno`, with a

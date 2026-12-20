@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::path::PathBuf;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_common::crc::Checksum;
 use oxia_common::feature::SUPPORTED;
@@ -26,6 +27,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::{LogEntry, LogEntryView};
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use roble::roble_format::files::{FileType, parse_filename};
 use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
@@ -441,12 +444,13 @@ fn test_wrapper_update_callback_on_delete_deletes_shadow_then_entries() {
 }
 
 /// Once its buffers have grown, the callback allocates nothing of its own
-/// (D39): as many times as the same reads and writes of a batch, in the same
+/// (D39): as many bytes as the same reads and writes of a batch, in the same
 /// order, with the same keys, which allocate. It covers the puts, with and
 /// without FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED, and the deletions of the
 /// records; not the end of a session, which reads each of its records. Not in
 /// the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_wrapper_update_callback_allocations() {
     simulate(async |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
@@ -504,10 +508,10 @@ fn test_wrapper_update_callback_allocations() {
             // Once to grow the buffers
             assert!(on_put(&mut kv.write_batch()).is_ready());
             let mut batch = kv.write_batch();
-            let (n, poll) = allocations(|| on_put(&mut batch));
+            let (n, poll) = allocated_bytes(|| on_put(&mut batch));
             assert!(matches!(poll, Poll::Ready(Ok(status)) if status == Status::OK));
             let mut raw = kv.write_batch();
-            let (raw_n, poll) = allocations(|| poll_now(raw_put(&mut raw, skip)));
+            let (raw_n, poll) = allocated_bytes(|| poll_now(raw_put(&mut raw, skip)));
             assert!(matches!(poll, Poll::Ready(Ok(()))));
             assert_eq!(n, raw_n, "skip unchanged: {skip}");
             assert_eq!(batch.checksum(Checksum(0)), raw.checksum(Checksum(0)));
@@ -523,10 +527,10 @@ fn test_wrapper_update_callback_allocations() {
         };
         assert!(on_delete(&mut kv.write_batch()).is_ready());
         let mut batch = kv.write_batch();
-        let (n, poll) = allocations(|| on_delete(&mut batch));
+        let (n, poll) = allocated_bytes(|| on_delete(&mut batch));
         assert!(matches!(poll, Poll::Ready(Ok(()))));
         let mut raw = kv.write_batch();
-        let (raw_n, result) = allocations(|| raw_delete(&mut raw));
+        let (raw_n, result) = allocated_bytes(|| raw_delete(&mut raw));
         assert!(result.is_ok());
         assert_eq!(n, raw_n);
         assert_eq!(batch.checksum(Checksum(0)), raw.checksum(Checksum(0)));
@@ -1461,10 +1465,11 @@ fn test_secondary_index_list_fails_on_malformed_entry() {
 /// Once its buffers have grown, a list through an index allocates nothing of
 /// its own as it moves (D39), over a range with an inclusive end too, which
 /// seeks to the entries of its end key and skips those of the keys that
-/// extend it: as many times as the same moves of its prefix iterator. A range
+/// extend it: as many bytes as the same moves of its prefix iterator. A range
 /// scan allocates as it moves what the list does and the read of the record
 /// of the entry does. Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -1493,10 +1498,10 @@ fn test_secondary_index_reads_allocations() {
         let view = ListRequestView::decode_view(&bytes).unwrap();
         let mut it = secondary_index_list(&db, &view).await.unwrap();
         assert_eq!(it.key(), b"/aaaaaaaa");
-        let (to_c, moved) = allocations(|| poll_now(it.next()));
+        let (to_c, moved) = allocated_bytes(|| poll_now(it.next()));
         assert!(matches!(moved, Poll::Ready(Ok(true))));
         assert_eq!(it.key(), b"/c");
-        let (past_end, moved) = allocations(|| poll_now(it.next()));
+        let (past_end, moved) = allocated_bytes(|| poll_now(it.next()));
         assert!(matches!(moved, Poll::Ready(Ok(false))));
         drop(it);
 
@@ -1507,13 +1512,13 @@ fn test_secondary_index_reads_allocations() {
             .unwrap();
         let start = poll_now(raw.seek_ge(b"__oxia/idx/idx/a"));
         assert!(matches!(start, Poll::Ready(Ok(true))));
-        let (raw_to_c, moved) = allocations(|| {
+        let (raw_to_c, moved) = allocated_bytes(|| {
             let _ = poll_now(raw.next());
             poll_now(raw.seek_ge(b"__oxia/idx/idx/b\x01"))
         });
         assert!(matches!(moved, Poll::Ready(Ok(true))));
         assert_eq!(raw.key(), b"__oxia/idx/idx/b\x01%2Fc");
-        let (raw_past_end, moved) = allocations(|| {
+        let (raw_past_end, moved) = allocated_bytes(|| {
             let _ = poll_now(raw.next());
             poll_now(raw.next())
         });
@@ -1533,11 +1538,11 @@ fn test_secondary_index_reads_allocations() {
         let read = poll_now(reader.record(b"/aaaaaaaa", b"aaaaaaaa", true, &mut response));
         assert!(matches!(read, Poll::Ready(Ok(()))));
         for (key, secondary_key) in &records[1..] {
-            let (scan_n, moved) = allocations(|| poll_now(scan.next()));
+            let (scan_n, moved) = allocated_bytes(|| poll_now(scan.next()));
             assert!(matches!(moved, Poll::Ready(Ok(true))), "{key}");
-            let (list_n, moved) = allocations(|| poll_now(list.next()));
+            let (list_n, moved) = allocated_bytes(|| poll_now(list.next()));
             assert!(matches!(moved, Poll::Ready(Ok(true))), "{key}");
-            let (record_n, read) = allocations(|| {
+            let (record_n, read) = allocated_bytes(|| {
                 let (key, secondary_key) = (key.as_bytes(), secondary_key.as_bytes());
                 poll_now(reader.record(key, secondary_key, true, &mut response))
             });
@@ -2313,7 +2318,7 @@ fn test_secondary_index_get_returns_keys_of_entry_without_record() {
 }
 
 /// Once its working space and its response have grown, a get through an index
-/// allocates nothing of its own (D39): as many times as the same moves of its
+/// allocates nothing of its own (D39): as many bytes as the same moves of its
 /// prefix iterator and the read of the record, over a seek past the entry of
 /// a longer secondary key, a step forward, a step back, the seeks of LOWER
 /// to the last entry of a shorter key that the requested key extends, back
@@ -2321,6 +2326,7 @@ fn test_secondary_index_get_returns_keys_of_entry_without_record() {
 /// entries of the keys that extend the requested one with NUL, and its step
 /// over the entry of a shorter key. Not in the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_secondary_index_get_allocations() {
     /// A move of a prefix iterator.
     enum Move {
@@ -2411,10 +2417,11 @@ fn test_secondary_index_get_allocations() {
             assert!(matches!(first, Poll::Ready(Ok(()))), "{context}");
             let expected = found(primary_key, secondary_key);
             assert_eq!(got(&response), expected, "{context}");
-            let (allocated, done) =
-                allocations(|| poll_now(secondary_index_get(&db, &view, &mut buf, &mut response)));
+            let (allocated, done) = allocated_bytes(|| {
+                poll_now(secondary_index_get(&db, &view, &mut buf, &mut response))
+            });
             assert!(matches!(done, Poll::Ready(Ok(()))), "{context}");
-            let (moved, read) = allocations(|| {
+            let (moved, read) = allocated_bytes(|| {
                 let mut it = db.key_prefix_iterator(b"__oxia/idx/idx/", b"").unwrap();
                 for step in moves {
                     let _ = match step {
