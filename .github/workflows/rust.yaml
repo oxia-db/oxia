@@ -189,6 +189,9 @@ jobs:
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: sim-build
+    # The implicit success() would skip it on a push to main, where the
+    # Rust changes job, an ancestor through sim-build, is skipped.
+    if: ${{ !cancelled() && needs.sim-build.result == 'success' }}
     runs-on: cncf-ubuntu-4-16-x86
     strategy:
       fail-fast: false
