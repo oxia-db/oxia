@@ -67,7 +67,7 @@ mod on_grpc_compio;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use listener::Backoff;
+pub(crate) use listener::is_temporary;
 pub use listener::{GrpcServer, Listener, StartError, bind};
 
 /// The calls that a server serves.

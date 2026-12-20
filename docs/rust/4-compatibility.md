@@ -153,6 +153,10 @@ backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 time
 longer each time, up to a minute, without end. Its jitter adds up to a whole interval,
 so a wait of interval `d` falls in `[d, 2d)`, where Go's falls in `[d/2, 3d/2]`. The
 random numbers come from the core's runtime, so a simulation replays the same waits.
+The accept loops of the metrics endpoint and of a simulated server back off with
+`backon` too, as Go's `http.Server` and grpc-go do: from 5 ms, twice as long each time,
+up to a second, without jitter. `backon` multiplies in `f32` seconds, so a wait below
+the second can be a few nanoseconds shorter than Go's, e.g. 39.999999 ms for 40 ms.
 
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is

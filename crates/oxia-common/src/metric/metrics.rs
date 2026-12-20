@@ -39,8 +39,9 @@ use tokio::sync::oneshot;
 
 use self::process::ProcessCollector;
 use super::collector::HistogramCollector;
-use crate::rpc::grpc_server::{self, Backoff};
+use crate::rpc::grpc_server::{self, is_temporary};
 use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
+use crate::time::backoff::new_accept_back_off;
 
 /// Why the metrics don't start when their thread ends before it reports its
 /// start, which it does only if it panics.
@@ -266,12 +267,12 @@ async fn accept_loop(
     stopped: oneshot::Receiver<Infallible>,
 ) {
     let mut stopped = pin!(stopped);
-    let mut backoff = Backoff::default();
+    let mut backoff = new_accept_back_off();
     loop {
         let error = match until_stopped(stopped.as_mut(), listener.accept()).await {
             None => return,
             Some(Ok((stream, peer))) => {
-                backoff.reset();
+                backoff = new_accept_back_off();
                 tcp::set_options(&stream);
                 runtime
                     .spawn(serve_connection(stream, peer, acceptor.clone()))
@@ -280,10 +281,11 @@ async fn accept_loop(
             }
             Some(Err(error)) => error,
         };
-        let Some(delay) = backoff.after(&error) else {
+        if !is_temporary(&error) {
             tracing::error!(%error, "Failed to serve metrics");
             return;
-        };
+        }
+        let delay = backoff.next().expect("the backoff of accepts never ends");
         tracing::warn!(%error, ?delay, "Accept failed, retrying");
         if until_stopped(stopped.as_mut(), runtime.sleep(delay))
             .await

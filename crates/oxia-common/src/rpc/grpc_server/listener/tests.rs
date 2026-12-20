@@ -636,9 +636,9 @@ fn test_grpc_server_serve_stops_when_its_socket_fails() {
 }
 
 /// On a listener of its own, an accept that fails for a while is retried
-/// after a backoff, as grpc-go's `Serve` does, and a close during the backoff
-/// stops it at once; any other error stops the server, which closes its
-/// listener.
+/// after a backoff, as grpc-go's `Serve` does, which starts over once an
+/// accept succeeds, and a close during the backoff stops it at once; any other
+/// error stops the server, which closes its listener.
 #[test]
 fn test_grpc_server_serve_on_retries_temporary_errors_only() {
     let module = "oxia_common::rpc::grpc_server::listener";
@@ -651,11 +651,17 @@ fn test_grpc_server_serve_on_retries_temporary_errors_only() {
             let (listener, connections) = MemoryListener::new();
             let closed = Rc::clone(&listener.closed);
             let served = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
-            // Retried after 5 ms, then 10 ms, as the errors go on
+            // Retried after 5 ms, then 10 ms, as the errors go on, and after 5 ms
+            // again once a connection is accepted
             connections.send(temporary()).unwrap();
             connections.send(temporary()).unwrap();
-            runtime.sleep(Duration::from_millis(6)).await;
-            // Closed in the 10 ms of the second backoff: it doesn't wait for them
+            let (_, accepted) = tokio::io::duplex(64);
+            let peer = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 50_000));
+            connections.send(Ok((accepted, peer))).unwrap();
+            connections.send(temporary()).unwrap();
+            connections.send(temporary()).unwrap();
+            runtime.sleep(Duration::from_millis(21)).await;
+            // Closed in the 10 ms of the last backoff: it doesn't wait for them
             let closing = runtime.now();
             served.close().await;
             assert_eq!(runtime.now(), closing);
@@ -663,14 +669,16 @@ fn test_grpc_server_serve_on_retries_temporary_errors_only() {
         });
         logs.lines()
     });
-    assert_eq!(retried.len(), 4, "{retried:?}");
     let error = io::Error::from_raw_os_error(libc::EMFILE);
-    for (line, delay) in [(1, "5ms"), (2, "10ms")] {
-        assert_eq!(
-            retried[line],
-            format!("DEBUG {module}: Accept failed, retrying {server} error={error} delay={delay}")
-        );
-    }
+    let retries: Vec<&str> = retried
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.contains("Accept failed"))
+        .collect();
+    let expected = ["5ms", "10ms", "5ms", "10ms"].map(|delay| {
+        format!("DEBUG {module}: Accept failed, retrying {server} error={error} delay={delay}")
+    });
+    assert_eq!(retries, expected, "{retried:?}");
 
     let failed = logging(|logs| {
         let simulation = oxia_runtime::Simulation::new(1);
@@ -946,23 +954,6 @@ fn test_bind_shares_the_connections_of_the_port() {
             assert!(all, "{bind_address}: {accepted:?}");
         }
     });
-}
-
-/// The delays of grpc-go after the accepts that fail: from 5 ms, twice as
-/// long each time, up to a second, and none after an error that isn't
-/// temporary.
-#[test]
-fn test_backoff_after() {
-    let mut backoff = Backoff::default();
-    let emfile = io::Error::from_raw_os_error(libc::EMFILE);
-    let delays: Vec<u128> = (0..10)
-        .map(|_| backoff.after(&emfile).unwrap().as_millis())
-        .collect();
-    assert_eq!(delays, [5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000]);
-    backoff.reset();
-    assert_eq!(backoff.after(&emfile), Some(FIRST_DELAY));
-    let einval = io::Error::from_raw_os_error(libc::EINVAL);
-    assert_eq!(backoff.after(&einval), None);
 }
 
 /// The errors of an accept that Go and grpc-go retry.
