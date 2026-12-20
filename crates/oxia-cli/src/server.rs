@@ -86,7 +86,7 @@ impl Cmd {
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let server = Server::new_with_options_watch(options_watch).map_err(io::Error::other)?;
+        let server = Server::try_new_with_options_watch(options_watch).map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),

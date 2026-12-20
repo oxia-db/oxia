@@ -54,7 +54,7 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: ShardEnd,
 ) {
-    let status = match director.get_leader() {
+    let status = match director.leader() {
         Err(ProtocolError::NodeIsNotLeader) => {
             Err(not_leader(director.shard(), Some(director.assignments())))
         }

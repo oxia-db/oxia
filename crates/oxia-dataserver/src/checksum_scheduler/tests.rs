@@ -69,9 +69,9 @@ fn test_checksum_scheduler_record_checksums() {
 fn test_checksum_scheduler_skips_closed_leaders() {
     simulate(async |runtime, director, shards| {
         lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-        assert_eq!(director.get_all_leaders().len(), 1);
+        assert_eq!(director.all_leaders().len(), 1);
         close(&shards, &[1]).await;
-        assert!(director.get_all_leaders().is_empty());
+        assert!(director.all_leaders().is_empty());
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         scheduler.record_checksums(&director);
     });

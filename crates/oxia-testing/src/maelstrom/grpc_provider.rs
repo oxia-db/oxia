@@ -304,7 +304,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn read_call(&self, request: &ReadRequest) -> Result<PbReadResponse, Status> {
-        let connection = self.pool.get_replication_rpc(&self.public)?;
+        let connection = self.pool.replication_rpc(&self.public)?;
         let stream = connection
             .new_stream(READ, RpcType::ServerStream, HeaderMap::new(), None)
             .await?;
@@ -321,7 +321,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         method: &str,
         request: &impl buffa::Message,
     ) -> Result<Res, String> {
-        let connection = self.pool.get_replication_rpc(target).map_err(status_text)?;
+        let connection = self.pool.replication_rpc(target).map_err(status_text)?;
         let request = Bytes::from(request.encode_to_vec());
         let response = connection.invoke(method, request, HeaderMap::new(), None);
         let response = response.await.map_err(status_text)?;
@@ -419,7 +419,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     ) -> Result<(), String> {
         let connection = self
             .pool
-            .get_replication_rpc(&self.internal)
+            .replication_rpc(&self.internal)
             .map_err(status_text)?;
         let mut headers = HeaderMap::new();
         headers.insert(METADATA_SHARD_ID, HeaderValue::from_static("0"));

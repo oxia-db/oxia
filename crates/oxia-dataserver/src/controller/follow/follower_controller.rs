@@ -44,7 +44,7 @@ use tokio::sync::{Notify, RwLock, watch};
 
 use super::log_synchronizer::{LogSynchronizer, LogSynchronizerParams, unless_canceled};
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::lead::leader_controller::get_log_state;
+use crate::controller::lead::leader_controller::log_state;
 use crate::controller::statemachine::{
     StateMachineError, apply_log_entry, apply_log_entry_with_split_filter,
 };
@@ -554,7 +554,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             .map_err(|e| unavailable("wal sync failed", e))?;
         self.state_applier_cond.notify_one();
         let (head_entry_id, db_commit_offset) =
-            match get_log_state::<F, FollowerError>(&self.wal, &db).await {
+            match log_state::<F, FollowerError>(&self.wal, &db).await {
                 Ok(state) => state,
                 Err(error) => {
                     tracing::warn!(

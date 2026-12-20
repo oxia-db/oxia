@@ -100,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
 
     /// The leaders of the core's shards, in the order of the shards, as Go's
     /// `GetAllLeaders`.
-    pub fn get_all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
+    pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
         self.leaders
             .borrow()
             .values()
@@ -177,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// [`ProtocolError::ResourceUnavailable`] once the server shut down, and
     /// [`ProtocolError::NodeIsNotLeader`] if the shard has no leader.
-    pub fn get_leader(&self) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
+    pub fn leader(&self) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
         if self.closed.get() {
             return Err(ProtocolError::ResourceUnavailable);
         }
@@ -189,8 +189,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
 
     /// Waits for the change of the shard's controller in progress, if any, as
     /// Go's `GetFollower` and `GetLeader` wait for the lock of the director.
-    /// What [`get_follower`](Self::get_follower) and
-    /// [`get_leader`](Self::get_leader) read after it, with no await in
+    /// What [`follower`](Self::follower) and
+    /// [`leader`](Self::leader) read after it, with no await in
     /// between, is a controller, and not the shard between two of them.
     pub async fn settle(&self) {
         drop(self.lock.lock().await);
@@ -202,7 +202,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// [`DirectorError::Closed`] once the server shut down, and
     /// [`DirectorError::ShardNotMember`] if the shard has no follower.
-    pub fn get_follower(&self) -> Result<Rc<FollowerController<F>>, DirectorError> {
+    pub fn follower(&self) -> Result<Rc<FollowerController<F>>, DirectorError> {
         if self.closed.get() {
             return Err(DirectorError::Closed);
         }

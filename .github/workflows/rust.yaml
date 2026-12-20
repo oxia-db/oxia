@@ -71,6 +71,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: just rust-fmt-check
+      # lib.rs and mod.rs hold declarations only (CLAUDE.md, "Module files");
+      # rust-lint runs it too, this step names the failure
+      - run: just rust-module-files
       - run: just rust-lint
 
   test:

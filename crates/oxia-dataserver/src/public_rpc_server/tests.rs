@@ -119,7 +119,7 @@ fn test_public_rpc_server_write() {
         assert_eq!(response.puts[0].status, PbStatus::OK);
 
         // A write that the leader fails
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = calls.call(&led, "Write", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -258,7 +258,7 @@ fn test_write_stream_leader_controller_closed() {
         let ToCaller::Message(_) = caller.next().await else {
             panic!("the write got no response")
         };
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = finish(&caller).await;
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
@@ -305,7 +305,7 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
 fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.get_leader().unwrap();
+        let leader = led.leader().unwrap();
         let calls = Calls::new();
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
@@ -375,7 +375,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
             served.await;
             let (_, status) = calls.call(&led, "Write", &puts(vec![put("b", "v")])).await;
             assert_eq!(status.code(), Code::Ok, "{n}: {}", status.message());
-            if led.get_leader().unwrap().commit_offset() == 2 {
+            if led.leader().unwrap().commit_offset() == 2 {
                 both_written += 1;
             }
             Shard::close(led).await;
@@ -388,7 +388,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
 fn test_write_stream_ends_at_once_when_a_write_fails() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let leader = led.get_leader().unwrap();
+        let leader = led.leader().unwrap();
         let calls = Calls::new();
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
@@ -426,7 +426,7 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle(&led).await;
-        let pending = led.get_leader().unwrap().get_status().await;
+        let pending = led.leader().unwrap().get_status().await;
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
 
         drop(caller);
@@ -534,7 +534,7 @@ fn test_public_rpc_server_read() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert!(responses.is_empty());
 
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = calls.call(&led, "Read", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -568,7 +568,7 @@ fn test_public_rpc_server_list() {
             .collect();
         assert_eq!(listed, keys);
 
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = calls.call(&led, "List", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -609,7 +609,7 @@ fn test_public_rpc_server_range_scan() {
             [MAX_TOTAL_SCAN_BATCH_COUNT, MAX_TOTAL_SCAN_BATCH_COUNT, 100]
         );
 
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = calls.call(&led, "RangeScan", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -780,7 +780,7 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
         };
         let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
         led.runtime().sleep(Duration::from_secs(1)).await;
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let (_, status) = finish(&caller).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -821,7 +821,7 @@ fn test_public_rpc_server_get_sequence_updates() {
             );
 
             // The waiter ends with the leader
-            led.get_leader().unwrap().close().await.unwrap();
+            led.leader().unwrap().close().await.unwrap();
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             served.await;
@@ -857,7 +857,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
 fn test_public_rpc_server_get_sequence_updates_error() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        led.get_leader().unwrap().close().await.unwrap();
+        led.leader().unwrap().close().await.unwrap();
         let calls = Calls::new();
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
@@ -879,7 +879,7 @@ fn test_public_rpc_server_sessions_not_leader() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            led.get_leader().unwrap().close().await.unwrap();
+            led.leader().unwrap().close().await.unwrap();
             let calls = Calls::new();
             let create = CreateSessionRequest {
                 shard: SHARD,
@@ -986,7 +986,7 @@ fn test_public_rpc_server_close_session_error() {
                 Some(ProtocolError::SessionNotFound)
             );
 
-            led.get_leader().unwrap().close().await.unwrap();
+            led.leader().unwrap().close().await.unwrap();
             let (_, status) = calls.call(&led, "CloseSession", &close).await;
             assert_eq!(
                 ProtocolError::from_status(&status),

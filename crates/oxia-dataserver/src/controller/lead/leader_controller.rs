@@ -1445,7 +1445,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 
     async fn log_state(&self) -> Result<(EntryId, i64), LeaderError> {
-        get_log_state(&self.wal, &*self.db()?).await
+        log_state(&self.wal, &*self.db()?).await
     }
 
     async fn last_entry_id(&self) -> Result<EntryId, LeaderError> {
@@ -2213,7 +2213,7 @@ where
 /// The head of the log, and the commit offset of the database, as Go's
 /// `GetLogState`: with an empty log, the head is at the commit offset, of no
 /// term. A follower reports them for its election too.
-pub(crate) async fn get_log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
+pub(crate) async fn log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
 where
     F: Fs,
     E: From<WalError> + From<DbError> + From<StateMachineError>,

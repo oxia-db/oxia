@@ -91,7 +91,7 @@ impl Cmd {
         let checked = Runtime::block_on_compio(|runtime| async move {
             let pool = ClientPool::new(&runtime, tls, None);
             let checked = async {
-                let connection = pool.get_health_rpc(&target)?;
+                let connection = pool.health_rpc(&target)?;
                 connection
                     .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
                     .await

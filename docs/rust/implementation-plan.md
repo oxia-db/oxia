@@ -129,7 +129,7 @@ data server of phases 1 to 3 is on `main`, each part with its ported tests: the 
 and `db` modules, the `rpc` module with TLS, OIDC authentication, the client pool and
 the metrics endpoint, the leader and follower controllers with snapshots and splits,
 the shards director, the public and internal RPC servers, the checksum scheduler, and
-`Server::new`, as Go's `server.go` (PR #2093, PR #2099). `oxia-rs server` runs it under
+`Server::try_new`, as Go's `server.go` (PR #2093, PR #2099). `oxia-rs server` runs it under
 the Go coordinator (PR #2098), and `oxia-rs standalone` alone (PR #2114). Most of the
 three checkpoints are met. What is met, and what isn't:
 

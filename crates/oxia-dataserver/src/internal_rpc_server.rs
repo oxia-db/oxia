@@ -68,7 +68,7 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
     director.settle().await;
-    match director.get_follower() {
+    match director.follower() {
         Ok(follower) => {
             let response = follower.new_term(&request).await.inspect_err(|error| {
                 tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
@@ -250,7 +250,7 @@ async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = AddFollowerRequestView::decode_view(&message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     tracing::info!(shard = request.shard, term = request.term, %follower, "Received AddFollower request");
-    let leader = director.get_leader().inspect_err(|error| {
+    let leader = director.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get leader controller");
     })?;
     leader.add_follower(&request).await.inspect_err(|error| {
@@ -275,7 +275,7 @@ async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
         target_shard = request.target_shard,
         "Received RemoveObserver request"
     );
-    let leader = director.get_leader().inspect_err(|error| {
+    let leader = director.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
     })?;
     let response = leader.remove_observer(&request).await.inspect_err(|error| {
@@ -298,7 +298,7 @@ async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
         frozen = request.frozen,
         "Received FreezeShard request"
     );
-    let leader = director.get_leader().inspect_err(|error| {
+    let leader = director.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
     })?;
     let response = leader.freeze(&request).await.inspect_err(|error| {
@@ -316,7 +316,7 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let request = GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
     director.settle().await;
-    match director.get_follower() {
+    match director.follower() {
         Ok(follower) => {
             return respond(stream, follower.get_status(&request)?.encode_to_vec()).await;
         }
@@ -324,7 +324,7 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(error) => return Err(error.into()),
     }
     let leader = director
-        .get_leader()
+        .leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     respond(stream, leader.get_status().await.encode_to_vec()).await
 }

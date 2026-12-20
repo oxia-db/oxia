@@ -155,7 +155,7 @@ fn assert_rust_client_cases(tls: bool) {
     let failed = Runtime::block_on_compio(|runtime| async move {
         let tls = tls.then(|| client_tls().try_into_client_tls_conf().unwrap().unwrap());
         let pool = ClientPool::new(&runtime, tls, None);
-        let connection = pool.get_health_rpc(&target).unwrap();
+        let connection = pool.health_rpc(&target).unwrap();
         let mut failed = Vec::new();
         for case in CASES {
             if let Err(error) = run_case(&connection, case).await {

@@ -222,6 +222,10 @@ wildcard_imports = "warn"
 needless_for_each = "warn"
 # "Prefer `format!`" to `+` for concatenation.
 string_add = "warn"
+# The code of a module `m` with submodules lives in `m/m.rs`, beside the
+# declarations of `m/mod.rs` (CLAUDE.md, "Module files"), as `db.go` does in
+# the Go package `database`.
+module_inception = "allow"
 
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).

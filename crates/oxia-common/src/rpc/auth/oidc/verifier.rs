@@ -63,7 +63,7 @@ impl IdTokenVerifier {
     /// The verifier of the tokens of `issuer` for one of `audiences`, with
     /// the static `keys`, such as those of a file, which have no key id.
     #[must_use]
-    pub fn with_keys(issuer: &str, audiences: &[String], keys: Vec<DecodingKey>) -> Self {
+    pub fn from_keys(issuer: &str, audiences: &[String], keys: Vec<DecodingKey>) -> Self {
         let keys = keys.into_iter().map(|key| (None, key)).collect();
         IdTokenVerifier::new(issuer, audiences, keys)
     }
@@ -72,7 +72,7 @@ impl IdTokenVerifier {
     /// the JWK set that the issuer publishes. The keys that `jsonwebtoken`
     /// can't use are left out.
     #[must_use]
-    pub fn with_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
+    pub fn from_jwk_set(issuer: &str, audiences: &[String], jwk_set: &JwkSet) -> Self {
         let keys = jwk_set.keys.iter().filter_map(|jwk| {
             let key = DecodingKey::from_jwk(jwk).ok()?;
             Some((jwk.common.key_id.clone(), key))

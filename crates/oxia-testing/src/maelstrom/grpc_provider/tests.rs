@@ -496,7 +496,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     options.storage.database.dir = db;
     options.storage.wal.dir = dir.join("wal");
     options.observability.metric.enabled = Some(false);
-    let server = Server::new(options).unwrap();
+    let server = Server::try_new(options).unwrap();
     let (internal, public) = (server.internal_port(), server.public_port());
 
     Runtime::block_on_compio(|runtime| async move {

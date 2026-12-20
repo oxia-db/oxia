@@ -284,7 +284,7 @@ impl<'c> Coordinator<'c> {
         };
         let connection = self
             .pool
-            .get_replication_rpc(&self.cluster.internal_address(i))?;
+            .replication_rpc(&self.cluster.internal_address(i))?;
         let method = "/replication.OxiaCoordination/PushShardAssignments";
         let stream = connection
             .new_stream(
@@ -303,7 +303,7 @@ impl<'c> Coordinator<'c> {
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
         let connection = self
             .pool
-            .get_replication_rpc(&self.cluster.internal_address(i))?;
+            .replication_rpc(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         let timeout = Some(RPC_TIMEOUT);

@@ -35,5 +35,4 @@ pub mod validation;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 #[cfg(all(test, not(target_env = "msvc")))]
-#[global_allocator]
-static ALLOCATOR: oxia_runtime::allocation::Jemalloc = oxia_runtime::allocation::Jemalloc;
+mod allocator;

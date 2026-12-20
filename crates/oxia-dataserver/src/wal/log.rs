@@ -645,7 +645,7 @@ impl<F: Fs> Wal<F> {
             base_offset,
             "Discarding trailing wal segment that follows a segment with no entries."
         );
-        SegmentConfig::new(&self.fs, &self.path, base_offset)
+        SegmentConfig::try_new(&self.fs, &self.path, base_offset)
             .await?
             .remove_files(&self.fs)
             .await?;

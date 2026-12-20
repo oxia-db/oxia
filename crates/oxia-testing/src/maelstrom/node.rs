@@ -170,8 +170,9 @@ fn start_data_server<W: Write + Send + 'static>(
         Ok::<_, NodeError>(())
     })??;
     let replication = Arc::clone(replication);
-    let server =
-        Server::new_with_replication_rpc(options, move |runtime, _| replication.for_core(runtime))?;
+    let server = Server::try_new_with_replication_rpc(options, move |runtime, _| {
+        replication.for_core(runtime)
+    })?;
     Ok(server)
 }
 

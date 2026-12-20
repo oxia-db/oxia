@@ -317,7 +317,7 @@ pub struct KeptRecordsIter<F: Fs> {
 }
 
 impl<F: Fs> KeptRecordsIter<F> {
-    pub(super) async fn new(
+    pub(super) async fn try_new(
         it: KeyIter<F>,
         filter: Option<Rc<DeferredSplitFilter>>,
     ) -> Result<Self, DbError> {

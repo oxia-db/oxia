@@ -209,7 +209,7 @@ impl ReplicationRpcProvider {
         follower: &str,
         request: &TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
-        let connection = self.pool.get_replication_rpc(follower)?;
+        let connection = self.pool.replication_rpc(follower)?;
         let stream = connection
             .new_stream(
                 TRUNCATE,
@@ -232,7 +232,7 @@ impl ReplicationRpcProvider {
         shard_headers: [(&'static str, String); 3],
         metadata: &[(&'static str, String)],
     ) -> Result<GenericClientStream<Req, Res>, Status> {
-        let connection = self.pool.get_replication_rpc(follower)?;
+        let connection = self.pool.replication_rpc(follower)?;
         let mut headers = HeaderMap::new();
         let fields = metadata.iter().cloned().chain(shard_headers);
         for (name, value) in fields {

@@ -101,8 +101,8 @@ impl ClientPool {
     ///
     /// # Errors
     ///
-    /// As [`get_replication_rpc`](Self::get_replication_rpc).
-    pub fn get_health_rpc(&self, target: &str) -> Result<Rc<Connection>, Status> {
+    /// As [`replication_rpc`](Self::replication_rpc).
+    pub fn health_rpc(&self, target: &str) -> Result<Rc<Connection>, Status> {
         self.get_connection_from_pool(target)
     }
 
@@ -113,7 +113,7 @@ impl ClientPool {
     /// # Errors
     ///
     /// `InvalidArgument` for a target that isn't `host:port`.
-    pub fn get_replication_rpc(&self, target: &str) -> Result<Rc<Connection>, Status> {
+    pub fn replication_rpc(&self, target: &str) -> Result<Rc<Connection>, Status> {
         self.get_connection_from_pool(target)
     }
 

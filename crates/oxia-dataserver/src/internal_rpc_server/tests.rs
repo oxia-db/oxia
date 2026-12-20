@@ -66,7 +66,7 @@ const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 fn test_internal_remove_observer() {
     simulate(async |env| {
         let director = env.leader(1, 1).await;
-        let leader = director.get_leader().unwrap();
+        let leader = director.leader().unwrap();
         let add = AddFollowerRequest {
             shard: 1,
             term: 1,
@@ -145,7 +145,7 @@ fn test_internal_freeze_shard_error() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.head_offset, -1);
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -180,7 +180,7 @@ fn test_internal_replication_invalid_split_metadata() {
                     status.message().contains(message),
                     "{path} {name}: {status}"
                 );
-                director.get_follower().unwrap().close().await.unwrap();
+                director.follower().unwrap().close().await.unwrap();
             });
         }
     }
@@ -215,7 +215,7 @@ fn test_set_split_hash_range() {
         set_split_hash_range(&follower, &end, 2).await.unwrap();
         assert_eq!(follower.split_hash_ranges(), (None, None));
         for director in [director, other] {
-            director.get_follower().unwrap().close().await.unwrap();
+            director.follower().unwrap().close().await.unwrap();
         }
     });
 }
@@ -237,7 +237,7 @@ fn test_internal_new_term_follower_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.get_follower().unwrap().close().await.unwrap();
+        director.follower().unwrap().close().await.unwrap();
     });
 }
 
@@ -250,7 +250,7 @@ fn test_internal_new_term_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -274,7 +274,7 @@ fn test_internal_become_leader_error() {
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -355,11 +355,11 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         served.await;
 
         assert_eq!(
-            director.get_leader().unwrap().status(),
+            director.leader().unwrap().status(),
             oxia_proto::replication::ServingStatus::FENCED
         );
         assert_eq!(fake.open.get(), 0);
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -409,8 +409,8 @@ fn test_internal_add_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        follower.get_follower().unwrap().close().await.unwrap();
-        leader.get_leader().unwrap().close().await.unwrap();
+        follower.follower().unwrap().close().await.unwrap();
+        leader.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -433,7 +433,7 @@ fn test_internal_freeze_shard_not_leader() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        director.get_follower().unwrap().close().await.unwrap();
+        director.follower().unwrap().close().await.unwrap();
     });
 }
 
@@ -469,7 +469,7 @@ fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidStatus)
         );
-        director.get_follower().unwrap().close().await.unwrap();
+        director.follower().unwrap().close().await.unwrap();
 
         // The leader of another term can't become the follower
         let leader = env.leader(3, 1).await;
@@ -482,7 +482,7 @@ fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        leader.get_leader().unwrap().close().await.unwrap();
+        leader.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -498,7 +498,7 @@ fn test_internal_replicate_follower_error() {
                 Some(ProtocolError::InvalidTerm),
                 "{path}"
             );
-            director.get_leader().unwrap().close().await.unwrap();
+            director.leader().unwrap().close().await.unwrap();
         });
     }
 }
@@ -519,7 +519,7 @@ fn test_internal_replicate_fails_in_the_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.get_follower().unwrap().close().await.unwrap();
+        director.follower().unwrap().close().await.unwrap();
     });
 }
 
@@ -626,7 +626,7 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
             .call_while_becoming_a_follower(&director, NEW_TERM, &new_term(1, 2))
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        let follower = director.get_follower().unwrap();
+        let follower = director.follower().unwrap();
         assert_eq!(follower.term(), 2);
         Shard::close(director).await;
     });
@@ -695,7 +695,7 @@ fn test_internal_call_cancelled_before_its_request() {
             drop(caller);
             serve(&director, end).await;
         }
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -719,10 +719,10 @@ fn test_internal_call_cancelled_after_its_request() {
         drop(caller);
         served.await;
         assert_eq!(
-            director.get_leader().unwrap().status(),
+            director.leader().unwrap().status(),
             oxia_proto::replication::ServingStatus::FENCED
         );
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -789,7 +789,7 @@ fn test_internal_calls_log_their_requests() {
                 ..FreezeShardRequest::default()
             };
             env.call(&director, FREEZE_SHARD, &request).await;
-            director.get_leader().unwrap().close().await.unwrap();
+            director.leader().unwrap().close().await.unwrap();
         });
     });
     for message in [
@@ -836,7 +836,7 @@ fn test_internal_add_follower_to_the_leader() {
         let (response, status) = env.call(&director, ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.get_leader().unwrap().close().await.unwrap();
+        director.leader().unwrap().close().await.unwrap();
     });
 }
 
@@ -869,7 +869,7 @@ fn test_internal_replication_streams_that_the_leader_ends() {
             env.call(&director, NEW_TERM, &new_term(1, 1)).await;
             let (_, status) = env.stream(&director, path, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{path}: {status}");
-            director.get_follower().unwrap().close().await.unwrap();
+            director.follower().unwrap().close().await.unwrap();
         });
     }
 }
@@ -1026,7 +1026,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
         let mut creating = pin!(director.get_or_create_follower(NAMESPACE, 1, None));
-        let between = || director.get_follower().is_err() && director.get_leader().is_err();
+        let between = || director.follower().is_err() && director.leader().is_err();
         while !between() {
             self.fs.pause_at(1);
             assert!(poll_now(creating.as_mut()).is_pending());

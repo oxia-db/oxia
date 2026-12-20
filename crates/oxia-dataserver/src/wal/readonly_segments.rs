@@ -168,7 +168,7 @@ impl<F: Fs> ReadOnlySegments<F> {
     }
 
     async fn remove_files(&self, base_offset: i64) -> Result<(), WalError> {
-        let config = SegmentConfig::new(&self.fs, &self.base_path, base_offset).await?;
+        let config = SegmentConfig::try_new(&self.fs, &self.base_path, base_offset).await?;
         let mut result = Ok(());
         for path in [&config.idx_path, &config.txn_path] {
             match self.fs.remove(path).await {

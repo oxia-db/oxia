@@ -32,7 +32,9 @@ pub(in crate::wal) const DIR: &str = "wal";
 #[test]
 fn test_segment_config_new_picks_codec_of_file() {
     simulate(async |fs| {
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 7).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 7)
+            .await
+            .unwrap();
         assert_eq!(config.codec, Codec::LATEST);
         assert!(!config.exists);
         assert_eq!(config.txn_path, Path::new("wal/7.txnx"));
@@ -45,7 +47,9 @@ fn test_segment_config_new_picks_codec_of_file() {
                 &[],
             )
             .await;
-            let config = SegmentConfig::new(&fs, Path::new(DIR), 7).await.unwrap();
+            let config = SegmentConfig::try_new(&fs, Path::new(DIR), 7)
+                .await
+                .unwrap();
             assert_eq!(config.codec, codec);
             assert!(config.exists);
             assert_eq!(
@@ -60,7 +64,7 @@ fn test_segment_config_new_picks_codec_of_file() {
 fn test_segment_config_new_fails_when_file_cannot_be_looked_for() {
     simulate(async |fs| {
         fs.fail_at(1);
-        let err = SegmentConfig::new(&fs, Path::new(DIR), 0)
+        let err = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
             .await
             .unwrap_err();
         assert!(
@@ -89,7 +93,9 @@ fn test_segment_config_recover_index_across_chunks() {
         rw.flush().await.unwrap();
         drop(rw);
 
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         let disk = fs.open(&config.txn_path, Access::ReadOnly).await.unwrap();
         let len = disk.len().await.unwrap();
         let mut index = Vec::new();
@@ -130,7 +136,9 @@ fn test_segment_config_recover_index_record_past_file_end() {
         )
         .await;
 
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         let disk = fs.open(&config.txn_path, Access::ReadOnly).await.unwrap();
         let len = disk.len().await.unwrap();
         let recovery = config
@@ -162,7 +170,9 @@ fn test_segment_config_recover_index_fails_when_file_cannot_be_read() {
             .unwrap();
         append_entries(&rw, 0..3);
         rw.close().await.unwrap();
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         let disk = fs.open(&config.txn_path, Access::ReadOnly).await.unwrap();
         fs.fail_at(1);
         let err = config
@@ -187,7 +197,9 @@ fn test_segment_config_read_index_fails_on_filesystem_errors() {
             .unwrap();
         append_entries(&rw, 0..3);
         rw.close().await.unwrap();
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         assert_eq!(config.read_index(&fs).await.unwrap().unwrap().len(), 12);
         // Its open, then its read
         for n in [1, 2] {
@@ -208,7 +220,9 @@ fn test_segment_config_read_index_fails_on_filesystem_errors() {
 #[test]
 fn test_segment_config_remove_files_fails_on_filesystem_errors() {
     simulate(async |fs| {
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         // Neither file is there
         config.remove_files(&fs).await.unwrap();
         for n in 1..=3 {
@@ -224,7 +238,9 @@ fn test_segment_config_remove_files_fails_on_filesystem_errors() {
 fn test_remove_file_if_exists() {
     simulate(async |fs| {
         fs.mkdir_all(Path::new(DIR)).await.unwrap();
-        let config = SegmentConfig::new(&fs, Path::new(DIR), 0).await.unwrap();
+        let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
+            .await
+            .unwrap();
         config.remove_files(&fs).await.unwrap();
 
         create_file(&fs, &config.txn_path, b"txn").await;
@@ -241,7 +257,7 @@ fn test_get_or_create_returns_stat_error() {
     let file = dir.0.join("file");
     fs::write(&file, []).unwrap();
     compio::runtime::Runtime::new().unwrap().block_on(async {
-        let err = SegmentConfig::new(&FileFs, &file, 0).await.unwrap_err();
+        let err = SegmentConfig::try_new(&FileFs, &file, 0).await.unwrap_err();
         assert!(
             matches!(&err, WalError::Io { source: roble::Error::Io(e), .. } if e.kind() != io::ErrorKind::NotFound),
             "{err}"
