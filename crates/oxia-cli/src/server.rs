@@ -74,8 +74,12 @@ pub(crate) struct Cmd {
     /// Authentication provider name. supported: oidc
     #[arg(long, default_value = "")]
     auth_provider_name: String,
-    /// Authentication provider params, in JSON, such as {"issuers":{"https://issuer1.com":{"allowedAudiences":"aud1,aud2","userNameClaim":"sub","staticKeyFile":"/path/to/key.pem"}}}
-    #[arg(long, default_value = "")]
+    // Not a doc comment, where rustdoc wants the URL to be a link
+    #[arg(
+        long,
+        default_value = "",
+        help = r#"Authentication provider params, in JSON, such as {"issuers":{"https://issuer1.com":{"allowedAudiences":"aud1,aud2","userNameClaim":"sub","staticKeyFile":"/path/to/key.pem"}}}"#
+    )]
     auth_provider_params: String,
     /// Tls certificate file
     #[arg(long, default_value = "")]
