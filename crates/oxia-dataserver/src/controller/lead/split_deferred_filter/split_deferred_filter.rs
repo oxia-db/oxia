@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a split child seeded with all the data of its parent does until it
-//! deletes the records outside its hash range, from `split_deferred_filter.go`
-//! (see [`DeferredSplitFilter`]). None of it runs on a shard that doesn't hold
-//! such records.
-
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,11 +22,11 @@ use oxia_proto::replication::{Feature, ServingStatus};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::{LeaderController, LeaderError};
+use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::db::{DeferredSplitFilter, PrefixIter};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
-const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The bounds of a step of the deferred split filter, which every replica of
 /// the shard applies like a write: the records it goes through, and the size of
@@ -45,7 +40,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `startDeferredSplitFilter`. `commit_offset` is the one of the database
     /// when it was elected: the task first waits for a majority of the shard
     /// to hold the entries up to it. The caller holds the gate.
-    pub(super) fn start_deferred_split_filter(&self, term: i64, commit_offset: i64) {
+    pub(in crate::controller::lead::leader_controller) fn start_deferred_split_filter(
+        &self,
+        term: i64,
+        commit_offset: i64,
+    ) {
         let db = self
             .db()
             .ok()
@@ -81,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .detach();
     }
 
-    fn split_filter_quorum(&self, term: i64, offset: i64) -> (bool, bool) {
+    pub(super) fn split_filter_quorum(&self, term: i64, offset: i64) -> (bool, bool) {
         let state = self.state.borrow();
         if state.status != ServingStatus::LEADER || state.term != term {
             return (false, false);
@@ -101,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// the last record. It stops when the node stops leading `term`: the
     /// leader of a later term goes on from there. A step that fails is
     /// retried, with a backoff.
-    async fn apply_deferred_split_filter(&self, term: i64) {
+    pub(super) async fn apply_deferred_split_filter(&self, term: i64) {
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
@@ -149,7 +148,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
     /// Proposes a step of the deferred split filter in `term`, and waits for
     /// it to be applied.
-    async fn propose_split_filter_step(&self, term: i64) -> Result<(), LeaderError> {
+    pub(super) async fn propose_split_filter_step(&self, term: i64) -> Result<(), LeaderError> {
         let value = LogEntryValue {
             value: ControlRequest {
                 value: SplitFilterRequest {
@@ -234,7 +233,3 @@ pub(crate) fn kept_index_entries<F: Fs>(
 ) {
     it.keep_index_entries(filter, end);
 }
-
-#[cfg(test)]
-#[path = "split_deferred_filter/tests.rs"]
-pub(crate) mod tests;

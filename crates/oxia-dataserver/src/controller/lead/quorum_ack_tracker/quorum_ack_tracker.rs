@@ -12,22 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The offsets of a leader's log, from `quorum_ack_tracker.go`: the head
-//! offset, the last entry that the leader synced to its log, and the commit
-//! offset, the last one that a majority of the replicas holds, as the cursors
-//! of the followers learn from their acknowledgments.
-//!
-//! What waits for the offsets waits with a [`ProgressWaiter`], which every
-//! advance wakes, as Go's goroutines wait on a condition. Go also queues the
-//! callbacks of the leader's writes in its tracker, by offset, and runs them on
-//! a goroutine of its own once their entries are committed: here, the one task
-//! that applies the committed entries waits for the commit offset, and keeps
-//! the writes in the order of their offsets (`docs/rust/2-architecture.md`
-//! §3.2).
-//!
-//! The acker of an observer, such as a member of a split child, doesn't count
-//! for the commit offset ([`new_no_op_cursor_acker`]).
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
@@ -38,7 +22,7 @@ use std::task::{Poll, Waker};
 use oxia_common::metric::SyncGauge;
 use oxia_common::quorum::majority;
 
-use super::bitset::BitSet;
+use crate::controller::lead::bitset::BitSet;
 
 /// The offsets of a leader's log, as Go's `QuorumAckTracker`: the head offset,
 /// the commit offset, and the offset of the next entry, which runs ahead of the
@@ -437,6 +421,3 @@ pub enum QuorumAckError {
     #[error("the tracker of the acknowledgments is closed")]
     Closed,
 }
-
-#[cfg(test)]
-mod tests;

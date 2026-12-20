@@ -32,7 +32,7 @@ mod write;
 // Go's `split_deferred_filter.go` holds methods of the leader controller: its
 // port is a child of this module, for the controller's private state, in the
 // file next to this one, where Go has it
-#[path = "../split_deferred_filter.rs"]
+#[path = "../split_deferred_filter/mod.rs"]
 pub(super) mod split_deferred_filter;
 
 pub use self::error::LeaderError;

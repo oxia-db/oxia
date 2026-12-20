@@ -17,12 +17,10 @@ crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1100
 crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1295
 crates/oxia-dataserver/src/controller/lead/follower_cursor.rs 821
 crates/oxia-dataserver/src/controller/lead/follower_cursor/tests.rs 1040
-crates/oxia-dataserver/src/controller/lead/quorum_ack_tracker/tests.rs 827
 crates/oxia-dataserver/src/controller/lead/secondary_indexes.rs 1020
 crates/oxia-dataserver/src/controller/lead/secondary_indexes/tests.rs 2825
 crates/oxia-dataserver/src/controller/lead/session_manager.rs 674
 crates/oxia-dataserver/src/controller/lead/session_manager/tests.rs 2099
-crates/oxia-dataserver/src/controller/lead/split_deferred_filter/tests.rs 1199
 crates/oxia-dataserver/src/controller/shards_director.rs 553
 crates/oxia-dataserver/src/db/notifications/notifications.rs 746
 crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115

@@ -817,25 +817,25 @@ TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dataserver:
 TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
-TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_no_follower" }
-TestQuorumAckTrackerRF2 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf2" }
-TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_ack_beyond_head" }
-TestQuorumAckTrackerRF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf3" }
-TestQuorumAckTrackerRF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_rf5" }
-TestQuorumAckTrackerMaxCursors = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_max_cursors" }
-TestQuorumAckTracker_WaitForHeadOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_head_offset" }
-TestQuorumAckTracker_WaitForCommitOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_commit_offset" }
-TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_adding_cursors_rf3" }
-TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_adding_cursors_rf5" }
-TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_no_op_cursor_acker_does_not_affect_quorum" }
-TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_clear_pending" }
-TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
-TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_out_of_order_wait" }
-TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
-TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack" }
-TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
-TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
-TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::test_cursor_acker_ack_after_tracker_close" }
+TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_no_follower" }
+TestQuorumAckTrackerRF2 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf2" }
+TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_ack_beyond_head" }
+TestQuorumAckTrackerRF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf3" }
+TestQuorumAckTrackerRF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf5" }
+TestQuorumAckTrackerMaxCursors = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_max_cursors" }
+TestQuorumAckTracker_WaitForHeadOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset" }
+TestQuorumAckTracker_WaitForCommitOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_commit_offset" }
+TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf3" }
+TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf5" }
+TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_no_op_cursor_acker_does_not_affect_quorum" }
+TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_clear_pending" }
+TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
+TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_out_of_order_wait" }
+TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
+TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack" }
+TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack_quorum" }
+TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
+TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_cursor_acker_ack_after_tracker_close" }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait ends when its context is canceled. A wait of a ProgressWaiter has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_progress_waiter_wait_dropped_while_pending checks that the next wait of the waiter ends once the entry is committed." }
 TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::tests::test_session_delete_shadow_keys_read_failure" }
 TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::test_secondary_index_reads_fail_on_read_error" }
@@ -954,21 +954,21 @@ TestLeaderController_RetriesFailedApplyFromWal = { ported = "oxia_dataserver::co
 TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_past_wal_retention" }
 TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read" }
 # TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead: its "read" case fails the read at reader.readNext. Its "open" case doesn't apply: opening a Rust reader does no I/O, and fails only past the trimming, which keeps the entries not applied. Its "missing" and "invalid" cases end in an error of the same read, or of decoding its entry, which the retry handles as it does the failed read.
-TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter" }
-TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_deferred_split_filter_waits_for_quorum" }
-TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter" }
-TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_session_delete_deferred_split_filter_notifications" }
-TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step" }
-# TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
-TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_replaced_record" }
-TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes" }
-# TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_racing_writes_get.
-TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_secondary_indexes_deferred_split_filter_query_end" }
-TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_without_feature" }
-TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
-TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter" }
-# TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_apply_deferred_split_filter_frozen.
-TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
+TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter" }
+TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter_waits_for_quorum" }
+TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter" }
+TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
+TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
+# TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
+TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_replaced_record" }
+TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
+# TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes_get.
+TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
+TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_without_feature" }
+TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
+TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_apply_deferred_split_filter" }
+# TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_apply_deferred_split_filter_frozen.
+TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
 TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rf2" }
 TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower" }
 TestLeaderController_AddFollowerRepeated = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_repeated" }
@@ -996,7 +996,7 @@ TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::c
 TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_closed" }
 TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
 TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_add_follower_fails_when_the_wal_cant_be_read" }
-TestLeaderController_SplitChildCopiesParent = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::test_leader_controller_split_child_copies_parent" }
+TestLeaderController_SplitChildCopiesParent = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_split_child_copies_parent" }
 TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_offset_gauges_while_leading" }
 TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_the_observer_ack_offset_gauge" }
 TestLeaderController_ReadDoesNotWaitForStalledAppend = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_read_does_not_wait_for_stalled_append" }
