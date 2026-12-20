@@ -54,10 +54,15 @@ fn test_server_serves_the_go_metrics() {
     // entries 10 and 11 alone: the follower gets a snapshot
     const APPLIED: i64 = 9;
     const HEAD: i64 = 11;
+    // The metrics are the process's, which the other tests record too, some
+    // of them leading the shard 0 of the default namespace: this test's shard
+    // is in a namespace of its own, so that the series of its labels are its
+    const NAMESPACE: &str = "go-metrics";
+    const SHARD: [&str; 2] = ["oxia_namespace=\"go-metrics\"", "shard=\"0\""];
     let _ports = ports();
     let leader_dir = DataDir::new("go-metrics-leader");
     let follower_dir = DataDir::new("go-metrics-follower");
-    seed_shard(&leader_dir, APPLIED + 1..=HEAD, APPLIED);
+    seed_shard(&leader_dir, NAMESPACE, APPLIED + 1..=HEAD, APPLIED);
     bind_instance(&follower_dir);
     let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
@@ -73,10 +78,14 @@ fn test_server_serves_the_go_metrics() {
     let text = Runtime::block_on_compio(|runtime| async move {
         let coordinator = connect(&runtime, internal).await;
         let follower = connect(&runtime, follower_port).await;
-        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(1)).await;
-        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term_request(1)).await;
+        let new_term = NewTermRequest {
+            namespace: NAMESPACE.into(),
+            ..new_term_request(1)
+        };
+        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term).await;
+        let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term).await;
         let become_leader = BecomeLeaderRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
+            namespace: NAMESPACE.into(),
             shard: 0,
             term: 1,
             replication_factor: 2,
@@ -98,9 +107,7 @@ fn test_server_serves_the_go_metrics() {
             ..NamespaceShardsAssignment::default()
         };
         let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
+            namespaces: [(NAMESPACE.to_owned(), namespace)].into_iter().collect(),
             ..ShardAssignments::default()
         };
         let assignments = assignments.encode_to_vec();
@@ -114,7 +121,7 @@ fn test_server_serves_the_go_metrics() {
             puts: vec![put("key", "value")],
             ..PbWriteRequest::default()
         };
-        let headers = [("shard-id", "0"), ("namespace", DEFAULT_NAMESPACE)];
+        let headers = [("shard-id", "0"), ("namespace", NAMESPACE)];
         let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
         let (messages, (code, message, _)) = answer(call).await;
         assert_eq!(code, "0", "{message}");
@@ -125,12 +132,18 @@ fn test_server_serves_the_go_metrics() {
             client_identity: "go-metrics".into(),
             ..CreateSessionRequest::default()
         };
-        let (call, _send) = start(&client, CREATE_SESSION, &[], &[&session.encode_to_vec()]).await;
+        let (call, _send) = start(
+            &client,
+            CREATE_SESSION,
+            &headers[1..],
+            &[&session.encode_to_vec()],
+        )
+        .await;
         let (_, (code, message, _)) = answer(call).await;
         assert_eq!(code, "0", "{message}");
         // A client of the assignments, which stays while the metrics are read
         let request = ShardAssignmentsRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
+            namespace: NAMESPACE.into(),
             ..ShardAssignmentsRequest::default()
         };
         let (call, _assignments) = start(
@@ -153,7 +166,7 @@ fn test_server_serves_the_go_metrics() {
                 "oxia_server_follower_ack_offset_count",
                 &[acked_by.as_str()],
             );
-            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &[]);
+            let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &SHARD);
             if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
                 return text;
             }
@@ -217,20 +230,23 @@ fn test_server_serves_the_go_metrics() {
         "grpc_service=\"io.oxia.proto.v1.OxiaClient\"",
         "grpc_type=\"bidi_stream\"",
     ];
-    let shard = ["oxia_namespace=\"default\"", "shard=\"0\""];
     for (name, labels, at_least) in [
         ("grpc_server_handled_total", &write_stream[..], 1.0),
-        ("oxia_server_db_puts_count_total", &shard[..], 1.0),
-        ("oxia_server_leader_head_offset", &shard[..], HEAD as f64),
-        ("oxia_server_leader_commit_offset", &shard[..], HEAD as f64),
+        ("oxia_server_db_puts_count_total", &SHARD[..], 1.0),
+        ("oxia_server_leader_head_offset", &SHARD[..], HEAD as f64),
+        ("oxia_server_leader_commit_offset", &SHARD[..], HEAD as f64),
         (
             "oxia_server_follower_ack_offset_count",
             &[follower_label.as_str(), "shard=\"0\""][..],
             HEAD as f64,
         ),
-        ("oxia_server_snapshots_completed_count_total", &[][..], 1.0),
-        ("oxia_server_sessions_created_count_total", &shard[..], 1.0),
-        ("oxia_server_session_active_count", &shard[..], 1.0),
+        (
+            "oxia_server_snapshots_completed_count_total",
+            &["namespace=\"go-metrics\"", follower_label.as_str()][..],
+            1.0,
+        ),
+        ("oxia_server_sessions_created_count_total", &SHARD[..], 1.0),
+        ("oxia_server_session_active_count", &SHARD[..], 1.0),
         ("oxia_server_leaders_count", &[][..], 1.0),
         ("oxia_server_followers_count", &[][..], 1.0),
         (
