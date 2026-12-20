@@ -32,6 +32,7 @@ pub(in crate::wal) const RETENTION: Duration = Duration::from_secs(2);
 const CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
 #[test]
+#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_flushes_database_before_deleting_segments() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(1024)).await);
@@ -113,6 +114,7 @@ fn test_trimmer_trims_up_to_commit_offset() {
 }
 
 #[test]
+#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_close_stops_the_trimming() {
     simulate(async |fs, runtime| {
         let wal = Rc::new(open(&fs, &runtime, segments_of(1024)).await);
@@ -128,6 +130,7 @@ fn test_trimmer_close_stops_the_trimming() {
 }
 
 #[test]
+#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_trimmer_logs_failure() {
     let logs = crate::wal::segment_config::tests::capture_logs(|| {
         simulate(async |fs, runtime| {
