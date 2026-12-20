@@ -156,6 +156,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target/sim"
+      # The tests that the simulated build skips only get fewer
+      # (sim-ignore-allowlist.txt); sim-check runs it too, this step names
+      # the failure
+      - run: just rust-sim-ignores
       - run: just sim-check
 
   sim-build:

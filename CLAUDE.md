@@ -24,6 +24,7 @@ just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
 just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files and rust-source-files
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
+just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
 just rust-test        # Run the Rust tests
 ```

@@ -29,7 +29,6 @@ use super::fixtures::*;
 use crate::rpc::grpc::Code;
 use crate::rpc::grpc_server::GrpcServer;
 use crate::security::TlsOptions;
-use crate::security::tests::TempDir;
 
 /// As Go's `TestGrpcServer_CloseBeforeServeStarts`: a server closed before
 /// its task first runs closes.
@@ -201,12 +200,9 @@ fn test_grpc_server_close_waits_for_the_calls_while_the_client_calls_again() {
 
 /// Close ends a connection whose TLS handshake waits for its client.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_grpc_server_close_ends_the_handshakes() {
-    run(async {
-        let runtime = Runtime::compio();
-        let (_dir, server, mut client) =
-            tls_server_and_client(&runtime, "listener-tls-close").await;
+    simulate(|runtime| async move {
+        let (server, mut client) = tls_server_and_client(&runtime).await;
         let mut tls = tls_client();
         let mut hello = Vec::new();
         tls.write_tls(&mut hello).unwrap();
@@ -221,12 +217,9 @@ fn test_grpc_server_close_ends_the_handshakes() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_grpc_server_ends_a_connection_whose_handshake_fails() {
-    run(async {
-        let runtime = Runtime::compio();
-        let (_dir, server, mut client) =
-            tls_server_and_client(&runtime, "listener-tls-plain").await;
+    simulate(|runtime| async move {
+        let (server, mut client) = tls_server_and_client(&runtime).await;
 
         client
             .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec())
@@ -240,12 +233,9 @@ fn test_grpc_server_ends_a_connection_whose_handshake_fails() {
 
 /// A record of TLS that doesn't decrypt ends its connection.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_grpc_server_ends_a_connection_whose_records_dont_decrypt() {
-    run(async {
-        let runtime = Runtime::compio();
-        let (_dir, server, mut client) =
-            tls_server_and_client(&runtime, "listener-tls-corrupt").await;
+    simulate(|runtime| async move {
+        let (server, mut client) = tls_server_and_client(&runtime).await;
         let mut tls = tls_client();
         while tls.is_handshaking() || tls.wants_write() {
             if tls.wants_write() {
@@ -350,17 +340,15 @@ fn test_grpc_server_logs_as_go() {
     });
 }
 
-/// A server of TLS, with a key pair of its own in `dir`, which it reads at
-/// each handshake, and a TCP connection to it.
-async fn tls_server_and_client(runtime: &Runtime, dir: &str) -> (TempDir, GrpcServer, TcpStream) {
-    let dir = TempDir::new(dir);
-    let tls = dir.key_pair("server").try_into_server_tls_conf().unwrap();
+/// A server of TLS, with a key pair of its own, and a TCP connection to it.
+async fn tls_server_and_client(runtime: &Runtime) -> (GrpcServer, TcpStream) {
+    let tls = Some(server_tls());
     let service = Echo::new(runtime);
     let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, tls, None);
     let server = started.await.unwrap();
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
     let client = TcpStream::connect(address).await.unwrap();
-    (dir, server, client)
+    (server, client)
 }
 
 /// A client of TLS's, which skips the verification of the server.

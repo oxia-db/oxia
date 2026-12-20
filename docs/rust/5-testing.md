@@ -219,11 +219,18 @@ compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine
   compio-sim doesn't simulate, is ignored there and says why:
   `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`): a real
   disk (roble's `FileFs`, until roble runs on compio-dst), the server's OS threads or
-  a child process (until the server has a cores seam under the cfg), `block_on_compio`
-  itself, the process metrics read from procfs, logs captured on the test's thread,
-  the system's sockets through std and socket2, key pairs read from the real disk,
-  and what varies across seeds. A test that needs machines of their own, as the gRPC
-  connection's with a server that moves or stops answering, is `#[cfg(compio_sim)]`.
+  a child process (until the server has a cores seam under the cfg), the kernel's
+  io_uring and limits, the process metrics read from procfs, logs captured on the
+  test's thread, the system's sockets through std and socket2, key pairs read from
+  the real disk, and what varies across seeds. A test that needs machines of their
+  own, as the gRPC connection's with a server that moves or stops answering, is
+  `#[cfg(compio_sim)]`. `Runtime::block_on_compio` called in a simulation starts its
+  runtime on the simulation's world, so its own tests run in each seed.
+  Every test runs in the simulation but those about the real OS by nature, such as
+  the process metrics and real child processes: the ignored tests are listed, with
+  their reasons, in `.github/scripts/rust/sim-ignore-allowlist.txt`, which only
+  shrinks. `just sim-check` fails on a test ignored and not listed, and
+  `just rust-sim-ignores --update` drops the tests that run in the simulation.
 - A test that needs virtual time, as one that sleeps an hour of the log's retention or
   asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
   `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
