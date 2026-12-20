@@ -20,8 +20,6 @@ crates/oxia-dataserver/src/controller/follow/follower_controller.rs 1544
 crates/oxia-dataserver/src/controller/follow/follower_controller/tests.rs 3500
 crates/oxia-dataserver/src/controller/lead/follower_cursor.rs 821
 crates/oxia-dataserver/src/controller/lead/follower_cursor/tests.rs 1040
-crates/oxia-dataserver/src/controller/lead/leader_controller.rs 2483
-crates/oxia-dataserver/src/controller/lead/leader_controller/tests.rs 5442
 crates/oxia-dataserver/src/controller/lead/quorum_ack_tracker/tests.rs 827
 crates/oxia-dataserver/src/controller/lead/secondary_indexes.rs 1020
 crates/oxia-dataserver/src/controller/lead/secondary_indexes/tests.rs 2825
