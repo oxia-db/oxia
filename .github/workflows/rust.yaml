@@ -107,6 +107,26 @@ jobs:
           cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       - run: just rust-test
 
+  # The workspace under compio-sim (`--cfg compio_sim`, docs/rust/5-testing.md):
+  # clippy, then the simulated tests, each seed twice to check that it
+  # replays. A failure prints its seed and `just sim-replay <seed> <test>`.
+  sim:
+    name: Simulation (compio-sim)
+    runs-on: cncf-ubuntu-4-16-x86
+    steps:
+      - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/sim"
+      - run: just sim-check
+      - run: just sim-test 64
+
   coverage:
     name: Rust Coverage
     runs-on: cncf-ubuntu-4-16-x86

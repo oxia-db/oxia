@@ -107,7 +107,13 @@ impl Runtime {
     #[must_use]
     pub fn now(&self) -> Instant {
         match &self.backend {
-            Backend::Compio(_) => Instant::from_std(std::time::Instant::now()),
+            Backend::Compio(_) => {
+                #[cfg(compio_sim)]
+                if let Some(now) = Instant::simulated_now() {
+                    return now;
+                }
+                Instant::from_std(std::time::Instant::now())
+            }
             Backend::Sim(sim) => sim.now(),
         }
     }
@@ -117,7 +123,13 @@ impl Runtime {
     #[must_use]
     pub fn system_time(&self) -> SystemTime {
         match &self.backend {
-            Backend::Compio(_) => SystemTime::now(),
+            Backend::Compio(_) => {
+                #[cfg(compio_sim)]
+                if let Some(now) = Instant::simulated_now() {
+                    return sim::start_date() + (now - Instant::default());
+                }
+                SystemTime::now()
+            }
             Backend::Sim(sim) => sim::start_date() + (sim.now() - Instant::default()),
         }
     }
@@ -132,6 +144,13 @@ impl Runtime {
         let backend = self.backend.clone();
         async move {
             match backend {
+                // compio-sim's clock moves only while every task waits, so the
+                // time left, read when the wait starts, ends it on the deadline
+                #[cfg(compio_sim)]
+                Backend::Compio(_) if compio_sim::is_simulation() => {
+                    let now = Instant::simulated_now().expect("checked: a simulation runs");
+                    compio::time::sleep(deadline - now).await;
+                }
                 Backend::Compio(_) => compio::time::sleep_until(deadline.to_std()).await,
                 Backend::Sim(sim) => sim.sleep_until(deadline).await,
             }

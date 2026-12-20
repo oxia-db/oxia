@@ -270,6 +270,41 @@ rust-coverage:
 rust-check-coverage fail_under="99":
     python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under "{{ fail_under }}"
 
+# Simulated runs (docs/rust/5-testing.md): compio-sim simulates compio itself,
+# with a seeded scheduler, virtual time, and simulated machines, disks and
+# networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
+# release with the hooks compio-sim needs, so the build has a target directory
+# of its own. A test runs simulated when its body runs through
+# `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
+# so the tests not ported yet fail in this build: sim-test and sim-shard run
+# the ported ones, by the paths in sim_tests, which each port extends, until
+# every test is ported.
+sim_flags := "--cfg compio_sim"
+sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
+sim_tests := "dst::tests:: time::backoff::tests:: time::jitter::tests::"
+
+# Check the Rust workspace under compio-sim
+sim-check:
+    {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Run the Rust tests under compio-sim, `seeds` seeds per test, each twice to
+# check that it replays (OXIA_SIM_CHECK_DETERMINISM=0 runs each once): those of
+# sim_tests, or those that the arguments filter, e.g. `just sim-test 1000 jitter`
+sim-test seeds="16" *args=sim_tests:
+    {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
+        cargo test --workspace --locked -- {{ args }}
+
+# Run `seeds` seeds per test from seed `first`, as CI shards a deep run, e.g.
+# `just sim-shard 4096 1024`
+sim-shard first seeds *args=sim_tests:
+    {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
+        OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
+        cargo test --workspace --locked -- {{ args }}
+
+# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_jitter`
+sim-replay seed *args:
+    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo test --workspace --locked -- {{ args }}
+
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
     cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs

@@ -32,8 +32,13 @@ impl Rng {
     }
 
     /// A generator seeded from the OS, through the random keys of the standard
-    /// library's hash maps.
+    /// library's hash maps. In a simulation of compio-sim's, from the run's
+    /// generator instead, so that its seed replays the numbers.
     pub(crate) fn from_os() -> Self {
+        #[cfg(compio_sim)]
+        if compio_sim::is_simulation() {
+            return Rng::new(compio_sim::rand::u64());
+        }
         Rng::new(RandomState::new().hash_one(0u8))
     }
 
