@@ -12,18 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::Message;
+use buffa::{Message, MessageView};
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, ListRequest as PbListRequest, ListResponse, RangeScanRequest as PbRangeScanRequest,
-    RangeScanResponse, ReadRequest as PbReadRequest, ReadResponse,
+    GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListResponse,
+    RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
+    ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
 };
 use oxia_proto::replication::Feature;
 
 use super::fixtures::{Calls, expected_keys, lead, many_keys};
 use crate::controller::shards_director::tests::simulate;
-use crate::db::tests::{put, puts};
+use crate::db::tests::{get_value, put, puts};
 use crate::public_rpc_server::reads::{MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT};
 use crate::router::shards::Shard;
 
@@ -269,4 +270,113 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
             Shard::close(led).await;
         });
     }
+}
+
+/// The messages of a Read and of a RangeScan, encoded a response at a time,
+/// are the bytes of the `ReadResponse`s and the `RangeScanResponse`s that Go's
+/// batcher builds. Not in the Go tests.
+#[test]
+fn test_public_rpc_server_read_and_range_scan_messages() {
+    simulate(async |env| {
+        let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
+        let leader = led.leader().unwrap();
+        let calls = Calls::new();
+        let half = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE / 2];
+        // A Read counts the 3 bytes of the length of a value too
+        let full = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE - 3];
+        let mut records = vec![put("a-0", &half), put("a-1", &half)];
+        records.extend(
+            (0..MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(format!("b-{i:04}"), [b'v'; 1536])),
+        );
+        records.extend([put("c-0", &half), put("c-1", ""), put("d", &full)]);
+        calls.call(&led, "Write", &puts(records)).await;
+
+        let floor = GetRequest {
+            key: b"b".to_vec(),
+            comparison_type: KeyComparisonType::FLOOR.into(),
+            ..GetRequest::default()
+        };
+        let request = PbReadRequest {
+            gets: vec![
+                get_value("d"),
+                get_value("b"),
+                floor,
+                get_value("c-1"),
+                get_value("d"),
+            ],
+            ..PbReadRequest::default()
+        };
+        let bytes = request.encode_to_vec();
+        let mut gets = Vec::new();
+        leader
+            .read(
+                &ReadRequestView::decode_view(&bytes).unwrap(),
+                async |response: &GetResponse| {
+                    gets.push(response.clone());
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        // The first get fills a message, and the last one fills the second
+        let second = gets.split_off(1);
+        let expected = [gets, second].map(|gets| {
+            let response = ReadResponse {
+                gets,
+                ..ReadResponse::default()
+            };
+            response.encode_to_vec()
+        });
+        let (responses, status) = calls.call(&led, "Read", &request).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert!(responses == expected);
+
+        // The range of each scan, and the records of each of its messages
+        let scans: [(&str, &str, &[usize]); 3] = [
+            // Full by its values, then by its records, then the rest
+            ("a", "c-1", &[2, MAX_TOTAL_SCAN_BATCH_COUNT, 2]),
+            // Nothing after a full message
+            ("a", "a-1", &[2]),
+            // Nothing in the range
+            ("e", "f", &[0]),
+        ];
+        for (start, end, counts) in scans {
+            let request = PbRangeScanRequest {
+                start_inclusive: start.into(),
+                end_exclusive: end.into(),
+                end_inclusive: true,
+                ..PbRangeScanRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let mut records = Vec::new();
+            leader
+                .range_scan(
+                    &RangeScanRequestView::decode_view(&bytes).unwrap(),
+                    async |record: &GetResponse| {
+                        records.push(record.clone());
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(records.len(), counts.iter().sum::<usize>());
+            let mut records = records.into_iter();
+            let expected: Vec<Vec<u8>> = counts
+                .iter()
+                .map(|count| {
+                    let response = RangeScanResponse {
+                        records: records.by_ref().take(*count).collect(),
+                        end_inclusive: true,
+                        ..RangeScanResponse::default()
+                    };
+                    response.encode_to_vec()
+                })
+                .collect();
+            let (responses, status) = calls.call(&led, "RangeScan", &request).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            assert!(responses == expected, "{start} to {end}");
+        }
+        drop(leader);
+        Shard::close(led).await;
+    });
 }

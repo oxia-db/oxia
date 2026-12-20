@@ -14,11 +14,13 @@
 
 //! Read, List and RangeScan, which send their results in batches.
 
-use buffa::{Message, MessageView};
+use buffa::encoding::varint_len;
+use buffa::types::put_len_delimited_header;
+use buffa::{Message, MessageView, SizeCache};
 use oxia_common::rpc::grpc::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
-    ReadRequestView, ReadResponse,
+    ReadRequestView,
 };
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -40,21 +42,23 @@ pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
         return Ok(());
     };
     let request = ReadRequestView::decode_view(&message).map_err(decode_error)?;
-    let mut batch = ReadResponse::default();
+    let mut batch = Vec::new();
+    let mut last_len = 0;
     let mut bytes = 0;
     leader
         .read(&request, async |response: &GetResponse| {
             bytes += size_bytes(response.value.as_ref().map_or(0, Vec::len));
-            batch.gets.push(response.clone());
+            push_response(&mut batch, last_len, response);
             if bytes >= MAX_TOTAL_READ_VALUE_SIZE {
                 bytes = 0;
-                send(stream, std::mem::take(&mut batch).encode_to_vec()).await?;
+                last_len = batch.len();
+                send(stream, std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
         .await?;
-    if !batch.gets.is_empty() {
-        send(stream, batch.encode_to_vec()).await?;
+    if !batch.is_empty() {
+        send(stream, batch).await?;
     }
     Ok(())
 }
@@ -108,35 +112,58 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let mut request = RangeScanRequestView::decode_view(&message).map_err(decode_error)?;
     request.end_inclusive = includes_range_end(leader, request.end_inclusive);
     let end_inclusive = request.end_inclusive;
-    let new_batch = || RangeScanResponse {
+    // What the encoding of each response has after its records
+    let rest = RangeScanResponse {
         end_inclusive,
         ..RangeScanResponse::default()
     };
-    let mut batch = new_batch();
+    let mut batch = Vec::new();
+    let mut last_len = 0;
+    let mut records = 0;
     let mut bytes = 0;
     let mut sent = false;
     leader
         .range_scan(&request, async |record: &GetResponse| {
             bytes += record.value.as_ref().map_or(0, Vec::len);
-            batch.records.push(record.clone());
-            if batch.records.len() >= MAX_TOTAL_SCAN_BATCH_COUNT
-                || bytes >= MAX_TOTAL_READ_VALUE_SIZE
-            {
+            records += 1;
+            push_response(&mut batch, last_len, record);
+            if records >= MAX_TOTAL_SCAN_BATCH_COUNT || bytes >= MAX_TOTAL_READ_VALUE_SIZE {
+                records = 0;
                 bytes = 0;
                 sent = true;
-                send(
-                    stream,
-                    std::mem::replace(&mut batch, new_batch()).encode_to_vec(),
-                )
-                .await?;
+                rest.encode(&mut batch);
+                last_len = batch.len();
+                send(stream, std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
         .await?;
-    if !batch.records.is_empty() || (end_inclusive && !sent) {
-        send(stream, batch.encode_to_vec()).await?;
+    if !batch.is_empty() || (end_inclusive && !sent) {
+        rest.encode(&mut batch);
+        send(stream, batch).await?;
     }
     Ok(())
+}
+
+/// Appends `response` to `batch`, the encoding of a `ReadResponse` or of a
+/// `RangeScanResponse`, as the next of its `gets` or `records`: the field 1 of
+/// both. Building the message first would take a copy of each response (D39).
+///
+/// A batch leaves with its buffer. The first response of the next one takes
+/// another, with the length of the last message, `last_len`, and an eighth
+/// more: enough for a message that is a little longer.
+fn push_response(batch: &mut Vec<u8>, last_len: usize, response: &GetResponse) {
+    let mut sizes = SizeCache::new();
+    let len = u64::from(response.compute_size(&mut sizes));
+    let size = 1 + varint_len(len) + len as usize;
+    let room = if batch.is_empty() {
+        last_len + last_len / 8
+    } else {
+        0
+    };
+    batch.reserve(size.max(room));
+    put_len_delimited_header(1, len, batch);
+    response.write_to(&mut sizes, batch);
 }
 
 fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(
