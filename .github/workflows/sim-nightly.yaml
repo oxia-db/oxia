@@ -15,8 +15,8 @@
 # The deep run of the Rust workspace under compio-sim (docs/rust/5-testing.md),
 # as grpc-compio runs its own: 4,096 seeds per simulated test, in 8 shards of
 # 512, each seed twice to check that it replays (OXIA_SIM_CHECK_DETERMINISM in
-# the sim recipes). The CI job of each pull request runs 64. A failure prints
-# its seed and `just sim-replay <seed> <test>`.
+# the sim recipes). CI runs 8 per pull request and 64 per push to main
+# (rust.yaml). A failure prints its seed and `just sim-replay <seed> <test>`.
 name: Simulation (nightly)
 
 on:
