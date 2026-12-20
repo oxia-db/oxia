@@ -64,7 +64,7 @@ compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.7.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.8.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,

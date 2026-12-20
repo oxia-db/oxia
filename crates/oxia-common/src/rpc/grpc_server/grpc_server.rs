@@ -140,7 +140,7 @@ impl Requests<'_> {
         let call = match &mut self.inner {
             RequestsInner::H2(call) => *call,
             RequestsInner::Compio(requests) => {
-                return requests.next().await.map_err(Status::from_compio);
+                return requests.message().await.map_err(Status::from_compio);
             }
         };
         let next = poll_fn(|cx| call.borrow_mut().poll_next(cx)).await;
@@ -195,8 +195,8 @@ impl Responses<'_> {
     pub async fn send(&mut self, message: Bytes) -> Result<(), Status> {
         let call = match &mut self.inner {
             ResponsesInner::H2(call) => *call,
-            ResponsesInner::Compio(responses) => {
-                return responses.send(message).await.map_err(Status::from_compio);
+            ResponsesInner::Compio(out) => {
+                return out.send_message(message).await.map_err(Status::from_compio);
             }
         };
         let chunk = Chunk::try_new(message).map_err(|status| call.borrow_mut().fail(status))?;
