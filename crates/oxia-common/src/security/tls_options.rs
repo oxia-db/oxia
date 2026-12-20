@@ -12,46 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The security of the connections, from `common/security`: the options of
-//! TLS, and the configurations of rustls that they make, as Go's make those of
-//! `crypto/tls`.
-//!
-//! rustls speaks TLS 1.2 and 1.3 only, the versions that Go's options allow.
-//! Its configurations differ from Go's where rustls has no equivalent: the
-//! cipher suites are those of rustls's provider on ring, of which the options
-//! keep the TLS 1.2 ones that they list, as Go does; and a client names the
-//! server it expects beside its configuration, in [`ClientTlsConfig`].
-
+use std::io;
 use std::sync::{Arc, OnceLock};
-use std::{fmt, io};
 
-use compio_tls::rustls::client::ResolvesClientCert;
-use compio_tls::rustls::client::danger::{
-    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
-};
-use compio_tls::rustls::crypto::{
-    CryptoProvider, ring, verify_tls12_signature, verify_tls13_signature,
-};
-use compio_tls::rustls::pki_types::pem::PemObject;
-use compio_tls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use compio_tls::rustls;
+use compio_tls::rustls::crypto::{CryptoProvider, ring};
+use compio_tls::rustls::pki_types::CertificateDer;
 use compio_tls::rustls::server::danger::ClientCertVerifier;
-use compio_tls::rustls::server::{
-    ClientHello, ResolvesServerCert, VerifierBuilderError, WebPkiClientVerifier,
-};
-use compio_tls::rustls::sign::CertifiedKey;
+use compio_tls::rustls::server::{VerifierBuilderError, WebPkiClientVerifier};
 use compio_tls::rustls::{
-    ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme,
-    SupportedCipherSuite, SupportedProtocolVersion,
+    ClientConfig, RootCertStore, ServerConfig, SupportedCipherSuite, SupportedProtocolVersion,
 };
 use serde::Deserialize;
 
+use super::key_pair_files::KeyPairFiles;
+use super::skip_server_verification::SkipServerVerification;
 use crate::codec::null_as_default;
 
-/// rustls, whose configurations the options make.
-pub use compio_tls::rustls;
-
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 /// TLS 1.2, as Go's `tls.VersionTLS12`.
 pub const VERSION_TLS12: u16 = 0x0303;
@@ -426,7 +405,7 @@ fn client_cert_verifier(
 // which aws-lc-rs has, at the cost of a C build: ring is what compio-tls and
 // the rest of the transport take.
 #[allow(deprecated)]
-fn ring_provider() -> CryptoProvider {
+pub(super) fn ring_provider() -> CryptoProvider {
     ring::default_provider()
 }
 
@@ -438,122 +417,4 @@ fn system_cert_pool() -> RootCertStore {
 
 fn pem_blocks(bytes: &[u8]) -> Vec<pem::Pem> {
     pem::parse_many(bytes).unwrap_or_default()
-}
-
-struct KeyPairFiles {
-    cert_file: String,
-    key_file: String,
-    provider: Arc<CryptoProvider>,
-}
-
-impl fmt::Debug for KeyPairFiles {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("KeyPairFiles")
-            .field("cert_file", &self.cert_file)
-            .field("key_file", &self.key_file)
-            .finish_non_exhaustive()
-    }
-}
-
-impl KeyPairFiles {
-    fn load(&self) -> Result<CertifiedKey, TlsError> {
-        let read = |path: &String| {
-            std::fs::read(path).map_err(|source| TlsError::Read {
-                path: path.clone(),
-                source,
-            })
-        };
-        let certificates = read(&self.cert_file)?;
-        let key = read(&self.key_file)?;
-        let certificates = CertificateDer::pem_slice_iter(&certificates)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()
-            .filter(|certificates| !certificates.is_empty())
-            .ok_or_else(|| {
-                TlsError::KeyPair("failed to find any PEM data in certificate input".to_owned())
-            })?;
-        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|error| {
-            TlsError::KeyPair(format!("failed to find any PEM data in key input: {error}"))
-        })?;
-        CertifiedKey::from_der(certificates, key, &self.provider).map_err(|error| match error {
-            rustls::Error::InconsistentKeys(_) => {
-                TlsError::KeyPair("private key does not match public key".to_owned())
-            }
-            error => TlsError::KeyPair(error.to_string()),
-        })
-    }
-
-    fn resolve(&self) -> Option<Arc<CertifiedKey>> {
-        match self.load() {
-            Ok(key) => Some(Arc::new(key)),
-            Err(error) => {
-                tracing::warn!(%error, cert_file = %self.cert_file, "Failed to load the TLS certificate");
-                None
-            }
-        }
-    }
-}
-
-impl ResolvesServerCert for KeyPairFiles {
-    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        KeyPairFiles::resolve(self)
-    }
-}
-
-impl ResolvesClientCert for KeyPairFiles {
-    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
-        KeyPairFiles::resolve(self)
-    }
-
-    fn has_certs(&self) -> bool {
-        true
-    }
-}
-
-#[derive(Debug)]
-struct SkipServerVerification(Arc<CryptoProvider>);
-
-impl ServerCertVerifier for SkipServerVerification {
-    fn verify_server_cert(
-        &self,
-        _: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
 }
