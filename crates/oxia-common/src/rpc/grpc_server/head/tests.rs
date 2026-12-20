@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::hint::black_box;
 
 use http::{Request, Uri};
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -212,9 +215,10 @@ fn test_check_messages() {
 
 /// A call of a client of gRPC's starts with no allocation.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_check_allocations() {
     let head = head(&[], &[("grpc-timeout", b"10S"), ("x-bin", b"Zm9v")]);
-    let (n, checked) = allocations(|| check(black_box(&head)));
+    let (n, checked) = allocated_bytes(|| check(black_box(&head)));
     assert_eq!(n, 0);
     assert_eq!(
         checked,

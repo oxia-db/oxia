@@ -15,7 +15,8 @@
 use std::fmt::Debug;
 
 use buffa::{Message, MessageField, MessageName, MessageView, ViewEncode};
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use crate::io::oxia::proto::v1::__buffa::view::NotificationBatchView;
 use crate::io::oxia::proto::v1::{
@@ -52,44 +53,50 @@ fn test_stored_messages_golden() {
     assert_eq!(lines.next(), None);
 }
 
-/// The golden messages whose view allocates when it decodes, and how many times:
-/// once for each repeated field that has elements, and again each time it
-/// grows, as a `Vec` does, once for each message field and each message of a
-/// oneof that is set, which a view boxes, and twice for unknown fields. The
+/// The golden messages whose view allocates when it decodes, and at most how
+/// many bytes: it allocates for each repeated field that has elements, and
+/// again each time it grows, as a `Vec` does, for each message field and each
+/// message of a oneof that is set, which a view boxes, and for unknown fields.
+/// Each bound is what the view allocates rounded up to a power of two, to leave
+/// room for a change of the size of a view, not for another allocation. The
 /// other views don't allocate.
-const VIEW_DECODE_ALLOCATIONS: [(&str, &str, usize); 9] = [
-    ("proto.StorageEntry", "full", 1),
-    ("proto.StorageEntry", "non-utf8", 1),
-    ("proto.StorageEntry", "unknown-field", 3),
-    ("io.oxia.proto.v1.NotificationBatch", "entries", 7),
-    ("proto.LogEntryValue", "requests", 7),
-    ("proto.LogEntryValue", "requests-empty", 1),
-    ("proto.LogEntryValue", "feature-enable", 3),
-    ("proto.LogEntryValue", "record-checksum", 2),
-    ("proto.LogEntryValue", "split-filter", 2),
+#[cfg(not(target_env = "msvc"))]
+const VIEW_DECODE_BYTES: [(&str, &str, u64); 9] = [
+    ("proto.StorageEntry", "full", 256),
+    ("proto.StorageEntry", "non-utf8", 256),
+    ("proto.StorageEntry", "unknown-field", 512),
+    ("io.oxia.proto.v1.NotificationBatch", "entries", 1024),
+    ("proto.LogEntryValue", "requests", 2048),
+    ("proto.LogEntryValue", "requests-empty", 64),
+    ("proto.LogEntryValue", "feature-enable", 128),
+    ("proto.LogEntryValue", "record-checksum", 64),
+    ("proto.LogEntryValue", "split-filter", 64),
 ];
 
 /// Encoding a stored message into a buffer with room for it allocates nothing,
 /// from its view or its owned message. Decoding a view allocates as
-/// [`VIEW_DECODE_ALLOCATIONS`] says, which D41 accepts for now.
+/// [`VIEW_DECODE_BYTES`] says, which D41 accepts for now.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_stored_messages_allocations() {
     for (message, case, encoding) in &golden() {
         let counted = match *message {
-            "proto.StorageEntry" => count_allocations::<StorageEntryView>(encoding),
-            "proto.SessionMetadata" => count_allocations::<SessionMetadataView>(encoding),
+            "proto.StorageEntry" => count_allocated_bytes::<StorageEntryView>(encoding),
+            "proto.SessionMetadata" => count_allocated_bytes::<SessionMetadataView>(encoding),
             "io.oxia.proto.v1.NotificationBatch" => {
-                count_allocations::<NotificationBatchView>(encoding)
+                count_allocated_bytes::<NotificationBatchView>(encoding)
             }
-            "replication.LogEntry" => count_allocations::<LogEntryView>(encoding),
-            "proto.LogEntryValue" => count_allocations::<LogEntryValueView>(encoding),
+            "replication.LogEntry" => count_allocated_bytes::<LogEntryView>(encoding),
+            "proto.LogEntryValue" => count_allocated_bytes::<LogEntryValueView>(encoding),
             other => panic!("no type for {other}"),
         };
-        let decode = VIEW_DECODE_ALLOCATIONS
+        let decode = VIEW_DECODE_BYTES
             .iter()
             .find(|(m, c, _)| (m, c) == (message, case))
-            .map_or(0, |&(_, _, n)| n);
-        assert_eq!(counted, (decode, 0), "{message} {case}");
+            .map_or(0..=0, |&(_, _, n)| 1..=n);
+        let (decoded, encoded) = counted;
+        assert!(decode.contains(&decoded), "{message} {case}: {decoded}");
+        assert_eq!(encoded, 0, "{message} {case}");
     }
 }
 
@@ -110,17 +117,18 @@ fn test_key_sorting_type_to_key_sorting() {
     );
 }
 
-/// How many times decoding `encoding` as a view allocates, and encoding the
+/// How many bytes decoding `encoding` as a view allocates, and encoding the
 /// view and its owned message back.
-fn count_allocations<'a, V>(encoding: &'a [u8]) -> (usize, usize)
+#[cfg(not(target_env = "msvc"))]
+fn count_allocated_bytes<'a, V>(encoding: &'a [u8]) -> (u64, u64)
 where
     V: MessageView<'a> + ViewEncode<'a>,
 {
-    let (decode, view) = allocations(|| V::decode_view(encoding));
+    let (decode, view) = allocated_bytes(|| V::decode_view(encoding));
     let view = view.unwrap();
     let owned = view.to_owned_message().unwrap();
     let mut buffer = Vec::with_capacity(encoding.len());
-    let (encode, ()) = allocations(|| {
+    let (encode, ()) = allocated_bytes(|| {
         view.encode(&mut buffer);
         buffer.clear();
         owned.encode(&mut buffer);

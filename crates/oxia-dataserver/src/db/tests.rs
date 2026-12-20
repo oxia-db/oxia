@@ -21,7 +21,6 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::{fs, io};
 
 use buffa::{Message, MessageView};
-use oxia_alloc_counter::allocations;
 use oxia_common::compare::Encoder;
 use oxia_common::crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::{
@@ -34,6 +33,8 @@ use oxia_proto::proto::{
     StorageEntry,
 };
 use oxia_proto::replication::{KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView};
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use oxia_runtime::{Runtime, Simulation};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
@@ -2977,10 +2978,11 @@ fn test_db_process_write_failure_clears_response() {
 }
 
 /// Once its buffers and its response have grown, a write allocates nothing of
-/// its own (D39): as many times as the same reads and writes of a batch of
+/// its own (D39): as many bytes as the same reads and writes of a batch of
 /// the store, in the same order, with the same bytes, which allocate. Not in
 /// the Go tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_db_process_write_allocations() {
     // A put over a record, a sequential put, a deletion, and a range deletion
     // of a key
@@ -3020,7 +3022,7 @@ fn test_db_process_write_allocations() {
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
-        let (n, poll) = allocations(|| {
+        let (n, poll) = allocated_bytes(|| {
             poll_now(db.process_write(view, 3, 0, &mut NoOpCallback, &mut response))
         });
         assert!(matches!(poll, Poll::Ready(Ok(()))));
@@ -3068,7 +3070,7 @@ fn test_db_process_write_allocations() {
             put(&mut batch, 5)?;
             batch.commit().await
         };
-        let (raw_n, poll) = allocations(|| poll_now(raw_write()));
+        let (raw_n, poll) = allocated_bytes(|| poll_now(raw_write()));
         assert!(matches!(poll, Poll::Ready(Ok(()))));
         assert_eq!(n, raw_n);
         db.close().await.unwrap();
@@ -3780,6 +3782,7 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 /// store's iterator, which `test_key_iter_allocations` counts. Not in the Go
 /// tests.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_db_range_scan_allocations() {
     simulate(async |stores| {
         let db = stores.open(Encoder::Natural).await;
@@ -3806,7 +3809,7 @@ fn test_db_range_scan_allocations() {
             counts.clear();
             let mut it = db.range_scan(&view).await.unwrap();
             for record in &records {
-                let (n, read) = allocations(|| it.record(&mut response));
+                let (n, read) = allocated_bytes(|| it.record(&mut response));
                 read.unwrap();
                 assert_eq!(&response, record);
                 counts.push(n);
@@ -3814,7 +3817,13 @@ fn test_db_range_scan_allocations() {
             }
             assert!(!it.is_valid());
         }
-        assert_eq!(counts, [0, 1, 1, 0]);
+        // The identity, of 6 bytes, and the list of the index views: a few
+        // hundred bytes
+        let allowed = [0..=0, 1..=8, 1..=256, 0..=0];
+        assert!(
+            counts.iter().zip(&allowed).all(|(n, r)| r.contains(n)),
+            "{counts:?}"
+        );
 
         // A prefix iterator reads a record with a lookup, into a buffer that
         // it keeps. Once that has grown, a record allocates what it does in a
@@ -3825,12 +3834,17 @@ fn test_db_range_scan_allocations() {
         for _ in 0..2 {
             counts.clear();
             for key in [b"a", b"b", b"c", b"d", b"x"] {
-                let (n, read) = allocations(|| poll_now(it.record(key, b"s", true, &mut response)));
+                let (n, read) =
+                    allocated_bytes(|| poll_now(it.record(key, b"s", true, &mut response)));
                 assert!(matches!(read, Poll::Ready(Ok(()))));
                 counts.push(n);
             }
         }
-        assert_eq!(counts, [1, 1, 1, 0, 0]);
+        let allowed = [1..=8, 1..=8, 1..=256, 0..=0, 0..=0];
+        assert!(
+            counts.iter().zip(&allowed).all(|(n, r)| r.contains(n)),
+            "{counts:?}"
+        );
         db.close().await.unwrap();
     });
 }

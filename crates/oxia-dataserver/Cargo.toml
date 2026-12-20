@@ -49,7 +49,8 @@ h2.workspace = true
 jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true
-oxia-alloc-counter.workspace = true
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-runtime = { workspace = true, features = ["test-util"] }
 oxia-common = { workspace = true, features = ["failpoints"] }
 protox.workspace = true
 rcgen.workspace = true

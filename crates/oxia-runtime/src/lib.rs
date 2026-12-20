@@ -33,6 +33,9 @@
 //! it, whether its handle is awaited or not. compio's executor would give the panic
 //! to the task's handle only.
 
+// Not on MSVC, which jemalloc doesn't support (`allocation`).
+#[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
+pub mod allocation;
 mod rng;
 mod runtime;
 mod sim;
@@ -41,3 +44,8 @@ mod time;
 pub use runtime::{JoinHandle, Runtime, panic_message};
 pub use sim::{Node, Simulation};
 pub use time::{Elapsed, Instant};
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+#[cfg(all(test, not(target_env = "msvc")))]
+#[global_allocator]
+static ALLOCATOR: allocation::Jemalloc = allocation::Jemalloc;

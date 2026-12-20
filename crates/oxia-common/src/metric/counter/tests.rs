@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::hint::black_box;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::{gather, labels_for_shard};
@@ -81,11 +84,12 @@ fn test_counter_unit_in_name() {
 
 /// Adding allocates nothing (D39).
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_counter_add_allocates_nothing() {
     let counter = new_counter("test_counter_allocations", "", Unit::NONE, &[]);
     let up_down = new_up_down_counter("test_counter_allocations_up_down", "", Unit::NONE, &[]);
 
-    let (n, ()) = allocations(|| {
+    let (n, ()) = allocated_bytes(|| {
         counter.inc();
         counter.add(black_box(2));
         up_down.inc();

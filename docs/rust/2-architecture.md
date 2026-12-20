@@ -378,14 +378,18 @@ user of it (D3).
   whose text format gives the series of every server together. A registry per
   provider is nanometer's to add. The Go tests that start three data servers in one
   process become Rust tests the same way, and so does the simulation.
-- **The allocator is the host's.** No library crate sets a global allocator.
-  `oxia-rs` sets jemalloc (`tikv-jemallocator`): musl's, which the image links
-  statically, is slow and contends across the cores' threads. Its `jemalloc`
-  feature is on by default; `--no-default-features` builds with the system's.
-  Its background threads (`background_thread:true`, on Linux) return the freed
-  pages to the system after the default 10 s decay even when the server is idle.
-  jemalloc is built for one page size: on arm64 Linux, `.cargo/config.toml` sets
-  64 KiB pages, which also runs on 4 and 16 KiB kernels.
+- **The allocator is the host's.** No library crate sets a global allocator, but
+  for its own tests. `oxia-rs` sets jemalloc (`tikv-jemallocator`) on every target
+  that jemalloc supports, all but MSVC's, and the system's allocator stays on the
+  others, with no feature to choose: musl's, which the image links statically, is
+  slow and contends across the cores' threads. Its background threads
+  (`background_thread:true`, on Linux) return the freed pages to the system after
+  the default 10 s decay even when the server is idle. jemalloc is built for one
+  page size: on arm64 Linux, `.cargo/config.toml` sets 64 KiB pages, which also
+  runs on 4 and 16 KiB kernels. The tests of the data path's crates run on jemalloc
+  too, and check that the data path allocates nothing (D39) with jemalloc's counter
+  of the bytes that each thread allocates (`oxia_runtime::allocation`); on the
+  other targets, they are left out.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

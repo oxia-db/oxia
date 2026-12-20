@@ -17,10 +17,11 @@ use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
-use oxia_alloc_counter::allocations;
 use oxia_common::metric::gather;
 use oxia_common::rpc::authority::Problem;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::db::tests::{WakeCounter, poll_now};
@@ -246,13 +247,14 @@ fn test_shard_assignment_dispatcher_has_authority_standalone() {
 
 /// The checks that every public request makes allocate nothing.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_shard_assignment_dispatcher_has_authority_allocations() {
     let dispatcher = ShardAssignmentsDispatcher::new();
     update(
         &dispatcher,
         assignments_with_authorities("server1:6648", &["server1:6648", "bootstrap:6648"]),
     );
-    let (n, checks) = allocations(|| {
+    let (n, checks) = allocated_bytes(|| {
         (
             dispatcher.initialized(),
             dispatcher.has_authority("server1:6648"),

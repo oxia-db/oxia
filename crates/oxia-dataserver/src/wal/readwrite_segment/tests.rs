@@ -17,7 +17,8 @@ use std::pin::pin;
 use std::task::{Context, Poll};
 
 use buffa::Message;
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
@@ -1102,6 +1103,7 @@ fn test_read_write_segment_writes_go_segments() {
 /// allocate nothing (D39). The Go segment allocates nothing either: it copies
 /// into its mapping.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_read_write_segment_does_not_allocate() {
     simulate(async |fs| {
         let rw = open(&fs, 0, 1024 * 1024, None).await;
@@ -1118,13 +1120,13 @@ fn test_read_write_segment_does_not_allocate() {
         rw.truncate(199).await.unwrap();
         let mut buf = Vec::with_capacity(1024);
 
-        let (n, appended) = allocations(|| rw.append(200, &payload));
+        let (n, appended) = allocated_bytes(|| rw.append(200, &payload));
         assert_eq!(n, 0);
         appended.unwrap();
-        let (n, read) = allocations(|| poll_now(rw.read(200, &mut buf)));
+        let (n, read) = allocated_bytes(|| poll_now(rw.read(200, &mut buf)));
         assert_eq!(n, 0);
         assert!(matches!(read, Poll::Ready(Ok(_))));
-        let (n, read) = allocations(|| poll_now(rw.read(100, &mut buf)));
+        let (n, read) = allocated_bytes(|| poll_now(rw.read(100, &mut buf)));
         assert_eq!(n, 0);
         let Poll::Ready(Ok(record)) = read else {
             panic!("the read didn't finish");

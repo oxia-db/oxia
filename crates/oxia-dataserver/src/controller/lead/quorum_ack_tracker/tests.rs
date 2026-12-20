@@ -18,8 +18,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use oxia_alloc_counter::allocations;
 use oxia_common::metric::{KeyValue, Unit, gather, new_sync_gauge};
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderError;
@@ -725,6 +726,7 @@ fn test_progress_waiter_drop_leaves_the_waiters() {
 /// Once warm, the advances of the head offset, the acks, and the waits that
 /// they end allocate nothing: the leader makes them for every write (D39).
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_quorum_ack_tracker_allocations() {
     let tracker = QuorumAckTracker::new(3, INVALID_OFFSET, INVALID_OFFSET);
     let mut c1 = tracker.new_cursor_acker(INVALID_OFFSET).unwrap();
@@ -733,7 +735,7 @@ fn test_quorum_ack_tracker_allocations() {
     let mut cx = Context::from_waker(&waker);
     let mut counts = Vec::new();
     for round in 0..2 {
-        let (n, ()) = allocations(|| {
+        let (n, ()) = allocated_bytes(|| {
             for offset in round * 64..(round + 1) * 64 {
                 let mut wait = pin!(waiter.wait_for_commit_offset(offset));
                 assert!(wait.as_mut().poll(&mut cx).is_pending());

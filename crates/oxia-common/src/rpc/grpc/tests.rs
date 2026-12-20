@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::hint::black_box;
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use oxia_alloc_counter::allocations;
+use std::hint::black_box;
+use std::ops::RangeInclusive;
+
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -174,9 +178,10 @@ fn test_encode_message() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_encode_message_borrows_a_printable_message() {
     let message = "oxia: key not found ~ !";
-    let (n, encoded) = allocations(|| encode_message(black_box(message)));
+    let (n, encoded) = allocated_bytes(|| encode_message(black_box(message)));
     assert_eq!(n, 0);
     assert!(matches!(encoded, Cow::Borrowed(m) if m == message));
 }
@@ -193,8 +198,9 @@ fn test_decode_timeout() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_decode_timeout_allocations() {
-    let (n, decoded) = allocations(|| decode_timeout(black_box(b"12345678m")));
+    let (n, decoded) = allocated_bytes(|| decode_timeout(black_box(b"12345678m")));
     assert_eq!(n, 0);
     assert_eq!(decoded, Some(Duration::from_millis(12_345_678)));
 }
@@ -437,9 +443,10 @@ fn test_message_deframer_skips_empty_chunks() {
 
 /// A message within a chunk that h2 hands over is taken with no allocation,
 /// once the deframer has room for the chunks, and so is one whose prefix came
-/// in a chunk of its own. One that spans two chunks takes one allocation, its
-/// own buffer.
+/// in a chunk of its own. One that spans two chunks allocates its own
+/// buffer.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_message_deframer_allocations() {
     let data = framed(&[b"hello", b"world"]);
     let mut deframer = MessageDeframer::new(1024);
@@ -450,12 +457,13 @@ fn test_message_deframer_allocations() {
     while deframer.take_message().unwrap().is_some() {}
 
     // Both messages in one chunk, each prefix in a chunk of its own, and the
-    // first message across two chunks
-    let cases: [(&[usize], usize); 3] = [(&[], 0), (&[5, 10, 15], 0), (&[7], 1)];
+    // first message across two chunks, whose own buffer holds its 5 bytes
+    let cases: [(&[usize], RangeInclusive<u64>); 3] =
+        [(&[], 0..=0), (&[5, 10, 15], 0..=0), (&[7], 1..=8)];
     for _ in 0..2 {
-        for (cuts, expected) in cases {
+        for (cuts, expected) in cases.clone() {
             let chunks = chunks(&data, cuts);
-            let (n, taken) = allocations(|| {
+            let (n, taken) = allocated_bytes(|| {
                 for chunk in chunks {
                     deframer.push(chunk);
                 }
@@ -465,7 +473,7 @@ fn test_message_deframer_allocations() {
                     deframer.take_message(),
                 )
             });
-            assert_eq!(n, expected, "cut at {cuts:?}");
+            assert!(expected.contains(&n), "cut at {cuts:?}: {n}");
             assert_eq!(
                 taken,
                 (

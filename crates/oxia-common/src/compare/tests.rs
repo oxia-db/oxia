@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::hint::black_box;
 use std::ptr;
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 
@@ -160,6 +163,7 @@ fn test_encode_deeply_nested_internal_keys() {
 /// Go's `AppendEncode` lets a caller encode its keys into one buffer instead of
 /// allocating one per key, which `encode` does with the buffer it is given.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_encoder_append_encode_matches_encode() {
     let mut keys: Vec<Vec<u8>> = [
         &b""[..],
@@ -195,7 +199,7 @@ fn test_encoder_append_encode_matches_encode() {
         }
 
         // A buffer with room for the key takes no allocation
-        let (n, _) = allocations(|| black_box(encoder.encode(b"__oxia/a/b//", &mut buf).len()));
+        let (n, _) = allocated_bytes(|| black_box(encoder.encode(b"__oxia/a/b//", &mut buf).len()));
         assert_eq!(n, 0, "{encoder:?}");
     }
 }
@@ -204,17 +208,16 @@ fn test_encoder_append_encode_matches_encode() {
 /// with buffers that have room, neither allocates, and neither copies a key
 /// that the encoding leaves unchanged.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_encoder_encode_decode_do_not_allocate() {
     for encoder in ENCODERS {
         let (mut encode_buf, mut decode_buf) = (Vec::with_capacity(64), Vec::with_capacity(64));
         for key in [&b""[..], b"a", b"/a/b//", b"a\xffb", b"__oxia/a/b//"] {
-            let (n, decoded_key) = allocations(|| {
+            let (n, round_trips) = allocated_bytes(|| {
                 let encoded_key = encoder.encode(key, &mut encode_buf);
-                encoder.decode(encoded_key, &mut decode_buf).to_owned()
+                encoder.decode(encoded_key, &mut decode_buf) == key
             });
-            // The copy that the closure returns is the one allocation
-            assert_eq!(n, usize::from(!key.is_empty()), "{encoder:?} {}", show(key));
-            assert_eq!(decoded_key, key, "{encoder:?} {}", show(key));
+            assert_eq!((n, round_trips), (0, true), "{encoder:?} {}", show(key));
         }
     }
 
@@ -329,19 +332,21 @@ fn test_prefix_ranges() {
 }
 
 /// A scan builds its prefix ranges once, and seeks from one range to the next
-/// for the keys it skips (D39): building them allocates once, and nothing after
-/// does, with a buffer that has room.
+/// for the keys it skips (D39): building them allocates a few bytes, and
+/// nothing after does, with a buffer that has room.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_prefix_ranges_do_not_allocate() {
     for encoder in ENCODERS {
         for prefix in [&b"a/"[..], b"__oxia/a/"] {
-            let (n, ranges) = allocations(|| encoder.prefix_ranges(prefix));
-            assert_eq!(n, 1, "{encoder:?} {}", show(prefix));
+            let (n, ranges) = allocated_bytes(|| encoder.prefix_ranges(prefix));
+            // The bounds of the ranges, a few bytes each
+            assert!((1..=64).contains(&n), "{encoder:?} {}: {n}", show(prefix));
 
             let mut buf = Vec::with_capacity(64);
             for key in [&b""[..], b"a", b"a/b", b"a/b/c", b"b", b"__oxia/z"] {
                 let encoded_key = encoded(encoder, key);
-                let (n, _) = allocations(|| {
+                let (n, _) = allocated_bytes(|| {
                     black_box(ranges.bounds());
                     black_box(ranges.contains(&encoded_key));
                     black_box(ranges.next_start(&encoded_key, &mut buf));

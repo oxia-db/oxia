@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_alloc_counter::allocations;
 use oxia_runtime::Runtime;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::gather;
@@ -321,11 +322,12 @@ fn test_rpc_type_of() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_method_metrics_count_without_allocating() {
     let method = "/grpc.testing.AllocationService/EmptyCall";
     method_metrics(false, RpcType::Unary, method).handled_with(Code::Ok);
 
-    let (n, ()) = allocations(|| {
+    let (n, ()) = allocated_bytes(|| {
         let metrics = method_metrics(false, RpcType::Unary, method);
         metrics.started();
         metrics.received();

@@ -17,7 +17,8 @@ use std::future::poll_fn;
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll, Waker};
 
-use oxia_alloc_counter::allocations;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::router::inbox::inbox;
@@ -46,11 +47,12 @@ fn test_shards_take_follows_the_table() {
 
 /// A hit costs nothing: no question, and no allocation.
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_shards_get_costs_nothing_shared() {
     let core = Core::new();
     core.added(1, 1);
     core.added(2, 0);
-    let (n, ()) = allocations(|| {
+    let (n, ()) = allocated_bytes(|| {
         for _ in 0..100 {
             assert!(matches!(core.shards.get(1), Some(Place::Here(_))));
             assert!(matches!(core.shards.get(2), Some(Place::There(CoreId(0)))));
