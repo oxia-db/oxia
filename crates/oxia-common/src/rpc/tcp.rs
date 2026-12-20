@@ -27,12 +27,43 @@ use futures_io::AsyncBufRead;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+/// The time without traffic before Go's sockets send the first TCP keep-alive
+/// probe.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
+
+/// The time between Go's TCP keep-alive probes.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The TCP keep-alive probes that go unanswered before Go's sockets fail the
+/// connection.
+const KEEPALIVE_RETRIES: u32 = 9;
+
 /// TCP keep-alive as Go's sockets have it: a probe after 15 s without traffic,
 /// then every 15 s, until 9 go unanswered and the connection fails.
 const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
-    .with_time(Duration::from_secs(15))
-    .with_interval(Duration::from_secs(15))
-    .with_retries(9);
+    .with_time(KEEPALIVE_IDLE)
+    .with_interval(KEEPALIVE_INTERVAL)
+    .with_retries(KEEPALIVE_RETRIES);
+
+/// `endpoint`, whose connections grpc-compio dials with [`KEEPALIVE`].
+pub(crate) fn dial_with_go_keepalive(
+    endpoint: grpc_compio::client::Endpoint,
+) -> grpc_compio::client::Endpoint {
+    endpoint
+        .tcp_keepalive(KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(KEEPALIVE_RETRIES)
+}
+
+/// `server`, whose connections grpc-compio accepts with [`KEEPALIVE`].
+pub(crate) fn accept_with_go_keepalive(
+    server: grpc_compio::transport::Server,
+) -> grpc_compio::transport::Server {
+    server
+        .tcp_keepalive(KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(KEEPALIVE_RETRIES)
+}
 
 /// Sets the options that Go sets on the connections that it accepts and dials:
 /// `TCP_NODELAY`, without which a small message waits for the peer's delayed
@@ -174,3 +205,6 @@ impl<I: AsyncWrite + Unpin> hyper::rt::Write for HyperIo<I> {
         Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

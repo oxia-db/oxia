@@ -16,7 +16,7 @@ use nanometer::{CounterDef, LocalCounter, LocalUpDownCounter, UpDownCounterDef};
 use opentelemetry::KeyValue;
 
 use super::Unit;
-use super::meters::get_meter;
+use super::meters::meter;
 
 /// A counter, as Go's `Counter`, owned by the thread that created it, which
 /// alone adds to it.
@@ -43,6 +43,7 @@ impl Counter {
 ///
 /// It takes a lock and allocates: it is created when what it measures is,
 /// not for each operation.
+#[must_use]
 pub fn new_counter(
     name: &'static str,
     description: &'static str,
@@ -50,7 +51,7 @@ pub fn new_counter(
     labels: &[KeyValue],
 ) -> Counter {
     let def = CounterDef::new(name).description(description).unit(unit.0);
-    Counter(get_meter().counter(def, labels))
+    Counter(meter().counter(def, labels))
 }
 
 /// A counter that goes up and down, as Go's `UpDownCounter`, owned by the
@@ -87,6 +88,7 @@ impl UpDownCounter {
 /// An up-down counter named `name`, of the series of `labels`, as Go's
 /// `NewUpDownCounter`, which the exporter gives as a gauge. As
 /// [`new_counter`], it takes a lock and allocates.
+#[must_use]
 pub fn new_up_down_counter(
     name: &'static str,
     description: &'static str,
@@ -96,7 +98,7 @@ pub fn new_up_down_counter(
     let def = UpDownCounterDef::new(name)
         .description(description)
         .unit(unit.0);
-    UpDownCounter(get_meter().up_down_counter(def, labels))
+    UpDownCounter(meter().up_down_counter(def, labels))
 }
 
 #[cfg(test)]

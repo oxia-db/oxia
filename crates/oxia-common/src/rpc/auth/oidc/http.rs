@@ -67,6 +67,7 @@ impl HttpClient {
     /// The client of the TLS configuration `tls`, whose fetches take at most
     /// `timeout`. It speaks HTTP/1.1 alone, so `tls` must not offer HTTP/2
     /// with ALPN.
+    #[must_use]
     pub fn new(tls: Arc<ClientConfig>, timeout: Duration) -> HttpClient {
         HttpClient { tls, timeout }
     }

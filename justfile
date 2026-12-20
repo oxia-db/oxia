@@ -1,0 +1,317 @@
+# Copyright 2023-2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The tasks of the repository. Run `just` to list them. Override a variable on
+# the command line, before the recipe: `just GOOS=linux GOARCH=arm64 ...`.
+
+set shell := ["bash", "-o", "pipefail", "-c"]
+
+# The platforms that `distribution` builds for
+PLATFORMS := "linux/amd64 windows/amd64 darwin/amd64"
+
+# The arguments of `release-build`, which CI passes on the command line; the
+# environment variables of the same names are the defaults
+OUTPUT_DIR := env("OUTPUT_DIR", "")
+OUTPUT_NAME := env("OUTPUT_NAME", "")
+GOOS := env("GOOS", "")
+GOARCH := env("GOARCH", "")
+
+PROTOC_GO_INJECT_TAG := env("PROTOC_GO_INJECT_TAG", "protoc-go-inject-tag")
+
+# The files that .github/codecov.yml ignores
+COVERAGE_EXCLUDE := '\.pb\.go:|^github\.com/oxia-db/oxia/(oxiad/coordinator/rpc/rpctest/|tests/mock/|cmd/client/common/client_mock\.go:|common/rpc/mock\.go:|cmd/main\.go:|oxiad/maelstrom/main\.go:|cmd/wal/perf/cmd\.go:)'
+
+# The version that `oxia version` prints: the latest tag, without its "v"
+version_cmd := "git describe --tags --always --match 'v*' | sed 's/^v//'"
+
+# List the recipes
+default:
+    @just --justfile {{ justfile() }} --list --unsorted
+
+# Build bin/oxia
+build:
+    go build -tags disable_trap -ldflags "-X main.version=$({{ version_cmd }})" -v -o bin/oxia ./cmd
+
+# Cross-compile bin/oxia_<os>_<arch> for each of PLATFORMS
+distribution:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Starting Go multi-platform executable build..."
+    for platform in {{ PLATFORMS }}; do
+        GOOS=${platform%/*}
+        GOARCH=${platform#*/}
+        OUTPUT_NAME=bin/oxia_${GOOS}_${GOARCH}
+        if [ "$GOOS" = "windows" ]; then OUTPUT_NAME=${OUTPUT_NAME}.exe; fi
+        echo "Building $GOOS/${GOARCH} to ${OUTPUT_NAME}"
+        GOOS=${GOOS} GOARCH=${GOARCH} go build \
+            -ldflags "-X main.version=$({{ version_cmd }})" \
+            -tags disable_trap \
+            -v \
+            -o ${OUTPUT_NAME} ./cmd
+    done
+    echo "All platforms built successfully! Executables are located in the bin/ directory."
+
+# Build a release: just OUTPUT_DIR=dist/oxia OUTPUT_NAME=oxia GOOS=linux GOARCH=amd64 release-build
+release-build: (_require "OUTPUT_DIR" OUTPUT_DIR) (_require "OUTPUT_NAME" OUTPUT_NAME) (_require "GOOS" GOOS) (_require "GOARCH" GOARCH)
+    @mkdir -p {{ OUTPUT_DIR }}/bin {{ OUTPUT_DIR }}/conf
+    GOOS={{ GOOS }} GOARCH={{ GOARCH }} go build \
+        -tags disable_trap \
+        -ldflags "-X main.version=$({{ version_cmd }})" \
+        -v \
+        -o {{ OUTPUT_DIR }}/bin/{{ OUTPUT_NAME }} ./cmd
+    @cp conf/dataserver.yaml {{ OUTPUT_DIR }}/conf/
+    @cp conf/coordinator.yaml {{ OUTPUT_DIR }}/conf/
+
+# Fails when a variable that a recipe needs is empty
+[private]
+_require name value:
+    @test -n "{{ value }}" || (echo "ERROR: {{ name }} is required" && exit 1)
+
+# Build bin/oxia-maelstrom, the node of the Maelstrom tests
+maelstrom:
+    go build -tags disable_trap -v -o bin/oxia-maelstrom ./oxiad/maelstrom
+
+# -coverpkg counts the code that any test exercises, so the integration tests
+# under tests/ add to the coverage of the packages they run. coverignore then
+# removes the blocks marked with // coverage-ignore from the profile.
+
+# Run the Go tests with race detection, writing coverage.out
+test: build
+    go test -race -coverpkg=github.com/oxia-db/oxia/... -coverprofile=coverage.out \
+        ./cmd/...     \
+        ./common/...  \
+        ./dev/...     \
+        ./oxiad/...   \
+        ./tests/...
+    go run ./dev/coverignore -trim github.com/oxia-db/oxia/ coverage.out
+
+# A block appears once per test binary that runs it, so it is covered when any
+# of its counts is not zero.
+
+# Fail on any block of coverage.out outside COVERAGE_EXCLUDE that no test runs
+check-coverage:
+    @grep -vE '{{ COVERAGE_EXCLUDE }}' coverage.out | awk 'NR > 1 { if ($NF > 0) hit[$1] = 1; \
+    else if (!($1 in hit)) hit[$1] = 0 } \
+    END { for (b in hit) if (!hit[b]) { print "not covered: " b; n++ } exit n > 0 }'
+
+# Run the kvscript tests
+test-kv:
+    go test -race -timeout 5m ./tests/kvscript/...
+
+# Needs golangci-lint (e.g. brew install golangci-lint)
+
+# Run golangci-lint and go vet on every module of the Go workspace
+lint:
+    go work edit -json | jq -r '.Use[].DiskPath'  | xargs -I{} golangci-lint run {}/...
+    go work edit -json | jq -r '.Use[].DiskPath'  | xargs -I{} go vet -tags disable_trap -stdmethods=false ./{}/...
+
+# Remove the Go binaries and the generated deepcopy files
+clean:
+    rm -f bin/oxia bin/oxia-maelstrom
+    rm -rf pkg/generated/*
+    find . -type f -name '*.deepcopy.go' | xargs rm -f
+
+# Build the Docker image oxia:latest
+docker:
+    docker build -t oxia:latest .
+
+# Build the Docker image oxia:latest for linux/x86_64 and linux/arm64
+docker_multi_arch:
+    docker buildx build --platform linux/x86_64,linux/arm64 -t oxia:latest .
+
+# Needs protoc-gen-go, protoc-gen-go-grpc and protoc-gen-go-vtproto in
+# $GOPATH/bin (go install github.com/planetscale/vtprotobuf/cmd/protoc-gen-go-vtproto@latest),
+# and protoc-go-inject-tag (go install github.com/favadi/protoc-go-inject-tag@v1.4.0)
+
+# Regenerate the Go code of common/proto
+proto:
+    @command -v {{ PROTOC_GO_INJECT_TAG }} >/dev/null || (echo "protoc-go-inject-tag not found; run: go install github.com/favadi/protoc-go-inject-tag@v1.4.0" >&2; exit 1)
+    cd common/proto && \
+    protoc \
+        --go_out=. \
+        --go_opt paths=source_relative \
+        --plugin protoc-gen-go="${GOPATH}/bin/protoc-gen-go" \
+        --go-grpc_out=. \
+        --go-grpc_opt paths=source_relative \
+        --plugin protoc-gen-go-grpc="${GOPATH}/bin/protoc-gen-go-grpc" \
+        --go-vtproto_out=. \
+        --go-vtproto_opt paths=source_relative \
+        --plugin protoc-gen-go-vtproto="${GOPATH}/bin/protoc-gen-go-vtproto" \
+        --go-vtproto_opt=features=marshal+unmarshal+unmarshal_unsafe+size+pool+equal+clone \
+        *.proto compat/*.proto && \
+    {{ PROTOC_GO_INJECT_TAG }} -input=metadata.pb.go -remove_tag_comment
+
+# Remove the generated *.pb.go files one directory down
+proto_clean:
+    rm -f */*.pb.go
+
+# Needs clang-format (e.g. brew install clang-format)
+
+# Format proto/*.proto
+proto_format:
+    clang-format -i --style=Google proto/*.proto
+
+# Needs protoc-gen-protolint (go install github.com/yoheimuta/protolint/cmd/protoc-gen-protolint)
+
+# Lint proto/*.proto
+proto_lint:
+    protoc --proto_path ./proto \
+        --protolint_out . \
+        --protolint_opt config_dir_path=. \
+        --protolint_opt proto_root=./proto \
+        proto/*.proto
+
+# Needs protoc-gen-doc (go install github.com/pseudomuto/protoc-gen-doc/cmd/protoc-gen-doc)
+
+# Generate docs/proto/proto.md from proto/*.proto
+proto_doc:
+    protoc --doc_out=docs/proto --doc_opt=markdown,proto.md proto/*.proto
+
+# Format and lint proto/*.proto
+proto_quality: proto_format proto_lint
+
+# Download the TLA+ tools into tlaplus/.tools
+fetch-tla-tools:
+    mkdir -p tlaplus/.tools
+    cd tlaplus/.tools && \
+        curl -fsSLO https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar && \
+        curl -fsSLO https://github.com/tlaplus/CommunityModules/releases/download/202211012231/CommunityModules-deps.jar
+
+# The state space is too large to check exhaustively: simulate random traces
+tla:
+    cd tlaplus && \
+        java -XX:+UseParallelGC -DTLA-Library=.tools/CommunityModules-deps.jar -jar .tools/tla2tools.jar \
+            -deadlock -workers auto -simulate num=20000 -depth 80 \
+            OxiaReplication.tla
+
+# Check every state of a small model of the TLA+ spec, in about 30 minutes
+tla-full:
+    cd tlaplus && \
+        java -XX:+UseParallelGC -DTLA-Library=.tools/CommunityModules-deps.jar -jar .tools/tla2tools.jar \
+            -deadlock -workers auto -checkpoint 0 -config OxiaReplicationSmall.cfg \
+            OxiaReplication.tla
+
+# Verify the license headers of the Go files
+license-check:
+    @command -v go-license > /dev/null || go install github.com/palantir/go-license@latest
+    find . -type f -name '*.go' | grep -v '.pb.go' | xargs go-license --config=.github/license.yml --verify
+
+# Add the missing license headers to the Go files
+license-format:
+    @command -v go-license > /dev/null || go install github.com/palantir/go-license@latest
+    find . -type f -name '*.go' | grep -v '.pb.go' | xargs go-license --config=.github/license.yml
+
+# Write the JSON schemas of the configuration files to conf/schema
+generate-conf-schema: build
+    bin/oxia config create-schema -o conf/schema
+
+# The Rust workspace (crates/). These run what CI (rust.yaml) runs.
+
+# Format the Rust code
+rust-fmt:
+    cargo fmt --all
+
+# Check the format of the Rust code
+rust-fmt-check:
+    cargo fmt --all --check
+
+# lib.rs and mod.rs hold declarations only, and a module with submodules is
+# foo/mod.rs (CLAUDE.md, "Module files"): no build needed. It tests the
+# check first, on scratch repositories.
+
+# Check that the Rust module files hold declarations only
+rust-module-files:
+    .github/scripts/rust/module-files-test.sh
+    .github/scripts/rust/module-files.sh
+
+alias module-files := rust-module-files
+
+# A code file has at most 500 lines and a test file at most 800, the tests are
+# in test files, and crates/*/src holds .rs files only (CLAUDE.md, "Files and
+# tests"): no build needed. --update lowers the numbers of the files that
+# predate the limits, in .github/scripts/rust/file-size-allowlist.txt.
+
+# Check the size and the layout of the Rust files
+rust-source-files *args:
+    .github/scripts/rust/source-files.sh {{ args }}
+
+# The workspace denies unsafe code and warns on missing docs: -D warnings
+# keeps both from decaying one allow at a time.
+
+# Run clippy on the Rust workspace, failing on any warning
+rust-lint: rust-module-files rust-source-files
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Build the docs of the Rust workspace, failing on any rustdoc warning, such
+# as a broken intra-doc link
+rust-doc:
+    RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked
+
+# Run the Rust tests
+rust-test:
+    cargo test --workspace --locked
+
+# A module's unit tests are in its tests.rs, or in the files of its tests/
+# directory, which are test code and aren't counted.
+
+# Run the Rust tests under cargo-llvm-cov, writing target/coverage.json
+rust-coverage:
+    cargo llvm-cov --workspace --locked \
+        --ignore-filename-regex '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/' \
+        --json --output-path target/coverage.json
+
+# Fail when the lines that target/coverage.json covers are below fail_under %
+rust-check-coverage fail_under="99":
+    python3 .github/scripts/rust/coverage-summary.py target/coverage.json --fail-under "{{ fail_under }}"
+
+# Simulated runs (docs/rust/5-testing.md): compio-sim simulates compio itself,
+# with a seeded scheduler, virtual time, and simulated machines, disks and
+# networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
+# release with the hooks compio-sim needs, so the build has a target directory
+# of its own. A test runs simulated when its body runs through
+# `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
+# so the tests not ported yet fail in this build: sim-test and sim-shard run
+# the ported ones, by the paths in sim_tests, which each port extends, until
+# every test is ported.
+sim_flags := "--cfg compio_sim"
+sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
+sim_tests := "dst::tests:: time::backoff::tests:: time::jitter::tests::"
+
+# Check the Rust workspace under compio-sim
+sim-check:
+    {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Run the Rust tests under compio-sim, `seeds` seeds per test, each twice to
+# check that it replays (OXIA_SIM_CHECK_DETERMINISM=0 runs each once): those of
+# sim_tests, or those that the arguments filter, e.g. `just sim-test 1000 jitter`
+sim-test seeds="16" *args=sim_tests:
+    {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
+        cargo test --workspace --locked -- {{ args }}
+
+# Run `seeds` seeds per test from seed `first`, as CI shards a deep run, e.g.
+# `just sim-shard 4096 1024`
+sim-shard first seeds *args=sim_tests:
+    {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
+        OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
+        cargo test --workspace --locked -- {{ args }}
+
+# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_jitter`
+sim-replay seed *args:
+    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo test --workspace --locked -- {{ args }}
+
+# Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
+rust-maelstrom:
+    cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs
+    mkdir -p bin
+    cp target/release/oxia-maelstrom-rs bin/

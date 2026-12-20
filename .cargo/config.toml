@@ -1,0 +1,24 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# jemalloc's page size on arm64 Linux, which it is built for rather than
+# finding it at run time: a build for 4 KiB pages fails on kernels with 16 or
+# 64 KiB pages, while one for 64 KiB pages runs on all three. Without it, the
+# build takes the page size of the machine that builds it, e.g. one with 4 KiB
+# pages, or QEMU on x86, which the release builds the arm64 image with.
+# Prefixed with the target, which tikv-jemalloc-sys reads first, so that the
+# other targets keep their own.
+[env]
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "16"

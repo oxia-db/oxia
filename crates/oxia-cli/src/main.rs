@@ -22,7 +22,9 @@
 
 mod common;
 mod completion;
+mod health;
 mod server;
+mod standalone;
 mod version;
 
 use std::io::{self, Write};
@@ -33,6 +35,10 @@ use oxia_common::logging::{self, configure_logger};
 use tracing::Level;
 
 use crate::common::version::Info;
+
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -68,7 +74,9 @@ struct Cli {
 enum Command {
     Version(version::Cmd),
     Server(server::Cmd),
+    Standalone(standalone::Cmd),
     Completion(completion::Cmd),
+    Health(health::Cmd),
 }
 
 fn parse_log_level(level: &str) -> Result<Level, String> {
@@ -92,11 +100,15 @@ fn main() -> ExitCode {
 }
 
 /// Runs the command of `cli`, which prints to the output that `out` opens.
-/// The data server prints nothing: it logs from all its threads, and stdout
-/// stays unlocked.
+/// The data server and the standalone one print only their banner, before
+/// they start: they log from all their threads, and stdout stays unlocked.
+/// They print none when the logs are in JSON, since it would break their
+/// parsing.
 fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
-        Some(Command::Server(cmd)) => cmd.exec(),
+        Some(Command::Server(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
+        Some(Command::Standalone(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
+        Some(Command::Health(cmd)) => cmd.exec(),
         _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
         Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
         Some(Command::Completion(cmd)) => print(out, |out| {
@@ -119,94 +131,4 @@ fn print<W: Write>(
 }
 
 #[cfg(test)]
-mod tests {
-    use clap::error::ErrorKind;
-
-    use super::*;
-
-    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("oxia-rs").chain(args.iter().copied()))
-    }
-
-    fn run_args(args: &[&str]) -> String {
-        let mut out = Vec::new();
-        run(parse(args).unwrap(), || &mut out).unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
-    #[test]
-    fn test_command_line_is_valid() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn test_call_log_level_default() {
-        let cli = parse(&[]).unwrap();
-        assert_eq!(cli.log_level, Level::INFO);
-        assert!(!cli.log_json);
-    }
-
-    #[test]
-    fn test_call_log_level() {
-        for (flag, level) in [
-            ("debug", Level::DEBUG),
-            ("INFO", Level::INFO),
-            ("Warn", Level::WARN),
-            ("error", Level::ERROR),
-        ] {
-            assert_eq!(parse(&["-l", flag]).unwrap().log_level, level);
-            assert_eq!(
-                parse(&["version", "--log-level", flag]).unwrap().log_level,
-                level
-            );
-        }
-        assert_eq!(
-            parse(&["-l", "junk"]).unwrap_err().kind(),
-            ErrorKind::ValueValidation
-        );
-        assert!(parse(&["-j", "version"]).unwrap().log_json);
-    }
-
-    #[test]
-    fn test_log_level_error_lists_the_levels() {
-        assert_eq!(
-            parse_log_level("verbose").unwrap_err(),
-            "unknown log level (verbose): use one of debug, info, warn or error"
-        );
-    }
-
-    #[test]
-    fn test_root_prints_the_build() {
-        let expected = Info::current().to_string();
-        assert_eq!(run_args(&["--version"]), expected);
-        assert_eq!(run_args(&["-v"]), expected);
-    }
-
-    #[test]
-    fn test_root_without_command_prints_the_help() {
-        assert!(run_args(&[]).contains("Usage: oxia-rs"));
-    }
-
-    #[test]
-    fn test_root_rejects_unknown_command() {
-        assert_eq!(
-            parse(&["coordinator"]).unwrap_err().kind(),
-            ErrorKind::InvalidSubcommand
-        );
-    }
-
-    #[test]
-    fn test_root_runs_the_commands() {
-        assert_eq!(run_args(&["version"]), Info::current().to_string());
-        assert!(run_args(&["completion", "bash"]).contains("oxia-rs"));
-    }
-
-    /// The data server runs through `run` too: here it fails, as its
-    /// configuration file is missing.
-    #[test]
-    fn test_root_runs_the_server_without_the_output() {
-        let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
-        let error = run(cli, Vec::new).unwrap_err();
-        assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
-    }
-}
+mod tests;

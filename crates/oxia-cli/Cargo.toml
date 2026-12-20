@@ -27,19 +27,41 @@ name = "oxia-rs"
 path = "src/main.rs"
 
 [dependencies]
+# The messages and the call of `health`
+buffa.workspace = true
+bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-# SIGINT and SIGTERM, which shut the data server down
-compio = { workspace = true, features = ["signal"] }
-libc.workspace = true
+http.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
 oxia-common.workspace = true
 oxia-dataserver.workspace = true
+# The key sorting of --key-sorting, and the messages of the health service
+oxia-proto.workspace = true
+oxia-runtime.workspace = true
+# The MANIFEST of the data server, whose instance id the banner shows
+roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# SIGINT and SIGTERM, which shut the data server down
+signal-hook.workspace = true
 tracing.workspace = true
 # The changes of the options of --sconfig, which the data server applies
 tokio = { workspace = true, features = ["sync"] }
+
+# jemalloc as the global allocator wherever it builds, and the system's elsewhere
+# (MSVC). Its background threads, on Linux, give the freed pages back to the
+# system while the server is idle: without them, jemalloc only returns them when
+# it allocates again.
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { workspace = true, features = ["background_threads"] }
+
+[dev-dependencies]
+# The certificates of the TLS tests of `health`
+rcgen.workspace = true
+# The signals that the tests of `server` send to their own process, without
+# spawning `kill`, which corrupts the heap of the tests of `health`
+rustix.workspace = true
 
 [lints]
 workspace = true

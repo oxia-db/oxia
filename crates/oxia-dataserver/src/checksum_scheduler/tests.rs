@@ -23,6 +23,8 @@ use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 use std::future::pending;
 
+use oxia_common::rpc::connection::TcpDialer;
+
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shards_director::ShardDirector;
@@ -67,9 +69,9 @@ fn test_checksum_scheduler_record_checksums() {
 fn test_checksum_scheduler_skips_closed_leaders() {
     simulate(async |runtime, director, shards| {
         lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-        assert_eq!(director.get_all_leaders().len(), 1);
+        assert_eq!(director.all_leaders().len(), 1);
         close(&shards, &[1]).await;
-        assert!(director.get_all_leaders().is_empty());
+        assert!(director.all_leaders().is_empty());
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         scheduler.record_checksums(&director);
     });
@@ -144,7 +146,7 @@ fn director(
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
     let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc, Rc::default());
     let shards = Shards::new(CoreId(0), inbox().0, {
         let director = Rc::clone(&director);

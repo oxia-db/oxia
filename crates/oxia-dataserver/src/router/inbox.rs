@@ -67,6 +67,7 @@ pub enum ToCore {
 const BATCH: usize = 256;
 
 /// An inbox, and a sender to it, which each thread that sends to it clones.
+#[must_use]
 pub fn inbox<L>() -> (Sender<L>, Inbox<L>) {
     let (sender, receiver) = unbounded_channel();
     (Sender(sender), Inbox(receiver))

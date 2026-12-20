@@ -64,6 +64,11 @@ A data server runs one compio runtime per core, and one more for control. State 
   reports why. A thread waits for the others in its main future, not in a task:
   compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of
   another thread.
+- **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
+  and polls with epoll where it doesn't, such as under the default seccomp profile of
+  Docker or of Kubernetes: the file system's operations then run on compio's pool of
+  threads. The driver is chosen as each runtime starts. macOS always polls, with
+  kqueue.
 - **Nothing blocks a core.** File I/O and syncs go through compio. roble compacts in
   slices and hands the thread back between them. A scan, a snapshot or a replay of the
   log yields as it goes. What takes long takes long for its own stream, not for the
@@ -373,6 +378,18 @@ user of it (D3).
   whose text format gives the series of every server together. A registry per
   provider is nanometer's to add. The Go tests that start three data servers in one
   process become Rust tests the same way, and so does the simulation.
+- **The allocator is the host's.** No library crate sets a global allocator, but
+  for its own tests. `oxia-rs` sets jemalloc (`tikv-jemallocator`) on every target
+  that jemalloc supports, all but MSVC's, and the system's allocator stays on the
+  others, with no feature to choose: musl's, which the image links statically, is
+  slow and contends across the cores' threads. Its background threads
+  (`background_thread:true`, on Linux) return the freed pages to the system after
+  the default 10 s decay even when the server is idle. jemalloc is built for one
+  page size: on arm64 Linux, `.cargo/config.toml` sets 64 KiB pages, which also
+  runs on 4 and 16 KiB kernels. The tests of the data path's crates run on jemalloc
+  too, and check that the data path allocates nothing (D39) with jemalloc's counter
+  of the bytes that each thread allocates (`oxia_runtime::allocation`); on the
+  other targets, they are left out.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.
 - **Standalone** is the same library with the shards it leads opened at start

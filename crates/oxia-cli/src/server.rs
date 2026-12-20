@@ -12,17 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
+use std::{fs, thread};
 
 use clap::Args;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 use tokio::sync::watch;
 
+use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
 
 #[derive(Debug, Args)]
@@ -62,18 +64,29 @@ pub(crate) struct Cmd {
 }
 
 impl Cmd {
-    pub(crate) fn exec(&self) -> io::Result<()> {
+    /// Runs the data server until SIGINT or SIGTERM, once it has printed its
+    /// banner to the output that `banner` opens, if any.
+    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
         let options = match &self.sconfig {
             Some(path) => Options::read(path).map_err(io::Error::other)?,
-            None => self.options(),
+            None => {
+                // Checked before the banner, as Go does
+                let mut options = self.options();
+                options.fill_defaults();
+                options.validate().map_err(io::Error::other)?;
+                options
+            }
         };
+        if let Some(out) = banner {
+            print_banner(&mut out(), &options);
+        }
         let (publish, options_watch) = watch::channel(options);
         if let Some(path) = &self.sconfig {
             watch_config(path.clone(), publish)?;
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let server = Server::new_with_options_watch(options_watch).map_err(io::Error::other)?;
+        let server = Server::try_new_with_options_watch(options_watch).map_err(io::Error::other)?;
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),
@@ -109,6 +122,23 @@ impl Cmd {
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
         options
     }
+}
+
+fn print_banner(out: &mut impl Write, options: &Options) {
+    let fields = vec![
+        Field::new("Component", "DATASERVER"),
+        banner::instance_id_field(&options.storage.database.dir),
+        Field::new("Public Endpoint", &options.server.public.bind_address),
+        Field::new("Internal Endpoint", &options.server.internal.bind_address),
+        banner::metrics_field(&options.observability.metric),
+        banner::pprof_field(),
+        Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
+        Field::new(
+            "Data Dir",
+            options.storage.database.dir.display().to_string(),
+        ),
+    ];
+    banner::print(out, Info::current().version, fields);
 }
 
 /// How often the configuration file is read for its changes.
@@ -147,78 +177,21 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()
 }
 
 /// Catches SIGINT and SIGTERM from now until the process exits, on a thread
-/// of its own: each one sends on the returned channel.
-fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+/// of its own: each one sends on the returned channel. The handlers are
+/// installed before it returns, and only write to a pipe, which is safe
+/// whatever the thread that the signal interrupts is doing.
+pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+    let mut caught = Signals::new([SIGINT, SIGTERM])?;
     let (sender, signals) = std::sync::mpsc::channel();
-    let (ready, started) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    thread::Builder::new()
         .name("oxia-signals".to_owned())
         .spawn(move || {
-            let caught = compio::runtime::Runtime::new().map(|runtime| {
-                runtime.block_on(async {
-                    let mut interrupt = std::pin::pin!(compio::signal::ctrl_c());
-                    let mut terminate = std::pin::pin!(compio::signal::unix::signal(libc::SIGTERM));
-                    let _ = ready.send(Ok(()));
-                    loop {
-                        let caught = std::future::poll_fn(|cx| {
-                            if interrupt.as_mut().poll(cx).is_ready() {
-                                interrupt.set(compio::signal::ctrl_c());
-                                return std::task::Poll::Ready(());
-                            }
-                            if terminate.as_mut().poll(cx).is_ready() {
-                                terminate.set(compio::signal::unix::signal(libc::SIGTERM));
-                                return std::task::Poll::Ready(());
-                            }
-                            std::task::Poll::Pending
-                        });
-                        caught.await;
-                        let _ = sender.send(());
-                    }
-                })
-            });
-            let Err(error) = caught;
-            let _ = ready.send(Err(error));
+            for _ in caught.forever() {
+                let _ = sender.send(());
+            }
         })?;
-    started.recv().map_err(io::Error::other)??;
     Ok(signals)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_watch_config_publishes_the_changes_of_the_config_file() {
-        let dir = std::env::temp_dir().join(format!("oxia-rs-sconfig-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("dataserver.yaml");
-        let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
-        fs::write(&path, level("info")).unwrap();
-        let (publish, mut options) = watch::channel(Options::read(&path).unwrap());
-        watch_config(path.clone(), publish).unwrap();
-
-        replace(&path, "server: [");
-        thread::sleep(CONFIG_POLL_INTERVAL * 2);
-        assert!(!options.has_changed().unwrap());
-        replace(&path, &level("debug"));
-        let changed = (0..100).any(|_| {
-            thread::sleep(CONFIG_POLL_INTERVAL / 10);
-            options.has_changed().unwrap()
-        });
-        assert!(changed);
-        let current = options.borrow_and_update().clone();
-        assert_eq!(current.observability.log.level, "debug");
-        thread::sleep(CONFIG_POLL_INTERVAL * 2);
-        assert!(!options.has_changed().unwrap());
-        drop(options);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Replaces the file at `path` with `content` at once, as a rename, so that
-    /// the watch never reads it truncated.
-    fn replace(path: &std::path::Path, content: &str) {
-        let written = path.with_extension("tmp");
-        fs::write(&written, content).unwrap();
-        fs::rename(&written, path).unwrap();
-    }
-}
+mod tests;

@@ -15,13 +15,13 @@
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
 members = [
-    "crates/oxia-alloc-counter",
     "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
     "crates/oxia-grpc-interop",
     "crates/oxia-proto",
     "crates/oxia-runtime",
+    "crates/oxia-testing",
 ]
 resolver = "3"
 
@@ -60,8 +60,26 @@ crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 # TLS on compio, with rustls on ring: compio-tls at compio's version. Not
 # through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
+# Simulated builds (`--cfg compio_sim`, docs/rust/5-testing.md) only: compio
+# 0.19.2 with the hooks that compio-sim needs, as the interim compio-dst
+# crates, which keep compio's library names (`compio`, `compio_io`,
+# `compio_tls`), so the code is the same in both builds. A crate takes the
+# crates above under `cfg(not(compio_sim))` and these under `cfg(compio_sim)`:
+# a second compio wouldn't see the simulated clock. Once compio ships the
+# hooks, only the manifests change (compio-rs/compio#1217).
+compio-dst = "=0.19.2-dst.1"
+compio-dst-io = "=0.10.1-dst.1"
+compio-dst-tls = { version = "=0.10.0-dst.1", default-features = false, features = ["ring"] }
+# The deterministic simulation of compio: a seeded scheduler, virtual time,
+# and simulated machines, processes, disks and networks, under `--cfg
+# compio_sim` only. Each of its versions works with one compio-dst; at
+# grpc-compio's version, which pins it.
+compio-sim = { version = "=0.2.1", default-features = false }
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
+# gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
+# may change between minor versions before 1.0.
+grpc-compio = { version = "0.8.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # HTTP/2, which the transport serves through h2 used directly (D44).
 h2 = "0.4.21"
 # The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
@@ -102,7 +120,6 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_custom_reader",
     "experimental_metrics_producer",
 ] }
-oxia-alloc-counter = { path = "crates/oxia-alloc-counter" }
 oxia-common = { path = "crates/oxia-common" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-proto = { path = "crates/oxia-proto" }
@@ -144,6 +161,10 @@ rustls-native-certs = "0.8"
 # The streams of a core, by ids that are never used again, so that a frame that
 # comes late for a stream finds none.
 slotmap = "1.1.1"
+# SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
+# pipe, which is safe in a signal handler, and it is installed before it
+# returns.
+signal-hook = "0.4.6"
 # The socket of a server, which it binds as Go's `net.Listen` does, and the
 # options of the connections it accepts, where compio sets neither. compio's
 # version, with the features that compio turns on: `all` adds the count of the
@@ -161,6 +182,13 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # The format of the logs (D23), which only the tests read yet. Its default
 # features add the colours, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+# The global allocator of oxia-rs and of the tests, on every target that
+# jemalloc supports (all but MSVC's): musl's, which the image links, is slow
+# and contends across the threads of the cores.
+tikv-jemallocator = "0.8.0"
+# The bytes that a thread has allocated, which jemalloc counts, for the tests
+# that check that the data path allocates nothing (D39).
+tikv-jemalloc-ctl = "0.8.0"
 # The hash of the keys that places them in the shards, as Go's `xxh3` truncated
 # to 32 bits: only the 64-bit XXH3.
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
@@ -190,6 +218,31 @@ publish = false
 unsafe_code = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
+# The cfg of the simulated builds (docs/rust/5-testing.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(compio_sim)"] }
+
+# The rules of the Google Rust style guide that clippy checks
+# (https://google.github.io/styleguide/rustguide.html), beyond its default
+# lints, which already cover `borrowed_box`, `ptr_arg`, `should_implement_trait`,
+# `new_without_default`, `wrong_self_convention` and `len_without_is_empty`.
+[workspace.lints.clippy]
+# "Prefer `expect` over `unwrap`", outside the tests (clippy.toml).
+unwrap_used = "warn"
+# "`#[must_use]` on functions" whose result a caller can't ignore.
+must_use_candidate = "warn"
+return_self_not_must_use = "warn"
+# "Accept flexible references": `Option<&T>` rather than `&Option<T>`.
+ref_option = "warn"
+# "Don't use glob imports", but `use super::*` in the tests.
+wildcard_imports = "warn"
+# "Avoid `Iterator::for_each`" where a `for` loop does.
+needless_for_each = "warn"
+# "Prefer `format!`" to `+` for concatenation.
+string_add = "warn"
+# The code of a module `m` with submodules lives in `m/m.rs`, beside the
+# declarations of `m/mod.rs` (CLAUDE.md, "Module files"), as `db.go` does in
+# the Go package `database`.
+module_inception = "allow"
 
 # The commit of the Go code on `main` that the Rust code matches
 # (docs/rust/4-compatibility.md §6).

@@ -16,14 +16,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_alloc_counter::allocations;
 use oxia_runtime::Runtime;
+#[cfg(not(target_env = "msvc"))]
+use oxia_runtime::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::gather;
 use crate::rpc::auth::{AuthError, Authenticated, AuthenticationProvider};
-use crate::rpc::connection::Connection;
 use crate::rpc::connection::tests::{run, until};
+use crate::rpc::connection::{Connection, TcpDialer};
 use crate::rpc::grpc::Status;
 use crate::rpc::grpc_server::{Call, GrpcServer, Service};
 
@@ -137,7 +138,15 @@ fn test_unauthenticated() {
         );
         let server = server.await.unwrap();
         let target = format!("127.0.0.1:{}", server.port());
-        let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {})).unwrap();
+        let connection = Connection::new(
+            &runtime,
+            &target,
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        )
+        .unwrap();
 
         let stream = connection
             .new_stream(
@@ -160,7 +169,14 @@ fn test_unauthenticated() {
 #[test]
 fn test_stream_that_doesnt_open() {
     run(|runtime| async move {
-        let connection = Connection::new(&runtime, "127.0.0.1:1", None, None, Rc::new(|_| {}));
+        let connection = Connection::new(
+            &runtime,
+            "127.0.0.1:1",
+            None,
+            None,
+            Rc::new(|_| {}),
+            Rc::new(TcpDialer),
+        );
         let connection = connection.unwrap();
         let timeout = Some(Duration::ZERO);
         let opened = connection.new_stream(
@@ -185,12 +201,24 @@ fn test_stream_that_expires() {
         metadata.insert("grpc-timeout", HeaderValue::from_static("50m"));
         let stream = connection.new_stream(EXPIRED_CALL, RpcType::BidiStream, metadata, None);
         let stream = stream.await.unwrap();
+        // The `grpc-timeout` is the client's deadline too, in grpc-compio
         let status = stream.recv_msg().await.unwrap_err();
-        assert_eq!(status.code(), Code::Canceled);
+        assert_eq!(status.code(), Code::DeadlineExceeded);
+        // The server ends the call at the same deadline, or on the client's
+        // reset, whichever comes first
+        let server_ended = || {
+            handled("server", "ExpiredCall", Code::DeadlineExceeded)
+                || handled("server", "ExpiredCall", Code::Canceled)
+        };
+        for _ in 0..500 {
+            if server_ended() {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(server_ended(), "{}", gather());
 
-        let server = Expected::new(1, 0, 0, Code::DeadlineExceeded);
-        assert_metrics("server", RpcType::BidiStream, "ExpiredCall", server);
-        let client = Expected::new(1, 0, 0, Code::Canceled);
+        let client = Expected::new(1, 0, 0, Code::DeadlineExceeded);
         assert_metrics("client", RpcType::BidiStream, "ExpiredCall", client);
     });
 }
@@ -294,11 +322,12 @@ fn test_rpc_type_of() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_method_metrics_count_without_allocating() {
     let method = "/grpc.testing.AllocationService/EmptyCall";
     method_metrics(false, RpcType::Unary, method).handled_with(Code::Ok);
 
-    let (n, ()) = allocations(|| {
+    let (n, ()) = allocated_bytes(|| {
         let metrics = method_metrics(false, RpcType::Unary, method);
         metrics.started();
         metrics.received();
@@ -375,7 +404,15 @@ async fn serve(runtime: &Runtime) -> (GrpcServer, Rc<Connection>) {
     let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
     let server = server.await.unwrap();
     let target = format!("127.0.0.1:{}", server.port());
-    let connection = Connection::new(runtime, &target, None, None, Rc::new(|_| {})).unwrap();
+    let connection = Connection::new(
+        runtime,
+        &target,
+        None,
+        None,
+        Rc::new(|_| {}),
+        Rc::new(TcpDialer),
+    )
+    .unwrap();
     (server, connection)
 }
 

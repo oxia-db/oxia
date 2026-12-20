@@ -43,6 +43,7 @@ pub enum RpcType {
 impl RpcType {
     /// The type of a method whose requests and responses stream as said, as
     /// Go's `streamType`.
+    #[must_use]
     pub fn of(client_streaming: bool, server_streaming: bool) -> Self {
         match (client_streaming, server_streaming) {
             (false, false) => RpcType::Unary,
@@ -191,6 +192,7 @@ thread_local! {
 /// The counters of `full_method` of the thread, on the client's side or the
 /// server's, as Go's `getMethodMetrics`. It allocates only the first time the
 /// thread sees the method.
+#[must_use]
 pub fn method_metrics(client: bool, rpc_type: RpcType, full_method: &str) -> Rc<MethodMetrics> {
     METHODS.with_borrow_mut(|methods| {
         let methods = &mut methods[usize::from(client)];

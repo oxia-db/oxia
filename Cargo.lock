@@ -205,6 +205,7 @@ version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a92f2f5df67a9d5ccfc65237bfc954c56328aee40a04a9b92381ecba370be246"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "foldhash",
  "hashbrown 0.15.5",
@@ -390,7 +391,6 @@ dependencies = [
  "compio-macros",
  "compio-net",
  "compio-runtime",
- "compio-signal",
 ]
 
 [[package]]
@@ -431,6 +431,166 @@ dependencies = [
  "synchrony",
  "thin-cell",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst"
+version = "0.19.2-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59c58dcd96680f090c899ccbbe72b39e7038433c5e1245630c6f5b28ae6c261"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-fs",
+ "compio-dst-io",
+ "compio-dst-macros",
+ "compio-dst-net",
+ "compio-dst-runtime",
+ "compio-log",
+]
+
+[[package]]
+name = "compio-dst-driver"
+version = "0.12.6-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "855ab2dc68927ca25c72bd88109f39bd4baf15fe61666a0d8762c4631951e31a"
+dependencies = [
+ "bitflags",
+ "cfg_aliases",
+ "compio-buf",
+ "compio-log",
+ "compio-send-wrapper",
+ "crossbeam-queue",
+ "flume",
+ "futures-util",
+ "io-uring",
+ "libc",
+ "linux-raw-sys",
+ "mod_use",
+ "once_cell",
+ "pastey",
+ "polling",
+ "rustix",
+ "smallvec",
+ "socket2",
+ "synchrony",
+ "thin-cell",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-executor"
+version = "0.1.4-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ed80584945676a6ffe5830fac9d6ece0c022f773c03552a01ff107dda3444a"
+dependencies = [
+ "compio-log",
+ "compio-send-wrapper",
+ "crossbeam-queue",
+ "loom",
+ "slotmap",
+]
+
+[[package]]
+name = "compio-dst-fs"
+version = "0.12.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8df561cd6d86a502b870c0000e70d16e08a3c0d7adf56afe1fbc3ec0255794ff"
+dependencies = [
+ "cfg_aliases",
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
+ "futures-util",
+ "libc",
+ "pin-project-lite",
+ "rustix",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-io"
+version = "0.10.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b7a8f6bd5853bd70a66edf9656085f31bcbca91c0215c95500968fe66a2c609"
+dependencies = [
+ "compio-buf",
+ "futures-util",
+ "libc",
+ "pastey",
+ "pin-project-lite",
+ "rustix",
+ "synchrony",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-macros"
+version = "0.2.1-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebb0c385c8149aa3729015671ce012d4927309ed4399a185f3f66ff656676f9b"
+dependencies = [
+ "darling",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "compio-dst-net"
+version = "0.12.5-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df6e7abd7c2763c6ec99756d0fc4288243383cd9eeb7770b9dee05aa0692a05f"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-io",
+ "compio-dst-runtime",
+ "either",
+ "futures-util",
+ "libc",
+ "once_cell",
+ "pin-project-lite",
+ "socket2",
+ "synchrony",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-runtime"
+version = "0.12.6-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c60f0fa65d3ede1e0017bb8322604ec5b138146577fabbed349021261d7a5c49"
+dependencies = [
+ "compio-buf",
+ "compio-dst-driver",
+ "compio-dst-executor",
+ "compio-dst-io",
+ "compio-log",
+ "compio-send-wrapper",
+ "futures-util",
+ "libc",
+ "pin-project-lite",
+ "scoped-tls",
+ "synchrony",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-tls"
+version = "0.10.0-dst.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "937f98e6d52ab1c92fc325ca1d6bb3a8926988501fca3cfb7bad590ea42accd9"
+dependencies = [
+ "compio-buf",
+ "compio-dst-io",
+ "futures-rustls",
+ "futures-util",
+ "rustls",
 ]
 
 [[package]]
@@ -555,17 +715,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "compio-signal"
-version = "0.10.1"
+name = "compio-sim"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd55e0727d2782a9b74c26e7aabd79bdcfe9ff68e69d401e7e9ba45996e1d5a2"
+checksum = "8f2e356fa99a88f60d2ae4070a9614797e0f553ac3eb6107907981041edf3d3c"
 dependencies = [
- "nix",
- "once_cell",
- "slab",
- "synchrony",
- "windows-sys 0.61.2",
+ "compio-dst",
+ "compio-sim-buggify",
+ "libc",
+ "socket2",
+ "thiserror",
 ]
+
+[[package]]
+name = "compio-sim-buggify"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bbe2beedd3c21b23ef9a24aaf17bc5e1be46128f6efe04eaffc35e6da1bf59d"
 
 [[package]]
 name = "compio-tls"
@@ -1159,6 +1325,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "grpc-compio"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d91584c425f7049170a31331d020636b8d21f96b4712a3920f0abe33e3f8d350"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-io",
+ "compio-io",
+ "compio-sim",
+ "fastrand",
+ "futures-core",
+ "futures-io",
+ "h2",
+ "http",
+ "libc",
+ "percent-encoding",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "x509-parser",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1184,6 +1382,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
  "foldhash",
+ "serde",
 ]
 
 [[package]]
@@ -1569,18 +1768,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nix"
-version = "0.31.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
-dependencies = [
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1706,21 +1893,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-alloc-counter"
-version = "0.0.0-dev"
-
-[[package]]
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
+ "bytes",
  "clap",
  "clap_complete",
- "compio",
- "libc",
+ "http",
  "oxia-common",
  "oxia-dataserver",
+ "oxia-proto",
+ "oxia-runtime",
+ "rcgen",
+ "roble",
+ "rustix",
  "serde",
  "serde_json",
+ "signal-hook",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
 ]
@@ -1735,10 +1926,14 @@ dependencies = [
  "buffa-types",
  "bytes",
  "compio",
+ "compio-dst",
+ "compio-dst-io",
+ "compio-dst-tls",
  "compio-io",
  "compio-tls",
  "crc-fast",
  "futures-io",
+ "grpc-compio",
  "h2",
  "http",
  "http-body-util",
@@ -1749,7 +1944,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-alloc-counter",
  "oxia-proto",
  "oxia-runtime",
  "pem 3.0.6",
@@ -1778,6 +1972,8 @@ dependencies = [
  "buffa",
  "bytes",
  "compio",
+ "compio-dst",
+ "compio-dst-io",
  "compio-io",
  "futures-io",
  "h2",
@@ -1787,7 +1983,6 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-alloc-counter",
  "oxia-common",
  "oxia-proto",
  "oxia-runtime",
@@ -1812,6 +2007,7 @@ dependencies = [
  "buffa",
  "buffa-build",
  "bytes",
+ "grpc-compio",
  "http",
  "oxia-common",
  "oxia-runtime",
@@ -1826,7 +2022,7 @@ dependencies = [
  "buffa",
  "buffa-build",
  "buffa-types",
- "oxia-alloc-counter",
+ "oxia-runtime",
  "protox",
 ]
 
@@ -1835,10 +2031,36 @@ name = "oxia-runtime"
 version = "0.0.0-dev"
 dependencies = [
  "compio",
+ "compio-dst",
+ "compio-sim",
  "libc",
- "oxia-alloc-counter",
  "rustix",
  "thiserror",
+ "tikv-jemalloc-ctl",
+ "tikv-jemallocator",
+]
+
+[[package]]
+name = "oxia-testing"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "buffa-build",
+ "buffa-types",
+ "bytes",
+ "http",
+ "oxia-common",
+ "oxia-dataserver",
+ "oxia-proto",
+ "oxia-runtime",
+ "protox",
+ "roble",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1925,6 +2147,12 @@ checksum = "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9"
 dependencies = [
  "base64ct",
 ]
+
+[[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
@@ -2539,6 +2767,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "signature"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2746,6 +2994,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "tikv-jemalloc-ctl"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5b50d3cfa5fa92c25ad5eb648d3a05163042e2289c7119b866e729aa3926bc4"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380809168633d1a59f03cb1f0a11bffc0223cfb5ae827cb8f0e8379a62238bb0"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
+]
+
+[[package]]
 name = "time"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2783,6 +3061,16 @@ checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "pin-project-lite",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]
@@ -2836,7 +3124,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3238,6 +3538,12 @@ dependencies = [
  "thiserror",
  "time",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yasna"

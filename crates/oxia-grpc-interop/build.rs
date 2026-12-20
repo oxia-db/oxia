@@ -30,11 +30,13 @@ const FILES: [&str; 3] = [
 ];
 
 fn main() {
-    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("grpc-proto");
+    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+        .join("grpc-proto");
     println!("cargo:rerun-if-changed={}", dir.display());
     let descriptors = protox::compile(FILES, [&dir]).expect("protox compiles the test service");
-    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("grpc_testing.binpb");
-    std::fs::write(&path, descriptors.encode_to_vec()).unwrap();
+    let path =
+        PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("grpc_testing.binpb");
+    std::fs::write(&path, descriptors.encode_to_vec()).expect("OUT_DIR is writable");
     buffa_build::Config::new()
         .descriptor_set(&path)
         .files(&FILES)

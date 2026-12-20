@@ -91,8 +91,9 @@ pub struct RemoteKeySet {
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
     /// `audiences`, which fetches the keys with `client`.
+    #[must_use]
     pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
-        let verifier = IdTokenVerifier::with_jwk_set(
+        let verifier = IdTokenVerifier::from_jwk_set(
             &metadata.issuer,
             audiences,
             &JwkSet { keys: Vec::new() },
@@ -142,7 +143,7 @@ impl RemoteKeySet {
             .filter_map(|key| serde_json::from_value(key).ok())
             .collect();
         let jwk_set = JwkSet { keys };
-        let verifier = IdTokenVerifier::with_jwk_set(&self.issuer, &self.audiences, &jwk_set);
+        let verifier = IdTokenVerifier::from_jwk_set(&self.issuer, &self.audiences, &jwk_set);
         *self.verifier.borrow_mut() = verifier;
         Ok(())
     }

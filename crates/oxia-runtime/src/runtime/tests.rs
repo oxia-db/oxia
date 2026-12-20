@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -24,11 +26,12 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, UNIX_EPOCH};
 
-use oxia_alloc_counter::allocations;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::{Runtime, panic_message};
+#[cfg(not(target_env = "msvc"))]
+use crate::allocation::allocated_bytes;
 use crate::{Elapsed, Instant, Simulation};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -50,6 +53,7 @@ async fn test_runtime_compio_sleeps_times_out_and_spawns() {
 }
 
 #[compio::test]
+#[cfg(not(target_env = "msvc"))]
 async fn test_runtime_compio_does_not_allocate() {
     assert_no_allocations(&Runtime::compio());
 }
@@ -183,13 +187,52 @@ fn test_runtime_block_on_compio_probes_io_uring_as_it_starts() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let accepted = Runtime::block_on_compio(|_| async move {
-        deny_io_uring_setup();
+        deny_io_uring_setup(libc::EMFILE);
         let listener = compio::net::TcpListener::from_std(listener).unwrap();
         let client = TcpStream::connect(address).unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         assert_eq!(stream.peer_addr().unwrap(), client.local_addr().unwrap());
     });
     accepted.unwrap();
+}
+
+/// Docker's default profile of seccomp refuses io_uring with `EPERM`: the
+/// runtime starts on the polling driver instead, and accepts, writes and reads
+/// files on it.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
+    use std::net::{TcpListener, TcpStream};
+
+    use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
+
+    if !in_child_process("test_runtime_block_on_compio_polls_where_io_uring_is_refused") {
+        return;
+    }
+    deny_io_uring_setup(libc::EPERM);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let path = std::env::temp_dir().join(format!("oxia-runtime-polls-{}", std::process::id()));
+    let ran = Runtime::block_on_compio(|_| async move {
+        let listener = compio::net::TcpListener::from_std(listener).unwrap();
+        let client = TcpStream::connect(address).unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), client.local_addr().unwrap());
+        let mut file = compio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&path)
+            .await
+            .unwrap();
+        file.write_all_at(b"polled".to_vec(), 0).await.0.unwrap();
+        file.sync_all().await.unwrap();
+        let (read, bytes) = file.read_exact_at(Vec::with_capacity(6), 0).await.into();
+        read.unwrap();
+        assert_eq!(bytes, b"polled");
+        compio::fs::remove_file(&path).await.unwrap();
+    });
+    ran.unwrap();
 }
 
 #[test]
@@ -262,6 +305,7 @@ fn test_runtime_spawn_returns_the_output() {
 }
 
 #[test]
+#[cfg(not(target_env = "msvc"))]
 fn test_runtime_does_not_allocate() {
     let sim = Simulation::new(1);
     assert_no_allocations(&sim.runtime());
@@ -393,8 +437,9 @@ impl Drop for Dropped {
 
 /// Reads the clocks, draws random numbers, clones the runtime and runs a timeout
 /// whose future is ready at once, none of which allocates (D39).
+#[cfg(not(target_env = "msvc"))]
 fn assert_no_allocations(rt: &Runtime) {
-    let (allocations, poll) = allocations(|| {
+    let (allocated, poll) = allocated_bytes(|| {
         black_box((
             rt.now(),
             rt.system_time(),
@@ -407,13 +452,13 @@ fn assert_no_allocations(rt: &Runtime) {
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
     });
-    assert_eq!((allocations, poll), (0, Poll::Ready(Ok(7))));
+    assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
 }
 
-/// Fails `io_uring_setup` on this thread, as when no file is left, with a
+/// Fails `io_uring_setup` on this thread with `errno`, with a
 /// filter of seccomp.
 #[cfg(target_os = "linux")]
-fn deny_io_uring_setup() {
+fn deny_io_uring_setup(errno: i32) {
     use libc::{
         BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW,
         SECCOMP_RET_ERRNO, sock_filter,
@@ -433,7 +478,7 @@ fn deny_io_uring_setup() {
             jf: 1,
             k: libc::SYS_io_uring_setup as u32,
         },
-        statement(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | libc::EMFILE as u32),
+        statement(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | errno as u32),
         statement(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     ];
     let program = libc::sock_fprog {

@@ -19,6 +19,7 @@ pub mod codec;
 pub mod compare;
 pub mod constant;
 pub mod crc;
+pub mod failpoint;
 pub mod feature;
 pub mod hash;
 pub mod logging;
@@ -31,3 +32,7 @@ pub mod sharding;
 pub mod time;
 pub mod url;
 pub mod validation;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+#[cfg(all(test, not(target_env = "msvc")))]
+mod allocator;

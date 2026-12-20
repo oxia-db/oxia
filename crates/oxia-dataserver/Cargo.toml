@@ -42,14 +42,14 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-compio = { workspace = true, features = ["net"] }
-compio-io = { workspace = true, features = ["compat"] }
 futures-io.workspace = true
 h2.workspace = true
 jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true
-oxia-alloc-counter.workspace = true
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-runtime = { workspace = true, features = ["test-util"] }
+oxia-common = { workspace = true, features = ["failpoints"] }
 protox.workspace = true
 rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }
@@ -59,3 +59,13 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+# compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
+# (compio-dst, whose libraries are still `compio` and `compio_io`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["net"] }
+compio-io = { workspace = true, features = ["compat"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["net"] }
+compio-dst-io = { workspace = true, features = ["compat"] }

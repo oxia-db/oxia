@@ -43,7 +43,7 @@ The kinds of tests, and what each relies on:
 | End to end | `tests/coordinator`, `tests/control`, `tests/client`, `tests/security` | Data servers and a coordinator started in the test's own process. |
 | Scenarios in text | `tests/kvscript`, with `testdata/{common,hierarchical,natural}` | A standalone server in process, and `cockroachdb/datadriven`. |
 | Maelstrom | `oxiad/maelstrom`, the `lin-kv` workload with partitions, on every pull request | The data server with Maelstrom's messages in place of gRPC. |
-| The model | `tlaplus/OxiaReplication.tla` | TLC, by hand (`make tla`): no CI job runs it. |
+| The model | `tlaplus/OxiaReplication.tla` | TLC, by hand (`just tla`): no CI job runs it. |
 
 Two facts shape the conversion. Only five test files use the fake clock
 (`common/time.MockedClock`); the rest wait in real time, with about 230 `Eventually`
@@ -60,9 +60,9 @@ point a test at a server that is already running.
   case, beside the Rust code that replaces its source file.
 - **The same assertions.** What a test sets up changes with the code under it. What it
   asserts doesn't: the same inputs, the same expected values, the same error codes.
-- **A ledger.** A file lists every Go test function of the baseline commit with one of
-  two states: ported, with the name of the Rust test, or not applicable, with the
-  reason. CI fails when a Go test of the baseline has no entry. It is the test half of
+- **A ledger.** A file, `tests/compat/ledger.toml`, lists every Go test function of
+  the baseline commit with one of two states: ported, with the name of the Rust
+  test, or not applicable, with the reason. CI fails when a Go test of the baseline has no entry. It is the test half of
   following `main` ([compatibility](4-compatibility.md) §6): a Go change that adds a
   test adds a line that is owed.
 - **With its source file.** A Go source file and its `_test.go` are ported in one
@@ -150,18 +150,25 @@ that a ported test reads like its original:
 
 - **Hooks of a component**: a map from a name to a function, given to the database, the
   log or the leader when it is built, and triggered at the named point.
-- **A registry for the process**: a name set to a value, read at the named point. The
-  simulation needs it per server, not per process, since several servers share a
-  thread there (D3).
+- **A registry for the process**: a name set to a value, read at the named point
+  (`oxia_common::failpoint`). The Rust registry is the thread's, not the process's: the
+  tests run in parallel threads, and a simulation runs its servers on one thread (D3),
+  where they share it. A server of the simulation that needs a point of its own would
+  need a registry per server.
 
 They are compiled in for tests only, as `disable_trap` compiles them out of the Go
-binaries.
+binaries: the registry with the `failpoints` feature of `oxia-common`, which only the
+tests enable.
 
 Not every name survives. About a dozen fail the creation of a Pebble iterator or a
 batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the
 error path of a Pebble call that can't otherwise fail. Where roble's call can fail, on
 a read from disk, the simulated filesystem fails it and the test stays. Where it can't
 fail at all, the error path doesn't exist in Rust, and the ledger says so.
+
+One point has no name in Go: `reader.readNext` fails the read of an entry of the log, where
+Go's tests of the leader give the log a hook of `ReadNext`. A retried apply reads its entry
+from the entries the log keeps in memory, which the simulated filesystem can't fail.
 
 ## 5. Simulation
 
@@ -188,6 +195,31 @@ It doesn't replace Maelstrom, which runs the real binary and the real transport.
 the model itself stays what it is today, a tool run by hand: it is not checked in CI on
 each change (D27).
 
+### compio-sim
+
+The tests move from `oxia_runtime::Simulation`, which simulates the tasks and the timers
+of Oxia's own runtimes, to [compio-sim](https://docs.rs/compio-sim), which simulates
+compio itself: its scheduler, its clock, its random numbers, and machines, processes
+with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
+is the compio-dst crates, the same release with compio-sim's hooks and the same library
+names, so the code is the same in both builds; the workspace's `Cargo.toml` picks one
+or the other. The simulated build has its own target directory, `target/sim`.
+
+- A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
+  runs once on compio in the normal build, and once per seed in the simulated one, where
+  `Runtime::now`, `system_time` and the random numbers read compio-sim's.
+- compio-dst starts no runtime outside a simulation, so the tests not ported yet fail in
+  the simulated build: `just sim-test` runs those whose paths are in `sim_tests`
+  (`justfile`), which each port extends.
+- `just sim-check` runs clippy on the simulated build. `just sim-test [seeds]` runs the
+  simulated tests, each seed twice to check that it replays; `just sim-shard <first>
+  <seeds>` runs a range of seeds; `just sim-replay <seed> <test>` replays one. They set
+  `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
+  `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
+  where Oxia's are unset. A failing seed is printed with its replay command.
+- Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
+  servers' listeners stay out of the simulated tests until then.
+
 ## 6. Coverage and CI
 
 - **Coverage.** Beside the converted tests, the Rust code is covered above 99% (D25),
@@ -213,8 +245,9 @@ each change (D27).
   waits for it, then fails. The job's compiler is pinned, since the number moves between
   compiler versions.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
-  simulation with a new seed, and the ledger check. A job with both builds: the golden
-  files, the bytes of a write, the mixed clusters, Maelstrom. Longer
+  simulation with a new seed, the ledger check, and the size and layout of the files
+  (`just rust-source-files`). A job with both builds: the golden files, the bytes of a
+  write, the mixed clusters, Maelstrom. Longer
   simulations and Maelstrom runs go nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
   the races it looks for inside a shard, and leaves the queues between cores. These are

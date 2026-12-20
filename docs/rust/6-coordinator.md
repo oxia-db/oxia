@@ -345,10 +345,11 @@ line of its log today, and two lines are waited for:
 The Java client's tests that start containers wait for something else, an answer from
 `/metrics`. Log lines are not kept word for word (D23), so no test should wait for one.
 There is to be a better way to know that a server is ready, and the testcontainers
-providers use it too (D32). Proposed: the gRPC health check, which a standalone server
+providers use it too (D32). It is the gRPC health check, which a standalone server
 answers on its public port, and a data server and a coordinator on their internal one.
 `oxia health` calls it from inside the image, and the chart's probes already rely on
-it. It is needed from phase 1, when the clients' suites first run against a Rust server
+it. The Rust data server serves `oxia-readiness` there, and `oxia-rs health` asks it;
+the testcontainers providers don't use it yet
 ([implementation plan](implementation-plan.md) §4).
 
 ### 6.3 Tests

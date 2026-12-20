@@ -19,9 +19,8 @@
 //! checks them: here the options of each server do it, as the data server's
 //! `Options::read` does.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};

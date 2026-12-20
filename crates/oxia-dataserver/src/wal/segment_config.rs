@@ -47,7 +47,7 @@ impl SegmentConfig {
     /// The segment of `base_offset` in `base_path`, in the format of its file,
     /// looked for newest format first, or in the latest one when it has none
     /// yet.
-    pub(super) async fn new<F: Fs>(
+    pub(super) async fn try_new<F: Fs>(
         fs: &F,
         base_path: &Path,
         base_offset: i64,

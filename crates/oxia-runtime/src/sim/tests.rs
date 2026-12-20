@@ -21,7 +21,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use super::Simulation;
-use crate::{Elapsed, Instant};
+use crate::{Elapsed, Instant, Runtime};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -239,6 +239,79 @@ fn test_timers_remove_drops_the_deadlines_of_dropped_sleeps() {
     assert_eq!(sim.now() - start, SECOND);
 }
 
+#[test]
+fn test_node_crash_ends_its_tasks_and_no_other() {
+    let sim = Simulation::new(1);
+    let node = sim.node();
+    let (core_a, core_b) = (node.runtime(), node.runtime());
+    let dropped = Rc::new(Cell::new(0));
+    let steps = Rc::new(Cell::new(0));
+    let ticking = |rt: Runtime, guard: Option<Dropped>| {
+        let (steps, tick) = (steps.clone(), rt.clone());
+        rt.spawn(async move {
+            let _guard = guard;
+            loop {
+                tick.sleep(SECOND).await;
+                steps.set(steps.get() + 1);
+            }
+        })
+    };
+    let inner = {
+        let (rt, guard) = (core_b.clone(), Dropped(dropped.clone()));
+        core_a.spawn(async move {
+            let _guard = guard;
+            rt.spawn(future::pending::<()>()).detach();
+            future::pending::<()>().await;
+        })
+    };
+    ticking(core_a.clone(), Some(Dropped(dropped.clone()))).detach();
+    let waiting = ticking(core_b.clone(), Some(Dropped(dropped.clone())));
+    let other = sim.node().runtime();
+    let survivor = ticking(other.clone(), None);
+    sim.block_on(other.sleep(SECOND + SECOND / 2));
+    assert_eq!(steps.get(), 3);
+
+    node.crash();
+    assert_eq!(dropped.get(), 3);
+    let after = Rc::new(Cell::new(false));
+    let late = {
+        let after = after.clone();
+        core_a.spawn(async move { after.set(true) })
+    };
+    sim.block_on(other.sleep(5 * SECOND));
+    assert_eq!(steps.get(), 3 + 5, "only the other node's task went on");
+    assert!(!after.get(), "a crashed node runs no new task");
+    drop((inner, waiting, late, survivor));
+}
+
+#[test]
+fn test_node_crash_by_its_own_task_ends_it_at_its_next_pause() {
+    let sim = Simulation::new(1);
+    let node = Rc::new(sim.node());
+    let rt = node.runtime();
+    let ran = Rc::new(Cell::new(false));
+    let task = {
+        let (rt, ran, node) = (rt.clone(), ran.clone(), node.clone());
+        rt.clone().spawn(async move {
+            node.crash();
+            rt.sleep(SECOND).await;
+            ran.set(true);
+        })
+    };
+    sim.block_on(sim.runtime().sleep(2 * SECOND));
+    assert!(!ran.get());
+    drop(task);
+}
+
+#[test]
+fn test_node_debug() {
+    let sim = Simulation::new(1);
+    let node = sim.node();
+    assert_eq!(format!("{node:?}"), "Node { id: 1, crashed: false }");
+    node.crash();
+    assert_eq!(format!("{node:?}"), "Node { id: 1, crashed: true }");
+}
+
 /// Returns pending once, so that other tasks can run.
 fn yield_now() -> impl Future<Output = ()> {
     let mut yielded = false;
@@ -275,4 +348,12 @@ fn interleaving(seed: u64) -> Vec<u32> {
         }
     });
     steps.take()
+}
+
+struct Dropped(Rc<Cell<u32>>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
 }

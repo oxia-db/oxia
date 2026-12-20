@@ -45,11 +45,13 @@ pub const SUPPORTED: [Feature; 13] = [
 ];
 
 /// Whether this binary supports `feature`.
+#[must_use]
 pub fn is_supported(feature: EnumValue<Feature>) -> bool {
     supported(feature).is_some()
 }
 
 /// `feature`, if this binary supports it.
+#[must_use]
 pub fn supported(feature: EnumValue<Feature>) -> Option<Feature> {
     feature
         .as_known()
@@ -88,6 +90,7 @@ impl Features {
     pub const NONE: Features = Features(0);
 
     /// Whether the set holds `feature`.
+    #[must_use]
     pub fn contains(self, feature: Feature) -> bool {
         self.0 & bit(feature) != 0
     }

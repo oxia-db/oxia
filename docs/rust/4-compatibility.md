@@ -153,6 +153,10 @@ backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 time
 longer each time, up to a minute, without end. Its jitter adds up to a whole interval,
 so a wait of interval `d` falls in `[d, 2d)`, where Go's falls in `[d/2, 3d/2]`. The
 random numbers come from the core's runtime, so a simulation replays the same waits.
+The accept loops of the metrics endpoint and of a simulated server back off with
+`backon` too, as Go's `http.Server` and grpc-go do: from 5 ms, twice as long each time,
+up to a second, without jitter. `backon` multiplies in `f32` seconds, so a wait below
+the second can be a few nanoseconds shorter than Go's, e.g. 39.999999 ms for 40 ms.
 
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
@@ -202,7 +206,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. | §2.1. |
-| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The whole of `snapshots` is removed at start. |
+| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -338,7 +342,11 @@ throughput with one shard, and more with many shards on a core, with a lower p99
 
 The Go log never syncs its directory, so a segment it has just created or deleted may
 not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
-changes no file, only when one is certain to be there.
+changes no file, only when one is certain to be there. It syncs a segment and its
+directory before the first entries it acknowledges after each open of the segment, not
+only after the open that creates it: an earlier open may have created it and closed it
+before any sync, as a shard's controllers do when a new term makes a server a
+follower.
 
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
@@ -368,8 +376,10 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Taken** by flushing the store and checkpointing it into
   `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
   Closing it removes its files. The Rust server leaves the directory behind, empty, as
-  roble's filesystem removes no directory: the next start removes `snapshots`, as the
-  Go server's does.
+  roble's filesystem removes no directory. The next start removes the files under
+  `snapshots`, where the Go server's removes the directory whole: the empty
+  directories stay, and a snapshot of the same name takes its directory as long as
+  it holds no file.
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
@@ -396,7 +406,7 @@ of these operations, on the simulated disk
 ([implementation plan](implementation-plan.md) §3), and check that the shard opens
 with the old store or the new one.
 
-It uses no name the Go server doesn't know: either server removes `snapshots` when it
+It uses no name the Go server doesn't know: either server clears `snapshots` when it
 starts, and either, when it opens a shard, puts a backup back if the store is missing
 and removes it if the store is there, which the Go server already does for an
 interrupted conversion (`checkConvertDB`). So after a crash at any point, whichever
@@ -508,6 +518,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   a replication factor of one. Its assignments name as leader the authority the client
   connected to. It enables ten of the thirteen features: not the checksum, the deferred
   split filter or the commit advertisement. It has no internal port and no `MANIFEST`.
+- **Containers.** The Go server runs under the default seccomp profile of Docker and
+  Kubernetes (`RuntimeDefault`), which refuses io_uring. So does the Rust server: there
+  its I/O polls with epoll, and the file system's operations run on compio's pool of
+  threads.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
   trimmer runs every 10 minutes. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
@@ -525,7 +539,11 @@ What the ported tests define (D5). The parts that no file or message shows:
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them
   (since 0.16.2, whose OpenTelemetry exporter puts `count` in the names, as
-  `oxia_server_db_puts_count_total`). The text format is the one of OpenTelemetry's
+  `oxia_server_db_puts_count_total`). So are the nine `process_*` metrics of
+  client_golang's process collector, which `oxia-containers` reads: read from `/proc`
+  as Go reads them, under Go's names, help and types, without labels: without
+  `/proc`, as on macOS, only the two limits, `process_max_fds` and
+  `process_virtual_memory_max_bytes`. The text format is the one of OpenTelemetry's
   Rust exporter, `opentelemetry-prometheus`: the unit and `_total` in the names,
   `otel_scope_name`, `target_info`, and the series sorted. As Prometheus keeps them,
   the samples are Go's, but for the bounds of the buckets from 1,000,000 up, which are
@@ -566,10 +584,12 @@ What the ported tests define (D5). The parts that no file or message shows:
     server checks the token before it reads the message.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
-  are logged at start, as the Go server's banner and `oxia version` give them today.
-  Tests that start a server in a container wait for a line of the log today, and get a
-  better way to know that it is ready (D32,
-  [the coordinator and the rest](6-coordinator.md) §6.2).
+  are logged at start, as `oxia version` gives them today. `server` and `standalone`
+  print Go's banner to stdout before they start, byte for byte, and none with JSON
+  logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
+  Tests that start a server in a container wait for a line of the log today. The Rust
+  server is ready when `oxia-readiness` serves, which is what they are to wait for
+  instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).
 
 ## 5. Switching a node
 

@@ -116,6 +116,7 @@ pub struct ShardTable {
 impl ShardTable {
     /// A table with no shards, with the senders to the `inboxes` of all the
     /// cores, in order.
+    #[must_use]
     pub fn new(inboxes: Vec<Sender<ToCore>>) -> Self {
         ShardTable {
             cores: HashMap::new(),
@@ -152,7 +153,7 @@ impl ShardTable {
 
     /// Places `shard` on the core that runs the fewest shards, the first one
     /// of them, unless a core runs it.
-    fn open(&mut self, shard: i64) {
+    pub fn open(&mut self, shard: i64) {
         let Entry::Vacant(place) = self.cores.entry(shard) else {
             return;
         };

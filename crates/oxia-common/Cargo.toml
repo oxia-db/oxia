@@ -28,11 +28,9 @@ base64.workspace = true
 buffa.workspace = true
 buffa-types.workspace = true
 bytes.workspace = true
-compio = { workspace = true, features = ["net"] }
-compio-io = { workspace = true, features = ["compat"] }
-compio-tls.workspace = true
 crc-fast.workspace = true
 futures-io.workspace = true
+grpc-compio.workspace = true
 h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -47,6 +45,7 @@ oxia-proto.workspace = true
 oxia-runtime.workspace = true
 pem.workspace = true
 prometheus.workspace = true
+rustix = { workspace = true, features = ["param"] }
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -59,8 +58,25 @@ tracing-subscriber = { workspace = true, features = ["json"] }
 thiserror.workspace = true
 twox-hash.workspace = true
 
+# compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
+# (compio-dst, whose libraries are still `compio`, `compio_io` and `compio_tls`).
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["net"] }
+compio-io = { workspace = true, features = ["compat"] }
+compio-tls.workspace = true
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["net"] }
+compio-dst-io = { workspace = true, features = ["compat"] }
+compio-dst-tls.workspace = true
+
+[features]
+# The registry of the failpoints, which only the tests enable.
+failpoints = []
+
 [dev-dependencies]
-oxia-alloc-counter.workspace = true
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-runtime = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

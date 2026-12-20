@@ -14,18 +14,15 @@
 
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::fmt;
 use std::future::{Future, poll_fn};
-use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
+use std::{fmt, io};
 
-use compio::driver::ProactorBuilder;
-use compio::driver::op::OpCodeFlag;
-use compio::runtime::{ResumeUnwind, RuntimeBuilder};
+use compio::runtime::ResumeUnwind;
 
 use crate::rng::Rng;
 use crate::sim;
@@ -54,6 +51,7 @@ impl Runtime {
     /// Sleeping and spawning panic on a thread that compio doesn't run. Only the
     /// handle of a task gets its panic: [`block_on_compio`](Self::block_on_compio)
     /// gives a runtime that ends on it too.
+    #[must_use]
     pub fn compio() -> Self {
         Self::compio_with(Rc::default())
     }
@@ -67,8 +65,7 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// If compio can't start, such as when the process may open no more files,
-    /// or io_uring lacks one of the basic operations.
+    /// If compio can't start, such as when the process may open no more files.
     ///
     /// # Panics
     ///
@@ -76,7 +73,7 @@ impl Runtime {
     /// that panics, as [`Simulation::block_on`](crate::Simulation::block_on) does.
     /// Only then do the tasks of `main` and `main` itself end, unfinished.
     pub fn block_on_compio<F: Future>(main: impl FnOnce(Runtime) -> F) -> io::Result<F::Output> {
-        let compio = start_compio()?;
+        let compio = compio::runtime::Runtime::new()?;
         let panics = Rc::<Panics>::default();
         let runtime = Self::compio_with(Rc::clone(&panics));
         let output = compio.block_on(async {
@@ -107,18 +104,32 @@ impl Runtime {
     }
 
     /// The current time.
+    #[must_use]
     pub fn now(&self) -> Instant {
         match &self.backend {
-            Backend::Compio(_) => Instant::from_std(std::time::Instant::now()),
+            Backend::Compio(_) => {
+                #[cfg(compio_sim)]
+                if let Some(now) = Instant::simulated_now() {
+                    return now;
+                }
+                Instant::from_std(std::time::Instant::now())
+            }
             Backend::Sim(sim) => sim.now(),
         }
     }
 
     /// The wall-clock time, which may jump, unlike [`now`](Self::now): the system's in
     /// production, and in a simulation a fixed date plus the simulated time.
+    #[must_use]
     pub fn system_time(&self) -> SystemTime {
         match &self.backend {
-            Backend::Compio(_) => SystemTime::now(),
+            Backend::Compio(_) => {
+                #[cfg(compio_sim)]
+                if let Some(now) = Instant::simulated_now() {
+                    return sim::start_date() + (now - Instant::default());
+                }
+                SystemTime::now()
+            }
             Backend::Sim(sim) => sim::start_date() + (sim.now() - Instant::default()),
         }
     }
@@ -133,6 +144,13 @@ impl Runtime {
         let backend = self.backend.clone();
         async move {
             match backend {
+                // compio-sim's clock moves only while every task waits, so the
+                // time left, read when the wait starts, ends it on the deadline
+                #[cfg(compio_sim)]
+                Backend::Compio(_) if compio_sim::is_simulation() => {
+                    let now = Instant::simulated_now().expect("checked: a simulation runs");
+                    compio::time::sleep(deadline - now).await;
+                }
                 Backend::Compio(_) => compio::time::sleep_until(deadline.to_std()).await,
                 Backend::Sim(sim) => sim.sleep_until(deadline).await,
             }
@@ -177,6 +195,7 @@ impl Runtime {
     }
 
     /// A random number.
+    #[must_use]
     pub fn random_u64(&self) -> u64 {
         self.rng.borrow_mut().next_u64()
     }
@@ -186,6 +205,7 @@ impl Runtime {
     /// # Panics
     ///
     /// If `bound` is zero.
+    #[must_use]
     pub fn random_below(&self, bound: u64) -> u64 {
         self.rng.borrow_mut().below(bound)
     }
@@ -210,22 +230,6 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
         })
     })
     .await
-}
-
-// compio probes the operations of io_uring on a ring of its own, at the first
-// operation unless its driver probes as it starts. A probe that fails, as when
-// no file is left, sends every later operation to a thread, where compio owns
-// the socket of an accept twice and closes it twice: the driver probes as it
-// starts, and compio doesn't start if the probe fails. compio's error then says
-// that an operation is missing; a runtime started without the probe says why.
-fn start_compio() -> io::Result<compio::runtime::Runtime> {
-    let mut proactor = ProactorBuilder::new();
-    proactor.detect_opcode_support(OpCodeFlag::basic());
-    let mut builder = RuntimeBuilder::new();
-    builder.with_proactor(proactor);
-    builder
-        .build()
-        .map_err(|error| compio::runtime::Runtime::new().err().unwrap_or(error))
 }
 
 /// The first panic of the tasks of a runtime of compio's, which its executor

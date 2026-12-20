@@ -8,14 +8,24 @@ Oxia is a distributed metadata store and coordination system written in Go, desi
 
 ## Build Commands
 
+The tasks are recipes of the [`justfile`](justfile), run with [just](https://github.com/casey/just)
+(`brew install just`, `cargo install just`, or see its
+[installation guide](https://just.systems/man/en/packages.html)). `just` lists them all.
+
 ```bash
-make build          # Build bin/oxia binary
-make test           # Run all tests with coverage and race detection
-make lint           # Run golangci-lint across all workspace modules
-make proto          # Regenerate gRPC code from .proto files
-make docker         # Build Docker image (oxia:latest)
-make license-check  # Verify copyright headers
-make license-format # Auto-format copyright headers
+just build            # Build bin/oxia binary
+just test             # Run all tests with coverage and race detection
+just lint             # Run golangci-lint across all workspace modules
+just proto            # Regenerate gRPC code from .proto files
+just docker           # Build Docker image (oxia:latest)
+just license-check    # Verify copyright headers
+just license-format   # Auto-format copyright headers
+just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files and rust-source-files
+just rust-module-files # Check that lib.rs and mod.rs hold declarations only
+just rust-source-files # Check the size of the Rust files, and where their tests and test data are
+just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
+just rust-test        # Run the Rust tests
 ```
 
 ## Running a Single Test
@@ -69,6 +79,87 @@ Key components:
   non-obvious decisions and invariants; don't restate the code or narrate the history of a change, and keep them short
 - Check the APIs in this checkout: an older release, or another project, may not match the code here
 
+## Rust Style
+
+The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
+[Google Rust style guide](https://google.github.io/styleguide/rustguide.html):
+
+- Format with `just rust-fmt` (`cargo fmt --all`); CI checks the format with stable rustfmt. The guide's unstable
+  rustfmt options are reviewed by convention, not enforced: one `use` per module (`imports_granularity = "Module"`),
+  lowercase hex literals (`hex_literal_case = "Lower"`), and formatted macro matchers
+  (`format_macro_matchers = true`).
+- The rules that clippy can check are lints in `[workspace.lints.clippy]` (`Cargo.toml`) and `clippy.toml`;
+  CI runs clippy with `-D warnings`.
+- The other rules of the guide are checked in review: e.g. borrow rather than clone, prefer named fields to
+  tuples and an `enum` to a `bool` parameter, and don't abbreviate.
+
+On top of the guide, the module files and the names of the API follow the conventions of grpc-compio
+(its `style/api.md`), the gRPC library that the Rust servers use.
+
+### Module files
+
+`lib.rs` and every `mod.rs` hold declarations only:
+- the module's doc comment;
+- `mod` declarations, `use` lines and `pub use` re-exports;
+- public trait definitions and type aliases.
+
+They contain no implementation: no `impl` blocks, no functions, no structs or enums, no statics or constants. A
+module with submodules is `foo/mod.rs`, not `foo.rs` beside `foo/`, and its code lives in `foo/foo.rs`, named after
+the module (as `db.go` in the Go package `database`), or in a file named after a type; `foo/mod.rs` re-exports
+it. A module without submodules stays `foo.rs`, with its tests in `foo/tests.rs` or in a `foo/tests/` directory
+(see "Files and tests"): a `foo/` beside `foo.rs` holds nothing else, and `foo/tests/mod.rs`, like every `mod.rs`,
+holds declarations only. So the tests of `foo/foo.rs` are in `foo/foo/tests.rs` or `foo/foo/tests/`. Anyone opening
+a module file sees its API at a glance, and a change of the implementation never touches the files that define the
+API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
+
+### Names of the API
+
+- **Getters**: `foo(&self) -> &T`, or `-> T` if `T: Copy`; `foo_mut(&mut self) -> &mut T`; `is_foo()` or
+  `has_foo()` for a boolean, named for the positive case; `foo(&self) -> Option<&T>` for a value that can be
+  missing. No `get_` prefix, and a getter never panics.
+- **Setters**: `set_foo(&mut self, value)`; `take_foo(&mut self) -> Option<T>` to take a value out; on a
+  builder, `foo(self, value) -> Self`, with no `set_`/`with_` prefix; `with_foo(self, value) -> Self` to copy a
+  value type with a change.
+- **Constructors**: `new` is the main one, `try_new` when it can fail (`try_new_*` for its variants), `from_*`
+  to build from another form, and `builder()` returns a builder.
+- **Conversions**: `as_*` is a cheap borrow, `to_*` an expensive or owned copy, `into_*` consumes. Implement
+  `From`/`TryFrom`/`FromStr` instead of look-alike methods.
+- **Fields**: private fields with accessors by default; public fields only on passive records, such as options,
+  configurations and results.
+- **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
+  methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
+  tests named after the Go test that they port.
+
+### Files and tests
+
+Each file stays small enough to read whole, and the tests stay apart from the code:
+
+- **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
+  license header and docs included. A test file is a `tests.rs`, or a file under a `tests/` directory.
+- **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
+  `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
+  module, and the tests keep their Go names.
+- **Tests follow their code**: the tests of `bar.rs` are in `bar/tests.rs` (`#[cfg(test)] mod tests;`), so each
+  submodule of a split brings its own. Tests that outgrow 800 lines, e.g. those of a whole module through its API,
+  become `bar/tests/mod.rs`, which holds declarations only, with a file per behavior (`bar/tests/<behavior>.rs`)
+  and the shared fixtures in `bar/tests/fixtures.rs`; `bar.rs` stays `bar.rs`. For Rust, these replace the rule
+  against test files per feature in "Test Structure".
+- **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
+  to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
+- **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
+  `pub(crate)`, and never `pub` for a split.
+- **Test paths**: a move that changes the path of a ported test updates `tests/compat/ledger.toml`.
+- **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
+  `crates/<crate>/testdata/<module path>/`, loaded with
+  `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
+  tests share byte for byte stays in the Go tree, its single source, loaded with
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
+- **Checked in CI**: `just rust-source-files` checks the size, the inline tests and the test data, and
+  `just rust-lint` and CI run it. The files that predate the rules are listed, one per line and sorted by path,
+  in `.github/scripts/rust/file-size-allowlist.txt` and `.github/scripts/rust/inline-tests-allowlist.txt`: a
+  listed file may shrink, never grow, and leaves the list once it fits (`just rust-source-files --update` lowers
+  the numbers). Split a file rather than add it to a list.
+
 ## Changes
 
 - **Keep changes focused**: one concern per pull request. Open a separate pull request for an unrelated issue found
@@ -116,7 +207,7 @@ Key components:
 ## Validation
 
 - Add a regression test to every bug fix.
-- Report the checks that actually ran and their results, e.g. `make test` and `make lint`, and the checks that were
+- Report the checks that actually ran and their results, e.g. `just test` and `just lint`, and the checks that were
   skipped.
 - Verify the cause of a failure before calling it unrelated to the change.
 
@@ -177,7 +268,7 @@ Only when none of these fit should you add shared mutable state, and then make o
 
 Protocol buffer definitions are in `common/proto/`. After modifying `.proto` files:
 ```bash
-make proto
+just proto
 ```
 
 Requires: `protoc-gen-go`, `protoc-gen-go-grpc`, `protoc-gen-go-vtproto`

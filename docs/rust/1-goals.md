@@ -95,9 +95,10 @@ own tests, as `tests/embedded` does, moves to testcontainers (D17).
 - **Tuning before it behaves the same.** The first version has to be the same first.
   Whether it is faster is judged at the end, by the benchmark of §2
   ([implementation plan](implementation-plan.md) §4, phase 4).
-- **Other platforms.** io_uring on Linux for production, and macOS for development, on
-  compio's polling driver, as roble does. Windows, or any other target, is out of scope
-  at this point.
+- **Other platforms.** Linux for production, on io_uring where the kernel allows it
+  and on epoll where it doesn't (§2 of the [architecture](2-architecture.md)), and macOS
+  for development, on compio's polling driver, as roble does. Windows, or any other
+  target, is out of scope at this point.
 
 ## 6. Open questions
 

@@ -15,8 +15,8 @@
 //! The logger of the servers, from `oxiad/common/logging`: what they log, at
 //! a level that a server changes while it runs, as its options change.
 //!
-//! Not ported yet: Go's format of the values of the logs, its time and its
-//! durations, which is zerolog's.
+//! Not ported yet: Go's format of the time of the logs, which is zerolog's.
+//! A duration is written with its unit, as Go writes it.
 
 use std::io;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -95,6 +95,7 @@ pub fn reconfigure_logger(options: &LogOptions) -> bool {
 
 /// The level that `level` names, whatever its case, as Go's `ParseLogLevel`:
 /// one of `debug`, `info`, `warn` and `error`.
+#[must_use]
 pub fn parse_log_level(level: &str) -> Option<Level> {
     [Level::DEBUG, Level::INFO, Level::WARN, Level::ERROR]
         .into_iter()
