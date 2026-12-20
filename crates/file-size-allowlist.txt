@@ -33,9 +33,6 @@ crates/oxia-dataserver/src/db/kvstore/kvstore.rs 1474
 crates/oxia-dataserver/src/db/kvstore/kvstore/tests.rs 3391
 crates/oxia-dataserver/src/db/notifications/notifications.rs 746
 crates/oxia-dataserver/src/db/split_deferred_filter/tests.rs 1115
-crates/oxia-dataserver/src/internal_rpc_server/tests.rs 1141
-crates/oxia-dataserver/src/public_rpc_server.rs 505
-crates/oxia-dataserver/src/public_rpc_server/tests.rs 1294
 crates/oxia-dataserver/src/router/no_shard/tests.rs 973
 crates/oxia-dataserver/src/router/service/tests.rs 1498
 crates/oxia-dataserver/src/router/stream.rs 581

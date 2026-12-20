@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the internal port that are for a shard, from
-//! `internal_rpc_server.go`: those of the coordinator, and those of the
-//! leaders of other servers. The router has answered the others.
+//! The entry of the calls of the internal port to a shard, and their handlers.
 
 use buffa::{Message, MessageView};
 use oxia_common::constant::{METADATA_NAMESPACE, ProtocolError};
@@ -210,7 +208,7 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-async fn set_split_hash_range<F: Fs + 'static>(
+pub(super) async fn set_split_hash_range<F: Fs + 'static>(
     follower: &FollowerController<F>,
     stream: &ShardEnd,
     term: i64,
@@ -328,6 +326,3 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     respond(stream, leader.get_status().await.encode_to_vec()).await
 }
-
-#[cfg(test)]
-mod tests;
