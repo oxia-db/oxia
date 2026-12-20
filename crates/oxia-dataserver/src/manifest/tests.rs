@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, FileFs};
 use serde_json::Value;
@@ -488,8 +488,7 @@ fn test_error_source() {
 
 /// Runs `test` on a new simulated filesystem.
 fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
-    let simulation = Simulation::new(1);
-    simulation.block_on(test(SimFs::new()))
+    dst::run(|_| test(SimFs::new()))
 }
 
 /// Runs `test` on a compio runtime, for a test on the disk.

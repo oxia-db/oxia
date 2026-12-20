@@ -27,7 +27,7 @@ use h2::Reason;
 use h2::client::SendRequest;
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, Core, DELETE_SHARD, FREEZE_SHARD, FakeShard, GET_STATUS, Log,
@@ -271,13 +271,11 @@ fn test_router_call_without_a_control_thread() {
 /// shard runs.
 #[test]
 fn test_router_call_finds_the_shards_that_come_and_go() {
-    for seed in 0..300 {
-        let simulation = Simulation::new(seed);
-        let runtime = simulation.runtime();
-        let calls = come_and_go(runtime.clone(), seed);
-        let ended = simulation.block_on(runtime.timeout(Duration::from_secs(60), calls));
-        assert!(ended.is_ok(), "seed {seed}: a call doesn't end");
-    }
+    dst::test(|runtime| async move {
+        let calls = come_and_go(runtime.clone());
+        let ended = runtime.timeout(Duration::from_secs(60), calls).await;
+        assert!(ended.is_ok(), "a call doesn't end");
+    });
 }
 
 /// Two cores and the control thread, each on a thread of its own, where a lost
@@ -345,14 +343,14 @@ type Lives = Rc<[Cell<Life>; 3]>;
 
 /// Calls from three clients of each of three cores, whose threads read their
 /// inboxes late, as that of the control thread does.
-async fn come_and_go(runtime: Runtime, seed: u64) {
+async fn come_and_go(runtime: Runtime) {
     let lives = Lives::default();
     let new_shard = {
         let (runtime, lives) = (runtime.clone(), Rc::clone(&lives));
         move |id: i64, entry| {
             let life = &lives[usize::try_from(id).unwrap()];
             let Life { made, left } = life.get();
-            assert_eq!(made, left, "seed {seed}: shard {id} runs twice");
+            assert_eq!(made, left, "shard {id} runs twice");
             let number = made + 1;
             life.set(Life { made: number, left });
             let (runtime, lives) = (runtime.clone(), Rc::clone(&lives));
@@ -373,7 +371,7 @@ async fn come_and_go(runtime: Runtime, seed: u64) {
         let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
         clients.extend((0..3).map(|_| {
             let (public, internal) = (public.clone(), internal.clone());
-            let calls = call_any(runtime.clone(), public, internal, Rc::clone(&lives), seed);
+            let calls = call_any(runtime.clone(), public, internal, Rc::clone(&lives));
             runtime.spawn(calls)
         }));
     }
@@ -387,13 +385,13 @@ async fn come_and_go(runtime: Runtime, seed: u64) {
             .iter()
             .position(|core| core.state.shards.running(shard).is_some());
         let Life { made, left } = life.get();
-        assert_eq!(running.is_some(), made > left, "seed {seed}");
+        assert_eq!(running.is_some(), made > left);
         for (at, core) in cores.iter().enumerate() {
             let place = core.state.shards.get(shard).map(|place| match place {
                 Place::Here(_) => at,
                 Place::There(CoreId(core)) => core,
             });
-            assert_eq!(place, running, "seed {seed}: shard {shard} on core {at}");
+            assert_eq!(place, running, "shard {shard} on core {at}");
         }
     }
 }
@@ -430,7 +428,6 @@ async fn call_any(
     public: SendRequest<Bytes>,
     internal: SendRequest<Bytes>,
     lives: Lives,
-    seed: u64,
 ) {
     let not_leader = ProtocolError::NodeIsNotLeader;
     for _ in 0..5 {
@@ -464,7 +461,7 @@ async fn call_any(
         }
         let (responses, (code, message, _)) = answer(response).await;
         let after = life.get();
-        let call = format!("seed {seed}: {path} of {shard}, from {before:?} to {after:?}");
+        let call = format!("{path} of {shard}, from {before:?} to {after:?}");
         match code.as_str() {
             "0" => {
                 let number = responses[0][0];

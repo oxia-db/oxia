@@ -19,7 +19,7 @@ use bytes::Bytes;
 use h2::Reason;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 
 use super::fixtures::{
@@ -159,35 +159,31 @@ fn test_push_shard_assignments_coordinator_gone() {
 /// the same assignments, though each reads its inbox at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
-    for seed in 0..100 {
-        let simulation = Simulation::new(seed);
-        let runtime = simulation.runtime();
-        simulation.block_on(async {
-            let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
-            spawn_late(&runtime, tasks);
-            let pushes = iter::zip(&cores, ["a", "b"]).map(|(core, name)| {
-                runtime.spawn({
-                    let (runtime, router) = (runtime.clone(), core.internal(Some("cluster-a")));
-                    async move {
-                        let client = connect(&runtime, router).await;
-                        let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
-                        for i in 0..5 {
-                            pause(&runtime).await;
-                            let version = leading(&format!("{name}{i}")).encode_to_vec();
-                            send.send_data(framed(&[&version]), i == 4).unwrap();
-                        }
-                        assert_eq!(answer(response).await, expected(&[], &ok()));
+    dst::test(|runtime| async move {
+        let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
+        spawn_late(&runtime, tasks);
+        let pushes = iter::zip(&cores, ["a", "b"]).map(|(core, name)| {
+            runtime.spawn({
+                let (runtime, router) = (runtime.clone(), core.internal(Some("cluster-a")));
+                async move {
+                    let client = connect(&runtime, router).await;
+                    let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
+                    for i in 0..5 {
+                        pause(&runtime).await;
+                        let version = leading(&format!("{name}{i}")).encode_to_vec();
+                        send.send_data(framed(&[&version]), i == 4).unwrap();
                     }
-                })
-            });
-            let pushes: Vec<_> = pushes.collect();
-            for push in pushes {
-                push.await;
-            }
-            settle(&runtime).await;
-            let leaders = leaders(&cores);
-            assert!(["a4", "b4"].contains(&&*leaders[0]), "seed {seed}");
-            assert!(leaders.iter().all(|l| *l == leaders[0]), "seed {seed}");
+                    assert_eq!(answer(response).await, expected(&[], &ok()));
+                }
+            })
         });
-    }
+        let pushes: Vec<_> = pushes.collect();
+        for push in pushes {
+            push.await;
+        }
+        settle(&runtime).await;
+        let leaders = leaders(&cores);
+        assert!(["a4", "b4"].contains(&&*leaders[0]));
+        assert!(leaders.iter().all(|l| *l == leaders[0]));
+    });
 }

@@ -79,5 +79,13 @@ impl Sub for Instant {
 #[error("deadline elapsed")]
 pub struct Elapsed;
 
+/// The wall-clock date that a simulation starts at, 2026-01-01: its
+/// [`Runtime::system_time`](crate::Runtime::system_time) is this date plus the
+/// simulated time, as std's clock reads it there.
+#[cfg_attr(not(compio_sim), expect(dead_code))]
+pub(crate) fn start_date() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600)
+}
+
 #[cfg(test)]
 mod tests;

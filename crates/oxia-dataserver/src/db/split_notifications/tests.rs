@@ -20,6 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationEntry, NotificationType, PutRequest, WriteRequest, WriteRequestView,
     WriteResponse,
 };
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 
 use super::*;
@@ -27,7 +28,7 @@ use crate::db::split_deferred_filter::tests::{
     apply_split_filter_step, control, partition_key_in, step_request,
 };
 use crate::db::split_filter::tests::split_ranges;
-use crate::db::tests::{put, read_notifications, simulate, simulate_with_wal, text};
+use crate::db::tests::{Stores, put, read_notifications, simulate, text};
 use crate::db::{Db, DeferredSplitFilter, NoOpCallback};
 
 #[test]
@@ -170,7 +171,7 @@ fn test_closed_at_without_split() {
 
 #[test]
 fn test_db_inherited_notifications() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let child = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
         let (left, right) = split_ranges();
@@ -210,7 +211,7 @@ fn test_db_inherited_notifications() {
 
 #[test]
 fn test_db_inherited_notifications_filter_completion() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
         let (_, right) = split_ranges();
@@ -239,7 +240,7 @@ fn test_db_inherited_notifications_filter_completion() {
 
 #[test]
 fn test_db_inherited_notifications_child_of_child() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let (keys, quarters) = quarter_keys();
         let (_, high) = split_ranges();
@@ -275,9 +276,10 @@ fn test_db_inherited_notifications_child_of_child() {
 
 #[test]
 fn test_db_close_inherited_notifications_fails_when_write_fails() {
-    let mut failed = 0;
-    for n in 1..=10 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=10 {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
             db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
@@ -298,20 +300,21 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
             stores.fs.stop_failing();
             let failed = result.is_err() && is_open(&db.inherited_notifications.borrow());
             let _ = db.close().await;
-            usize::from(failed)
-        });
-    }
-    assert!(
-        failed > 0,
-        "no write failed to close the inherited notifications"
-    );
+            failures += usize::from(failed);
+        }
+        assert!(
+            failures > 0,
+            "no write failed to close the inherited notifications"
+        );
+    });
 }
 
 #[test]
 fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
-    let mut failed = 0;
-    for n in 1..=10 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=10 {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
             db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
@@ -326,10 +329,10 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
                 assert!(is_open(&db.inherited_notifications.borrow()));
             }
             let _ = db.close().await;
-            usize::from(result.is_err())
-        });
-    }
-    assert!(failed > 0, "no step failed");
+            failures += usize::from(result.is_err());
+        }
+        assert!(failures > 0, "no step failed");
+    });
 }
 
 fn quarter_keys() -> (Vec<String>, Vec<HashRange>) {

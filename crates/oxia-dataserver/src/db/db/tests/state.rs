@@ -16,7 +16,7 @@ use super::*;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let err = Db::open(&stores.factory, "../escape", 1, Some(Encoder::Natural))
             .await
             .unwrap_err();
@@ -103,7 +103,7 @@ fn test_new_db_fails_on_corrupted_internal_record() {
         ),
     ];
     for (name, key, value, message) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             put_raw(&db, key, &value).await;
             db.close().await.unwrap();
@@ -126,7 +126,7 @@ fn test_new_db_fails_on_corrupted_internal_record() {
 
 #[test]
 fn test_db_set_split_filter() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.split_filter(), None);
 
@@ -147,7 +147,7 @@ fn test_db_set_split_filter() {
 
 #[test]
 fn test_db_reset_checksum_keeps_feature_enabled() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         write(&db, &puts(vec![put("a", "value-a")]), 0)
@@ -171,7 +171,7 @@ fn test_db_reset_checksum_keeps_feature_enabled() {
 /// open.
 #[test]
 fn test_new_db_fails_when_read_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
@@ -223,7 +223,7 @@ fn test_new_db_fails_when_read_fails() {
 /// operations of an open in turn, from a cache that is empty.
 #[test]
 fn test_db_feature_flags_read_failure() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
@@ -249,7 +249,7 @@ fn test_db_feature_flags_read_failure() {
 
 #[test]
 fn test_db_recover_feature_flags_rejects_malformed_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"__oxia/features/1/extra", &entry_of("1")).await;
         db.close().await.unwrap();
@@ -266,7 +266,7 @@ fn test_db_recover_feature_flags_rejects_malformed_keys() {
 
 #[test]
 fn test_db_recover_feature_flags_rejects_unsupported_feature() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         // A flag for a feature that this binary doesn't support, as an
         // upgraded leader would have written before this binary was rolled
         // back
@@ -302,7 +302,7 @@ fn test_db_recover_feature_flags_rejects_unsupported_feature() {
 #[test]
 fn test_db_enabled_feature_persistence() {
     for feature in feature::SUPPORTED {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             assert!(!db.features().contains(feature), "{feature:?}");
 
@@ -320,7 +320,7 @@ fn test_db_enabled_feature_persistence() {
 
 #[test]
 fn test_db_checksum_persistence() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         assert_eq!(db.checksum(), Checksum(0));
@@ -340,7 +340,7 @@ fn test_db_checksum_persistence() {
 
 #[test]
 fn test_db_checksum_updates_on_write() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut checksums = vec![db.checksum()];
@@ -362,23 +362,24 @@ fn test_db_checksum_updates_on_write() {
 /// writes have the same checksum.
 #[test]
 fn test_db_checksum_deterministic() {
-    let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
-    let checksums = [(); 2].map(|()| {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
+        let mut checksums = Vec::new();
+        for _ in 0..2 {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             write(&db, &request, 0).await.unwrap();
-            let checksum = db.checksum();
+            checksums.push(db.checksum());
             db.close().await.unwrap();
-            checksum
-        })
+        }
+        assert_eq!(checksums[0], checksums[1]);
     });
-    assert_eq!(checksums[0], checksums[1]);
 }
 
 #[test]
 fn test_db_delete() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();
         db.delete().await.unwrap();
@@ -394,7 +395,7 @@ fn test_db_delete() {
 /// writes applied.
 #[test]
 fn test_db_stats() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![put("a", "0"), put("p/1", "1")],
@@ -449,7 +450,7 @@ fn test_db_stats_without_the_size_of_the_files() {
 /// the first.
 #[test]
 fn test_db_read_commit_offset() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
         write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();

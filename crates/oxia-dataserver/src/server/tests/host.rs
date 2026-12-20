@@ -17,12 +17,10 @@ use super::*;
 
 #[test]
 fn test_server_start_on_runs_on_its_host() {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    let network = Rc::new(Network::default());
-    simulation.block_on(async {
-        let leader_host = TestHost::new(&network, simulation.node());
-        let follower_host = TestHost::new(&network, simulation.node());
+    dst::test_allowing(REAL_CALLS, |runtime| async move {
+        let network = Rc::new(Network::default());
+        let leader_host = TestHost::new(&network, &runtime);
+        let follower_host = TestHost::new(&network, &runtime);
         let leader = Server::start_on(&leader_host, host_options(2))
             .await
             .unwrap();
@@ -96,23 +94,21 @@ fn test_server_start_on_runs_on_its_host() {
         drop((leader_client, follower_client, public_client));
         leader.close().await;
         follower.close().await;
+        assert!(
+            TestHost::manifest_written(&network),
+            "each server wrote its MANIFEST on its disk"
+        );
     });
-    assert!(
-        TestHost::manifest_written(&network),
-        "each server wrote its MANIFEST on its disk"
-    );
 }
 
 #[test]
 fn test_server_start_on_refuses_authentication_on_a_port() {
-    let simulation = Simulation::new(1);
-    let network = Rc::new(Network::default());
-    let host = TestHost::new(&network, simulation.node());
-    let mut options = host_options(1);
-    options.server.internal.auth.provider = PROVIDER_OIDC.to_owned();
-    let error = simulation
-        .block_on(Server::start_on(&host, options))
-        .unwrap_err();
+    let error = dst::run_allowing(REAL_CALLS, async |runtime| {
+        let host = TestHost::new(&Rc::default(), &runtime);
+        let mut options = host_options(1);
+        options.server.internal.auth.provider = PROVIDER_OIDC.to_owned();
+        Server::start_on(&host, options).await.unwrap_err()
+    });
     assert!(matches!(error, StartError::Unsupported(_)), "{error}");
     assert_eq!(
         error.to_string(),
@@ -122,38 +118,25 @@ fn test_server_start_on_refuses_authentication_on_a_port() {
 
 #[test]
 fn test_server_start_on_fails_as_its_host() {
-    let simulation = Simulation::new(1);
-    let network = Rc::new(Network::default());
-    let host = TestHost::new(&network, simulation.node());
-    let mut options = host_options(1);
-    options.server.public.bind_address = "refused:0".to_owned();
-    let error = simulation
-        .block_on(Server::start_on(&host, options))
-        .unwrap_err();
-    assert!(matches!(error, StartError::Bind(_)), "{error}");
+    dst::test_allowing(REAL_CALLS, |runtime| async move {
+        let network = Rc::new(Network::default());
+        let host = TestHost::new(&network, &runtime);
+        let mut options = host_options(1);
+        options.server.public.bind_address = "refused:0".to_owned();
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Bind(_)), "{error}");
 
-    let host = TestHost::new(&network, simulation.node());
-    host.fs.fail_at(1);
-    let error = simulation
-        .block_on(Server::start_on(&host, host_options(1)))
-        .unwrap_err();
-    assert!(matches!(error, StartError::Snapshots(_)), "{error}");
+        let host = TestHost::new(&network, &runtime);
+        host.fs.fail_at(1);
+        let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
+        assert!(matches!(error, StartError::Snapshots(_)), "{error}");
+    });
 }
 
-#[test]
-fn test_server_start_on_fails_when_its_cores_crash() {
-    let simulation = Simulation::new(1);
-    let network = Rc::new(Network::default());
-    let mut host = TestHost::new(&network, simulation.node());
-    let cores = simulation.node();
-    cores.crash();
-    host.cores = Some(cores);
-    let error = simulation
-        .block_on(Server::start_on(&host, host_options(1)))
-        .unwrap_err();
-    assert!(matches!(error, StartError::Stopped), "{error}");
-    assert_eq!(error.to_string(), "a core stopped as the server started");
-}
+/// The calls of the real machine that a server makes as it starts, which its
+/// simulated tests let it make: the validation of its options stats its
+/// directories, as Go's does, through std, which compio-sim doesn't simulate.
+const REAL_CALLS: &[&str] = &["stat"];
 
 fn host_options(cores: usize) -> Options {
     let mut options = Options::default();
@@ -249,21 +232,17 @@ impl Listener for MemoryListener {
 
 struct TestHost {
     network: Rc<Network>,
-    node: Node,
-    cores: Option<Node>,
-    control: Cell<bool>,
+    runtime: Runtime,
     fs: SimFs,
 }
 
 impl TestHost {
-    fn new(network: &Rc<Network>, node: Node) -> TestHost {
+    fn new(network: &Rc<Network>, runtime: &Runtime) -> TestHost {
         let fs = SimFs::new();
         network.disks.borrow_mut().push(fs.clone());
         TestHost {
             network: Rc::clone(network),
-            node,
-            cores: None,
-            control: Cell::new(false),
+            runtime: runtime.clone(),
             fs,
         }
     }
@@ -287,7 +266,7 @@ impl Host for TestHost {
         Rc::clone(&self.network) as Rc<dyn Dialer>
     }
 
-    fn bind(
+    async fn bind(
         &self,
         name: &str,
         bind_address: &str,
@@ -304,9 +283,6 @@ impl Host for TestHost {
     }
 
     fn runtime(&self) -> Runtime {
-        match &self.cores {
-            Some(cores) if self.control.replace(true) => cores.runtime(),
-            _ => self.node.runtime(),
-        }
+        self.runtime.clone()
     }
 }

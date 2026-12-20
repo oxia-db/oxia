@@ -33,15 +33,17 @@ use crate::controller::lead::tests::{
 };
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
+use oxia_runtime::dst;
+
 use crate::db::tests::{
-    NAMESPACE, get, get_value, index, notification_batch, notification_keys, put, put_statuses,
-    puts, simulate, stored_value, text, write_with,
+    NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,
+    put_statuses, puts, simulate, stored_value, text, write_with,
 };
 use crate::db::{Db, filter_db_for_split};
 
 #[test]
 fn test_split_child_session_created_during_catch_up() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let session_id = 10;
         let mid = u32::MAX / 2;
@@ -98,14 +100,15 @@ fn test_split_child_session_created_during_catch_up() {
 
 #[test]
 fn test_split_child_record_internal_keys_follow_partition_key() {
-    let mid = u32::MAX / 2;
-    let partition_key = "pk-7";
-    let session_id = 1;
-    let records: Vec<String> = (0..20)
-        .map(|i| format!("{partition_key}/rec-{i:06}"))
-        .collect();
-    for child in [(0, mid), (mid + 1, u32::MAX)] {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let mid = u32::MAX / 2;
+        let partition_key = "pk-7";
+        let session_id = 1;
+        let records: Vec<String> = (0..20)
+            .map(|i| format!("{partition_key}/rec-{i:06}"))
+            .collect();
+        for child in [(0, mid), (mid + 1, u32::MAX)] {
+            let stores = Stores::new(runtime.clone(), false);
             let child = HashRange {
                 min: child.0,
                 max: child.1,
@@ -150,8 +153,8 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
                 }
             }
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// A put without a session deletes the shadow key of the record that it
@@ -164,85 +167,86 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
 /// commits.
 #[test]
 fn test_session_update_operation_callback_on_put() {
-    let other = SESSION_ID - 1;
-    let record = |session_id| StorageEntry {
-        value: b"value".to_vec(),
-        session_id,
-        ..Default::default()
-    };
-    let delete = |id| Write::Delete(shadow_of(id, KEY));
-    let write = |id| Write::Put(shadow_of(id, KEY));
-    // The sessions that exist, the session of the put, the entry of the
-    // record that it replaces, its status and its writes
-    let cases = [
-        ("new", vec![], None, None, Status::OK, vec![]),
-        (
-            "over persistent",
-            vec![],
-            None,
-            Some(record(None)),
-            Status::OK,
-            vec![],
-        ),
-        (
-            "over ephemeral",
-            vec![],
-            None,
-            Some(record(Some(SESSION_ID))),
-            Status::OK,
-            vec![delete(SESSION_ID)],
-        ),
-        (
-            "ephemeral, session ended",
-            vec![other],
-            Some(SESSION_ID),
-            None,
-            Status::SESSION_DOES_NOT_EXIST,
-            vec![],
-        ),
-        (
-            "ephemeral over another session's, session ended",
-            vec![other],
-            Some(SESSION_ID),
-            Some(record(Some(other))),
-            Status::SESSION_DOES_NOT_EXIST,
-            vec![],
-        ),
-        (
-            "ephemeral",
-            vec![SESSION_ID],
-            Some(SESSION_ID),
-            None,
-            Status::OK,
-            vec![write(SESSION_ID)],
-        ),
-        (
-            "ephemeral over persistent",
-            vec![SESSION_ID],
-            Some(SESSION_ID),
-            Some(record(None)),
-            Status::OK,
-            vec![write(SESSION_ID)],
-        ),
-        (
-            "ephemeral over its session's",
-            vec![SESSION_ID],
-            Some(SESSION_ID),
-            Some(record(Some(SESSION_ID))),
-            Status::OK,
-            vec![delete(SESSION_ID), write(SESSION_ID)],
-        ),
-        (
-            "ephemeral over another session's",
-            vec![other, SESSION_ID],
-            Some(SESSION_ID),
-            Some(record(Some(other))),
-            Status::OK,
-            vec![delete(other), write(SESSION_ID)],
-        ),
-    ];
-    for (name, sessions, session_id, existing, status, writes) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let other = SESSION_ID - 1;
+        let record = |session_id| StorageEntry {
+            value: b"value".to_vec(),
+            session_id,
+            ..Default::default()
+        };
+        let delete = |id| Write::Delete(shadow_of(id, KEY));
+        let write = |id| Write::Put(shadow_of(id, KEY));
+        // The sessions that exist, the session of the put, the entry of the
+        // record that it replaces, its status and its writes
+        let cases = [
+            ("new", vec![], None, None, Status::OK, vec![]),
+            (
+                "over persistent",
+                vec![],
+                None,
+                Some(record(None)),
+                Status::OK,
+                vec![],
+            ),
+            (
+                "over ephemeral",
+                vec![],
+                None,
+                Some(record(Some(SESSION_ID))),
+                Status::OK,
+                vec![delete(SESSION_ID)],
+            ),
+            (
+                "ephemeral, session ended",
+                vec![other],
+                Some(SESSION_ID),
+                None,
+                Status::SESSION_DOES_NOT_EXIST,
+                vec![],
+            ),
+            (
+                "ephemeral over another session's, session ended",
+                vec![other],
+                Some(SESSION_ID),
+                Some(record(Some(other))),
+                Status::SESSION_DOES_NOT_EXIST,
+                vec![],
+            ),
+            (
+                "ephemeral",
+                vec![SESSION_ID],
+                Some(SESSION_ID),
+                None,
+                Status::OK,
+                vec![write(SESSION_ID)],
+            ),
+            (
+                "ephemeral over persistent",
+                vec![SESSION_ID],
+                Some(SESSION_ID),
+                Some(record(None)),
+                Status::OK,
+                vec![write(SESSION_ID)],
+            ),
+            (
+                "ephemeral over its session's",
+                vec![SESSION_ID],
+                Some(SESSION_ID),
+                Some(record(Some(SESSION_ID))),
+                Status::OK,
+                vec![delete(SESSION_ID), write(SESSION_ID)],
+            ),
+            (
+                "ephemeral over another session's",
+                vec![other, SESSION_ID],
+                Some(SESSION_ID),
+                Some(record(Some(other))),
+                Status::OK,
+                vec![delete(other), write(SESSION_ID)],
+            ),
+        ];
+        for (name, sessions, session_id, existing, status, writes) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
             let sessions: Vec<_> = sessions.into_iter().map(session_of).collect();
             let records: Vec<_> = sessions.iter().map(|key| (&key[..], &b""[..])).collect();
@@ -253,14 +257,14 @@ fn test_session_update_operation_callback_on_put() {
             let result = session_on_put(&mut batch, &put, existing.as_ref(), Features::NONE).await;
             assert_eq!(result.unwrap(), status, "{name}");
             assert_writes(&kv, &batch, &writes, name);
-        });
-    }
+        }
+    });
 }
 
 /// A put fails when the read of its session fails.
 #[test]
 fn test_session_update_operation_callback_on_put_fails_when_read_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         put_records(&kv, &[(&session_of(SESSION_ID), b"")]).await;
         kv.flush().await.unwrap();
@@ -286,7 +290,7 @@ fn test_session_update_operation_callback_on_put_fails_when_read_fails() {
 #[test]
 fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
     for (name, enabled) in [("FeatureEnabled", true), ("FeatureDisabled", false)] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
             put_records(&kv, &[(&session_of(SESSION_ID), b"")]).await;
             let existing = StorageEntry {
@@ -319,7 +323,7 @@ fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
 #[test]
 fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
-        simulate(async |stores| {
+        compute(false, async move |stores| {
             let db = stores.open(Encoder::Hierarchical).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
@@ -358,7 +362,7 @@ fn test_session_shadow_skip_same_session_checksum() {
 /// key escaped. The deletion of a persistent one writes nothing.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
         let ephemeral = StorageEntry {
             session_id: Some(SESSION_ID),
@@ -388,28 +392,29 @@ fn test_session_update_operation_callback_on_delete_with_entry() {
 /// the indexes of the records go with them. The other sessions keep theirs.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session() {
-    let other = SESSION_ID + 1;
-    let index_entry = text(&index_key_of(b"/e", "idx", "e"));
-    let shadow_above_slash = text(&shadow_of(SESSION_ID, b"e"));
-    let natural_sorting = Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING;
-    let cleanup = Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP;
-    // The features, the keys that the end of the session leaves of its own,
-    // and the keys that it notifies
-    let cases = [
-        (
-            vec![],
-            vec!["", &index_entry, &shadow_above_slash, "e"],
-            vec!["/e"],
-        ),
-        (
-            vec![natural_sorting],
-            vec!["", &index_entry],
-            vec!["/e", "e"],
-        ),
-        (vec![natural_sorting, cleanup], vec![""], vec!["/e", "e"]),
-    ];
-    for (features, left, notified) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let other = SESSION_ID + 1;
+        let index_entry = text(&index_key_of(b"/e", "idx", "e"));
+        let shadow_above_slash = text(&shadow_of(SESSION_ID, b"e"));
+        let natural_sorting = Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING;
+        let cleanup = Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP;
+        // The features, the keys that the end of the session leaves of its own,
+        // and the keys that it notifies
+        let cases = [
+            (
+                vec![],
+                vec!["", &index_entry, &shadow_above_slash, "e"],
+                vec!["/e"],
+            ),
+            (
+                vec![natural_sorting],
+                vec!["", &index_entry],
+                vec!["/e", "e"],
+            ),
+            (vec![natural_sorting, cleanup], vec![""], vec!["/e", "e"]),
+        ];
+        for (features, left, notified) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             for &feature in &features {
                 db.enable_feature(feature);
@@ -451,8 +456,8 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
             let batch = notification_batch(&db, 1).await.unwrap();
             assert_eq!(notification_keys(&batch), notified, "{context}");
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// The end of a session fails when a read of the store fails: the scan of its
@@ -462,7 +467,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
 /// no Rust path, since a batch fails only when it commits.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         // The record in a table of its own, which the scan doesn't read
         let record = StorageEntry {
@@ -504,7 +509,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_
 /// the end of the session fails rather than leave the record behind.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let session = session_of(SESSION_ID);
         let shadow = [&session[..], b"/%zz"].concat();
@@ -529,7 +534,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_malforme
 /// entries behind.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_fails_on_damaged_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let session = session_of(SESSION_ID);
         let shadow = shadow_of(SESSION_ID, b"/a");
@@ -556,7 +561,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_fails_on_damaged_
 /// write in turn, from a cache that is empty.
 #[test]
 fn test_session_delete_shadow_keys_read_failure() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;
         let session = session_of(SESSION_ID);
         let shadows = [shadow_of(SESSION_ID, b"/a"), shadow_of(SESSION_ID, b"/b")];

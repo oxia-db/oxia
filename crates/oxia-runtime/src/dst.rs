@@ -49,8 +49,7 @@ pub const CHECK_DETERMINISM_ENV: &str = "OXIA_SIM_CHECK_DETERMINISM";
 /// Runs the async test `body` with the runtime of its core: once on compio, or
 /// under `--cfg compio_sim` once per seed on compio-sim, in virtual time.
 ///
-/// The body runs as a spawned task, which is polled only when woken, so that a
-/// lost wake shows. A seed of compio-sim that still runs after an hour of virtual
+/// A seed of compio-sim that still runs after an hour of virtual
 /// time fails: a timer keeps it going.
 ///
 /// # Panics
@@ -60,22 +59,131 @@ pub const CHECK_DETERMINISM_ENV: &str = "OXIA_SIM_CHECK_DETERMINISM";
 pub fn test<F, Fut>(body: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
-    Fut: Future<Output = ()> + 'static,
+    Fut: Future<Output = ()>,
 {
     #[cfg(not(compio_sim))]
-    Runtime::block_on_compio(|runtime| runtime.spawn(body(runtime.clone())))
-        .expect("compio starts");
+    Runtime::block_on_compio(body).expect("compio starts");
     #[cfg(compio_sim)]
-    run_seeds(test_name::<F>(), &SimTest(body));
+    run_seeds(test_name::<F>(), &SimTest { body, allowed: &[] });
+}
+
+/// Runs the async test `body` as [`test()`] does, where compio-sim lets it make
+/// the calls `allowed` of the real machine, by their names in compio-sim's
+/// `escape` module, such as `stat`: the run fails at any other call that goes
+/// around the simulation, as in [`test()`].
+///
+/// # Panics
+///
+/// As [`test()`].
+pub fn test_allowing<F, Fut>(allowed: &'static [&'static str], body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    #[cfg(not(compio_sim))]
+    {
+        let _ = allowed;
+        Runtime::block_on_compio(body).expect("compio starts");
+    }
+    #[cfg(compio_sim)]
+    run_seeds(test_name::<F>(), &SimTest { body, allowed });
+}
+
+/// Runs `body` once and returns its output, for a test that returns what it
+/// computes, or whose body can run only once: on compio in a normal build, and
+/// under `--cfg compio_sim` in a simulation of the first seed that [`test()`]
+/// would run.
+///
+/// # Panics
+///
+/// With the panic of `body`, or if the simulation fails.
+pub fn run<F, Fut>(body: F) -> Fut::Output
+where
+    F: FnOnce(Runtime) -> Fut,
+    Fut: Future,
+{
+    run_allowing(&[], body)
+}
+
+/// Runs `body` once as [`run()`] does, where compio-sim lets it make the calls
+/// `allowed` of the real machine, as [`test_allowing`] does.
+///
+/// # Panics
+///
+/// As [`run()`].
+pub fn run_allowing<F, Fut>(allowed: &'static [&'static str], body: F) -> Fut::Output
+where
+    F: FnOnce(Runtime) -> Fut,
+    Fut: Future,
+{
+    #[cfg(not(compio_sim))]
+    {
+        let _ = allowed;
+        Runtime::block_on_compio(body).expect("compio starts")
+    }
+    #[cfg(compio_sim)]
+    {
+        let mut sim = compio_sim::Builder::new()
+            .seed(seeds().start)
+            .time_limit(TIME_LIMIT)
+            .wall_clock(crate::time::start_date())
+            .escapes(escapes(allowed))
+            .build()
+            .expect("the simulation starts");
+        sim.block_on(async { body(Runtime::compio()).await })
+            .expect("the simulation runs")
+    }
 }
 
 /// The name of the test whose body is the closure `F`: its type's path without
 /// the crate and the closures, e.g. `time::jitter::tests::test_jitter` for
 /// `oxia_common::time::jitter::tests::test_jitter::{{closure}}`.
+///
+/// A fixture that wraps the closure of the test is generic over it, so the
+/// type of the fixture's closure holds the test's as its last closure argument:
+/// `db::tests::get::test_get` for `oxia_dataserver::db::tests::simulate<(),
+/// oxia_dataserver::db::tests::get::test_get::{{closure}}>::{{closure}}`.
 #[cfg_attr(not(any(test, compio_sim)), expect(dead_code))]
 fn test_name<F>() -> &'static str {
-    let path = std::any::type_name::<F>().trim_end_matches("::{{closure}}");
+    closure_path(std::any::type_name::<F>())
+}
+
+/// The path of the closure type `name`, through the fixtures that wrap it.
+#[cfg_attr(not(any(test, compio_sim)), expect(dead_code))]
+fn closure_path(name: &str) -> &str {
+    if let Some(argument) = last_closure_argument(name) {
+        return closure_path(argument);
+    }
+    let path = name.trim_end_matches("::{{closure}}");
     path.split_once("::").map_or(path, |(_, rest)| rest)
+}
+
+/// The last generic argument of `name` that is a closure, if any.
+#[cfg_attr(not(any(test, compio_sim)), expect(dead_code))]
+fn last_closure_argument(name: &str) -> Option<&str> {
+    let (open, close) = (name.find('<')?, name.rfind('>')?);
+    let mut depth = 0_usize;
+    let mut start = open + 1;
+    let mut closure = None;
+    for (i, c) in name
+        .char_indices()
+        .take_while(|&(i, _)| i <= close)
+        .skip(start)
+    {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' if depth > 0 => depth -= 1,
+            ',' | '>' if depth == 0 => {
+                let argument = name[start..i].trim();
+                if argument.ends_with("{{closure}}") {
+                    closure = Some(argument);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    closure
 }
 
 /// A seed of compio-sim still running after this much virtual time fails:
@@ -147,28 +255,41 @@ fn env<'a>(oxia: &'a str, compio: &'a str) -> Option<(&'a str, String)> {
         .find_map(|name| std::env::var(name).ok().map(|value| (name, value)))
 }
 
+/// What compio-sim does at a call of the real machine: fails the run, unless
+/// the call is one of `allowed`.
+#[cfg(compio_sim)]
+fn escapes(allowed: &[&'static str]) -> compio_sim::Escapes {
+    allowed
+        .iter()
+        .fold(compio_sim::Escapes::fail(), |escapes, call| {
+            escapes.allow(call)
+        })
+}
+
 /// A test body on compio-sim.
 #[cfg(compio_sim)]
-struct SimTest<F>(F);
+struct SimTest<F> {
+    body: F,
+    /// The calls of the real machine that the body may make.
+    allowed: &'static [&'static str],
+}
 
 #[cfg(compio_sim)]
 impl<F, Fut> compio_sim::runner::Test for SimTest<F>
 where
     F: Fn(Runtime) -> Fut,
-    Fut: Future<Output = ()> + 'static,
+    Fut: Future<Output = ()>,
 {
     fn configure(&self, builder: &mut compio_sim::Builder) {
         // std's clock reads the date that the runtimes give
         builder
             .time_limit(TIME_LIMIT)
-            .wall_clock(crate::sim::start_date());
+            .wall_clock(crate::time::start_date())
+            .escapes(escapes(self.allowed));
     }
 
     fn run(&self, sim: &mut compio_sim::Sim) -> Result<(), compio_sim::Error> {
-        sim.block_on(async {
-            let runtime = Runtime::compio();
-            runtime.spawn((self.0)(runtime.clone())).await;
-        })
+        sim.block_on(async { (self.body)(Runtime::compio()).await })
     }
 }
 

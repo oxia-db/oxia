@@ -21,15 +21,16 @@ use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_runtime::dst;
 
 use super::*;
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
-    let cluster = Cluster::new(1, 3, NonZeroUsize::new(2).unwrap());
-    assert_eq!(cluster.len(), 3);
-    assert!(!cluster.is_empty());
-    cluster.block_on(async {
+    dst::test_allowing(REAL_CALLS, |_| async {
+        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
+        assert_eq!(cluster.len(), 3);
+        assert!(!cluster.is_empty());
         for i in 0..cluster.len() {
             cluster.start(i).await.unwrap();
         }
@@ -37,19 +38,20 @@ fn test_cluster_starts_its_servers_on_the_network() {
             assert_eq!(health(&cluster, &cluster.internal_address(i)).await, Ok(()));
             assert_eq!(health(&cluster, &cluster.public_address(i)).await, Ok(()));
         }
+        let ip = cluster.machine(2).ip();
+        assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
+        assert_eq!(cluster.public_address(2), format!("{ip}:6648"));
+        assert_eq!(
+            format!("{cluster:?}"),
+            "Cluster { running: [true, true, true], .. }"
+        );
     });
-    assert_eq!(cluster.internal_address(2), "10.0.0.3:6649");
-    assert_eq!(cluster.public_address(0), "10.0.0.1:6648");
-    assert_eq!(
-        format!("{cluster:?}"),
-        "Cluster { now: Instant(0ns), running: [true, true, true], .. }"
-    );
 }
 
 #[test]
 fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
-    let cluster = Cluster::new(1, 1, NonZeroUsize::MIN);
-    cluster.block_on(async {
+    dst::test_allowing(REAL_CALLS, |_| async {
+        let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         cluster.crash(0);
         assert!(!cluster.is_running(0));
@@ -69,15 +71,29 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
 
 #[test]
 fn test_cluster_start_fails_as_the_server() {
-    let cluster = Cluster::new(1, 2, NonZeroUsize::MIN);
-    cluster.block_on(async {
+    dst::test_allowing(REAL_CALLS, |_| async {
+        let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.fs(0).fail_at(1);
         let error = cluster.start(0).await.unwrap_err();
         assert!(matches!(error, StartError::Snapshots(_)), "{error}");
         assert!(!cluster.is_running(0));
 
+        // The port taken on the server's machine, by another process
         let taken = cluster.internal_address(1).parse().unwrap();
-        let _taken = cluster.network().bind(taken, NonZeroUsize::MIN).unwrap();
+        let (bound, binding) = oneshot::channel();
+        let bound = Cell::new(Some(bound));
+        process::spawn_on(cluster.machine(1), "squatter", move || {
+            let bound = bound.take();
+            async move {
+                let listener = TcpListener::bind(taken, NonZeroUsize::MIN).await;
+                if let Some(bound) = bound {
+                    let _ = bound.send(());
+                }
+                let _listener = listener.unwrap();
+                pending::<()>().await;
+            }
+        });
+        binding.await.unwrap();
         let error = cluster.start(1).await.unwrap_err();
         assert!(matches!(error, StartError::Bind(_)), "{error}");
     });
@@ -86,18 +102,15 @@ fn test_cluster_start_fails_as_the_server() {
 #[test]
 #[should_panic(expected = "server 0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
-    let cluster = Cluster::new(1, 1, NonZeroUsize::MIN);
-    cluster.block_on(async {
+    dst::test_allowing(REAL_CALLS, |_| async {
+        let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let _ = cluster.start(0).await;
     });
 }
 
 async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
-    let dialer = cluster
-        .network()
-        .dialer(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 200)));
-    let pool = ClientPool::new(cluster.runtime(), None, None).with_dialer(dialer);
+    let pool = ClientPool::new(cluster.runtime(), None, None);
     let connection = pool.health_rpc(address)?;
     let timeout = Some(Duration::from_secs(30));
     let response = connection

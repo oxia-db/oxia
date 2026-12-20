@@ -189,7 +189,7 @@ fn test_follower_invalid_namespace_does_not_escape_data_dir() {
 fn test_follower_closes_database_on_wal_failure() {
     for with_records in [false, true] {
         for n in 1..=60 {
-            simulate(async |env| {
+            simulate(async move |env| {
                 if with_records {
                     env.follower_with_records().await.close().await.unwrap();
                 } else {
@@ -222,7 +222,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
         (KeySortingType::HIERARCHICAL, Encoder::Hierarchical),
         (KeySortingType::UNKNOWN, Encoder::Hierarchical),
     ] {
-        simulate(async |env| {
+        simulate(async move |env| {
             let options = NewTermOptions {
                 key_sorting: key_sorting.into(),
                 ..NewTermOptions::default()
@@ -319,7 +319,7 @@ fn test_follower_controller_rejects_requests_once_closed() {
 #[test]
 fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
     for call in 0..4 {
-        simulate(async |env| {
+        simulate(async move |env| {
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
             let lock = fc.rw_mutex.read().await;
@@ -351,35 +351,38 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
 
 #[test]
 fn test_follower_controller_delete_and_close_fail_when_the_files_fail() {
-    for delete_shard in [true, false] {
-        let mut failures = 0;
-        for n in 1.. {
-            let failed = simulate(async |env| {
-                let fc = env.replicating_follower().await;
-                append(&fc, 1, 0..1).await;
-                env.fs.fail_at(n);
-                let result = if delete_shard {
-                    delete(&fc, 1).await.map(|_| ())
-                } else {
-                    fc.close().await
+    dst_test(|runtime| async move {
+        for delete_shard in [true, false] {
+            let mut failures = 0;
+            for n in 1.. {
+                let failed = {
+                    let env = Env::sim(runtime.clone());
+                    let fc = env.replicating_follower().await;
+                    append(&fc, 1, 0..1).await;
+                    env.fs.fail_at(n);
+                    let result = if delete_shard {
+                        delete(&fc, 1).await.map(|_| ())
+                    } else {
+                        fc.close().await
+                    };
+                    env.fs.stop_failing();
+                    result.err()
                 };
-                env.fs.stop_failing();
-                result.err()
-            });
-            match failed {
-                Some(err) if delete_shard => {
-                    assert!(
-                        err.to_string().starts_with("delete follower failed: "),
-                        "{err}"
-                    );
-                    failures += 1;
+                match failed {
+                    Some(err) if delete_shard => {
+                        assert!(
+                            err.to_string().starts_with("delete follower failed: "),
+                            "{err}"
+                        );
+                        failures += 1;
+                    }
+                    Some(_) => failures += 1,
+                    None => break,
                 }
-                Some(_) => failures += 1,
-                None => break,
             }
+            assert!(failures > 0);
         }
-        assert!(failures > 0);
-    }
+    });
 }
 
 #[test]
@@ -564,25 +567,25 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
 
 #[test]
 fn test_follower_controller_close_reports_wal_close_error() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let fc = env.replicating_follower().await;
-            append(&fc, 1, 0..1).await;
-            env.fs.fail_at(1);
-            let err = fc.close().await.unwrap_err();
-            env.fs.stop_failing();
-            assert!(matches!(err, FollowerError::Wal(_)), "{err}");
-            fc.close().await.unwrap();
-        });
+    simulate(async move |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..1).await;
+        env.fs.fail_at(1);
+        let err = fc.close().await.unwrap_err();
+        env.fs.stop_failing();
+        assert!(matches!(err, FollowerError::Wal(_)), "{err}");
+        fc.close().await.unwrap();
+        let logs = logs.lines("follower_controller");
+        let closed = |line: &&String| line.contains("Follower controller closed");
+        assert!(
+            logs.iter()
+                .filter(closed)
+                .all(|line| line.contains("Follower controller closed with error")),
+            "{logs:#?}"
+        );
+        assert_eq!(logs.iter().filter(closed).count(), 1, "{logs:#?}");
     });
-    let closed = |line: &&String| line.contains("Follower controller closed");
-    assert!(
-        logs.iter()
-            .filter(closed)
-            .all(|line| line.contains("Follower controller closed with error")),
-        "{logs:#?}"
-    );
-    assert_eq!(logs.iter().filter(closed).count(), 1, "{logs:#?}");
 }
 
 #[test]

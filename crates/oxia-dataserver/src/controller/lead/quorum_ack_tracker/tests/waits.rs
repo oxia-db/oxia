@@ -237,6 +237,7 @@ fn test_quorum_ack_tracker_callbacks_off_the_ack_path() {
 }
 
 #[test]
+#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_quorum_ack_tracker_close_waits_for_in_flight_callback() {
     let mut in_flight = 0;
     for n in 1..=30 {

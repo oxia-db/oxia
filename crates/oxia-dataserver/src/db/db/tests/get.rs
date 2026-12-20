@@ -17,7 +17,7 @@ use super::*;
 /// A get returns the client identity of the put, with the value or without.
 #[test]
 fn test_db_get_client_identity() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             partition_key: Some(b"pk".to_vec()),
@@ -41,7 +41,7 @@ fn test_db_get_client_identity() {
 
 #[test]
 fn test_db_get_leaves_out_an_empty_value() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("empty", ""), put("full", "v")]);
         write(&db, &request, 0).await.unwrap();
@@ -83,7 +83,7 @@ fn test_db_floor_ceiling() {
         ("d", [Some("d"), Some("d"), Some("d"), Some("c"), Some("e")]),
         ("e", [Some("e"), Some("e"), Some("e"), Some("d"), None]),
     ];
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let request = puts(records.map(|(key, value)| put(key, value)).to_vec());
         write(&db, &request, 0).await.unwrap();
@@ -121,7 +121,7 @@ fn test_db_floor_ceiling() {
 /// A get with a comparison type that doesn't exist fails.
 #[test]
 fn test_db_get_unsupported_comparison_type() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
 
@@ -139,7 +139,7 @@ fn test_db_get_unsupported_comparison_type() {
 /// A get of a record that doesn't decode fails.
 #[test]
 fn test_db_get_fails_on_corrupted_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &[0xff]).await;
 
@@ -157,7 +157,7 @@ fn test_db_get_fails_on_corrupted_record() {
 /// the caller keeps one for its gets (D39). Not in the Go tests.
 #[test]
 fn test_db_get_reuses_response() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let identity = PutRequest {
             client_identity: Some(b"client".to_vec()),

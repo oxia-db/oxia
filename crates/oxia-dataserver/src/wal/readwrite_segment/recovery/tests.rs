@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Fs};
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::ReadOnlySegment;
 use crate::wal::WalError;
 use crate::wal::codec::Codec;
@@ -24,7 +27,7 @@ use crate::wal::readwrite_segment::tests::fixtures::{IDX, TXN, open};
 use crate::wal::segment_config::SCAN_CHUNK;
 use crate::wal::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, corrupt_payload, create_file,
-    entry_position, file_bytes, poke, read_text, simulate,
+    entry_position, file_bytes, poke, read_text,
 };
 
 /// A record above the commit offset that a crash left cut short, or with
@@ -36,7 +39,8 @@ use crate::wal::segment_config::tests::{
 fn test_read_write_segment_broken_data() {
     for (field, expected) in [(0, "Overflow"), (4, "Corrupted")] {
         for commit_offset in [1, 2] {
-            simulate(async |fs| {
+            dst::test(|_| async move {
+                let fs = SimFs::new();
                 let context = format!("field at {field}, commit offset {commit_offset}");
                 let rw = open(&fs, 0, 1024, Some(commit_offset)).await;
                 for i in 0..3 {
@@ -91,7 +95,8 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
         ("corrupted size", Codec::V2, true),
         ("v1 corrupted size", Codec::V1, true),
     ] {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
             if codec == Codec::V1 {
                 // A file with the V1 extension selects the V1 codec
@@ -138,7 +143,8 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
 fn test_read_write_segment_open_logs_discarded_data() {
     let position = entry_position(Codec::V2, 0, 3);
     let logs = capture_logs(|| {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             let rw = open(&fs, 0, 1024, Some(2)).await;
             append_entries(&rw, 0..6);
             rw.close().await.unwrap();
@@ -170,7 +176,8 @@ fn test_read_write_segment_open_logs_discarded_data() {
 /// the sync only.
 #[test]
 fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, Some(1)).await;
         append_entries(&rw, 0..4);
         rw.close().await.unwrap();
@@ -220,7 +227,8 @@ fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
 /// segment.
 #[test]
 fn test_read_write_segment_zeroes_discarded_tail_across_chunks() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let size = 3 * SCAN_CHUNK as u32;
         let rw = open(&fs, 0, size, Some(0)).await;
         append_entries(&rw, 0..3);
@@ -248,7 +256,8 @@ fn test_read_write_segment_zeroes_discarded_tail_across_chunks() {
 /// before the close that rewrites it would leave it next to newer records.
 #[test]
 fn test_read_write_segment_reopen_removes_stale_index() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 128 * 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         rw.close().await.unwrap();
@@ -272,8 +281,8 @@ fn test_read_write_segment_reopen_removes_stale_index() {
 /// doesn't fail.
 #[test]
 fn test_read_write_segment_open_fails_when_segment_file_cannot_be_statted() {
-    simulate(async |fs| {
-        let fs = FaultFs::new(fs, TXN, Fault::Len);
+    dst::test(|_| async move {
+        let fs = FaultFs::new(SimFs::new(), TXN, Fault::Len);
         let err = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
             .await
             .unwrap_err();

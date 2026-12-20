@@ -18,7 +18,7 @@ use super::*;
 /// see the operations before them in the write.
 #[test]
 fn test_db_simple() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![
@@ -94,7 +94,7 @@ fn test_db_simple() {
 /// notifications read, under the labels of its shard.
 #[test]
 fn test_db_records_its_metrics() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = Db::open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural))
             .await
             .unwrap();
@@ -146,7 +146,7 @@ fn test_db_records_its_metrics() {
 
 #[test]
 fn test_db_same_key_mutations() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let (t0, t1) = (1000, 2000);
         let request = puts(vec![put("k1", "v0")]);
@@ -224,7 +224,7 @@ fn test_db_same_key_mutations() {
 
 #[test]
 fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let key = "/runs/r/notification/key-00004944";
         write(&db, &puts(vec![put(key, "v0")]), 0).await.unwrap();
@@ -256,7 +256,7 @@ fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
 #[test]
 fn test_db_random_writes_match_a_model() {
     for (seed, encoder) in [(1, Encoder::Hierarchical), (2, Encoder::Natural)] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let mut random = Lcg(seed);
             let key = |index: u64| format!("/runs/r/notification/key-{index:08}");
             let mut model = std::collections::BTreeMap::<String, i64>::new();
@@ -323,7 +323,7 @@ fn test_db_random_writes_match_a_model() {
 /// modification.
 #[test]
 fn test_db_version_id() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("a", "1"), put("a", "2")]);
         let response = write(&db, &request, 0).await.unwrap();
@@ -344,7 +344,7 @@ fn test_db_version_id() {
 /// and takes the version id after its own.
 #[test]
 fn test_db_concurrent_writes() {
-    simulate_with_wal(async |stores| {
+    simulate_with_wal(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         stores.fs.pause_at(1);
         let (first, second) = (puts(vec![put("a", "0")]), puts(vec![put("a", "1")]));
@@ -384,7 +384,7 @@ fn test_db_concurrent_writes() {
 
 #[test]
 fn test_db_get_while_write_waits() {
-    simulate_with_wal(async |stores| {
+    simulate_with_wal(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let checksum = db.checksum();
@@ -410,7 +410,7 @@ fn test_db_get_while_write_waits() {
 /// the last write committed left them.
 #[test]
 fn test_db_version_id_with_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback::failure();
         let request = puts(vec![
@@ -442,7 +442,7 @@ fn test_db_version_id_with_error() {
 /// it sets takes none from the sequence of the others.
 #[test]
 fn test_db_override_version_id() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             override_version_id: Some(100),
@@ -536,7 +536,7 @@ fn test_db_ordered_writes() {
         ),
     ];
     for (name, enabled, with_op_index, expected_statuses, values) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             if enabled {
                 db.enable_feature(Feature::FEATURE_ORDERED_WRITES);

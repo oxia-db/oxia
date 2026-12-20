@@ -15,8 +15,14 @@
 //! What the tests of the crate share.
 
 use std::cell::Cell;
+use std::future::Future;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+
+use oxia_runtime::{Runtime, dst};
+use tracing::subscriber::DefaultGuard;
+
+use crate::db::tests::Logs;
 
 /// Taken to read by the tests that open a store on disk, and to write by the
 /// start of a process.
@@ -81,14 +87,78 @@ pub(crate) fn output(command: &mut Command) -> Output {
 /// test already set where they go: their fields are evaluated, as in a server
 /// that logs them.
 pub(crate) fn logged<T>(run: impl FnOnce() -> T) -> T {
-    if !tracing::dispatcher::get_default(|current| {
+    let _logged = log_to_nowhere();
+    run()
+}
+
+/// Runs the async test `body` through [`dst::test`], with its logs written to
+/// nowhere as in [`logged`]. compio-sim runs each seed on a thread of its own,
+/// so the body sets where the logs go, on the thread that runs its tasks.
+pub(crate) fn dst_test<F, Fut>(body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    dst::test(|runtime| {
+        let body = body(runtime);
+        async move {
+            let _logged = log_to_nowhere();
+            body.await;
+        }
+    });
+}
+
+/// Writes the logs of this thread to nowhere, at the trace level, while the
+/// guard lives, unless a test already set where they go.
+fn log_to_nowhere() -> Option<DefaultGuard> {
+    let unset = tracing::dispatcher::get_default(|current| {
         current.is::<tracing::subscriber::NoSubscriber>()
-    }) {
-        return run();
+    });
+    unset.then(|| {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish(),
+        )
+    })
+}
+
+/// The logs of this thread at `level` and above, kept while it lives. Made in
+/// a test body, it keeps the logs of the body and of its tasks, which run on
+/// the thread of the seed.
+pub(crate) struct CapturedLogs {
+    logs: Logs,
+    _guard: DefaultGuard,
+    _other: tracing::Dispatch,
+}
+
+impl CapturedLogs {
+    pub(crate) fn new(level: tracing::Level) -> Self {
+        let other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(level)
+            .with_writer({
+                let logs = logs.clone();
+                move || logs.clone()
+            })
+            .finish();
+        CapturedLogs {
+            logs,
+            _guard: tracing::subscriber::set_default(subscriber),
+            _other: other,
+        }
     }
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .finish();
-    tracing::subscriber::with_default(subscriber, run)
+
+    /// The lines kept so far that contain `pattern`, without their indent.
+    pub(crate) fn lines(&self, pattern: &str) -> Vec<String> {
+        self.logs
+            .text()
+            .lines()
+            .filter(|line| line.contains(pattern))
+            .map(|line| line.trim_start().to_owned())
+            .collect()
+    }
 }

@@ -75,6 +75,9 @@ compio-dst-tls = { version = "=0.10.0-dst.1", default-features = false, features
 # compio_sim` only. Each of its versions works with one compio-dst; at
 # grpc-compio's version, which pins it.
 compio-sim = { version = "=0.2.1", default-features = false }
+# compio-sim's named failpoints (`buggify!`), for the library code: no
+# dependencies, and without `--cfg compio_sim` it compiles to `false`.
+compio-sim-buggify = "0.2.2"
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API

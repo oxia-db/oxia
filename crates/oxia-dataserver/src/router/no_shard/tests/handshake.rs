@@ -17,7 +17,7 @@ use std::path::Path;
 
 use h2::Reason;
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 use roble::sim::SimFs;
 use tracing::Level;
 
@@ -120,59 +120,51 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
 /// none refuses them, though each reads its inbox at times of its own.
 #[test]
 fn test_internal_handshake_binds_every_core_before_it_answers() {
-    for seed in 0..100 {
-        let simulation = Simulation::new(seed);
-        let runtime = simulation.runtime();
-        simulation.block_on(async {
-            let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
-            spawn_late(&runtime, tasks);
-            let mut clients = Vec::new();
-            for core in &cores {
-                clients.push(connect(&runtime, core.internal(None)).await);
-            }
-            assert_eq!(shake(&clients[0], "cluster-a").await, shaken(BOUND));
-            for client in &clients {
-                let (response, _send) = start(client, GET_INFO, &[ID], &[b""]).await;
-                let (_, (code, _, _)) = answer(response).await;
-                assert_eq!(code, "0", "seed {seed}");
-            }
-        });
-    }
+    dst::test(|runtime| async move {
+        let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
+        spawn_late(&runtime, tasks);
+        let mut clients = Vec::new();
+        for core in &cores {
+            clients.push(connect(&runtime, core.internal(None)).await);
+        }
+        assert_eq!(shake(&clients[0], "cluster-a").await, shaken(BOUND));
+        for client in &clients {
+            let (response, _send) = start(client, GET_INFO, &[ID], &[b""]).await;
+            let (_, (code, _, _)) = answer(response).await;
+            assert_eq!(code, "0");
+        }
+    });
 }
 
 /// Two handshakes at once, each on a core of its own: one binds the server,
 /// and the other finds it bound.
 #[test]
 fn test_internal_handshake_from_two_coordinators() {
-    for seed in 0..50 {
+    dst::test(|runtime| async move {
         for (other, found) in [("cluster-a", ALREADY_BOUND), ("cluster-b", MISMATCH)] {
-            let simulation = Simulation::new(seed);
-            let runtime = simulation.runtime();
-            simulation.block_on(async {
-                let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
-                spawn_late(&runtime, tasks);
-                let shakes = iter::zip(&cores, ["cluster-a", other]).map(|(core, id)| {
-                    runtime.spawn({
-                        let (runtime, router) = (runtime.clone(), core.internal(None));
-                        async move {
-                            let client = connect(&runtime, router).await;
-                            pause(&runtime).await;
-                            (id, shake(&client, id).await)
-                        }
-                    })
-                });
-                let shakes: Vec<_> = shakes.collect();
-                let mut answers = Vec::new();
-                for shake in shakes {
-                    answers.push(shake.await);
-                }
-                let first = answers.iter().position(|(_, a)| *a == shaken(BOUND));
-                let (id, _) = answers.remove(first.unwrap());
-                assert_eq!(answers[0].1, shaken(found), "seed {seed}");
-                assert_eq!(instance_ids(&cores), [Some(id); 3], "seed {seed}");
+            let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
+            spawn_late(&runtime, tasks);
+            let shakes = iter::zip(&cores, ["cluster-a", other]).map(|(core, id)| {
+                runtime.spawn({
+                    let (runtime, router) = (runtime.clone(), core.internal(None));
+                    async move {
+                        let client = connect(&runtime, router).await;
+                        pause(&runtime).await;
+                        (id, shake(&client, id).await)
+                    }
+                })
             });
+            let shakes: Vec<_> = shakes.collect();
+            let mut answers = Vec::new();
+            for shake in shakes {
+                answers.push(shake.await);
+            }
+            let first = answers.iter().position(|(_, a)| *a == shaken(BOUND));
+            let (id, _) = answers.remove(first.unwrap());
+            assert_eq!(answers[0].1, shaken(found));
+            assert_eq!(instance_ids(&cores), [Some(id); 3]);
         }
-    }
+    });
 }
 
 /// A coordinator that goes away in the middle of its handshake, as one does

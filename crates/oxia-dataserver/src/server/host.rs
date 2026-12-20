@@ -70,7 +70,7 @@ pub trait Host {
         name: &str,
         bind_address: &str,
         count: NonZeroUsize,
-    ) -> Result<Vec<Self::Listener>, grpc_server::StartError>;
+    ) -> impl Future<Output = Result<Vec<Self::Listener>, grpc_server::StartError>>;
 
     /// The runtime of one more thread of the server: the control thread's,
     /// then each core's.
@@ -123,8 +123,12 @@ impl Server {
     ///
     /// Those of [`try_new`](Self::try_new) but the threads', and `Unsupported` when the
     /// options ask for TLS or authentication on a port, which a host doesn't
-    /// serve. `Stopped` if a core stops as it starts, such as when the host
-    /// ends its task: the server has then stopped.
+    /// serve.
+    ///
+    /// # Panics
+    ///
+    /// If a core stops as it starts, which it can't: the cores run on the
+    /// host's runtimes, which run this start too, and end only with it.
     pub async fn start_on<H: Host>(
         host: &H,
         mut options: Options,
@@ -147,8 +151,8 @@ impl Server {
             .map_err(StartError::Snapshots)?;
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
-        let internal = host.bind("internal", &internal.bind_address, count)?;
-        let public = host.bind("public", &public.bind_address, count)?;
+        let internal = host.bind("internal", &internal.bind_address, count).await?;
+        let public = host.bind("public", &public.bind_address, count).await?;
         let public_port = public[0].local_addr().port();
         let internal_port = internal[0].local_addr().port();
         let storage = options.storage.clone();
@@ -207,10 +211,8 @@ impl Server {
         };
         let control = control.spawn(both(run, services));
         let tasks: Vec<_> = iter::once(control).chain(cores).collect();
-        if reported.await != Ok(true) {
-            drop(tasks);
-            return Err(StartError::Stopped);
-        }
+        let started = reported.await;
+        assert_eq!(started, Ok(true), "a core of a host stopped as it started");
         Ok(HostedServer {
             public_port,
             internal_port,

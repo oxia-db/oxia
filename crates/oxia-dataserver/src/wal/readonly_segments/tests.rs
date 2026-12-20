@@ -12,20 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(not(compio_sim))]
 use roble::FileFs;
 use roble::sim::SimFs;
 
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 
 use super::*;
 use crate::wal::ReadWriteSegment;
-use crate::wal::segment_config::tests::{DIR, Fault, FaultFs, INJECTED, create_file};
+use crate::wal::segment_config::tests::{Crash, DIR, Fault, FaultFs, INJECTED, crash, create_file};
 
 const ENTRIES: i64 = 3;
 
 #[test]
 fn test_read_only_segments_open_leaves_out_last_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         assert_eq!(group.get(0).await.unwrap().base_offset(), 0);
@@ -49,7 +51,8 @@ fn test_read_only_segments_open_leaves_out_last_segment() {
 
 #[test]
 fn test_read_only_segments_open_of_missing_directory() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let group = ReadOnlySegments::open(fs, runtime, Path::new("missing"))
             .await
             .unwrap();
@@ -62,7 +65,8 @@ fn test_read_only_segments_open_of_missing_directory() {
 
 #[test]
 fn test_read_only_segments_open_fails_when_directory_cannot_be_listed() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         fs.fail_at(1);
         let err = ReadOnlySegments::open(fs.clone(), runtime, Path::new(DIR))
             .await
@@ -77,7 +81,8 @@ fn test_read_only_segments_open_fails_when_directory_cannot_be_listed() {
 
 #[test]
 fn test_read_only_segments_open_fails_on_malformed_segment_name() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 1).await;
         create_file(&fs, &Path::new(DIR).join("x.txnx"), &[]).await;
         let err = ReadOnlySegments::open(fs.clone(), runtime, Path::new(DIR))
@@ -93,7 +98,8 @@ fn test_read_only_segments_open_fails_on_malformed_segment_name() {
 
 #[test]
 fn test_list_segments_finds_both_formats() {
-    simulate(async |fs, _| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         for name in ["10.txn", "10.idx", "2.txnx", "2.idxx", "7.txnx", "notes"] {
             create_file(&fs, &Path::new(DIR).join(name), &[]).await;
         }
@@ -106,7 +112,8 @@ fn test_list_segments_finds_both_formats() {
 
 #[test]
 fn test_read_only_segments_get_past_highest_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         assert!(matches!(
@@ -118,7 +125,8 @@ fn test_read_only_segments_get_past_highest_segment() {
 
 #[test]
 fn test_read_only_segments_get_fails_before_first_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         assert!(matches!(
@@ -130,7 +138,8 @@ fn test_read_only_segments_get_fails_before_first_segment() {
 
 #[test]
 fn test_read_only_segments_get_fails_when_file_is_missing() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         fs.remove(Path::new("wal/0.txnx")).await.unwrap();
@@ -142,7 +151,8 @@ fn test_read_only_segments_get_fails_when_file_is_missing() {
 
 #[test]
 fn test_read_only_segments_get_shares_open_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         let first = group.get(0).await.unwrap();
@@ -155,7 +165,8 @@ fn test_read_only_segments_get_shares_open_segment() {
 
 #[test]
 fn test_read_only_segments_get_concurrent_opens_share_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         fs.pause_at(1);
@@ -170,7 +181,8 @@ fn test_read_only_segments_get_concurrent_opens_share_segment() {
 
 #[test]
 fn test_read_only_segments_get_reports_close_of_duplicate() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let faulty = FaultFs::new(fs.clone(), "wal/0.txnx", Fault::Close);
         let group = ReadOnlySegments::open(faulty, runtime, Path::new(DIR))
@@ -185,7 +197,8 @@ fn test_read_only_segments_get_reports_close_of_duplicate() {
 
 #[test]
 fn test_read_only_segments_get_evicts_expired_segments() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         group.get(0).await.unwrap();
@@ -197,7 +210,8 @@ fn test_read_only_segments_get_evicts_expired_segments() {
 
 #[test]
 fn test_read_only_segments_get_evicts_lowest_segments() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 7).await;
         let group = open(&fs, &runtime).await;
         for i in 0..7 {
@@ -212,7 +226,8 @@ fn test_read_only_segments_get_evicts_lowest_segments() {
 
 #[test]
 fn test_read_only_segments_get_reports_eviction_failure() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let fs = FaultFs::new(fs, "wal/0.txnx", Fault::Close);
         let group = ReadOnlySegments::open(fs, runtime.clone(), Path::new(DIR))
@@ -231,7 +246,8 @@ fn test_read_only_segments_get_reports_eviction_failure() {
 
 #[test]
 fn test_read_only_segments_last_crc_reports_close_failure() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 7).await;
         let fs = FaultFs::new(fs, "wal/0.txnx", Fault::Close);
         let group = ReadOnlySegments::open(fs, runtime, Path::new(DIR))
@@ -247,7 +263,8 @@ fn test_read_only_segments_last_crc_reports_close_failure() {
 
 #[test]
 fn test_read_only_segments_last_crc() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         let next = ReadWriteSegment::open(fs.clone(), Path::new(DIR), ENTRIES, 1024, 0, None)
@@ -261,35 +278,40 @@ fn test_read_only_segments_last_crc() {
 
 #[test]
 fn test_read_only_segments_trim() {
-    simulate(async |fs, runtime| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 4).await;
-        let group = open(&fs, &runtime).await;
-        let mut called = false;
-        group
-            .trim(2 * ENTRIES + 1, current, async || {
-                called = true;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert!(called);
-        assert_eq!(segment_files(&fs).await, [6, 6, 9, 9, current, current]);
-        assert!(matches!(
-            group.get(ENTRIES).await,
-            Err(WalError::SegmentNotFound { .. })
-        ));
-        assert_eq!(
-            group.get(2 * ENTRIES).await.unwrap().base_offset(),
-            2 * ENTRIES
-        );
-        fs.crash();
+        crash(&fs, Crash::PowerLoss, move |fs, runtime| async move {
+            let group = open(&fs, &runtime).await;
+            let mut called = false;
+            group
+                .trim(2 * ENTRIES + 1, current, async || {
+                    called = true;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(called);
+            assert_eq!(segment_files(&fs).await, [6, 6, 9, 9, current, current]);
+            assert!(matches!(
+                group.get(ENTRIES).await,
+                Err(WalError::SegmentNotFound { .. })
+            ));
+            assert_eq!(
+                group.get(2 * ENTRIES).await.unwrap().base_offset(),
+                2 * ENTRIES
+            );
+            group
+        })
+        .await;
         assert_eq!(segment_files(&fs).await, [6, 6, 9, 9, current, current]);
     });
 }
 
 #[test]
 fn test_read_only_segments_trim_with_nothing_to_delete() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         group
@@ -305,7 +327,8 @@ fn test_read_only_segments_trim_with_nothing_to_delete() {
 
 #[test]
 fn test_read_only_segments_trim_fails_when_before_delete_fails() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         let err = group
@@ -319,7 +342,8 @@ fn test_read_only_segments_trim_fails_when_before_delete_fails() {
 
 #[test]
 fn test_read_only_segments_trim_at_current_segment_deletes_all_segments() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         group.trim(current, current, async || Ok(())).await.unwrap();
@@ -340,7 +364,8 @@ fn test_read_only_segments_trim_at_current_segment_deletes_all_segments() {
 
 #[test]
 fn test_read_only_segments_trim_skips_missing_files() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         fs.remove(Path::new("wal/0.txnx")).await.unwrap();
@@ -354,7 +379,8 @@ fn test_read_only_segments_trim_skips_missing_files() {
 
 #[test]
 fn test_read_only_segments_trim_reports_unremovable_file() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 3).await;
         let faulty = FaultFs::new(fs.clone(), "wal/0.idxx", Fault::Remove);
         let group = ReadOnlySegments::open(faulty, runtime, Path::new(DIR))
@@ -375,7 +401,8 @@ fn test_read_only_segments_trim_reports_unremovable_file() {
 
 #[test]
 fn test_read_only_segments_trim_reports_unlistable_segment() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         fs.fail_at(1);
@@ -393,7 +420,8 @@ fn test_read_only_segments_trim_reports_unlistable_segment() {
 
 #[test]
 fn test_read_only_segments_trim_reports_directory_sync_failure() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         let current = write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         fs.fail_at(7);
@@ -409,6 +437,7 @@ fn test_read_only_segments_trim_reports_directory_sync_failure() {
     });
 }
 
+#[cfg(not(compio_sim))]
 #[test]
 fn test_read_only_segments_trim_keeps_held_segment_readable() {
     let dir = TempDir::new("trim-held");
@@ -431,6 +460,7 @@ fn test_read_only_segments_trim_keeps_held_segment_readable() {
     });
 }
 
+#[cfg(not(compio_sim))]
 #[test]
 fn test_list_segments_of_missing_directory() {
     let dir = TempDir::new("missing");
@@ -444,7 +474,8 @@ fn test_list_segments_of_missing_directory() {
 
 #[test]
 fn test_read_only_segments_pop_highest() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         let opened = group.get(2 * ENTRIES).await.unwrap();
@@ -462,7 +493,8 @@ fn test_read_only_segments_pop_highest() {
 
 #[test]
 fn test_read_only_segments_pop_highest_fails_when_file_is_missing() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let group = open(&fs, &runtime).await;
         fs.remove(Path::new("wal/3.txnx")).await.unwrap();
@@ -473,7 +505,8 @@ fn test_read_only_segments_pop_highest_fails_when_file_is_missing() {
 
 #[test]
 fn test_read_only_segments_close_reports_failure() {
-    simulate(async |fs, runtime| {
+    dst::test(|runtime| async move {
+        let fs = SimFs::new();
         write_segments(&fs, 2).await;
         let fs = FaultFs::new(fs, "wal/0.txnx", Fault::Close);
         let group = ReadOnlySegments::open(fs, runtime, Path::new(DIR))
@@ -490,12 +523,6 @@ fn test_read_only_segments_close_reports_failure() {
             Err(WalError::SegmentNotFound { .. })
         ));
     });
-}
-
-fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    simulation.block_on(test(SimFs::new(), runtime))
 }
 
 async fn open(fs: &SimFs, runtime: &Runtime) -> ReadOnlySegments<SimFs> {

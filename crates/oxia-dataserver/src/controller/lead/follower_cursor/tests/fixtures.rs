@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
-use crate::controller::lead::follower_cursor::follower_cursor::HOLD_BACK_COMMIT_ADVERTISEMENT;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::db::Db;
@@ -31,9 +30,7 @@ use std::time::Duration;
 use std::path::Path;
 
 use oxia_common::compare::Encoder;
-use oxia_common::failpoint;
 use oxia_proto::replication::SnapshotChunk;
-use oxia_runtime::Simulation;
 use roble::Fs;
 use roble::sim::SimFs;
 
@@ -197,68 +194,50 @@ impl CommitOffsetProvider for NoProvider {
     }
 }
 
-pub(super) fn simulate(test: impl AsyncFnOnce(Env)) {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    let fs = SimFs::new();
-    let factory = Rc::new(wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
+pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
+    let test = &test;
+    crate::tests::dst_test(|runtime| async move {
+        let fs = SimFs::new();
+        let factory = Rc::new(wal::Factory::new(
+            fs.clone(),
+            runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                log: wal::Options {
+                    segment_size: 128 * 1024,
+                    sync_data: true,
+                },
+                ..wal::FactoryOptions::default()
             },
-            ..wal::FactoryOptions::default()
-        },
-    ));
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
-    crate::tests::logged(|| {
-        simulation.block_on(async {
-            let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
-            let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-                .await
-                .unwrap();
-            let db = Rc::new(db);
-            let provider = Rc::new(FakeReplicationRpc::default());
-            provider.manual_acks.set(true);
-            *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-            test(Env {
-                runtime: runtime.clone(),
-                fs,
-                wal_factory: Rc::clone(&factory),
-                wal: Rc::clone(&wal),
-                db: Rc::clone(&db),
-                provider,
-                appended: 0,
-            })
-            .await;
-            wal.close().await.unwrap();
-            Rc::into_inner(db).unwrap().close().await.unwrap();
+        ));
+        let kv_factory = kvstore::Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            kvstore::FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+        let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
+            .await
+            .unwrap();
+        let db = Rc::new(db);
+        let provider = Rc::new(FakeReplicationRpc::default());
+        provider.manual_acks.set(true);
+        *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        test(Env {
+            runtime: runtime.clone(),
+            fs,
+            wal_factory: Rc::clone(&factory),
+            wal: Rc::clone(&wal),
+            db: Rc::clone(&db),
+            provider,
+            appended: 0,
         })
+        .await;
+        wal.close().await.unwrap();
+        Rc::into_inner(db).unwrap().close().await.unwrap();
     });
-}
-
-pub(super) struct HoldBack;
-
-impl HoldBack {
-    pub(super) fn enable(delay: Duration) -> Self {
-        failpoint::enable(HOLD_BACK_COMMIT_ADVERTISEMENT, delay);
-        HoldBack
-    }
-}
-
-impl Drop for HoldBack {
-    fn drop(&mut self) {
-        failpoint::disable(HOLD_BACK_COMMIT_ADVERTISEMENT);
-    }
 }

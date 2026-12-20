@@ -20,14 +20,13 @@ pub(in crate::wal::log) use std::rc::Rc;
 pub(in crate::wal::log) use std::task::{Context, Poll, Waker};
 
 pub(in crate::wal::log) use oxia_common::metric::labels_for_shard;
-pub(in crate::wal::log) use oxia_runtime::Simulation;
 pub(in crate::wal::log) use roble::sim::SimFs;
 pub(in crate::wal::log) use roble::{Access, Disk, FileFs, WriteBuf};
 
 pub(in crate::wal::log) use buffa::Message;
 pub(in crate::wal::log) use oxia_common::metric;
 pub(in crate::wal::log) use oxia_proto::replication::LogEntry;
-pub(in crate::wal::log) use oxia_runtime::Runtime;
+pub(in crate::wal::log) use oxia_runtime::{Runtime, dst};
 pub(in crate::wal::log) use roble::Fs;
 
 pub(in crate::wal::log) use crate::wal::codec::Codec;
@@ -62,9 +61,7 @@ pub(in crate::wal::log) const SMALL: Options = Options {
 pub(in crate::wal::log) const PAYLOAD: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 
 pub(in crate::wal) fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    simulation.block_on(test(SimFs::new(), runtime))
+    dst::run(|runtime| test(SimFs::new(), runtime))
 }
 
 pub(in crate::wal) async fn open(fs: &SimFs, runtime: &Runtime, options: Options) -> Wal<SimFs> {

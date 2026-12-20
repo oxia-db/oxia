@@ -150,15 +150,15 @@ that a ported test reads like its original:
 
 - **Hooks of a component**: a map from a name to a function, given to the database, the
   log or the leader when it is built, and triggered at the named point.
-- **A registry for the process**: a name set to a value, read at the named point
-  (`oxia_common::failpoint`). The Rust registry is the thread's, not the process's: the
-  tests run in parallel threads, and a simulation runs its servers on one thread (D3),
-  where they share it. A server of the simulation that needs a point of its own would
-  need a registry per server.
-
-They are compiled in for tests only, as `disable_trap` compiles them out of the Go
-binaries: the registry with the `failpoints` feature of `oxia-common`, which only the
-tests enable.
+- **A registry for the process**: a name set to a value, read at the named point. In
+  Rust these are compio-sim's named failpoints: `buggify!(name = READ_NEXT, p = 0.0)` at
+  the point, which reads the value with `compio_sim_buggify::value`, and a simulated test
+  that forces it with `compio_sim::buggify::force` and `force_value`. compio-sim keeps
+  the forces per simulation, so the servers of a simulated cluster share them. A point
+  is `false` in the normal build, as `disable_trap` compiles them out of the Go
+  binaries, so the tests that force one are simulated only, and the coverage counts the
+  simulated build too (§6). Their probability is 0: they fire only when forced, not in
+  the random sweep of compio-sim's other `buggify!` points.
 
 Not every name survives. About a dozen fail the creation of a Pebble iterator or a
 batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the
@@ -197,8 +197,7 @@ each change (D27).
 
 ### compio-sim
 
-The tests move from `oxia_runtime::Simulation`, which simulates the tasks and the timers
-of Oxia's own runtimes, to [compio-sim](https://docs.rs/compio-sim), which simulates
+The tests run on [compio-sim](https://docs.rs/compio-sim), which simulates
 compio itself: its scheduler, its clock, its random numbers, and machines, processes
 with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
 is the compio-dst crates, the same release with compio-sim's hooks and the same library
@@ -208,9 +207,22 @@ or the other. The simulated build has its own target directory, `target/sim`.
 - A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
   runs once on compio in the normal build, and once per seed in the simulated one, where
   `Runtime::now`, `system_time` and the random numbers read compio-sim's.
-- compio-dst starts no runtime outside a simulation, so the tests not ported yet fail in
+- `dst::run(|runtime| ..)` runs a body once and returns its output: a test that
+  compares what two runs compute, or keeps what it finds across runs, such as one that
+  fails each operation of the disk in turn. In the simulated build it runs the first
+  seed. `dst::test_allowing` and `dst::run_allowing` let the body make the calls of the
+  real machine that they name, by compio-sim's names (`stat`), which otherwise fail the
+  run: a server's options stat its directories through std.
+- compio-dst starts no runtime outside a simulation, so a test that starts real compio
+  (a real disk through roble's `FileFs`, threads, the servers' own listeners) fails in
   the simulated build: `just sim-test` runs those whose paths are in `sim_tests`
-  (`justfile`), which each port extends.
+  (`justfile`), read from `.github/scripts/rust/sim-tests.txt`: the tests that pass
+  there. Those that open a Db, a kvstore or a WAL wait for compio-sim 0.3.0
+  ([compio-sim#16](https://github.com/mattisonchao/compio-sim/issues/16)), and
+  the ones of them that need virtual time are `#[ignore = "compio-sim#16: .."]`.
+- A test that needs virtual time, as one that sleeps an hour of the log's retention or
+  asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
+  `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
 - `just sim-check` runs clippy on the simulated build. `just sim-test [seeds]` runs the
   simulated tests, each seed twice to check that it replays; `just sim-shard <first>
   <seeds>` runs a range of seeds; `just sim-replay <seed> <test>` replays one. They set
@@ -218,7 +230,12 @@ or the other. The simulated build has its own target directory, `target/sim`.
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
   where Oxia's are unset. A failing seed is printed with its replay command.
 - Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
-  servers' listeners stay out of the simulated tests until then.
+  servers' own listeners stay out of the simulated tests until then. The simulated
+  cluster of `oxia-testing` (`sim`, built under the cfg only) runs each server as a
+  process of compio-sim on a machine of its own, through `Server::start_on`, on
+  listeners of compio's, which compio-sim simulates; a crash is `process::kill` and the
+  disk's crash; the network's faults are compio-sim's (`net::partition`, `clog`,
+  `add_latency`).
 
 ## 6. Coverage and CI
 
@@ -244,6 +261,9 @@ or the other. The simulated build has its own target directory, `target/sim`.
   run on main posted on its base commit (D43). If that run hasn't posted yet, the job
   waits for it, then fails. The job's compiler is pinned, since the number moves between
   compiler versions.
+  The job runs the tests twice, in the normal build and in the simulated one
+  (`sim_tests`), and a line counts as covered when either runs it: the tests that force
+  a failpoint, and the simulated cluster, run in the simulated build only.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, the ledger check, and the size and layout of the files
   (`just rust-source-files`). A job with both builds: the golden files, the bytes of a

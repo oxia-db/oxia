@@ -15,7 +15,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::poll_fn;
-use std::net::{IpAddr, Ipv4Addr};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -64,14 +63,12 @@ pub struct Coordinator<'c> {
 }
 
 impl<'c> Coordinator<'c> {
-    /// The coordinator of `cluster`, on a machine of its own.
+    /// The coordinator of `cluster`, outside its machines.
+    #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let dialer = cluster
-            .network()
-            .dialer(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 254)));
         let instance =
             Rc::new(|| HashMap::from([(METADATA_INSTANCE_ID.to_owned(), INSTANCE.to_owned())]));
-        let pool = ClientPool::new(cluster.runtime(), None, Some(instance)).with_dialer(dialer);
+        let pool = ClientPool::new(cluster.runtime(), None, Some(instance));
         Coordinator {
             cluster,
             pool,

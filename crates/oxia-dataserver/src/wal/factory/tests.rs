@@ -82,6 +82,7 @@ fn test_factory_new_wal_fails_when_log_cannot_be_opened() {
 }
 
 #[test]
+#[ignore = "compio-sim#16: quanta busy-waits on the virtual clock when a Db or WAL opens its latency histograms; needs compio-sim 0.3.0"]
 fn test_factory_new_wal_trims_until_closed() {
     simulate(async |fs, runtime| {
         let provider = Provider::default();

@@ -30,6 +30,24 @@ fn test_test_name_is_the_calling_function() {
 }
 
 #[test]
+fn test_test_name_sees_through_fixtures() {
+    fn of<F>(_: &F) -> &'static str {
+        test_name::<F>()
+    }
+    fn fixture<T, G: Fn() -> T>(test: G) -> &'static str {
+        of(&move || test())
+    }
+    assert_eq!(
+        fixture(|| ()),
+        "dst::tests::test_test_name_sees_through_fixtures"
+    );
+    assert_eq!(
+        fixture(|| fixture(|| (Vec::<(u8, u8)>::new(), [0_u8; 1]))),
+        "dst::tests::test_test_name_sees_through_fixtures"
+    );
+}
+
+#[test]
 fn test_test_runs_the_body_with_its_tasks() {
     test(|runtime| async move {
         let start = runtime.now();
@@ -60,7 +78,7 @@ fn test_test_runs_in_virtual_time_from_the_start_date() {
         let (start, date) = (runtime.now(), runtime.system_time());
         assert_eq!(
             date,
-            crate::sim::start_date() + (start - crate::Instant::default())
+            crate::time::start_date() + (start - crate::Instant::default())
         );
         runtime.sleep(Duration::from_secs(600)).await;
         assert_eq!(runtime.now() - start, Duration::from_secs(600));

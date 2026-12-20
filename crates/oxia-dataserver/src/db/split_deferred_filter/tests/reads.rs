@@ -36,7 +36,7 @@ fn test_deferred_split_filter_reads() {
         (Encoder::Hierarchical, "/a/key-{:03}"),
         (Encoder::Hierarchical, "/a/{}/b"),
     ] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = deferred_split_records(format);
             put_deferred_split_records(&db, &records).await;
@@ -100,7 +100,7 @@ fn test_deferred_split_filter_reads() {
 
 #[test]
 fn test_deferred_split_filter_list_seek() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
         put_deferred_split_records(&db, &records).await;
@@ -140,7 +140,7 @@ fn test_deferred_split_filter_list_seek() {
 
 #[test]
 fn test_deferred_split_filter_internal_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
         put_deferred_split_records(&db, &records).await;
@@ -186,7 +186,7 @@ fn test_entry_partition_key_rejects_malformed_entry() {
 
 #[test]
 fn test_prefix_iterator_keeps_index_entry() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![PutRequest {
@@ -235,7 +235,7 @@ fn test_prefix_iterator_keeps_index_entry() {
 
 #[test]
 fn test_deferred_split_filter_get_fails_on_corrupted_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &[0xff]).await;
         let filter = DeferredSplitFilter {
@@ -256,7 +256,7 @@ fn test_deferred_split_filter_get_fails_on_corrupted_record() {
 
 #[test]
 fn test_deferred_split_filter_get_rejects_unknown_comparison() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         set_left_child_filter(&db).await;
         let request = GetRequest {
@@ -275,7 +275,7 @@ fn test_deferred_split_filter_get_rejects_unknown_comparison() {
 
 #[test]
 fn test_kept_records_iterator_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
         put_deferred_split_records(&db, &records).await;
@@ -290,7 +290,7 @@ fn test_kept_records_iterator_error() {
 
 #[test]
 fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         for i in 0..300 {
             put_raw(
@@ -343,7 +343,7 @@ fn test_deferred_split_filter_get_fails_when_read_fails() {
         .take(300)
         .collect();
     let probe = keys[150].clone();
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.set_deferred_split_filter(filter_excluding("a"), None, 0)
             .await
@@ -371,7 +371,7 @@ fn test_deferred_split_filter_get_fails_when_read_fails() {
 
 #[test]
 fn test_kept_records_iterator_fails_when_value_read_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         set_left_child_filter(&db).await;
         for i in 0..300 {

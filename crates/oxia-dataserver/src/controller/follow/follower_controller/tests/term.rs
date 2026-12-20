@@ -303,42 +303,45 @@ fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
 
 #[test]
 fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
-    let mut contexts = Vec::new();
-    let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
-    for (reopened, n) in cases.into_iter().flatten() {
-        let failed = simulate(async |env| {
-            let fc = if reopened {
-                env.follower_with_records().await.close().await.unwrap();
-                env.open().await
-            } else {
-                let fc = env.replicating_follower().await;
-                fc.wal.append_async(&entry(1, 0), None).await.unwrap();
-                fc
+    dst_test(|runtime| async move {
+        let mut contexts = Vec::new();
+        let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
+        for (reopened, n) in cases.into_iter().flatten() {
+            let failed = {
+                let env = Env::sim(runtime.clone());
+                let fc = if reopened {
+                    env.follower_with_records().await.close().await.unwrap();
+                    env.open().await
+                } else {
+                    let fc = env.replicating_follower().await;
+                    fc.wal.append_async(&entry(1, 0), None).await.unwrap();
+                    fc
+                };
+                env.fs.fail_at(n);
+                let result = new_term(&fc, 2).await;
+                env.fs.stop_failing();
+                let _ = fc.close().await;
+                result.err()
             };
-            env.fs.fail_at(n);
-            let result = new_term(&fc, 2).await;
-            env.fs.stop_failing();
-            let _ = fc.close().await;
-            result.err()
-        });
-        match failed {
-            Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
-            Some(err) => panic!("{n}: {err}"),
-            None => {}
+            match failed {
+                Some(FollowerError::Unavailable { context, .. }) => contexts.push(context),
+                Some(err) => panic!("{n}: {err}"),
+                None => {}
+            }
         }
-    }
-    assert!(
-        contexts.iter().any(|c| c == "persistent term failed"),
-        "{contexts:?}"
-    );
-    assert!(
-        contexts.iter().any(|c| c == "wal sync failed"),
-        "{contexts:?}"
-    );
-    assert!(
-        contexts.iter().any(|c| c == "get head entry failed"),
-        "{contexts:?}"
-    );
+        assert!(
+            contexts.iter().any(|c| c == "persistent term failed"),
+            "{contexts:?}"
+        );
+        assert!(
+            contexts.iter().any(|c| c == "wal sync failed"),
+            "{contexts:?}"
+        );
+        assert!(
+            contexts.iter().any(|c| c == "get head entry failed"),
+            "{contexts:?}"
+        );
+    });
 }
 
 #[test]
@@ -382,33 +385,36 @@ fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_l
 
 #[test]
 fn test_follower_controller_truncate_fails_when_wal_truncate_fails() {
-    let mut failures = Vec::new();
-    for n in 1.. {
-        let failed = simulate(async |env| {
-            let fc = env.replicating_follower().await;
-            append(&fc, 1, 0..3).await;
-            new_term(&fc, 2).await.unwrap();
-            env.fs.fail_at(n);
-            let result = truncate(&fc, 2, 1, 0).await;
-            env.fs.stop_failing();
-            let _ = fc.close().await;
-            result.err()
-        });
-        match failed {
-            Some(err) => failures.push(err.to_string()),
-            None => break,
+    dst_test(|runtime| async move {
+        let mut failures = Vec::new();
+        for n in 1.. {
+            let failed = {
+                let env = Env::sim(runtime.clone());
+                let fc = env.replicating_follower().await;
+                append(&fc, 1, 0..3).await;
+                new_term(&fc, 2).await.unwrap();
+                env.fs.fail_at(n);
+                let result = truncate(&fc, 2, 1, 0).await;
+                env.fs.stop_failing();
+                let _ = fc.close().await;
+                result.err()
+            };
+            match failed {
+                Some(err) => failures.push(err.to_string()),
+                None => break,
+            }
         }
-    }
-    assert!(!failures.is_empty());
-    for failure in failures {
-        assert!(
-            failure.starts_with(
-                "failed to truncate wal. truncate-offset: 0 - wal-last-offset: 2: oxia: resource \
-                 unavailable; "
-            ),
-            "{failure}"
-        );
-    }
+        assert!(!failures.is_empty());
+        for failure in failures {
+            assert!(
+                failure.starts_with(
+                    "failed to truncate wal. truncate-offset: 0 - wal-last-offset: 2: oxia: resource \
+                     unavailable; "
+                ),
+                "{failure}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -535,38 +541,38 @@ fn test_follower_new_term_waits_for_pending_syncs() {
 
 #[test]
 fn test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let fc = env.replicating_follower().await;
-            env.append_uncommitted_entries(&fc, 3).await;
-            fc.close().await.unwrap();
-            let fc = env.open().await;
-            truncate(&fc, 1, 1, 2).await.unwrap();
+    simulate(async move |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 3).await;
+        fc.close().await.unwrap();
+        let fc = env.open().await;
+        truncate(&fc, 1, 1, 2).await.unwrap();
 
-            let stream = env.append_entries(&fc, 1);
-            env.fs.fail_at(1);
-            stream.add_request(advertisement(1)).await;
-            env.eventually(|| fc.advertised_commit_offset.get() == 1)
-                .await;
-            assert!(matches!(
-                stream.cancel().await,
-                Err(FollowerError::Canceled)
-            ));
+        let stream = env.append_entries(&fc, 1);
+        env.fs.fail_at(1);
+        stream.add_request(advertisement(1)).await;
+        env.eventually(|| fc.advertised_commit_offset.get() == 1)
+            .await;
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
 
-            let res = new_term(&fc, 2).await.unwrap();
-            assert_eq!(res.commit_offset, Some(1));
-            assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(res.commit_offset, Some(1));
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
 
-            env.eventually(|| fc.commit_offset() == 1).await;
-            let res = truncate(&fc, 2, INVALID_TERM, 1).await.unwrap();
-            assert_eq!(res.head_entry_id.offset, 1);
-            assert_eq!(fc.commit_offset(), 1);
-            fc.close().await.unwrap();
-        });
+        env.eventually(|| fc.commit_offset() == 1).await;
+        let res = truncate(&fc, 2, INVALID_TERM, 1).await.unwrap();
+        assert_eq!(res.head_entry_id.offset, 1);
+        assert_eq!(fc.commit_offset(), 1);
+        fc.close().await.unwrap();
+        let logs = logs.lines("follower_controller");
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("Error reading committed entry")),
+            "{logs:#?}"
+        );
     });
-    assert!(
-        logs.iter()
-            .any(|line| line.contains("Error reading committed entry")),
-        "{logs:#?}"
-    );
 }

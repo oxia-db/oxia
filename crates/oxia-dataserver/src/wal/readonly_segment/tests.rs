@@ -15,13 +15,15 @@
 use buffa::Message;
 use roble::sim::SimFs;
 
+use oxia_runtime::dst;
+
 use super::*;
 use crate::wal::ReadWriteSegment;
 use crate::wal::codec::tests::{GO_LOGS, GO_LOGS_DIR, go_log_entry, log_segments};
 use crate::wal::codec::{self, Codec};
 use crate::wal::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, copy_go_log, corrupt_payload,
-    create_file, entry_position, file_bytes, poke, simulate,
+    create_file, entry_position, file_bytes, poke,
 };
 
 const TXN: &str = "wal/0.txnx";
@@ -29,7 +31,8 @@ const IDX: &str = "wal/0.idxx";
 
 #[test]
 fn test_read_only_segment() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
 
         let ro = open(&fs).await;
@@ -51,7 +54,8 @@ fn test_read_only_segment() {
 /// a segment that was then empty writes.
 #[test]
 fn test_ro_auto_recover_empty_index() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
         let mut empty = Vec::new();
         Codec::V2.encode_index(&[], &mut empty);
@@ -71,7 +75,8 @@ fn test_ro_auto_recover_empty_index() {
 /// without.
 #[test]
 fn test_ro_empty_segment() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 128 * 1024, 0, None)
             .await
             .unwrap();
@@ -87,7 +92,8 @@ fn test_ro_empty_segment() {
 
 #[test]
 fn test_ro_auto_recover_broken_index() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
         let mut index = file_bytes(&fs, Path::new(IDX)).await;
         index[..16].copy_from_slice(&[0x5a; 16]);
@@ -108,7 +114,8 @@ fn test_ro_auto_recover_broken_index() {
 
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
             .unwrap_err();
@@ -127,7 +134,8 @@ fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
 /// doesn't fail.
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let fs = FaultFs::new(fs, TXN, Fault::Len);
         let err = ReadOnlySegment::open(fs, Path::new(DIR), 0)
@@ -151,7 +159,8 @@ fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
 /// it instead.
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_is_empty() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         create_file(&fs, Path::new(TXN), &[]).await;
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
@@ -167,7 +176,8 @@ fn test_read_only_segment_new_fails_when_txn_file_is_empty() {
 #[test]
 fn test_read_only_segment_new_fails_on_filesystem_errors() {
     for with_index in [true, false] {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             let txn = file_bytes(&fs, Path::new(TXN)).await;
             let mut contexts = Vec::new();
@@ -212,7 +222,8 @@ fn test_read_only_segment_new_fails_on_filesystem_errors() {
 #[test]
 fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
     for codec in Codec::SUPPORTED {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             // A file with the extension of a format selects it
             let txn = format!("{DIR}/0{}", codec.txn_extension());
             create_file(&fs, Path::new(&txn), &[0; 1024]).await;
@@ -241,7 +252,8 @@ fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
 
 #[test]
 fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         fs.remove(Path::new(IDX)).await.unwrap();
         corrupt_payload(
@@ -278,7 +290,8 @@ fn test_read_only_segment_open_logs_index_rebuild() {
         "The segment index file is missing or corrupted and the index is being rebuilt.",
     );
     let logs = capture_logs(|| {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             fs.remove(Path::new(IDX)).await.unwrap();
             // As in test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written
@@ -302,7 +315,8 @@ fn test_read_only_segment_open_logs_index_rebuild() {
     );
 
     let logs = capture_logs(|| {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             fs.remove(Path::new(IDX)).await.unwrap();
             corrupt_payload(
@@ -330,7 +344,8 @@ fn test_read_only_segment_open_logs_index_rebuild() {
 /// recovery does: a corrupted one fails it. Not in the Go tests.
 #[test]
 fn test_read_only_segment_new_reads_header_that_ends_the_file() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         // A record that ends a header before the end of the file, of 1,025
         // bytes
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 1024, 0, None)
@@ -356,7 +371,8 @@ fn test_read_only_segment_new_reads_header_that_ends_the_file() {
 /// records. Not in the Go tests.
 #[test]
 fn test_read_only_segment_new_ends_v1_segment_at_record_past_the_file() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let txn = format!("{DIR}/0{}", Codec::V1.txn_extension());
         // A file with the V1 extension selects the V1 codec
         create_file(&fs, Path::new(&txn), &[0; 1024]).await;
@@ -376,7 +392,8 @@ fn test_read_only_segment_new_ends_v1_segment_at_record_past_the_file() {
 /// written back: the next open rebuilds it again.
 #[test]
 fn test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         fs.remove(Path::new(IDX)).await.unwrap();
         // Looking for the file, opening it, looking for the index, reading the
@@ -395,7 +412,8 @@ fn test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written() {
 
 #[test]
 fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         corrupt_payload(
             &fs,
@@ -429,7 +447,8 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
 /// given. Not in the Go tests.
 #[test]
 fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let position = entry_position(Codec::V2, 0, 2);
         poke(&fs, Path::new(TXN), position, &u32::to_be_bytes(1 << 20)).await;
@@ -449,7 +468,8 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
             "{err}"
         );
     });
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, entry_position(Codec::V2, 0, 1), 1 << 20]).await;
 
@@ -472,7 +492,8 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
 
 #[test]
 fn test_read_only_segment_read_reports_corrupted_record() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         corrupt_payload(
             &fs,
@@ -504,7 +525,8 @@ fn test_read_only_segment_read_reports_corrupted_record() {
 /// a record of length zero.
 #[test]
 fn test_read_only_segment_read_reports_empty_record() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, 1000, entry_position(Codec::V2, 0, 2)]).await;
 
@@ -530,7 +552,8 @@ fn test_read_only_segment_read_reports_empty_record() {
 /// mapping bounds. Not in the Go tests.
 #[test]
 fn test_read_only_segment_read_bounds_records_by_the_file() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, 1 << 20, entry_position(Codec::V2, 0, 2)]).await;
 
@@ -557,14 +580,16 @@ fn test_read_only_segment_read_bounds_records_by_the_file() {
 /// Deleting a segment removes its files. Not in the Go tests.
 #[test]
 fn test_read_only_segment_delete() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         open(&fs).await.delete().await.unwrap();
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
     });
     // The index goes first, as in Go: a failure to remove the segment's file
     // leaves a segment whose index is rebuilt, not an index without a segment
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let ro = open(&fs).await;
         fs.fail_at(2);
@@ -580,7 +605,8 @@ fn test_read_only_segment_delete() {
 /// `TestWalGolden`. Not in the Go tests.
 #[test]
 fn test_read_only_segment_reads_go_segments() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         for (shard, (_, entries)) in GO_LOGS.into_iter().enumerate() {
             let dir = std::path::PathBuf::from(format!("shard-{shard}"));
             copy_go_log(&fs, shard, &dir).await;

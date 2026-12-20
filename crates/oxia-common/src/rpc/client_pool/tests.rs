@@ -14,10 +14,9 @@
 
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_runtime::dst;
 
 use super::*;
-use oxia_runtime::Simulation;
-
 use crate::rpc::connection::tests::{Fake, Health, MemoryDialer, UNARY, run, start, until};
 use crate::rpc::grpc::Code;
 
@@ -56,9 +55,7 @@ fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
 
 #[test]
 fn test_client_pool_with_dialer_dials_through_it() {
-    let simulation = Simulation::new(0);
-    let runtime = simulation.runtime();
-    simulation.block_on(async {
+    dst::test(|runtime| async move {
         let dialer = MemoryDialer::new(&runtime);
         let pool =
             ClientPool::new(&runtime, None, None).with_dialer(Rc::clone(&dialer) as Rc<dyn Dialer>);
@@ -74,7 +71,7 @@ fn test_client_pool_with_dialer_dials_through_it() {
 
 #[test]
 fn test_client_pool_get_rpc_returns_connection_error() {
-    run(|runtime| async move {
+    dst::test(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let status = pool.health_rpc("localhost").unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument);
@@ -84,7 +81,7 @@ fn test_client_pool_get_rpc_returns_connection_error() {
 
 #[test]
 fn test_client_pool_get_rpc_reuses_connection() {
-    run(|runtime| async move {
+    dst::test(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let health = pool.health_rpc("localhost:1").unwrap();
         let replication = pool.replication_rpc("localhost:1").unwrap();
@@ -113,7 +110,7 @@ fn test_client_pool_close_closes_the_connections() {
 
 #[test]
 fn test_client_pool_remove_connection_ignores_connection_close_error() {
-    run(|runtime| async move {
+    dst::test(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.replication_rpc("localhost:1").unwrap();
         connection.close();
@@ -127,7 +124,7 @@ fn test_client_pool_remove_connection_ignores_connection_close_error() {
 
 #[test]
 fn test_client_pool_remove_connection_keeps_other_targets() {
-    run(|runtime| async move {
+    dst::test(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.replication_rpc("localhost:1").unwrap();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:2");

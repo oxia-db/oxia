@@ -25,7 +25,8 @@ use std::{fmt, io};
 use compio::runtime::ResumeUnwind;
 
 use crate::rng::Rng;
-use crate::sim;
+#[cfg(compio_sim)]
+use crate::time::start_date;
 use crate::time::{Elapsed, Instant};
 
 /// A core's clock, random numbers and tasks.
@@ -35,14 +36,8 @@ use crate::time::{Elapsed, Instant};
 /// `Send` nor `Sync`.
 #[derive(Clone)]
 pub struct Runtime {
-    backend: Backend,
+    panics: Rc<Panics>,
     rng: Rc<RefCell<Rng>>,
-}
-
-#[derive(Clone, Debug)]
-enum Backend {
-    Compio(Rc<Panics>),
-    Sim(sim::Handle),
 }
 
 impl Runtime {
@@ -57,7 +52,10 @@ impl Runtime {
     }
 
     fn compio_with(panics: Rc<Panics>) -> Self {
-        Self::new(Backend::Compio(panics), Rng::from_os())
+        Runtime {
+            panics,
+            rng: Rc::new(RefCell::new(Rng::from_os())),
+        }
     }
 
     /// Runs `main`, with a runtime of compio's, on a runtime of compio's that it
@@ -70,7 +68,7 @@ impl Runtime {
     /// # Panics
     ///
     /// With the panic of `main`, or the message of the first task of the runtime
-    /// that panics, as [`Simulation::block_on`](crate::Simulation::block_on) does.
+    /// that panics.
     /// Only then do the tasks of `main` and `main` itself end, unfinished.
     pub fn block_on_compio<F: Future>(main: impl FnOnce(Runtime) -> F) -> io::Result<F::Output> {
         let compio = compio::runtime::Runtime::new()?;
@@ -92,46 +90,25 @@ impl Runtime {
         Ok(output.expect("checked: only a panic ends it before main"))
     }
 
-    pub(crate) fn simulated(sim: sim::Handle, rng: Rng) -> Self {
-        Self::new(Backend::Sim(sim), rng)
-    }
-
-    fn new(backend: Backend, rng: Rng) -> Self {
-        Runtime {
-            backend,
-            rng: Rc::new(RefCell::new(rng)),
-        }
-    }
-
     /// The current time.
     #[must_use]
     pub fn now(&self) -> Instant {
-        match &self.backend {
-            Backend::Compio(_) => {
-                #[cfg(compio_sim)]
-                if let Some(now) = Instant::simulated_now() {
-                    return now;
-                }
-                Instant::from_std(std::time::Instant::now())
-            }
-            Backend::Sim(sim) => sim.now(),
+        #[cfg(compio_sim)]
+        if let Some(now) = Instant::simulated_now() {
+            return now;
         }
+        Instant::from_std(std::time::Instant::now())
     }
 
     /// The wall-clock time, which may jump, unlike [`now`](Self::now): the system's in
     /// production, and in a simulation a fixed date plus the simulated time.
     #[must_use]
     pub fn system_time(&self) -> SystemTime {
-        match &self.backend {
-            Backend::Compio(_) => {
-                #[cfg(compio_sim)]
-                if let Some(now) = Instant::simulated_now() {
-                    return sim::start_date() + (now - Instant::default());
-                }
-                SystemTime::now()
-            }
-            Backend::Sim(sim) => sim::start_date() + (sim.now() - Instant::default()),
+        #[cfg(compio_sim)]
+        if let Some(now) = Instant::simulated_now() {
+            return start_date() + (now - Instant::default());
         }
+        SystemTime::now()
     }
 
     /// Waits for `duration` from now.
@@ -141,19 +118,15 @@ impl Runtime {
 
     /// Waits until `deadline`. A deadline already past ends the wait at once.
     pub fn sleep_until(&self, deadline: Instant) -> impl Future<Output = ()> + use<> {
-        let backend = self.backend.clone();
         async move {
-            match backend {
-                // compio-sim's clock moves only while every task waits, so the
-                // time left, read when the wait starts, ends it on the deadline
-                #[cfg(compio_sim)]
-                Backend::Compio(_) if compio_sim::is_simulation() => {
-                    let now = Instant::simulated_now().expect("checked: a simulation runs");
-                    compio::time::sleep(deadline - now).await;
-                }
-                Backend::Compio(_) => compio::time::sleep_until(deadline.to_std()).await,
-                Backend::Sim(sim) => sim.sleep_until(deadline).await,
+            // compio-sim's clock moves only while every task waits, so the time
+            // left, read when the wait starts, ends it on the deadline
+            #[cfg(compio_sim)]
+            if let Some(now) = Instant::simulated_now() {
+                compio::time::sleep(deadline - now).await;
+                return;
             }
+            compio::time::sleep_until(deadline.to_std()).await;
         }
     }
 
@@ -179,19 +152,17 @@ impl Runtime {
     /// Starts `future` as a task of this core.
     ///
     /// If the task panics, its handle resumes the panic, and the thread's run
-    /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or
-    /// [`Simulation::block_on`](crate::Simulation::block_on).
+    /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or the
+    /// seed of compio-sim's that runs it ([`dst`](crate::dst)).
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + 'static,
         F::Output: 'static,
     {
-        JoinHandle(match &self.backend {
-            Backend::Compio(panics) => {
-                Join::Compio(compio::runtime::spawn(recorded(Rc::clone(panics), future)))
-            }
-            Backend::Sim(sim) => Join::Sim(sim.spawn(future)),
-        })
+        JoinHandle(compio::runtime::spawn(recorded(
+            Rc::clone(&self.panics),
+            future,
+        )))
     }
 
     /// A random number.
@@ -214,7 +185,7 @@ impl Runtime {
 impl fmt::Debug for Runtime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Runtime")
-            .field("backend", &self.backend)
+            .field("panics", &self.panics)
             .finish_non_exhaustive()
     }
 }
@@ -294,20 +265,12 @@ pub fn panic_message(panic: &(dyn Any + Send)) -> String {
 ///
 /// Dropping it cancels the task, as compio does. [`JoinHandle::detach`] lets the
 /// task run on its own instead.
-pub struct JoinHandle<T>(Join<T>);
-
-enum Join<T> {
-    Compio(compio::runtime::JoinHandle<T>),
-    Sim(sim::JoinHandle<T>),
-}
+pub struct JoinHandle<T>(compio::runtime::JoinHandle<T>);
 
 impl<T> JoinHandle<T> {
     /// Lets the task run to its end, with no one waiting for it.
     pub fn detach(self) {
-        match self.0 {
-            Join::Compio(handle) => handle.detach(),
-            Join::Sim(handle) => handle.detach(),
-        }
+        self.0.detach();
     }
 }
 
@@ -315,14 +278,11 @@ impl<T> Future for JoinHandle<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
-        match &mut self.get_mut().0 {
-            Join::Compio(handle) => Pin::new(handle).poll(cx).map(|result| {
-                result
-                    .resume_unwind()
-                    .expect("only dropping its handle cancels a task")
-            }),
-            Join::Sim(handle) => Pin::new(handle).poll(cx),
-        }
+        Pin::new(&mut self.get_mut().0).poll(cx).map(|result| {
+            result
+                .resume_unwind()
+                .expect("only dropping its handle cancels a task")
+        })
     }
 }
 

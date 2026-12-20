@@ -21,10 +21,11 @@ use super::*;
 /// the log of a store that keeps one.
 #[test]
 fn test_db_process_control_request_fails_when_write_fails() {
-    let checksum = Feature::FEATURE_DB_CHECKSUM;
-    let mut failures = 0;
-    for n in 1.. {
-        let (failed, errored) = simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        let mut failures = 0;
+        for n in 1.. {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
@@ -45,21 +46,20 @@ fn test_db_process_control_request_fails_when_write_fails() {
             assert!(db.features().contains(checksum), "{n}");
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
             db.close().await.unwrap();
-            (failed, errored)
-        });
-        failures += usize::from(errored);
-        if !failed {
-            break;
+            failures += usize::from(errored);
+            if !failed {
+                break;
+            }
         }
-    }
-    assert!(failures > 0);
+        assert!(failures > 0);
+    });
 }
 
 /// A control request that enables a feature that this binary doesn't support
 /// fails, and enables none of its features, in memory or in the store.
 #[test]
 fn test_db_process_control_request_rejects_unsupported_feature() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let unknown = EnumValue::from(999);
         let request = ControlRequest {
@@ -89,7 +89,7 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
 /// message is "unknown control request type".
 #[test]
 fn test_db_process_control_request_rejects_unknown_type() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = ControlRequest::default();
         let err = control_at(&db, &request, 0, 0).await.unwrap_err();
@@ -106,7 +106,7 @@ fn test_db_process_control_request_rejects_unknown_type() {
 /// applied. Go tests it through the state machine.
 #[test]
 fn test_db_process_control_request_records_checksum() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await

@@ -79,36 +79,45 @@ impl Stores {
 /// Runs `test` in a simulation, on stores with the options of Go's
 /// `NewFactoryOptionsForTest`: without a log of their own, since the data
 /// server's log holds the writes. A commit reads and writes no file.
-pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
-    simulate_stores(false, test)
+pub(crate) fn simulate(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    simulate_stores(false, test);
 }
 
 /// Runs `test` in a simulation, on stores that keep a log of their writes: a
 /// failure of the filesystem fails a commit.
-pub(crate) fn simulate_with_wal<T>(test: impl AsyncFnOnce(Stores) -> T) -> T {
-    simulate_stores(true, test)
+pub(crate) fn simulate_with_wal(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    simulate_stores(true, test);
 }
 
-/// Runs `test` in a simulation, on stores that keep a log of their writes if
-/// `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
-pub(crate) fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let fs = SimFs::new();
-    let env = StoreEnv::new(fs.clone(), simulation.runtime());
-    let options = FactoryOptions {
-        data_dir: "data".into(),
-        cache_size_mb: 1,
-        use_wal,
-        sync_data: use_wal,
-    };
-    let stores = Stores {
-        factory: Factory::new(env.clone(), options.clone()),
-        fs,
-        runtime: simulation.runtime(),
-        env,
-        options,
-    };
-    simulation.block_on(test(stores))
+/// Runs `test` through [`dst::test`], on stores that keep a log of their writes
+/// if `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
+pub(crate) fn simulate_stores(use_wal: bool, test: impl AsyncFn(Stores) + Send + Sync + 'static) {
+    let test = Arc::new(test);
+    dst::test(|runtime| {
+        let test = Arc::clone(&test);
+        async move { test(Stores::new(runtime, use_wal)).await }
+    });
+}
+
+impl Stores {
+    /// The stores on a new simulated filesystem, read and written on `runtime`.
+    pub(crate) fn new(runtime: Runtime, use_wal: bool) -> Self {
+        let fs = SimFs::new();
+        let env = StoreEnv::new(fs.clone(), runtime.clone());
+        let options = FactoryOptions {
+            data_dir: "data".into(),
+            cache_size_mb: 1,
+            use_wal,
+            sync_data: use_wal,
+        };
+        Self {
+            factory: Factory::new(env.clone(), options.clone()),
+            fs,
+            runtime,
+            env,
+            options,
+        }
+    }
 }
 
 /// Applies `request` at `offset`, at the time `timestamp`, with `callback`,
@@ -729,4 +738,14 @@ impl Lcg {
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 33) % bound
     }
+}
+
+/// Runs `test` once, through [`dst::run`], on stores that keep a log of their
+/// writes if `use_wal`, and returns what it computes: for a test that compares
+/// the results of several runs.
+pub(crate) fn compute<T: 'static>(
+    use_wal: bool,
+    test: impl AsyncFnOnce(Stores) -> T + 'static,
+) -> T {
+    dst::run(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
 }

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use h2::server::SendResponse;
 use oxia_proto::io::oxia::proto::v1::GetRequest;
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 use super::*;
@@ -1787,8 +1787,7 @@ async fn poll_once<F: Future + Unpin>(mut future: F) -> Poll<F::Output> {
 
 /// Runs `test` in a simulation.
 fn simulate<F: Future>(test: impl FnOnce(Runtime) -> F) -> F::Output {
-    let simulation = Simulation::new(0);
-    logging(|| simulation.block_on(test(simulation.runtime())))
+    logging(|| dst::run(test))
 }
 
 /// A call that a server of h2's accepted.

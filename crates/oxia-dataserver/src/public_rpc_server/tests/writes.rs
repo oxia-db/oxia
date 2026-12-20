@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::{FreezeShardRequest, FreezeShardRequestView};
 
 use super::fixtures::{Calls, SHARD, finish, lead, lead_with, message, settle, within, write_on};
-use crate::controller::shards_director::tests::simulate;
+use crate::controller::shards_director::tests::{simulate, simulate_once};
 use crate::db::tests::{poll_now, put, puts};
 use crate::public_rpc_server::serve;
 use crate::public_rpc_server::writes::MAX_WRITE_STREAM_PENDING_WRITES;
@@ -249,7 +249,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
 fn test_write_stream_sends_no_response_after_a_failed_write() {
     let mut both_written = 0;
     for n in 1..=10 {
-        simulate(async |env| {
+        simulate_once(async |env| {
             let led = lead(&env, &[]).await;
             let calls = Calls::new();
             let (caller, served) = calls.stream(&led, "WriteStream", None);

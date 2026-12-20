@@ -26,7 +26,9 @@ use crate::controller::lead::session_manager::manager::*;
 use crate::controller::lead::session_manager::tests::*;
 use crate::controller::lead::tests::{session_of, shadow_of};
 use crate::db::Db;
-use crate::db::tests::{NAMESPACE, put, put_raw, put_statuses, puts, simulate, write_with};
+use crate::db::tests::{
+    NAMESPACE, compute, put, put_raw, put_statuses, puts, simulate, write_with,
+};
 
 /// A new leader restores the sessions whatever the key sorting of the shard,
 /// with their own timeout and client: with the natural sorting, the shadow
@@ -36,7 +38,7 @@ use crate::db::tests::{NAMESPACE, put, put_raw, put_statuses, puts, simulate, wr
 #[test]
 fn test_read_sessions_follows_key_sorting() {
     for encoder in [Encoder::Hierarchical, Encoder::Natural] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let ids = [SESSION_ID, SESSION_ID + 1];
             let mut requests = Vec::new();
@@ -108,7 +110,7 @@ fn test_read_sessions_skips_malformed_sessions() {
     }
     .encode_to_vec();
     let logs = capture_logs(|| {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             // The natural sorting places the shadow keys among the keys of
             // the sessions
             let db = stores.open(Encoder::Natural).await;
@@ -150,7 +152,7 @@ fn test_read_sessions_skips_malformed_sessions() {
 /// read of the record fails.
 #[test]
 fn test_read_sessions_fails_on_damaged_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, &session_of(SESSION_ID), &[0xff]).await;
         let err = read_sessions(&db).await.unwrap_err();
@@ -169,7 +171,7 @@ fn test_read_sessions_fails_on_damaged_record() {
 /// and is still of the session.
 #[test]
 fn test_read_sessions_orphaned_records() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = WrapperUpdateCallback::default();
         let (closed, live) = (SESSION_ID, SESSION_ID + 1);
@@ -240,7 +242,7 @@ fn test_read_sessions_orphaned_records() {
 fn test_read_sessions_fails_when_reads_fail() {
     let mut failures = 0;
     let logs = capture_logs(|| {
-        failures = simulate(async |stores| {
+        failures = compute(false, async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             let mut callback = WrapperUpdateCallback::default();
             // Values longer than a block of a table, of 16 KiB

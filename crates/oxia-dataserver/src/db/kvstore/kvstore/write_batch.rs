@@ -15,10 +15,10 @@
 use std::io;
 use std::ops::Bound;
 
+use compio_sim_buggify::buggify;
 use oxia_common::compare::Encoder;
 use oxia_common::constant::INTERNAL_KEY_PREFIX;
 use oxia_common::crc::Checksum;
-use oxia_common::failpoint;
 use roble::{FileFs, Fs, IndexedBatch};
 
 use super::factory::BATCH_GET_NEW_ITER;
@@ -86,9 +86,12 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// it has none.
     pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        let found = match failpoint::eval::<io::ErrorKind>(BATCH_GET_NEW_ITER) {
-            Some(kind) => Err(io::Error::from(kind).into()),
-            None => self.batch.get(key, Comparison::Equal).await,
+        let found = if buggify!(name = BATCH_GET_NEW_ITER, p = 0.0) {
+            let kind =
+                compio_sim_buggify::value(BATCH_GET_NEW_ITER).unwrap_or(io::ErrorKind::Other);
+            Err(io::Error::from(kind).into())
+        } else {
+            self.batch.get(key, Comparison::Equal).await
         };
         match found {
             Ok(found) => Ok(found.map(|found| found.value)),

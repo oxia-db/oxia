@@ -56,7 +56,7 @@ use oxia_proto::replication::{
 };
 #[cfg(not(target_env = "msvc"))]
 use oxia_runtime::allocation::allocated_bytes;
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;

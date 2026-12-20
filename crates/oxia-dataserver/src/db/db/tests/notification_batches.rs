@@ -19,7 +19,7 @@ use super::*;
 /// its last notification, with the version id of its put.
 #[test]
 fn test_db_notifications() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let created = NotificationType::KEY_CREATED;
         let modified = NotificationType::KEY_MODIFIED;
@@ -96,7 +96,7 @@ fn test_db_notifications() {
 /// fails.
 #[test]
 fn test_db_notifications_disabled() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.enable_notifications(false);
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
@@ -113,7 +113,7 @@ fn test_db_notifications_disabled() {
 /// reader waits again, and reads the batches once they are committed.
 #[test]
 fn test_db_notifications_cancel_wait() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut reader = db.notifications_reader(5);
@@ -134,7 +134,7 @@ fn test_db_notifications_cancel_wait() {
 /// one poll, which a commit can't come between.
 #[test]
 fn test_db_notifications_commit_before_waiter_parks() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut reader = db.notifications_reader(1);
@@ -159,7 +159,7 @@ fn test_db_notifications_commit_before_waiter_parks() {
 /// committed fails too, once the database is closed.
 #[test]
 fn test_db_notifications_close_before_waiter_parks() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let mut waiting = db.notifications_reader(1);
@@ -195,7 +195,7 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
     };
     let feature_enable = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
     for request in [record_checksum, feature_enable] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
             control_at(&db, &request, 1, 0).await.unwrap();
@@ -218,7 +218,7 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
 /// after them.
 #[test]
 fn test_db_notifications_read_batch_limit() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let limit = notifications::MAX_READ_BATCHES as i64;
         let total = limit + 50;
@@ -244,7 +244,7 @@ fn test_db_notifications_read_batch_limit() {
 /// next write to the shard.
 #[test]
 fn test_db_notifications_wait_when_nothing_retained() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         // No batch was ever written. i64::MIN is where the leader reads from
         // for a start offset, exclusive, of i64::MAX
@@ -294,7 +294,7 @@ fn test_db_notifications_wait_when_nothing_retained() {
 /// version id.
 #[test]
 fn test_db_notifications_delete_range() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
         write_with(&db, &request, 0, 1000, &mut NoOpCallback)
@@ -334,7 +334,7 @@ fn test_db_delete_range_notification_records() {
     ];
     for (encoder, end) in cases {
         for enabled in [false, true] {
-            simulate(async |stores| {
+            simulate(async move |stores| {
                 let name = format!("{encoder:?}, enabled: {enabled}");
                 let db = stores.open(encoder).await;
                 if enabled {
@@ -385,7 +385,7 @@ fn test_db_delete_range_notification_records_checksum() {
         (Encoder::Hierarchical, "__oxia/notifications//"),
     ];
     for (encoder, end) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let mut replicas = Vec::new();
             for namespace in ["replica-0", "replica-1"] {
                 let db = Db::open(&stores.factory, namespace, 1, Some(encoder))
@@ -445,7 +445,7 @@ fn test_db_delete_range_notification_records_checksum() {
 #[test]
 fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
             write(&db, &puts(vec![put("a", "v"), put("b", "v")]), 0)
@@ -483,31 +483,32 @@ fn test_db_delete_range_regular_and_internal_keys() {
 /// notification of them.
 #[test]
 fn test_db_notifications_internal_keys() {
-    let requests = [
-        (
-            puts(vec![
-                put("a", "v"),
-                put("__oxia/x", "v"),
-                put("__oxia/y", "v"),
-            ]),
-            NotificationType::KEY_CREATED,
-        ),
-        (
-            puts(vec![put("a", "v"), put("__oxia/x", "v")]),
-            NotificationType::KEY_MODIFIED,
-        ),
-        (
-            WriteRequest {
-                deletes: vec![delete("a"), delete("__oxia/x")],
-                delete_ranges: vec![delete_range("__oxia/y", "__oxia/z")],
-                ..Default::default()
-            },
-            NotificationType::KEY_DELETED,
-        ),
-    ];
-    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        for enabled in [false, true] {
-            simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let requests = [
+            (
+                puts(vec![
+                    put("a", "v"),
+                    put("__oxia/x", "v"),
+                    put("__oxia/y", "v"),
+                ]),
+                NotificationType::KEY_CREATED,
+            ),
+            (
+                puts(vec![put("a", "v"), put("__oxia/x", "v")]),
+                NotificationType::KEY_MODIFIED,
+            ),
+            (
+                WriteRequest {
+                    deletes: vec![delete("a"), delete("__oxia/x")],
+                    delete_ranges: vec![delete_range("__oxia/y", "__oxia/z")],
+                    ..Default::default()
+                },
+                NotificationType::KEY_DELETED,
+            ),
+        ];
+        for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+            for enabled in [false, true] {
+                let stores = Stores::new(runtime.clone(), false);
                 let name = format!("{encoder:?}, enabled: {enabled}");
                 let db = stores.open(encoder).await;
                 if enabled {
@@ -532,9 +533,9 @@ fn test_db_notifications_internal_keys() {
                     );
                 }
                 db.close().await.unwrap();
-            });
+            }
         }
-    }
+    });
 }
 
 /// A range deletion from a regular key can reach the internal keys. Without
@@ -586,7 +587,7 @@ fn test_db_notifications_delete_range_internal_keys() {
     for (name, encoder, end, reads_batches, mixed) in cases {
         for enabled in [false, true] {
             for trimmed in [false, true] {
-                simulate(async |stores| {
+                simulate(async move |stores| {
                     let name = format!("{name}, enabled: {enabled}, trimmed: {trimmed}");
                     let db = stores.open(encoder).await;
                     if enabled {
@@ -642,7 +643,7 @@ fn test_db_notifications_delete_range_internal_keys() {
 
 #[test]
 fn test_db_notifications_read_failure() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         for offset in 0..3 {
             let keys = (0..3000).map(|i| put(format!("k-{offset}-{i:04}"), "v"));

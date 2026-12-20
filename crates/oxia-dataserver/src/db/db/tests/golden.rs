@@ -157,7 +157,7 @@ fn test_db_go_batches() {
 #[test]
 fn test_db_golden() {
     for reopen in [false, true] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             for (shard, encoder) in GO_DATABASES.into_iter().enumerate() {
                 let open = async || {
                     Db::open(&stores.factory, NAMESPACE, shard as i64, Some(encoder))
