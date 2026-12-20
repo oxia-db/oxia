@@ -351,6 +351,24 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
     });
 }
 
+/// A client that cancels its stream after it closed its side ends it, as Go's
+/// streams end with their context, while its writes wait for a follower.
+#[test]
+fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
+    simulate(async |env| {
+        let led = lead_with(&env, &[], 2).await;
+        let calls = Calls::new();
+        let (caller, served) = calls.stream(&led, "WriteStream", None);
+        write_on(&caller, &puts(vec![put("a", "v")])).await;
+        caller.half_close();
+        settle(&led).await;
+
+        drop(caller);
+        assert!(within(&led, served).await);
+        Shard::close(led).await;
+    });
+}
+
 #[test]
 fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
     simulate(async |env| {
