@@ -1,0 +1,72 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The Rust workspace built and tested against grpc-compio's main rather than
+# its release (.github/scripts/rust/canary-grpc-compio.sh): a grpc-compio
+# change that breaks Oxia shows up here before it is released. It never runs
+# on pull requests and blocks nothing; the job summary names the grpc-compio
+# commit tested and the step that failed. Reproduce with
+# `just rust-canary-grpc-compio`.
+name: grpc-compio canary (nightly)
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: grpc-compio branch
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  # The version of just (justfile) that the jobs install
+  JUST_VERSION: "1.51.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  canary:
+    name: grpc-compio ${{ inputs.branch || 'main' }}
+    runs-on: cncf-ubuntu-4-16-x86
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            . -> target/sim
+          shared-key: grpc-compio-canary
+      # The interop tests of gRPC build grpc-go's side
+      # (crates/oxia-grpc-interop/grpcinterop)
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
+          cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
+      # rust-lint, rust-test and sim-test (the pull request tier)
+      - env:
+          BRANCH: ${{ inputs.branch || 'main' }}
+        run: just rust-canary-grpc-compio "$BRANCH"

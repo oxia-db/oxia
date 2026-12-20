@@ -262,6 +262,14 @@ rust-doc:
 rust-test:
     cargo test --workspace --locked -- {{ sim_only_skips }}
 
+# Run rust-lint, rust-test and sim-test against grpc-compio's git `branch`
+# instead of its release, as the nightly canary does
+# (.github/workflows/grpc-compio-canary.yaml), or the recipes given, e.g.
+# `just rust-canary-grpc-compio main rust-test`. Cargo.toml and Cargo.lock are
+# restored afterwards.
+rust-canary-grpc-compio branch="main" *recipes:
+    .github/scripts/rust/canary-grpc-compio.sh {{ branch }} {{ recipes }}
+
 # A module's unit tests are in its tests.rs, or in the files of its tests/
 # directory, which are test code and aren't counted.
 
