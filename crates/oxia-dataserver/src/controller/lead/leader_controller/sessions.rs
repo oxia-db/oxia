@@ -39,6 +39,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::Session`] with [`SessionError::InvalidSessionTimeout`]:
     ///   the timeout is out of bounds.
     /// - Those of [`write`](Self::write).
+    ///
+    /// [`SessionError::InvalidSessionTimeout`]: crate::controller::lead::session_manager::SessionError::InvalidSessionTimeout
     pub async fn create_session(
         &self,
         request: &CreateSessionRequestView<'_>,

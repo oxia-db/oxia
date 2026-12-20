@@ -186,6 +186,8 @@ impl SessionManager {
     /// Starts, at `now`, the sessions that a new leader read with
     /// [`read_sessions`]. Returns the keys of the ephemeral records whose
     /// session is gone, which the leader deletes.
+    ///
+    /// [`read_sessions`]: super::read_sessions
     pub fn initialize(&mut self, stored: StoredSessions, now: Instant) -> Vec<Vec<u8>> {
         for (id, (timeout_ms, client_identity)) in stored.sessions {
             self.start_session(id, timeout_ms, &client_identity, now);

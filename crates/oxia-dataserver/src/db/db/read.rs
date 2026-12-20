@@ -37,6 +37,8 @@ impl<F: Fs> Db<F> {
     /// the comparison is EQUAL. The read leaves out the internal keys, but for
     /// EQUAL and the exact match of FLOOR (see [`Kv::get`]). `buf` is its
     /// working space.
+    ///
+    /// [`Kv::get`]: crate::db::kvstore::Kv::get
     pub async fn get(
         &self,
         request: &GetRequestView<'_>,
@@ -166,6 +168,8 @@ impl<F: Fs> Db<F> {
     /// # Errors
     ///
     /// Those of [`Kv::snapshot`].
+    ///
+    /// [`Kv::snapshot`]: crate::db::kvstore::Kv::snapshot
     pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
         self.kv.snapshot().await
     }

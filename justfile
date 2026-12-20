@@ -253,6 +253,11 @@ rust-source-files *args:
 rust-lint: rust-module-files rust-source-files
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# Build the docs of the Rust workspace, failing on any rustdoc warning, such
+# as a broken intra-doc link
+rust-doc:
+    RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked
+
 # Run the Rust tests
 rust-test:
     cargo test --workspace --locked

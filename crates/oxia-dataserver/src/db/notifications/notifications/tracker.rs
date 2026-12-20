@@ -267,7 +267,7 @@ async fn scan<F: Fs>(
 /// reads them with Go's `ReadNextNotifications`: it waits with
 /// [`NotificationsReader::wait`] until the database has committed the batch
 /// that it reads next, then reads that batch and the ones after it with
-/// [`Db::read_next_notifications`](super::super::Db::read_next_notifications), which
+/// [`Db::read_next_notifications`](crate::db::Db::read_next_notifications), which
 /// moves it past them.
 ///
 /// It waits apart from the database, which a write takes mutably, while a read

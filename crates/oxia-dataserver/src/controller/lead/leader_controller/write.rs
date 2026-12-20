@@ -45,6 +45,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   as it or an entry before it kept failing to apply: the next leader
     ///   applies it.
     /// - Those of the log.
+    ///
+    /// [`DbError::WriteRejected`]: crate::db::DbError::WriteRejected
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
         self.propose_write(request).await?.await
     }

@@ -35,6 +35,8 @@ use super::server::StartError;
 /// another socket has fails the bind, and the system picks the port that
 /// port 0 becomes. Only then does it let the others share its port, with
 /// `SO_REUSEPORT`: so another server that starts on the port fails too.
+///
+/// [`GrpcServer::serve`]: crate::rpc::grpc_server::GrpcServer::serve
 pub async fn bind(
     name: &str,
     bind_address: &str,

@@ -48,6 +48,8 @@ use crate::wal::{Wal, WalError};
 /// `followerCursor.holdBackCommitAdvertisement`: a new entry ends the wait
 /// and carries the commit offset. A test sets it to see a follower behind on
 /// the commit offset.
+///
+/// [`Duration`]: std::time::Duration
 pub const HOLD_BACK_COMMIT_ADVERTISEMENT: &str = "followerCursor.holdBackCommitAdvertisement";
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
