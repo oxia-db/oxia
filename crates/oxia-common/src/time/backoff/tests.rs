@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_runtime::{Simulation, dst};
+use oxia_runtime::dst;
 
 use super::*;
 
@@ -46,17 +46,6 @@ fn test_new_back_off_with_initial_interval() {
             .unwrap();
         assert!(wait >= SLOW_INITIAL_INTERVAL && wait <= SLOW_INITIAL_INTERVAL * 2);
     });
-}
-
-#[test]
-fn test_new_back_off_replays_in_a_simulation() {
-    let waits = || {
-        let simulation = Simulation::new(7);
-        new_back_off(&simulation.runtime())
-            .take(10)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(waits(), waits());
 }
 
 #[test]

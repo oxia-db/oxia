@@ -46,6 +46,11 @@ tracing.workspace = true
 # The logs of the node, which it writes to stderr: stdout is Maelstrom's
 tracing-subscriber.workspace = true
 
+# The simulated cluster (`sim`), built under `--cfg compio_sim` only: compio-sim's
+# machines, processes and network.
+[target.'cfg(compio_sim)'.dependencies]
+compio-sim.workspace = true
+
 [build-dependencies]
 buffa-build.workspace = true
 protox.workspace = true

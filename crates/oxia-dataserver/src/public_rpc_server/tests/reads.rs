@@ -156,6 +156,7 @@ fn test_public_rpc_server_range_scan() {
 /// end_inclusive only on a shard with FEATURE_RANGE_END_INCLUSIVE, and its
 /// responses say so: if the range is empty, it sends one with no keys.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
     struct Case {
         feature: bool,

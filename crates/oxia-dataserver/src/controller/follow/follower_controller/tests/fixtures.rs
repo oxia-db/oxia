@@ -25,7 +25,7 @@ use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
     NewTermRequest, SnapshotChunk, TruncateRequest,
 };
-use oxia_runtime::{JoinHandle, Simulation};
+use oxia_runtime::JoinHandle;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
@@ -55,6 +55,8 @@ use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::ShardEnd;
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
+use crate::tests::CapturedLogs;
+pub(super) use crate::tests::dst_test;
 use crate::wal::{self, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -405,14 +407,13 @@ impl ReplicateStream {
     }
 }
 
-pub(super) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    simulate_seed(1, test)
-}
-
-pub(super) fn simulate_seed<T>(seed: u64, test: impl AsyncFnOnce(Env) -> T) -> T {
-    let simulation = Simulation::new(seed);
-    let env = Env::new(SimFs::new(), simulation.runtime(), Path::new(""));
-    crate::tests::logged(|| simulation.block_on(test(env)))
+/// Runs `test` with an environment on [`SimFs`], through [`dst_test`]: once on
+/// compio, and once per seed on compio-sim.
+pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
+    dst_test(move |runtime| {
+        let test = test.clone();
+        async move { test(Env::sim(runtime)).await }
+    });
 }
 
 pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
@@ -599,23 +600,8 @@ pub(super) async fn yield_now() {
     .await
 }
 
-pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let logs = crate::db::tests::Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    logs.text()
-        .lines()
-        .filter(|line| line.contains("follower_controller"))
-        .map(|line| line.trim_start().to_owned())
-        .collect()
+pub(super) fn capture_logs() -> CapturedLogs {
+    CapturedLogs::new(tracing::Level::DEBUG)
 }
 
 pub(super) const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
@@ -639,6 +625,10 @@ pub(super) async fn assert_split_test_keys<F: Fs + 'static>(
 }
 
 impl Env<SimFs> {
+    pub(super) fn sim(runtime: Runtime) -> Self {
+        Env::new(SimFs::new(), runtime, Path::new(""))
+    }
+
     pub(super) fn crash(&self, fc: Rc<FollowerController<SimFs>>) -> Crashed {
         self.fs.crash();
         std::mem::forget(fc);

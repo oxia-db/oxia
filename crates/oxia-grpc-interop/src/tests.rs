@@ -90,21 +90,25 @@ const ECHO_INITIAL: &str = "x-grpc-test-echo-initial";
 const ECHO_TRAILING: &str = "x-grpc-test-echo-trailing-bin";
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_grpc_go_client_against_rust_server() {
     assert_rust_server_cases(false);
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_grpc_go_client_against_rust_server_over_tls() {
     assert_rust_server_cases(true);
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_rust_client_against_grpc_go_server() {
     assert_rust_client_cases(false);
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_rust_client_against_grpc_go_server_over_tls() {
     assert_rust_client_cases(true);
 }

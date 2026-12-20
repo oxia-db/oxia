@@ -17,6 +17,7 @@ use super::*;
 
 /// A negative interval of the checksums turns them off, as in Go.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_new_without_the_checksums() {
     let _ports = ports();
     let dir = DataDir::new("no-checksums");
@@ -30,6 +31,7 @@ fn test_server_new_without_the_checksums() {
 /// `./data/db`. It runs in a process of its own, as it changes the current
 /// directory.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_fills_the_defaults() {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -79,6 +81,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
 /// As Go's, but from the level `error`, and back to it: the logger is the
 /// process's, which the other tests log to.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_reconfigures_log_level() {
     let _ports = ports();
     let dir = DataDir::new("reconfigure");

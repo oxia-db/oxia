@@ -17,13 +17,13 @@ use std::time::Duration;
 use http::HeaderMap;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_proto::replication::Append;
-use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
+use crate::tests::{CapturedLogs, dst_test};
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
@@ -180,7 +180,7 @@ fn test_log_synchronizer_sync_ends_on_nil_request() {
 #[test]
 fn test_log_synchronizer_sync_fails_when_ack_fails() {
     for offset in [3, 1] {
-        simulate(async |mut env| {
+        simulate(async move |mut env| {
             env.append_and_sync(0..3).await;
             let ls = env.log_synchronizer(2);
             env.add_request(Append {
@@ -219,38 +219,38 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
 
 #[test]
 fn test_log_synchronizer_logs_requests_at_debug_level() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let ls = env.log_synchronizer(INVALID_OFFSET);
-            let append = Append {
-                term: 1,
-                entry: entry(0).into(),
-                commit_offset: INVALID_OFFSET,
-                ..Append::default()
-            };
-            env.add_request(append.clone()).await;
-            assert_eq!(env.get_response().await, 0);
-            env.add_request(append).await;
-            assert_eq!(env.get_response().await, 0);
-            env.add_request(Append {
-                term: 1,
-                commit_offset: 0,
-                ..Append::default()
-            })
-            .await;
-            while env.advertised_commit_offset.get() != 0 {
-                env.runtime.sleep(Duration::from_millis(1)).await;
-            }
-            env.close(&ls).await;
-        });
+    simulate(async move |env| {
+        let logs = CapturedLogs::new(tracing::Level::DEBUG);
+        let ls = env.log_synchronizer(INVALID_OFFSET);
+        let append = Append {
+            term: 1,
+            entry: entry(0).into(),
+            commit_offset: INVALID_OFFSET,
+            ..Append::default()
+        };
+        env.add_request(append.clone()).await;
+        assert_eq!(env.get_response().await, 0);
+        env.add_request(append).await;
+        assert_eq!(env.get_response().await, 0);
+        env.add_request(Append {
+            term: 1,
+            commit_offset: 0,
+            ..Append::default()
+        })
+        .await;
+        while env.advertised_commit_offset.get() != 0 {
+            env.runtime.sleep(Duration::from_millis(1)).await;
+        }
+        env.close(&ls).await;
+        let logs = logs.lines("log_synchronizer");
+        for message in [
+            "Add entry",
+            "Ignoring duplicated entry",
+            "Received commit-offset advertisement",
+        ] {
+            assert!(logs.iter().any(|line| line.contains(message)), "{logs:#?}");
+        }
     });
-    for message in [
-        "Add entry",
-        "Ignoring duplicated entry",
-        "Received commit-offset advertisement",
-    ] {
-        assert!(logs.iter().any(|line| line.contains(message)), "{logs:#?}");
-    }
 }
 
 #[test]
@@ -402,30 +402,28 @@ impl CommitOffsetProvider for NoProvider {
     }
 }
 
-fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    let simulation = Simulation::new(1);
-    let fs = SimFs::new();
-    let runtime = simulation.runtime();
-    let factory = wal::Factory::new(
-        fs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 256,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let (sender, inbox) = inbox();
-    let streams = Streams::new(CoreId(0), vec![sender]);
-    let (caller, end) = streams.open_here(head(), None);
-    crate::tests::logged(|| {
-        simulation.block_on(async {
+fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
+    dst_test(move |runtime| {
+        let test = test.clone();
+        async move {
+            let factory = wal::Factory::new(
+                SimFs::new(),
+                runtime.clone(),
+                wal::FactoryOptions {
+                    base_dir: "wal".into(),
+                    log: wal::Options {
+                        segment_size: 256,
+                        sync_data: true,
+                    },
+                    ..wal::FactoryOptions::default()
+                },
+            );
+            let (sender, inbox) = inbox();
+            let streams = Streams::new(CoreId(0), vec![sender]);
+            let (caller, end) = streams.open_here(head(), None);
             let wal = factory.new_wal("test", 0, NoProvider).await.unwrap();
             let env = Env {
-                runtime: runtime.clone(),
+                runtime,
                 wal: Rc::clone(&wal),
                 advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 last_appended_offset: Rc::new(Cell::new(INVALID_OFFSET)),
@@ -435,28 +433,8 @@ fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
                 end: RefCell::new(Some(end)),
                 _inbox: inbox,
             };
-            let result = test(env).await;
+            test(env).await;
             let _ = wal.close().await;
-            result
-        })
-    })
-}
-
-fn capture_logs(run: impl FnOnce()) -> Vec<String> {
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let logs = crate::db::tests::Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    logs.text()
-        .lines()
-        .filter(|line| line.contains("log_synchronizer"))
-        .map(|line| line.trim_start().to_owned())
-        .collect()
+        }
+    });
 }

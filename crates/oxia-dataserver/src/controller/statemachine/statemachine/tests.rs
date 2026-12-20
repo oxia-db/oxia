@@ -42,7 +42,7 @@ use crate::wal;
 /// A write applies as the follower receives it from the leader.
 #[test]
 fn test_apply_log_entry_write_request() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
         let checksum = apply(&db, &entry, &mut NoOpCallback).await.unwrap();
@@ -58,7 +58,7 @@ fn test_apply_log_entry_write_request() {
 /// A control request applies, and returns the checksum of the database.
 #[test]
 fn test_apply_log_entry_control_request() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         assert!(!db.features().contains(feature));
@@ -73,7 +73,7 @@ fn test_apply_log_entry_control_request() {
 
 #[test]
 fn test_apply_log_entry_deferred_split_filter() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let apply_put = async |db: &Db<SimFs>, term, offset, put: PutRequest| {
             let mut entry = write_entry(offset, puts(vec![put]));
@@ -116,7 +116,7 @@ fn test_apply_log_entry_deferred_split_filter() {
 /// An entry whose value doesn't decode fails to apply.
 #[test]
 fn test_apply_log_entry_invalid_bytes() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
@@ -142,7 +142,7 @@ fn test_apply_log_entry_rejected_write() {
             ..put("s", "s")
         }])
     };
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let leader = Db::open(&stores.factory, "leader", 1, Some(Encoder::Natural))
             .await
             .unwrap();
@@ -197,7 +197,7 @@ fn test_apply_log_entry_rejected_write() {
 
 #[test]
 fn test_apply_log_entry_split_filter() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let filter = db::SplitFilter {
             min_hash: 0,
@@ -226,7 +226,7 @@ fn test_apply_log_entry_split_filter() {
 /// The entries apply one after the other: a control request, then writes.
 #[test]
 fn test_apply_log_entry_multiple_entries() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable(&[feature]));
@@ -251,7 +251,7 @@ fn test_apply_log_entry_multiple_entries() {
 /// after it.
 #[test]
 fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let wal_factory = wal::Factory::new(
             stores.fs.clone(),
@@ -315,7 +315,7 @@ impl wal::CommitOffsetProvider for NoProvider {
 /// it was.
 #[test]
 fn test_apply_log_entry_control_request_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let unsupported = EnumValue::from(i32::MAX);
         let request = ControlRequest {
@@ -342,7 +342,7 @@ fn test_apply_log_entry_control_request_error() {
 /// A write that the callback fails fails the entry, which writes nothing.
 #[test]
 fn test_apply_log_entry_write_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put(FAILURE_KEY, "")]));
         let err = apply(&db, &entry, &mut FakeCallback::failure())
@@ -364,7 +364,7 @@ fn test_apply_log_entry_write_error() {
 /// An entry whose value holds no request fails to apply.
 #[test]
 fn test_apply_log_entry_unknown_type() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
@@ -380,7 +380,7 @@ fn test_apply_log_entry_unknown_type() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_control_request() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(3, feature_enable(&[feature]));
@@ -396,7 +396,7 @@ fn test_apply_log_entry_with_split_filter_control_request() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_control_request_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -422,7 +422,7 @@ fn test_apply_log_entry_with_split_filter_control_request_error() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_invalid_bytes() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
@@ -439,7 +439,7 @@ fn test_apply_log_entry_with_split_filter_invalid_bytes() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_write_error() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put(FAILURE_KEY, "")]));
         let err = apply_filtered(&db, &entry, &mut FakeCallback::failure(), &whole())
@@ -456,7 +456,7 @@ fn test_apply_log_entry_with_split_filter_write_error() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = write_entry(4, puts(vec![put("d", "v")]));
         apply_filtered(&db, &entry, &mut NoOpCallback, &lower_half())
@@ -470,7 +470,7 @@ fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
 
 #[test]
 fn test_apply_log_entry_with_split_filter_unknown_type() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let entry = LogEntry {
             term: 1,
@@ -486,7 +486,7 @@ fn test_apply_log_entry_with_split_filter_unknown_type() {
 
 #[test]
 fn test_notifications_trimmer_gap_from_control_requests() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         for offset in 0..25 {
             let mut entry = if [5, 12, 18].contains(&offset) {
@@ -523,7 +523,7 @@ fn test_notifications_trimmer_gap_from_control_requests() {
 /// value and the writes of the database, which allocate. Not in the Go tests.
 #[test]
 fn test_apply_proposal_write() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let response =
             apply_proposal(&db, &write_entry(0, puts(vec![put("key1", "value1")]))).await;
@@ -542,7 +542,7 @@ fn test_apply_proposal_write() {
 
 #[test]
 fn test_apply_proposal_control_feature_enable() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         assert!(!db.features().contains(feature));
@@ -557,7 +557,7 @@ fn test_apply_proposal_control_feature_enable() {
 
 #[test]
 fn test_apply_proposal_write_multiple_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         apply_proposal(&db, &write_entry(0, puts(vec![put("a", "v1")]))).await;
 
@@ -599,7 +599,7 @@ fn test_apply_proposal_write_multiple_keys() {
 
 #[test]
 fn test_apply_proposal_then_apply_log_entry() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let leader = stores.open(Encoder::Natural).await;
         let follower = Db::open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural))
             .await
@@ -621,8 +621,9 @@ fn test_apply_proposal_then_apply_log_entry() {
 
 #[test]
 #[cfg(not(target_env = "msvc"))]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_apply_log_entry_allocations() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let mut dbs = Vec::new();
         for namespace in ["entry", "raw"] {
             let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))

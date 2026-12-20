@@ -20,11 +20,9 @@ use oxia_proto::replication::BecomeLeaderRequest;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::create_session;
-use crate::db::kvstore::BATCH_GET_NEW_ITER;
 use crate::db::tests::{put, puts};
-use crate::wal::READ_NEXT;
 
-use super::fixtures::{Env, Failing, Lc, simulate};
+use super::fixtures::{Env, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs, feature_enable_values,
     new_term, new_term_with_features, read_value, write,
@@ -32,7 +30,7 @@ use super::requests::{
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::db::INVALID_TERM;
-use crate::wal::{self, INVALID_OFFSET};
+use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::Feature;
@@ -256,86 +254,6 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
     });
 }
 
-#[test]
-fn test_leader_controller_retries_failed_apply_past_wal_retention() {
-    simulate(async |env| {
-        let options = wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
-            },
-            trimmer: wal::TrimmerOptions {
-                retention: Duration::from_secs(3600),
-                check_interval: Duration::from_millis(10),
-            },
-        };
-        let env = Env {
-            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), options),
-            ..env
-        };
-        let lc = env.leader(1).await;
-        write(&lc, "a").await.unwrap();
-        write(&lc, "b").await.unwrap();
-
-        let failing = Failing::enable(BATCH_GET_NEW_ITER);
-        let c = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move { write(&lc, "c").await }
-        });
-        let d = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move { write(&lc, "d").await }
-        });
-        env.eventually(|| quorum_commit_offset(&lc) == 3).await;
-
-        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
-        env.eventually(|| lc.wal.first_offset() > 0).await;
-        assert_eq!(lc.wal.first_offset(), 1);
-        assert_eq!(lc.commit_offset(), 1);
-
-        drop(failing);
-        c.await.unwrap();
-        d.await.unwrap();
-        assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
-        assert_eq!(read_value(&lc, "d").await, Some(b"d".to_vec()));
-
-        env.eventually(|| lc.wal.first_offset() == 3).await;
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let unreadable = Failing::enable(READ_NEXT);
-            let failing = Failing::enable(BATCH_GET_NEW_ITER);
-            let written = env.runtime.spawn({
-                let lc = Rc::clone(&lc);
-                async move { write(&lc, "a").await }
-            });
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            drop(failing);
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            assert_eq!(lc.commit_offset(), INVALID_OFFSET);
-
-            drop(unreadable);
-            written.await.unwrap();
-            assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
-            lc.close().await.unwrap();
-        });
-    });
-    assert!(
-        logs.iter().any(
-            |line| line.contains("Failed to apply a committed entry, retrying")
-                && line.contains("failed to read wal entry")
-        ),
-        "{logs:#?}"
-    );
-}
-
 fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
     let mut retried = 0;
     for n in 1.. {
@@ -355,14 +273,4 @@ fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
         }
     }
     assert!(retried > 0);
-}
-
-fn quorum_commit_offset(lc: &Lc) -> i64 {
-    lc.state
-        .borrow()
-        .leading
-        .as_ref()
-        .unwrap()
-        .tracker
-        .commit_offset()
 }

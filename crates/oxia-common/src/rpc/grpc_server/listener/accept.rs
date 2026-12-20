@@ -111,11 +111,11 @@ pub(super) async fn accept_loop<S, L>(
 }
 
 fn log_failure(peer: SocketAddr, served: Result<(), ConnectionError>) {
-    if let Err(error) = served {
-        // grpc-go logs these at its level of information, which it doesn't
-        // print unless asked to
+    // grpc-go logs these at its level of information, which it doesn't print
+    // unless asked to
+    let _ = served.inspect_err(|error| {
         tracing::debug!(target: LOG_TARGET, %peer, %error, "Connection failed");
-    }
+    });
 }
 
 /// A service whose calls are checked by an interceptor of the authentication

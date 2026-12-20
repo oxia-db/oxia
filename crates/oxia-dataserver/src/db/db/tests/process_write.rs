@@ -22,21 +22,20 @@ use super::*;
 /// keeps one.
 #[test]
 fn test_db_process_write_fails_when_write_fails() {
-    let request = puts(vec![put("a", "v")]);
-    let checksum = Feature::FEATURE_DB_CHECKSUM;
-    // The checksum once the write is applied, with nothing failing
-    let applied = simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let request = puts(vec![put("a", "v")]);
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        // The checksum once the write is applied, with nothing failing
+        let stores = Stores::new(runtime.clone(), false);
         let db = stores.open(Encoder::Natural).await;
         enable_features(&db, &[checksum], 0).await.unwrap();
         write(&db, &request, 1).await.unwrap();
         let applied = db.checksum();
         db.close().await.unwrap();
-        applied
-    });
 
-    let mut failures = 0;
-    for n in 1.. {
-        let (failed, errored) = simulate_with_wal(async |stores| {
+        let mut failures = 0;
+        for n in 1.. {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             enable_features(&db, &[checksum], 0).await.unwrap();
             let before = db.checksum();
@@ -57,14 +56,13 @@ fn test_db_process_write_fails_when_write_fails() {
             assert_eq!(db.checksum(), applied, "{n}");
             assert_eq!(db.read_commit_offset().await.unwrap(), 1, "{n}");
             db.close().await.unwrap();
-            (failed, errored)
-        });
-        failures += usize::from(errored);
-        if !failed {
-            break;
+            failures += usize::from(errored);
+            if !failed {
+                break;
+            }
         }
-    }
-    assert!(failures > 0);
+        assert!(failures > 0);
+    });
 }
 
 /// A rejected write is recorded as applied, with no effect: when its record
@@ -75,15 +73,16 @@ fn test_db_process_write_fails_when_write_fails() {
 /// of a store that keeps one.
 #[test]
 fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
-    // A sequential put without a partition key is rejected
-    let no_partition = PutRequest {
-        partition_key: None,
-        ..sequential("a", &[1])
-    };
-    let request = puts(vec![no_partition]);
-    let mut failures = 0;
-    for n in 1.. {
-        let (failed, errored) = simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        // A sequential put without a partition key is rejected
+        let no_partition = PutRequest {
+            partition_key: None,
+            ..sequential("a", &[1])
+        };
+        let request = puts(vec![no_partition]);
+        let mut failures = 0;
+        for n in 1.. {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
@@ -104,14 +103,13 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             }
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
             db.close().await.unwrap();
-            (failed, errored)
-        });
-        failures += usize::from(errored);
-        if !failed {
-            break;
+            failures += usize::from(errored);
+            if !failed {
+                break;
+            }
         }
-    }
-    assert!(failures > 0);
+        assert!(failures > 0);
+    });
 }
 
 /// A range deletion that fails to read its range fails the write, which
@@ -121,7 +119,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
 /// write in turn, from a cache that is empty.
 #[test]
 fn test_db_process_write_delete_range_fails_when_storage_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
@@ -171,7 +169,7 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
 /// doesn't know, which a newer version wrote, as Go does. Not in the Go tests.
 #[test]
 fn test_db_put_keeps_unknown_fields() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         // Field 99, a varint
         let unknown = [0x98, 0x06, 0x01];
@@ -220,7 +218,7 @@ fn test_db_process_write_reuses_response() {
         // A plain put where a sequential one had its key
         puts(vec![put("c", "v")]),
     ];
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let open = async |namespace| {
             Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
                 .await
@@ -249,26 +247,27 @@ fn test_db_process_write_reuses_response() {
 /// tests.
 #[test]
 fn test_db_process_write_failure_clears_response() {
-    let earlier = puts(vec![put("a", "v"), put("b", "v")]);
-    let cases = [
-        (
-            // Without FEATURE_SEQUENCE_KEY_VALIDATION, a sequential put
-            // without a partition key rejects the request
-            "rejected",
-            puts(vec![
-                put("c", "v"),
-                PutRequest {
-                    partition_key: None,
-                    ..sequential("s", &[1])
-                },
-            ]),
-            1,
-        ),
-        // The put of a record that doesn't decode fails the request
-        ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
-    ];
-    for (name, request, commit_offset) in cases {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let earlier = puts(vec![put("a", "v"), put("b", "v")]);
+        let cases = [
+            (
+                // Without FEATURE_SEQUENCE_KEY_VALIDATION, a sequential put
+                // without a partition key rejects the request
+                "rejected",
+                puts(vec![
+                    put("c", "v"),
+                    PutRequest {
+                        partition_key: None,
+                        ..sequential("s", &[1])
+                    },
+                ]),
+                1,
+            ),
+            // The put of a record that doesn't decode fails the request
+            ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
+        ];
+        for (name, request, commit_offset) in cases {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"x", &[0x08, 0x01]).await;
             let mut response = WriteResponse::default();
@@ -288,8 +287,8 @@ fn test_db_process_write_failure_clears_response() {
                 "{name}"
             );
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 /// Once its buffers and its response have grown, a write allocates nothing of
@@ -298,6 +297,7 @@ fn test_db_process_write_failure_clears_response() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
+#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_db_process_write_allocations() {
     // A put over a record, a sequential put, a deletion, and a range deletion
     // of a key
@@ -307,7 +307,7 @@ fn test_db_process_write_allocations() {
         delete_ranges: vec![delete_range(&format!("c{n}"), &format!("c{n}~"))],
         ..Default::default()
     };
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let setup = puts(
             ["a", "b1", "b2", "c1/x", "c2/x"]
                 .map(|key| put(key, "v"))
@@ -397,6 +397,7 @@ fn test_db_process_write_allocations() {
 /// messages: a put with the version it gives the record, a deletion, and a
 /// range deletion.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_db_process_write_logs_operations_at_debug_level() {
     // tracing caches, for each log, whether a subscriber wants it. While only
     // one subscriber is registered, a log that first runs on the thread of
@@ -427,7 +428,7 @@ fn test_db_process_write_logs_operations_at_debug_level() {
         ..Default::default()
     };
     tracing::subscriber::with_default(subscriber, || {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             write(&db, &request, 0).await.unwrap();
             db.close().await.unwrap();

@@ -14,11 +14,15 @@
 
 use std::path::{Path, PathBuf};
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::WalError;
 use crate::wal::codec::{self, Codec};
 use crate::wal::readwrite_segment::tests::fixtures::{TXN, open};
 use crate::wal::segment_config::tests::{
-    append_entries, corrupt_payload, create_file, entry_position, file_bytes, read_text, simulate,
+    Crash, append_entries, corrupt_payload, crash, create_file, entry_position, file_bytes,
+    read_text,
 };
 
 /// Truncating moves the last CRC back to the record of the truncation point:
@@ -28,7 +32,8 @@ use crate::wal::segment_config::tests::{
 fn test_read_write_segment_truncate_resets_last_crc() {
     for codec in [Codec::V2, Codec::V1] {
         for flushed in [false, true] {
-            simulate(async |fs| {
+            dst::test(|_| async move {
+                let fs = SimFs::new();
                 let context = format!("{codec:?}, flushed {flushed}");
                 let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
                 if codec == Codec::V1 {
@@ -69,7 +74,8 @@ fn test_read_write_segment_truncate_resets_last_crc() {
 /// has, and drops the rest of the tail. Not in the Go tests.
 #[test]
 fn test_read_write_segment_truncate_within_tail() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..3);
         rw.flush().await.unwrap();
@@ -90,7 +96,8 @@ fn test_read_write_segment_truncate_within_tail() {
 /// in the Go tests.
 #[test]
 fn test_read_write_segment_truncate_zeroes_unsynced_records() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..3);
         rw.flush().await.unwrap();
@@ -110,35 +117,40 @@ fn test_read_write_segment_truncate_zeroes_unsynced_records() {
 /// same, and the next flush zeroes their records again.
 #[test]
 fn test_read_write_segment_truncate_zeroes_again_after_failure() {
-    for (n, expected) in [
-        (2, "failed to zero segment file"),
-        (3, "failed to sync segment file"),
-    ] {
-        simulate(async |fs| {
-            let rw = open(&fs, 0, 1024, None).await;
-            rw.sync_file_if_needed().await.unwrap();
-            append_entries(&rw, 0..3);
-            rw.flush().await.unwrap();
-            fs.fail_at(n);
-            let err = rw.truncate(0).await.unwrap_err();
-            fs.stop_failing();
-            assert!(err.to_string().starts_with(expected), "{err}");
-            assert_eq!(rw.last_offset(), 0);
+    dst::test(|_| async move {
+        for (n, expected) in [
+            (2, "failed to zero segment file"),
+            (3, "failed to sync segment file"),
+        ] {
+            let fs = SimFs::new();
+            crash(&fs, Crash::PowerLoss, move |fs, _| async move {
+                let rw = open(&fs, 0, 1024, None).await;
+                rw.sync_file_if_needed().await.unwrap();
+                append_entries(&rw, 0..3);
+                rw.flush().await.unwrap();
+                fs.fail_at(n);
+                let err = rw.truncate(0).await.unwrap_err();
+                fs.stop_failing();
+                assert!(err.to_string().starts_with(expected), "{err}");
+                assert_eq!(rw.last_offset(), 0);
 
-            let ops = fs.ops();
-            rw.flush().await.unwrap();
-            assert_eq!(fs.ops(), ops + 2);
-            fs.crash();
+                let ops = fs.ops();
+                rw.flush().await.unwrap();
+                assert_eq!(fs.ops(), ops + 2);
+                rw
+            })
+            .await;
             let bytes = fs.durable(Path::new(TXN)).unwrap();
             let end = entry_position(Codec::V2, 0, 1) as usize;
             assert!(bytes[end..].iter().all(|&b| b == 0));
-        });
-    }
+        }
+    });
 }
 
 #[test]
 fn test_read_write_segment_truncate_rejects_offset_outside_segment() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 10, 1024, None).await;
         rw.append(10, b"entry-10").unwrap();
         for offset in [9, 11] {
@@ -151,7 +163,8 @@ fn test_read_write_segment_truncate_rejects_offset_outside_segment() {
 
 #[test]
 fn test_read_write_segment_truncate_fails_on_corrupted_record() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..2);
         rw.flush().await.unwrap();

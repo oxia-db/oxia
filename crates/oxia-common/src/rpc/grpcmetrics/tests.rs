@@ -39,6 +39,7 @@ const CANCELED_CALL: &str = "/grpc.testing.TestService/CanceledCall";
 const UNOPENED_CALL: &str = "/grpc.testing.TestService/UnopenedCall";
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_unary() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -59,6 +60,7 @@ fn test_unary() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_server_stream() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -97,6 +99,7 @@ fn test_server_stream() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_bidi_stream() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -124,6 +127,7 @@ fn test_bidi_stream() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_unauthenticated() {
     run(|runtime| async move {
         let provider: Rc<dyn AuthenticationProvider> = Rc::new(RejectingProvider);
@@ -167,6 +171,7 @@ fn test_unauthenticated() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_stream_that_doesnt_open() {
     run(|runtime| async move {
         let connection = Connection::new(
@@ -193,6 +198,7 @@ fn test_stream_that_doesnt_open() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_stream_that_expires() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;
@@ -224,6 +230,7 @@ fn test_stream_that_expires() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_stream_that_the_client_cancels() {
     run(|runtime| async move {
         let (_server, connection) = serve(&runtime).await;

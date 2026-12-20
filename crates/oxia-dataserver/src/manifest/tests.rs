@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_runtime::Simulation;
+use oxia_runtime::dst;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, FileFs};
 use serde_json::Value;
@@ -42,6 +42,7 @@ const BOUND: &[u8] = br#"{"instance_id":"instance-1"}"#;
 /// Go's TestNewManifestCreatesDirectoryAndFile, on the disk, where the
 /// directory can be seen.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_manifest_open_creates_directory_and_file() {
     let temp = TempDir::new("open-creates");
     let dir = temp.0.join("db");
@@ -69,6 +70,7 @@ fn test_manifest_open_corrupted_file() {
 
 /// Go's TestNewManifestUnreadableFile, on the disk.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_manifest_open_unreadable_file() {
     let temp = TempDir::new("unreadable");
     // A directory in place of the file can't be read as a file. One with a file
@@ -189,6 +191,7 @@ fn test_read_instance_id() {
 /// Go's TestReadInstanceIDMissingManifest, on the disk, where the directory
 /// can be seen.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_read_instance_id_missing_manifest() {
     let temp = TempDir::new("read-missing");
     let dir = temp.0.join("db");
@@ -213,6 +216,7 @@ fn test_read_instance_id_corrupted_file() {
 /// The `MANIFEST`s that Go's TestManifestGolden writes: each reads as the id
 /// it was written with, and the Rust code writes the same bytes for it.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_manifest_golden() {
     on_disk(async {
         for (name, instance_id) in [
@@ -488,8 +492,7 @@ fn test_error_source() {
 
 /// Runs `test` on a new simulated filesystem.
 fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
-    let simulation = Simulation::new(1);
-    simulation.block_on(test(SimFs::new()))
+    dst::run(|_| test(SimFs::new()))
 }
 
 /// Runs `test` on a compio runtime, for a test on the disk.

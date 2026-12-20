@@ -36,7 +36,7 @@ mod write;
 pub(super) mod split_deferred_filter;
 
 pub use self::error::LeaderError;
-pub use self::leader_controller::LeaderController;
+pub use self::leader_controller::{HOLD_APPLY, LeaderController};
 pub(crate) use self::log::log_state;
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use super::*;
 /// end, with the operations before it applied.
 #[test]
 fn test_db_delete_range() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
         write(&db, &request, INVALID_OFFSET).await.unwrap();
@@ -39,7 +39,7 @@ fn test_db_delete_range() {
 /// test flushes the store.
 #[test]
 fn test_db_delete_range_error_closes_iterator() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
             .await
@@ -72,7 +72,7 @@ fn test_db_delete_range_inverted_range() {
         ("hierarchical empty end", Encoder::Hierarchical, "b", ""),
     ];
     for (name, encoder, start, end) in cases {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let request = puts(vec![put("a", ""), put("b", ""), put("c", "")]);
             write(&db, &request, 0).await.unwrap();
@@ -93,7 +93,7 @@ fn test_db_delete_range_inverted_range() {
 /// deletes nothing.
 #[test]
 fn test_db_process_write_fails_when_delete_range_callback_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put(FAILURE_KEY, "v")]), 0)
             .await
@@ -119,7 +119,7 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
 /// no version id. The rest of the write applies. Not in the Go tests.
 #[test]
 fn test_db_process_write_put_fails_with_callback_status() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let mut callback = FakeCallback {
             on_put: |key| match key {
@@ -156,7 +156,7 @@ fn test_db_delete_range_without_end() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         for count in [2, DELETE_RANGE_THRESHOLD + 1] {
             for enabled in [false, true] {
-                simulate(async |stores| {
+                simulate(async move |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
                     let db = stores.open(encoder).await;
                     let options = TermOptions {
@@ -224,7 +224,7 @@ fn test_db_delete_range_without_end() {
 /// (`docs/rust/2-architecture.md` §5): the write fails, where Go applies it.
 #[test]
 fn test_db_delete_range_without_end_past_threshold() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         db.enable_notifications(false);
         let keys = (0..=DELETE_RANGE_THRESHOLD).map(|i| put(format!("b{i:04}"), "v"));

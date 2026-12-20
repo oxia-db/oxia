@@ -15,13 +15,15 @@
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+use compio_sim_buggify::buggify;
+
 use buffa::MessageView;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{LogEntry, LogEntryView};
 use roble::Fs;
 
 use super::error::FollowerError;
-use super::follower_controller::FollowerController;
+use super::follower_controller::{FollowerController, HOLD_APPLY_AFTER_READ};
 use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::{
@@ -152,6 +154,10 @@ impl<F: Fs + 'static> FollowerController<F> {
                 offset = entry.offset,
                 "Reading entry"
             );
+            if buggify!(name = HOLD_APPLY_AFTER_READ, p = 0.0) {
+                let hold = compio_sim_buggify::value::<Duration>(HOLD_APPLY_AFTER_READ);
+                self.runtime.sleep(hold.unwrap_or_default()).await;
+            }
             let _lock = self.rw_mutex.read().await;
             if self.snapshot_generation.get() != snapshot_generation {
                 tracing::info!(

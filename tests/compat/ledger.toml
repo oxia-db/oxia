@@ -186,20 +186,20 @@ TestOptBooleanViperHookRejectsNonBool = { not_applicable = "As TestOptBooleanVip
 TestOptBooleanViperHookPassesOtherTypes = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
 
 ["common/failpoint"]
-TestEnableSetsTheValue = { ported = "oxia_common::failpoint::tests::test_enable_sets_the_value" }
-TestDisableRemovesTheValue = { ported = "oxia_common::failpoint::tests::test_disable_removes_the_value" }
-TestEvalWithoutValue = { ported = "oxia_common::failpoint::tests::test_eval_without_value" }
-TestEvalWithValueOfAnotherType = { ported = "oxia_common::failpoint::tests::test_eval_with_value_of_another_type" }
-TestEvalWhileEnabling = { not_applicable = "Go's registry is the process's, which a goroutine can change while another reads it. The Rust one is the thread's: no other thread reads or changes it, as test_points_of_another_thread checks." }
-TestFailpointsTriggerDisabled = { not_applicable = "Go's Failpoints, the hooks that a component gets from its test, which Trigger and Fail run at a named point. The Rust failure injection has no hooks: the code reads a value at a point from the registry (eval, test_enable_sets_the_value), and the storage fails through roble's SimFs, whose faults the tests of the WAL, the kvstore and the manifests inject." }
+TestEnableSetsTheValue = { not_applicable = "The Rust code has no failpoint registry: its failpoints are compio-sim's named `buggify!` sites, which a simulated test forces with `compio_sim::buggify::force` and hands a value with `force_value` (the WAL reader's READ_NEXT, the kvstore batch's BATCH_GET_NEW_ITER, the follower cursor's HOLD_BACK_COMMIT_ADVERTISEMENT), and compio-sim tests the forcing itself." }
+TestDisableRemovesTheValue = { not_applicable = "As TestEnableSetsTheValue." }
+TestEvalWithoutValue = { not_applicable = "As TestEnableSetsTheValue." }
+TestEvalWithValueOfAnotherType = { not_applicable = "As TestEnableSetsTheValue." }
+TestEvalWhileEnabling = { not_applicable = "As TestEnableSetsTheValue." }
+TestFailpointsTriggerDisabled = { not_applicable = "Go's Failpoints, the hooks that a component gets from its test, which Trigger and Fail run at a named point. The Rust failure injection has no hooks: a named buggify! site of compio-sim reads the value that a test forces, and the storage fails through roble's SimFs, whose faults the tests of the WAL, the kvstore and the manifests inject." }
 TestFailpointsFailDisabled = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks to compile out." }
 TestFailpointsTriggerRunsHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks." }
-TestFailpointsTriggerWithoutHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks. A point without a value is test_eval_without_value." }
+TestFailpointsTriggerWithoutHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks." }
 TestFailpointsTriggerNil = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks, and no nil component to hold them." }
 TestFailpointsFailReplacesResult = { not_applicable = "As TestFailpointsTriggerDisabled: a call fails through roble's SimFs, not a hook that replaces its result." }
 TestFailpointsFailKeepsResult = { not_applicable = "As TestFailpointsFailReplacesResult." }
 TestFailpointsFailNil = { not_applicable = "As TestFailpointsTriggerNil." }
-TestEvalDisabled = { not_applicable = "Without the failpoints feature, eval is a function that returns None and holds nothing. No test build has it: the data server's tests, which share the build of the workspace, enable the feature." }
+TestEvalDisabled = { not_applicable = "As TestEnableSetsTheValue." }
 
 ["common/hash"]
 TestXxh332 = { ported = "oxia_common::hash::tests::test_xxh332" }
@@ -745,8 +745,8 @@ TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dataserver::cont
 TestFollower_CommitOffsetLastEntry = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_commit_offset_last_entry" }
 TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_rejected_write" }
 TestFollower_CrashAfterWalTrim = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim" }
-TestFollower_InstallSnapshotWhileApplyingEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_install_snapshot_while_applying_entries" }
-TestFollower_InstallSnapshotBelowAppliedEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_install_snapshot_below_applied_entries" }
+TestFollower_InstallSnapshotWhileApplyingEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_while_applying_entries" }
+TestFollower_InstallSnapshotBelowAppliedEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_below_applied_entries" }
 TestFollower_AppliesReceivedEntriesWithoutReadingWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_applies_received_entries_without_reading_wal" }
 TestFollower_ReadsEachCommittedEntryOnce = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_reads_each_committed_entry_once" }
 TestFollower_ReadsEntriesPastAppendedBoundFromWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_reads_entries_past_appended_bound_from_wal" }
@@ -791,7 +791,7 @@ TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia
 TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
 TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
-TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_when_the_leader_is_gone" }
+TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_controller_install_snapshot_fails_when_the_leader_is_gone" }
 TestFollowerControllerDeleteFailsWhenCloseFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_fails_when_close_fails" }
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
 
@@ -813,8 +813,8 @@ TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dataserv
 TestFollowerCursor_SplitMetadata = { ported = "oxia_dataserver::controller::lead::follower_cursor::follower_cursor::tests::test_follower_cursor_split_metadata" }
 TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_advertises_commit_offset_at_head" }
 TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_seeds_child_with_an_entry" }
-TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::commit_offset::test_follower_cursor_holds_back_the_commit_advertisement" }
-TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::commit_offset::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
+TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_holds_back_the_commit_advertisement" }
+TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
 TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
 TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
 TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_no_follower" }
@@ -831,7 +831,7 @@ TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dataserver::controlle
 TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_clear_pending" }
 TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
 TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_out_of_order_wait" }
-TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
+TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::holds::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
 TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack" }
 TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack_quorum" }
 TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
@@ -951,8 +951,8 @@ TestLeaderController_GetStatusReportsTermFeatures = { ported = "oxia_dataserver:
 TestLeaderController_FailedApplyUntilNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_failed_apply_until_new_term" }
 TestLeaderController_RetriesFailedApply = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply" }
 TestLeaderController_RetriesFailedApplyFromWal = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_from_wal" }
-TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_past_wal_retention" }
-TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read" }
+TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_past_wal_retention" }
+TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read" }
 # TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead: its "read" case fails the read at reader.readNext. Its "open" case doesn't apply: opening a Rust reader does no I/O, and fails only past the trimming, which keeps the entries not applied. Its "missing" and "invalid" cases end in an error of the same read, or of decoding its entry, which the retry handles as it does the failed read.
 TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter" }
 TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter_waits_for_quorum" }
@@ -1244,7 +1244,7 @@ TestNotificationsTrackerReadNextNotificationsFailsOnCorruptedBatch = { ported = 
 TestNotificationsTrackerReadNextNotificationsLogsWaitAtDebugLevel = { ported = "oxia_dataserver::db::notifications::notifications::tests::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level" }
 TestNotificationsTrackerReadNextNotificationsFailsWhenReadFails = { ported = "oxia_dataserver::db::notifications::notifications::tests::test_notifications_tracker_read_next_notifications_fails_when_read_fails" }
 TestNotificationsTrackerTrimmingFailsWhenWriteFails = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_when_storage_fails" }
-TestNotificationsTrimmer = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer" }
+TestNotificationsTrimmer = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention" }
 TestNotificationsTrimmer_TrimmedOffset = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trimmed_offset" }
 TestNotificationsTrimmerTrimNotificationsFailsOnCorruptedFirstBatch = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_on_corrupted_first_batch" }
 TestNotificationsTrimmerTrimNotificationsFailsOnCorruptedBatchInBinarySearch = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_fails_on_corrupted_batch_in_binary_search" }

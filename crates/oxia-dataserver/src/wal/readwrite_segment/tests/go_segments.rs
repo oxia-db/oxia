@@ -17,11 +17,14 @@ use std::path::Path;
 use buffa::Message;
 use roble::Fs;
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::codec::Codec;
 use crate::wal::codec::tests::{GO_LOG_SEGMENT_SIZE, GO_LOGS, go_log_entry};
 use crate::wal::readwrite_segment::ReadWriteSegment;
 use crate::wal::readwrite_segment::tests::fixtures::open;
-use crate::wal::segment_config::tests::{DIR, copy_go_log, file_bytes, simulate};
+use crate::wal::segment_config::tests::{DIR, copy_go_log, file_bytes};
 
 /// The segments that the Rust log writes are the ones that the Go log writes,
 /// byte for byte, index files too, for the same entries, rolling over to a
@@ -29,8 +32,10 @@ use crate::wal::segment_config::tests::{DIR, copy_go_log, file_bytes, simulate};
 /// segments. The logs of `TestWalGolden`, in the latest format. Not in the Go
 /// tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: reads Go test data through std")]
 fn test_read_write_segment_writes_go_segments() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let (formats, entries) = GO_LOGS[0];
         assert!(formats.iter().all(|&codec| codec == Codec::LATEST));
         let go = Path::new("go");

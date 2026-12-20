@@ -1,0 +1,54 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The deep run of the Rust workspace under compio-sim (docs/rust/5-testing.md),
+# as grpc-compio runs its own: 4,096 seeds per simulated test, in 8 shards of
+# 512, each seed twice to check that it replays (OXIA_SIM_CHECK_DETERMINISM in
+# the sim recipes). The CI job of each pull request runs 64. A failure prints
+# its seed and `just sim-replay <seed> <test>`.
+name: Simulation (nightly)
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The version of just (justfile) that the jobs install
+  JUST_VERSION: "1.51.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sim:
+    name: compio-sim, seeds ${{ matrix.first }}+512
+    runs-on: cncf-ubuntu-4-16-x86
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [0, 512, 1024, 1536, 2048, 2560, 3072, 3584]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/sim"
+          shared-key: sim-nightly
+      - run: just sim-shard ${{ matrix.first }} 512

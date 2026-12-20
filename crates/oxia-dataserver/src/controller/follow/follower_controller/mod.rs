@@ -23,7 +23,9 @@ mod snapshot;
 mod term;
 
 pub use self::error::FollowerError;
-pub use self::follower_controller::FollowerController;
+pub use self::follower_controller::{
+    FollowerController, HOLD_APPLY_AFTER_READ, HOLD_SNAPSHOT_RESPONSE,
+};
 
 #[cfg(test)]
 mod tests;

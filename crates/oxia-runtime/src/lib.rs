@@ -21,22 +21,17 @@
 //!   the runtime that it gives serves the thread: it reads the monotonic clock,
 //!   sleeps on compio's timers, spawns on compio's executor, and seeds its random
 //!   numbers from the OS.
-//! - **In tests**, every core's runtime comes from one [`Simulation`], which runs
-//!   all their tasks on the current thread, in virtual time. Among the tasks that
-//!   can run, it polls the one that its seed picks, and when none can, it moves time
-//!   to the next timer. A run replays exactly from its seed.
-//!   The cores of one machine come from one [`Node`], which crashes them
-//!   together, as a test of a cluster crashes one of its servers.
 //! - **In simulated builds** (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
-//!   simulates compio itself, and the runtime of compio's reads its virtual
-//!   clock and its seeded random numbers. A test whose body runs through
-//!   [`dst::test()`] runs on compio in a normal build, and once per seed there.
-//!   The tests move from [`Simulation`] to it (docs/rust/5-testing.md).
+//!   simulates compio itself: a seeded scheduler, virtual time, and simulated
+//!   machines, disks and networks. The runtime reads its virtual clock and its
+//!   seeded random numbers. A test whose body runs through [`dst::test()`] runs
+//!   on compio in a normal build, and once per seed there
+//!   (docs/rust/5-testing.md).
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
-//! process: [`Runtime::block_on_compio`] and [`Simulation::block_on`] panic with
-//! it, whether its handle is awaited or not. compio's executor would give the panic
-//! to the task's handle only.
+//! process: [`Runtime::block_on_compio`] panics with it, whether its handle is
+//! awaited or not, and so does compio-sim's seed. compio's executor would give
+//! the panic to the task's handle only.
 
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
@@ -44,11 +39,9 @@ pub mod allocation;
 pub mod dst;
 mod rng;
 mod runtime;
-mod sim;
 mod time;
 
 pub use runtime::{JoinHandle, Runtime, panic_message};
-pub use sim::{Node, Simulation};
 pub use time::{Elapsed, Instant};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

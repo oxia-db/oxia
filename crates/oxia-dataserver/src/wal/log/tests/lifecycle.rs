@@ -216,6 +216,7 @@ fn test_wal_debug() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_wal_on_file_fs() {
     let dir = TempDir::new("log");
     compio::runtime::Runtime::new().unwrap().block_on(async {

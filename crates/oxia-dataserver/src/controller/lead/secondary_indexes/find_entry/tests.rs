@@ -31,7 +31,7 @@ use crate::db::tests::{index, put, puts, simulate, write_with};
 #[test]
 fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("/a", "a"), ("/c", "a\x01x"), ("/d", "b")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -57,7 +57,7 @@ fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
 #[test]
 fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             // Many records share the secondary key "m", with one record on each
             // side of it
@@ -94,7 +94,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
 #[test]
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
@@ -154,7 +154,7 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
 #[test]
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("/y", "9"), ("/x", "a"), ("/z", "b"), ("/w", "c\x00d")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -202,7 +202,7 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul()
 #[test]
 fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/y", "a\x00b")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -242,7 +242,7 @@ fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
 #[test]
 fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("/w", "c\x00d"), ("/v", "c\x01x")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -275,7 +275,7 @@ fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension()
 #[test]
 fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/z", "a\x00b\x00")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -307,7 +307,7 @@ fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
 #[test]
 fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(encoder).await;
             let records = [("0", "a"), ("x", "a"), ("/c", "a\x01x")];
             let write = records.map(|(key, secondary_key)| PutRequest {
@@ -338,7 +338,7 @@ fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
 /// Go tests.
 #[test]
 fn test_secondary_index_get_lower_ignores_shorter_key_entry_without_primary_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let write = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "a")],
@@ -376,7 +376,7 @@ fn test_secondary_index_get_skips_entries_without_primary_key() {
         (KeyComparisonType::LOWER, "t", empty_key),
         (KeyComparisonType::HIGHER, "r", empty_key),
     ] {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let kv = new_kv(&stores, 1, Encoder::Natural).await;
             put_records(&kv, &[(entry, b"")]).await;
             kv.close().await.unwrap();
@@ -396,7 +396,7 @@ fn test_secondary_index_get_skips_entries_without_primary_key() {
 /// back from. Not in the Go tests.
 #[test]
 fn test_secondary_index_get_floor_steps_past_entries_without_primary_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let write = puts(
             ["a", "c"]

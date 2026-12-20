@@ -18,18 +18,20 @@ use std::task::Poll;
 #[cfg(not(target_env = "msvc"))]
 use oxia_runtime::allocation::allocated_bytes;
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::INVALID_OFFSET;
 use crate::wal::WalError;
 use crate::wal::codec::{self, Codec};
 use crate::wal::readwrite_segment::ReadWriteSegment;
 use crate::wal::readwrite_segment::tests::fixtures::{TXN, open, poll_now, run_with_disk_waits};
-use crate::wal::segment_config::tests::{
-    DIR, append_entries, corrupt_payload, poke, read_text, simulate,
-};
+use crate::wal::segment_config::tests::{DIR, append_entries, corrupt_payload, poke, read_text};
 
 #[test]
 fn test_read_write_segment_has_space() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let header_size = Codec::V2.header_size() as usize;
 
@@ -48,7 +50,8 @@ fn test_read_write_segment_has_space() {
 
 #[test]
 fn test_segment_append_should_not_panic() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..51);
         let err = rw.append(51, b"entry-51").unwrap_err();
@@ -61,7 +64,8 @@ fn test_segment_append_should_not_panic() {
 /// which takes the segment, and can't run beside a read.
 #[test]
 fn test_read_write_segment_read_concurrent_with_append() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         rw.flush().await.unwrap();
@@ -83,7 +87,8 @@ fn test_read_write_segment_read_concurrent_with_append() {
 /// filesystem fails rather than its permissions.
 #[test]
 fn test_read_write_segment_open_fails_on_filesystem_errors() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let mut contexts = Vec::new();
         for n in 1.. {
             let ops = fs.ops();
@@ -137,7 +142,8 @@ fn test_read_write_segment_open_fails_on_filesystem_errors() {
 
 #[test]
 fn test_read_write_segment_read_reports_corrupted_record() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         rw.flush().await.unwrap();
@@ -162,7 +168,8 @@ fn test_read_write_segment_read_reports_corrupted_record() {
 
 #[test]
 fn test_read_write_segment_read_reports_empty_record() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         rw.flush().await.unwrap();
@@ -186,7 +193,8 @@ fn test_read_write_segment_read_reports_empty_record() {
 /// A read of an entry that the segment doesn't hold fails.
 #[test]
 fn test_read_write_segment_read_rejects_offset_outside_segment() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 10, 1024, None).await;
         rw.append(10, b"entry-10").unwrap();
         let mut buf = Vec::new();
@@ -210,7 +218,8 @@ fn test_read_write_segment_read_rejects_offset_outside_segment() {
 /// A read from the file fails when the file can't be read.
 #[test]
 fn test_read_write_segment_read_fails_when_file_cannot_be_read() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
         rw.flush().await.unwrap();
@@ -226,7 +235,8 @@ fn test_read_write_segment_read_fails_when_file_cannot_be_read() {
 
 #[test]
 fn test_read_write_segment_append_rejects_empty_payload() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let err = rw.append(0, b"").unwrap_err();
         assert!(matches!(err, WalError::EmptyPayload), "{err}");
@@ -240,7 +250,8 @@ fn test_read_write_segment_append_rejects_empty_payload() {
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_read_write_segment_does_not_allocate() {
-    simulate(async |fs| {
+    dst::test(|_| async move {
+        let fs = SimFs::new();
         let rw = open(&fs, 0, 1024 * 1024, None).await;
         let payload = [7; 100];
         // Warm: the index and the tail grow to their size, as the log's

@@ -51,6 +51,7 @@ impl Instant {
         compio_sim::is_simulation().then(|| Instant(compio_sim::time::elapsed()))
     }
 
+    #[cfg(not(compio_sim))]
     pub(crate) fn to_std(self) -> std::time::Instant {
         *EPOCH + self.0
     }
@@ -78,6 +79,14 @@ impl Sub for Instant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("deadline elapsed")]
 pub struct Elapsed;
+
+/// The wall-clock date that a simulation starts at, 2026-01-01: its
+/// [`Runtime::system_time`](crate::Runtime::system_time) is this date plus the
+/// simulated time, as std's clock reads it there.
+#[cfg_attr(not(compio_sim), expect(dead_code))]
+pub(crate) fn start_date() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600)
+}
 
 #[cfg(test)]
 mod tests;

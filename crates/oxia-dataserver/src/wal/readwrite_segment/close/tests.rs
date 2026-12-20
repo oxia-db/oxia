@@ -16,17 +16,21 @@ use std::path::{Path, PathBuf};
 
 use roble::Fs;
 
+use oxia_runtime::dst;
+use roble::sim::SimFs;
+
 use crate::wal::WalError;
 use crate::wal::codec::Codec;
 use crate::wal::readwrite_segment::tests::fixtures::open;
-use crate::wal::segment_config::tests::{DIR, append_entries, create_file, simulate};
+use crate::wal::segment_config::tests::{Crash, DIR, append_entries, crash, create_file};
 
 /// A close after a failed truncation zeroes the dropped records, as Go's
 /// zeroes reach its mapping, so they don't come back on the next open.
 #[test]
 fn test_read_write_segment_close_zeroes_after_failed_truncate() {
     for n in [2, 3] {
-        simulate(async |fs| {
+        dst::test(|_| async move {
+            let fs = SimFs::new();
             let rw = open(&fs, 0, 1024, None).await;
             rw.sync_file_if_needed().await.unwrap();
             append_entries(&rw, 0..3);
@@ -47,7 +51,8 @@ fn test_read_write_segment_close_zeroes_after_failed_truncate() {
 fn test_read_write_segment_close_reports_index_write_failure() {
     for codec in Codec::SUPPORTED {
         for n in 1..=3 {
-            simulate(async |fs| {
+            dst::test(|_| async move {
+                let fs = SimFs::new();
                 let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
                 create_file(&fs, &txn, &[0; 1024]).await;
                 let rw = open(&fs, 0, 1024, None).await;
@@ -65,12 +70,15 @@ fn test_read_write_segment_close_reports_index_write_failure() {
 /// Deleting a segment removes its files. Not in the Go tests.
 #[test]
 fn test_read_write_segment_delete() {
-    simulate(async |fs| {
-        let rw = open(&fs, 0, 1024, None).await;
-        append_entries(&rw, 0..2);
-        rw.delete().await.unwrap();
-        assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
-        fs.crash();
+    dst::test(|_| async move {
+        let fs = SimFs::new();
+        crash(&fs, Crash::PowerLoss, |fs, _| async move {
+            let rw = open(&fs, 0, 1024, None).await;
+            append_entries(&rw, 0..2);
+            rw.delete().await.unwrap();
+            assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
+        })
+        .await;
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
     });
 }

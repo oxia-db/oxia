@@ -32,7 +32,6 @@ use oxia_proto::replication::{
     Append, BecomeLeaderRequest, BecomeLeaderRequestView, EntryId, KeySortingType, NewTermOptions,
     NewTermRequest, NewTermRequestView, ServingStatus, TruncateRequest, TruncateRequestView,
 };
-use oxia_runtime::Simulation;
 use roble::sim::SimFs;
 use std::cell::Cell;
 use std::future::pending;
@@ -45,10 +44,11 @@ use crate::controller::statemachine::tests::write_entry;
 use crate::db::kvstore::{FactoryOptions, StoreEnv};
 use crate::db::read_checkpoint;
 use crate::db::tests::{Logs, put, puts};
-use crate::router::inbox::inbox;
+use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::{Shard, Shards};
 use crate::router::stream::{CoreId, Open, Streams, ToCaller};
+use crate::router::table::ToControl;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::wal::INVALID_OFFSET;
@@ -266,7 +266,7 @@ fn test_shards_director_get_or_create_leader_follower_close_error() {
     for n in 1.. {
         let failed = Cell::new(false);
         let close_failed = Cell::new(false);
-        simulate(async |env| {
+        simulate_once(async |env| {
             let sd = env.shard(1);
             let follower = follow_with_entry(&sd).await;
             let ops = env.fs.ops();
@@ -298,7 +298,7 @@ fn test_shards_director_get_or_create_follower_leader_close_error() {
     for n in 1.. {
         let failed = Cell::new(false);
         let close_failed = Cell::new(false);
-        simulate(async |env| {
+        simulate_once(async |env| {
             let sd = lead(&env, 1, 2, None).await;
             let leader = sd.leader().unwrap();
             leader.write(puts(vec![put("k", "v")])).await.unwrap();
@@ -362,7 +362,7 @@ fn test_shards_director_delete_shard_without_controller() {
 fn test_shards_director_close_when_the_controller_fails_to_close() {
     for leading in [true, false] {
         for n in 1..=40 {
-            simulate(async |env| {
+            simulate_once(async |env| {
                 let sd = if leading {
                     let sd = lead(&env, 1, 1, None).await;
                     let leader = sd.leader().unwrap();
@@ -402,7 +402,7 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
             })
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            simulate(async |env| {
+            simulate_once(async |env| {
                 let sd = env.shard(1);
                 let follower = follow_with_entry(&sd).await;
                 drop(follower);
@@ -492,7 +492,7 @@ fn test_shards_director_get_or_create_leader_with_key_sorting() {
         (KeySortingType::NATURAL, ["a/b", "aa"]),
         (KeySortingType::HIERARCHICAL, ["aa", "a/b"]),
     ] {
-        simulate(async |env| {
+        simulate_once(async |env| {
             let sd = lead(&env, 1, 1, Some(key_sorting)).await;
             let leader = sd.leader().unwrap();
             leader
@@ -729,6 +729,7 @@ pub(crate) struct Env {
     pub(crate) shards: Rc<Shards<Sd>>,
     pub(crate) director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
     pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
+    _inbox: Inbox<ToControl>,
 }
 
 impl Env {
@@ -742,41 +743,57 @@ impl Env {
     }
 }
 
-pub(crate) fn simulate(test: impl AsyncFnOnce(Env)) {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    let fs = SimFs::new();
-    let kv = Rc::new(kvstore::Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    ));
-    let wal = wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
-    let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
-    let (control, _inbox) = inbox();
-    let shards = Shards::new(CoreId(1), control, {
-        let director = Rc::clone(&director);
-        move |shard, entry| director.new_shard(shard, entry)
-    });
+/// Runs `test` through [`dst::test`](oxia_runtime::dst::test), on the director
+/// of a core.
+pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
+    let test = &test;
+    crate::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
+}
+
+/// Runs `test` once, as [`dst::run`](oxia_runtime::dst::run) does, for a test
+/// that keeps what it finds across runs.
+pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
     crate::tests::logged(|| {
-        simulation.block_on(test(Env {
+        oxia_runtime::dst::run(async move |runtime| test(Env::new(runtime)).await)
+    });
+}
+
+impl Env {
+    /// The director of a core, on a new simulated filesystem.
+    fn new(runtime: Runtime) -> Self {
+        let fs = SimFs::new();
+        let kv = Rc::new(kvstore::Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        ));
+        let wal = wal::Factory::new(
+            fs.clone(),
+            runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                ..wal::FactoryOptions::default()
+            },
+        );
+        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let rpc =
+            ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
+        let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
+        let (control, _inbox) = inbox();
+        let shards = Shards::new(CoreId(1), control, {
+            let director = Rc::clone(&director);
+            move |shard, entry| director.new_shard(shard, entry)
+        });
+        Env {
             fs,
             shards,
             director,
             assignments,
-        }))
-    });
+            _inbox,
+        }
+    }
 }

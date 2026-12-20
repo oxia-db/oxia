@@ -20,18 +20,18 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
+use oxia_runtime::dst;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::db::Db;
 use crate::db::tests::{
     Logs, Stores, batch_key, key_exists, notification_batch, notification_keys, put_raw, simulate,
-    simulate_with_wal,
 };
 
 #[test]
 fn test_filter_db_for_split_user_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let left_key = key_in_range("key-{}", &left);
@@ -49,7 +49,7 @@ fn test_filter_db_for_split_user_keys() {
 
 #[test]
 fn test_filter_db_for_split_partition_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, _) = split_ranges();
         let left_pk = key_in_range("pk-{}", &left);
@@ -64,7 +64,7 @@ fn test_filter_db_for_split_partition_key() {
 
 #[test]
 fn test_filter_db_for_split_empty_partition_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let empty_hash = xxh332(b"");
         let matching = range(empty_hash, empty_hash);
@@ -83,7 +83,7 @@ fn test_filter_db_for_split_empty_partition_key() {
 
 #[test]
 fn test_filter_db_for_split_metadata_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, _) = split_ranges();
         let feature_flag = b"__oxia/features/0000000001";
@@ -112,7 +112,7 @@ fn test_filter_db_for_split_metadata_keys() {
 
 #[test]
 fn test_filter_db_for_split_notifications() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let left_key = key_in_range("nk-{}", &left);
@@ -134,7 +134,7 @@ fn test_filter_db_for_split_notifications() {
 
 #[test]
 fn test_filter_db_for_split_session_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let session_meta_key = format!("__oxia/session/{:016x}", 1);
@@ -165,7 +165,7 @@ fn test_filter_db_for_split_session_keys() {
 
 #[test]
 fn test_filter_db_for_split_secondary_index_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let left_primary = key_in_range("pri-{}", &left);
@@ -187,7 +187,7 @@ fn test_filter_db_for_split_secondary_index_keys() {
 
 #[test]
 fn test_filter_db_for_split_secondary_index_keys_with_separator() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let left_primary = key_in_range("pri-{}", &left);
@@ -222,24 +222,25 @@ fn test_filter_db_for_split_secondary_index_keys_with_separator() {
 /// partition key, is placed by the hash of its key.
 #[test]
 fn test_filter_db_for_split_partitioned_record_internal_keys() {
-    let (left, right) = split_ranges();
-    let partition_key = key_in_range("pk-{}", &left);
-    let session_id = 5;
-    let records: Vec<String> = (0..20)
-        .map(|i| format!("{partition_key}/rec-{i:06}"))
-        .collect();
-    let (hashing_left, hashing_right): (Vec<_>, Vec<_>) = records
-        .iter()
-        .cloned()
-        .partition(|key| is_hash_in_range(xxh332(key.as_bytes()), &left));
-    assert!(!hashing_left.is_empty());
-    assert!(!hashing_right.is_empty());
+    dst::test(|runtime| async move {
+        let (left, right) = split_ranges();
+        let partition_key = key_in_range("pk-{}", &left);
+        let session_id = 5;
+        let records: Vec<String> = (0..20)
+            .map(|i| format!("{partition_key}/rec-{i:06}"))
+            .collect();
+        let (hashing_left, hashing_right): (Vec<_>, Vec<_>) = records
+            .iter()
+            .cloned()
+            .partition(|key| is_hash_in_range(xxh332(key.as_bytes()), &left));
+        assert!(!hashing_left.is_empty());
+        assert!(!hashing_right.is_empty());
 
-    for (hash_range, keeps, hashing) in [
-        (&left, true, &hashing_left),
-        (&right, false, &hashing_right),
-    ] {
-        simulate(async |stores| {
+        for (hash_range, keeps, hashing) in [
+            (&left, true, &hashing_left),
+            (&right, false, &hashing_right),
+        ] {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Hierarchical).await;
             for key in &records {
                 let entry = StorageEntry {
@@ -276,17 +277,18 @@ fn test_filter_db_for_split_partitioned_record_internal_keys() {
             expected.sort();
             assert_eq!(kept, expected);
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 #[test]
 fn test_filter_db_for_split_dangling_internal_keys() {
-    let (left, right) = split_ranges();
-    let idx_key = index_entry_key("myidx", b"sec", "missing");
-    let shadow = shadow_key(1, "missing");
-    for hash_range in [&left, &right] {
-        simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let (left, right) = split_ranges();
+        let idx_key = index_entry_key("myidx", b"sec", "missing");
+        let shadow = shadow_key(1, "missing");
+        for hash_range in [&left, &right] {
+            let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Hierarchical).await;
             put_raw(&db, &idx_key, b"").await;
             put_raw(&db, &shadow, b"").await;
@@ -296,8 +298,8 @@ fn test_filter_db_for_split_dangling_internal_keys() {
             assert!(key_exists(&db, &idx_key).await);
             assert!(key_exists(&db, &shadow).await);
             db.close().await.unwrap();
-        });
-    }
+        }
+    });
 }
 
 #[test]
@@ -430,7 +432,7 @@ fn test_filter_write_request_for_split_nil() {
 /// which reads the store as it was when it started.
 #[test]
 fn test_filter_db_for_split_chunked_commits() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, _) = split_ranges();
         let keys: Vec<String> = (0..200).map(|i| format!("chunked-key-{i:04}")).collect();
@@ -468,9 +470,10 @@ fn test_filter_db_for_split_chunked_commits() {
 /// changes, as they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_read_failure() {
-    let mut failed = 0;
-    for n in 1..=30 {
-        failed += simulate(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=30 {
+            let stores = Stores::new(runtime.clone(), false);
             let (left, right) = split_ranges();
             let other_key = key_in_range("other-{}", &right);
             let db = stores.open(Encoder::Hierarchical).await;
@@ -492,15 +495,15 @@ fn test_filter_db_for_split_read_failure() {
                 assert!(key_exists(&cold, other_key.as_bytes()).await);
             }
             cold.close().await.unwrap();
-            usize::from(failed)
-        });
-    }
-    assert!(failed > 0, "no read failed");
+            failures += usize::from(failed);
+        }
+        assert!(failures > 0, "no read failed");
+    });
 }
 
 #[test]
 fn test_filter_db_for_split_keeps_unknown_internal_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         put_raw(&db, b"__oxia/unknown", b"v").await;
         let (left, _) = split_ranges();
@@ -515,7 +518,7 @@ fn test_filter_db_for_split_keeps_unknown_internal_keys() {
 /// A record whose entry can't be read is placed by the hash of its key.
 #[test]
 fn test_filter_db_for_split_places_unreadable_record_by_key() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         let (left, right) = split_ranges();
         let kept_key = key_in_range("kept-{}", &left);
@@ -533,7 +536,7 @@ fn test_filter_db_for_split_places_unreadable_record_by_key() {
 
 #[test]
 fn test_filter_db_for_split_fails_on_corrupted_notification_batch() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Hierarchical).await;
         put_raw(&db, &batch_key(0), &[0xff]).await;
         let (left, _) = split_ranges();
@@ -551,9 +554,10 @@ fn test_filter_db_for_split_fails_on_corrupted_notification_batch() {
 /// they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_fails_when_storage_fails() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=20 {
+            let stores = Stores::new(runtime.clone(), true);
             let (left, right) = split_ranges();
             let other_key = key_in_range("other-{}", &right);
             let db = stores.open(Encoder::Hierarchical).await;
@@ -569,18 +573,19 @@ fn test_filter_db_for_split_fails_when_storage_fails() {
                 assert!(key_exists(&db, other_key.as_bytes()).await);
             }
             let _ = db.close().await;
-            usize::from(failed)
-        });
-    }
-    assert!(failed > 0, "no commit failed");
+            failures += usize::from(failed);
+        }
+        assert!(failures > 0, "no commit failed");
+    });
 }
 
 /// A chunk that fails to commit fails the filter.
 #[test]
 fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=20 {
+            let stores = Stores::new(runtime.clone(), true);
             let (left, right) = split_ranges();
             let db = stores.open(Encoder::Hierarchical).await;
             for i in 0..3 {
@@ -592,13 +597,14 @@ fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
             let result = filter_in_chunks(db.raw_kv(), &left, 1, usize::MAX).await;
             stores.fs.stop_failing();
             let _ = db.close().await;
-            usize::from(result.is_err())
-        });
-    }
-    assert!(failed > 0, "no chunk failed");
+            failures += usize::from(result.is_err());
+        }
+        assert!(failures > 0, "no chunk failed");
+    });
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_filter_db_for_split_logs() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -610,7 +616,7 @@ fn test_filter_db_for_split_logs() {
         })
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        simulate(async |stores| {
+        simulate(async move |stores| {
             let db = stores.open(Encoder::Hierarchical).await;
             let (left, right) = split_ranges();
             put_storage_entry(&db, &key_in_range("key-{}", &right), None).await;
@@ -627,9 +633,10 @@ fn test_filter_db_for_split_logs() {
 
 #[test]
 fn test_db_set_split_filter_fails_when_write_fails() {
-    let mut failed = 0;
-    for n in 1..=10 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=10 {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Hierarchical).await;
             let filter = SplitFilter {
                 max_hash: u32::MAX / 2,
@@ -643,10 +650,10 @@ fn test_db_set_split_filter_fails_when_write_fails() {
                 assert_eq!(db.split_filter(), None);
             }
             let _ = db.close().await;
-            usize::from(result.is_err())
-        });
-    }
-    assert!(failed > 0, "no write failed");
+            failures += usize::from(result.is_err());
+        }
+        assert!(failures > 0, "no write failed");
+    });
 }
 
 /// Splits the hash space in two halves.

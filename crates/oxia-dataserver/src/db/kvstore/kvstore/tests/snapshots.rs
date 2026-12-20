@@ -207,6 +207,7 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
 /// The removal of a store that doesn't exist on a real filesystem, whose list
 /// fails, and the failure of a list.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_snapshot_loader_on_files() {
     let dir = std::env::temp_dir().join(format!("oxia-snapshot-loader-{}", std::process::id()));
     Runtime::block_on_compio(async |runtime| {

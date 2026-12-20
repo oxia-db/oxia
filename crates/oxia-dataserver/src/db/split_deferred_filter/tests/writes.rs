@@ -18,19 +18,20 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest, WriteRequestView,
     WriteResponse,
 };
+use oxia_runtime::dst;
 
 use super::super::split_deferred_filter::*;
 use super::fixtures::*;
 use crate::db::split_filter::SPLIT_FILTER_KEY;
 use crate::db::split_filter::tests::{key_in_range, split_ranges};
 use crate::db::tests::{
-    FAILURE_KEY, FakeCallback, entry_of, get, key_exists, put, put_raw, simulate, simulate_with_wal,
+    FAILURE_KEY, FakeCallback, Stores, entry_of, get, key_exists, put, put_raw, simulate,
 };
 use crate::db::{Db, DbError, NoOpCallback};
 
 #[test]
 fn test_deferred_split_filter_child_write_keeps_internal_keys() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
         put_raw(&db, key.as_bytes(), &entry_of("v")).await;
@@ -53,7 +54,7 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
 
 #[test]
 fn test_deferred_split_filter_recovery() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         assert!(db.deferred_split_filter().is_none());
 
@@ -78,7 +79,7 @@ fn test_deferred_split_filter_recovery() {
 
 #[test]
 fn test_deferred_split_filter_parent_writes() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let parent = Db::open(&stores.factory, "parent", 1, Some(Encoder::Natural))
             .await
             .unwrap();
@@ -156,7 +157,7 @@ fn test_deferred_split_filter_parent_writes() {
 
 #[test]
 fn test_deferred_split_filter_child_writes() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let (left, _) = split_ranges();
         let db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
@@ -205,7 +206,7 @@ fn test_deferred_split_filter_child_writes() {
 
 #[test]
 fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let (_, right) = split_ranges();
         let db = stores.open(Encoder::Natural).await;
         let key = key_in_range("other-{}", &right);
@@ -225,7 +226,7 @@ fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
 
 #[test]
 fn test_deferred_split_filter_child_write_fails_when_drop_callback_fails() {
-    simulate(async |stores| {
+    simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         put_raw(&db, FAILURE_KEY.as_bytes(), &entry_of("v")).await;
         db.set_deferred_split_filter(filter_excluding(FAILURE_KEY), None, 0)
@@ -258,9 +259,10 @@ fn test_deferred_split_filter_child_write_fails_when_drop_callback_fails() {
 
 #[test]
 fn test_db_set_deferred_split_filter_fails_when_write_fails() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        failed += simulate_with_wal(async |stores| {
+    dst::test(|runtime| async move {
+        let mut failures = 0;
+        for n in 1..=20 {
+            let stores = Stores::new(runtime.clone(), true);
             let db = stores.open(Encoder::Natural).await;
             let filter = DeferredSplitFilter {
                 max_hash: u32::MAX / 2,
@@ -274,8 +276,8 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
                 assert!(db.deferred_split_filter().is_none());
             }
             let _ = db.close().await;
-            usize::from(result.is_err())
-        });
-    }
-    assert!(failed > 0, "no write failed");
+            failures += usize::from(result.is_err());
+        }
+        assert!(failures > 0, "no write failed");
+    });
 }

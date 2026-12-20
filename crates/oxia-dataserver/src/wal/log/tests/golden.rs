@@ -15,6 +15,7 @@
 use super::fixtures::*;
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_wal_golden() {
     simulate(async |fs, runtime| {
         for (shard, (formats, entries)) in GO_LOGS.into_iter().enumerate() {
@@ -55,6 +56,7 @@ fn test_wal_golden() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_wal_golden_on_file_fs() {
     let dir = TempDir::new("golden");
     compio::runtime::Runtime::new().unwrap().block_on(async {

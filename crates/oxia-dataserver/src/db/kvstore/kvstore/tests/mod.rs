@@ -27,5 +27,8 @@ mod write_batch;
 
 pub(crate) use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric, on_disk};
 pub(in crate::db::kvstore) use self::fixtures::{
-    NAMESPACE, new_kv, put_all, put_keys, read_snapshot, simulate,
+    NAMESPACE, new_kv, put_keys, read_snapshot, simulate,
 };
+// For the tests of the formats, which run in the normal build only
+#[cfg(not(compio_sim))]
+pub(in crate::db::kvstore) use self::fixtures::put_all;

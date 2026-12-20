@@ -27,7 +27,7 @@ use oxia_common::rpc::grpc::Status;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
 };
-use oxia_runtime::{Runtime, Simulation};
+use oxia_runtime::{Runtime, dst};
 use roble::sim::SimFs;
 
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -39,6 +39,7 @@ use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::Shards;
 use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller};
+use crate::router::table::ToControl;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use crate::wal;
@@ -106,6 +107,7 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     shards: Rc<Shards<Sd<R>>>,
     pub(super) streams: Rc<Streams>,
     _inbox: Inbox<ToCore>,
+    _control_inbox: Inbox<ToControl>,
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
@@ -270,54 +272,65 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     }
 }
 
-pub(super) fn simulate(test: impl AsyncFnOnce(Env)) {
-    simulate_with(
-        |runtime| ReplicationRpcProvider::new(runtime, None, Rc::new(TcpDialer), String::new),
-        test,
-    );
+/// Runs `test` through [`dst::test`](oxia_runtime::dst::test) on the shards
+/// of a core whose followers are reached over TCP.
+pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
+    let test = &test;
+    crate::tests::dst_test(|runtime| async move {
+        let rpc =
+            ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
+        test(Env::new(runtime, rpc)).await;
+    });
 }
 
-/// Runs `test` on the shards of a core whose followers `rpc` reaches.
+/// Runs `test` once, as [`dst::run`] does, on the shards of a core whose
+/// followers `rpc` reaches.
 pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
     rpc: impl FnOnce(Runtime) -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
-    let simulation = Simulation::new(1);
-    let runtime = simulation.runtime();
-    let fs = SimFs::new();
-    let kv = Rc::new(kvstore::Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    ));
-    let wal = wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let rpc = rpc(runtime.clone());
-    let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-    let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
-    let (control, _control_inbox) = inbox();
-    let shards = Shards::new(CoreId(0), control, move |shard, entry| {
-        director.new_shard(shard, entry)
-    });
-    let (sender, core_inbox) = inbox();
-    let streams = Streams::new(CoreId(0), vec![sender]);
     crate::tests::logged(|| {
-        simulation.block_on(test(Env {
+        dst::run(async move |runtime| test(Env::new(runtime.clone(), rpc(runtime))).await);
+    });
+}
+
+impl<R: ReplicationRpc + 'static> Env<R> {
+    /// The shards of a core, on a new simulated filesystem, whose followers
+    /// `rpc` reaches.
+    fn new(runtime: Runtime, rpc: Rc<R>) -> Self {
+        let fs = SimFs::new();
+        let kv = Rc::new(kvstore::Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        ));
+        let wal = wal::Factory::new(
+            fs.clone(),
+            runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                ..wal::FactoryOptions::default()
+            },
+        );
+        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
+        let (control, _control_inbox) = inbox();
+        let shards = Shards::new(CoreId(0), control, move |shard, entry| {
+            director.new_shard(shard, entry)
+        });
+        let (sender, core_inbox) = inbox();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        Env {
             runtime,
-            fs: fs.clone(),
+            fs,
             shards,
             streams,
             _inbox: core_inbox,
-        }))
-    });
+            _control_inbox,
+        }
+    }
 }

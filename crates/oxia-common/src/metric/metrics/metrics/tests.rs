@@ -218,6 +218,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_prometheus_metrics() {
     let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
     let port = metrics.port();
@@ -243,6 +244,7 @@ fn test_prometheus_metrics() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
@@ -257,6 +259,7 @@ fn test_start_serves_metrics_over_tls() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
@@ -277,6 +280,7 @@ fn test_start_returns_listen_error() {
 /// and the port serves the next ones: in a process of its own, whose logs the
 /// test reads, to wait for the server to be done with each connection.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_closes_connections_in_error() {
     if run_alone("test_start_closes_connections_in_error") {
         return;
@@ -316,6 +320,7 @@ fn test_start_closes_connections_in_error() {
 /// An accept that fails for good stops the serving, which logs it: here on a
 /// socket that doesn't listen.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_accept_loop_stops_when_an_accept_fails_for_good() {
     crate::rpc::connection::tests::logging(|| {
         Runtime::block_on_compio(async |runtime| {
@@ -339,6 +344,7 @@ fn test_accept_loop_stops_when_an_accept_fails_for_good() {
 /// start under the lowered limit.
 #[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_and_accept_when_the_files_run_out() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use socket2::{Domain, Socket, Type};

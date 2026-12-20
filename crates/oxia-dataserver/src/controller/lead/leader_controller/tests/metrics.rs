@@ -27,6 +27,7 @@ use crate::wal::INVALID_OFFSET;
 use oxia_proto::replication::Feature;
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_leader_controller_reports_offset_gauges_while_leading() {
     simulate(async |env| {
         let namespace = "leader-offset-gauges";
@@ -58,6 +59,7 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -82,6 +84,7 @@ fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
 
 /// Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -107,6 +110,7 @@ fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
 
 /// Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_leader_controller_reports_its_checksums_and_write_latency() {
     simulate(async |env| {
         let namespace = "leader-checksums";
@@ -132,6 +136,7 @@ fn test_leader_controller_reports_its_checksums_and_write_latency() {
 
 /// Not in the Go tests.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
     simulate(async |env| {
         let namespace = "leader-replayed-checksums";

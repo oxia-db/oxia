@@ -577,9 +577,7 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
 /// hands over, in a simulation, and closes the listener when it closes.
 #[test]
 fn test_grpc_server_serve_on_serves_calls_on_its_listener() {
-    let simulation = oxia_runtime::Simulation::new(1);
-    let runtime = simulation.runtime();
-    simulation.block_on(async {
+    oxia_runtime::dst::run(async |runtime| {
         let (listener, connections) = MemoryListener::new();
         let closed = Rc::clone(&listener.closed);
         let server = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
@@ -645,9 +643,7 @@ fn test_grpc_server_serve_on_retries_temporary_errors_only() {
     let server = "grpc_server=test bind_address=10.0.0.1:6649";
     let temporary = || Err(io::Error::from_raw_os_error(libc::EMFILE));
     let retried = logging(|logs| {
-        let simulation = oxia_runtime::Simulation::new(1);
-        let runtime = simulation.runtime();
-        simulation.block_on(async {
+        oxia_runtime::dst::run(async |runtime| {
             let (listener, connections) = MemoryListener::new();
             let closed = Rc::clone(&listener.closed);
             let served = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));
@@ -681,9 +677,7 @@ fn test_grpc_server_serve_on_retries_temporary_errors_only() {
     assert_eq!(retries, expected, "{retried:?}");
 
     let failed = logging(|logs| {
-        let simulation = oxia_runtime::Simulation::new(1);
-        let runtime = simulation.runtime();
-        simulation.block_on(async {
+        oxia_runtime::dst::run(async |runtime| {
             let (listener, connections) = MemoryListener::new();
             let closed = Rc::clone(&listener.closed);
             let served = GrpcServer::serve_on(&runtime, "test", listener, Echo::new(&runtime));

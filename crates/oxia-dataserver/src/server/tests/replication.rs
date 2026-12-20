@@ -21,6 +21,7 @@ use super::*;
 /// follower installs it, gets the entries after it, and the leader commits
 /// them with the follower's acknowledgments.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
     // The leader's database holds the entries up to 9, and its log the
     // entries 10 and 11 alone
@@ -115,6 +116,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
 /// other child. Each child serves its records, from the snapshot and from the
 /// entries, and none of the other child's.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_split_as_the_coordinator_drives_it() {
     const PARENT: i64 = 0;
     const CHILDREN: [i64; 2] = [1, 2];
@@ -403,6 +405,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
 }
 
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_new_with_replication_rpc_calls_the_followers_through_it() {
     let _ports = ports();
     let dir = DataDir::new("replication-rpc");

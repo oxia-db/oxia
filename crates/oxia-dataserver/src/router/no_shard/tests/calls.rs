@@ -147,6 +147,7 @@ fn test_calls_log() {
 /// thread of its own, where a lost wake would leave a call waiting. Whichever
 /// core pushes last, the last version that the clients get is its last one.
 #[test]
+#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_calls_between_threads() {
     const VERSIONS: usize = 200;
     let new_shard = || serving(drop_call);

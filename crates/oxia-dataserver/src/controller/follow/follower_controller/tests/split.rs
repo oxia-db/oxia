@@ -199,34 +199,37 @@ fn test_follower_split_hash_range_ends_at_new_term() {
 
 #[test]
 fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
-    let mut failed = false;
-    for n in 1..=200 {
-        let result = simulate(async |env| {
-            let fc = env.open().await;
-            new_term(&fc, 1).await.unwrap();
-            fc.set_split_hash_range(split_test_hash_range(), None, 1)
-                .await;
-            let chunks = env
-                .split_test_snapshot_chunks(1, &TermOptions::default())
-                .await;
-            env.fs.fail_at(n);
-            let result = env.install_snapshot(&fc, &chunks).await;
-            env.fs.stop_failing();
-            let status = fc.status();
-            let _ = fc.close().await;
-            (result, status)
-        });
-        match result {
-            (Err(FollowerError::Unavailable { context, .. }), status)
-                if context == "failed to filter snapshot for split" =>
-            {
-                assert_ne!(status, ServingStatus::FOLLOWER);
-                failed = true;
+    dst_test(|runtime| async move {
+        let mut failed = false;
+        for n in 1..=200 {
+            let result = {
+                let env = Env::sim(runtime.clone());
+                let fc = env.open().await;
+                new_term(&fc, 1).await.unwrap();
+                fc.set_split_hash_range(split_test_hash_range(), None, 1)
+                    .await;
+                let chunks = env
+                    .split_test_snapshot_chunks(1, &TermOptions::default())
+                    .await;
+                env.fs.fail_at(n);
+                let result = env.install_snapshot(&fc, &chunks).await;
+                env.fs.stop_failing();
+                let status = fc.status();
+                let _ = fc.close().await;
+                (result, status)
+            };
+            match result {
+                (Err(FollowerError::Unavailable { context, .. }), status)
+                    if context == "failed to filter snapshot for split" =>
+                {
+                    assert_ne!(status, ServingStatus::FOLLOWER);
+                    failed = true;
+                }
+                (Err(_) | Ok(()), _) => {}
             }
-            (Err(_) | Ok(()), _) => {}
         }
-    }
-    assert!(failed, "the filter never failed");
+        assert!(failed, "the filter never failed");
+    });
 }
 
 #[test]
@@ -337,7 +340,7 @@ fn test_follower_split_deferred_filter_notifications() {
         (None, SPLIT_TEST_KEYS.to_vec()),
     ];
     for (parent_range, keys) in cases {
-        simulate(async |env| {
+        simulate(async move |env| {
             let fc = env.open().await;
             new_term(&fc, 1).await.unwrap();
             let child = HashRange {
