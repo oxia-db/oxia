@@ -17,7 +17,6 @@ crates/oxia-common/src/rpc/grpc_server/grpc_server.rs 674
 crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1100
 crates/oxia-common/src/rpc/grpc_server/listener.rs 671
 crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1295
-crates/oxia-common/src/security.rs 559
 crates/oxia-dataserver/src/controller/follow/follower_controller.rs 1544
 crates/oxia-dataserver/src/controller/follow/follower_controller/tests.rs 3500
 crates/oxia-dataserver/src/controller/lead/follower_cursor.rs 821

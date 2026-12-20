@@ -12,14 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use compio_tls::rustls::SignatureScheme;
 
 use super::*;
+use crate::security::tests::{TempDir, logging, self_signed};
 
 #[test]
 fn test_tls_options_is_enabled() {
@@ -478,92 +476,6 @@ fn test_try_into_server_tls_conf_client_auth_trust() {
     }
 }
 
-/// The key pair of the files is read at each handshake: one that can't be
-/// read, or doesn't parse, leaves the handshake without a certificate.
-#[test]
-fn test_key_pair_files_load_errors() {
-    let dir = TempDir::new("key-pair-files");
-    let pair = dir.key_pair("server");
-    let files = |cert_file: &str, key_file: &str| KeyPairFiles {
-        cert_file: cert_file.to_owned(),
-        key_file: key_file.to_owned(),
-        provider: Arc::new(ring_provider()),
-    };
-    let missing = dir.path("missing.pem");
-    let not_pem = dir.write("not.pem", "not PEM");
-    let invalid_key = dir.write(
-        "invalid-key.pem",
-        &pem::encode(&pem::Pem::new("PRIVATE KEY", b"not a key".to_vec())),
-    );
-    let cases = [
-        (files(&missing, &pair.key_file), "No such file or directory"),
-        (
-            files(&not_pem, &pair.key_file),
-            "failed to find any PEM data in certificate input",
-        ),
-        (
-            files(&pair.cert_file, &not_pem),
-            "failed to find any PEM data in key input",
-        ),
-        (files(&pair.cert_file, &invalid_key), ""),
-    ];
-    for (files, expected) in cases {
-        let error = files.load().unwrap_err();
-        assert!(
-            matches!(error, TlsError::Read { .. } | TlsError::KeyPair(_)),
-            "{error}"
-        );
-        assert!(error.to_string().contains(expected), "{files:?}: {error}");
-        let (resolved, logs) = logging(|| files.resolve());
-        assert!(resolved.is_none());
-        assert!(
-            logs.contains("Failed to load the TLS certificate"),
-            "{logs}"
-        );
-    }
-    let files = files(&pair.cert_file, &pair.key_file);
-    assert!(format!("{files:?}").starts_with("KeyPairFiles { cert_file: "));
-    assert!(files.resolve().is_some());
-}
-
-/// A client that skips the verification of the server still checks the
-/// signatures of the handshake, of TLS 1.2 as of TLS 1.3.
-#[test]
-fn test_skip_server_verification_checks_the_signatures() {
-    let dir = TempDir::new("skip-verification");
-    for version in [VERSION_TLS12, VERSION_TLS13] {
-        let server = TlsOptions {
-            max_version: version,
-            ..dir.key_pair("server")
-        };
-        let server = server.try_into_server_tls_conf().unwrap().unwrap();
-        let client = TlsOptions {
-            enabled: Some(true),
-            insecure_skip_verify: true,
-            max_version: version,
-            ..TlsOptions::default()
-        };
-        let client = client.try_into_client_tls_conf().unwrap().unwrap();
-        let mut config = (*client.config).clone();
-        config.alpn_protocols.clear();
-        let name = rustls::pki_types::ServerName::try_from("server").unwrap();
-        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
-        let mut server = rustls::ServerConnection::new(server).unwrap();
-        while client.is_handshaking() || server.is_handshaking() {
-            let mut bytes = Vec::new();
-            client.write_tls(&mut bytes).unwrap();
-            server.read_tls(&mut &bytes[..]).unwrap();
-            server.process_new_packets().unwrap();
-            let mut bytes = Vec::new();
-            server.write_tls(&mut bytes).unwrap();
-            client.read_tls(&mut &bytes[..]).unwrap();
-            client.process_new_packets().unwrap();
-        }
-        let negotiated = client.protocol_version().map(u16::from);
-        assert_eq!(negotiated, Some(version));
-    }
-}
-
 #[test]
 fn test_client_tls_config_system() {
     let conf = ClientTlsConfig::system();
@@ -594,125 +506,4 @@ fn tls13_suites(config: &CommonConfig) -> Vec<u16> {
 
 fn pem_block(tag: &str, contents: &[u8]) -> String {
     pem::encode(&pem::Pem::new(tag, contents.to_vec()))
-}
-
-/// The certificate and the private key of a self-signed authority named `cn`,
-/// in PEM, as Go's `generateSelfSignedCert`.
-fn self_signed(cn: &str) -> (String, String) {
-    let key = KeyPair::generate().unwrap();
-    let certificate = ca_params(cn).self_signed(&key).unwrap();
-    (certificate.pem(), key.serialize_pem())
-}
-
-fn ca_params(cn: &str) -> CertificateParams {
-    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    params.distinguished_name.push(DnType::CommonName, cn);
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params
-}
-
-/// An authority that issues the certificates of servers and clients.
-pub(crate) struct Authority {
-    issuer: Issuer<'static, KeyPair>,
-    /// The authority's certificate, in PEM.
-    pub(crate) pem: String,
-}
-
-impl Authority {
-    pub(crate) fn new(cn: &str) -> Authority {
-        let key = KeyPair::generate().unwrap();
-        let params = ca_params(cn);
-        let pem = params.self_signed(&key).unwrap().pem();
-        Authority {
-            issuer: Issuer::new(params, key),
-            pem,
-        }
-    }
-
-    /// The certificate and the private key of `cn`, for the names `sans`, in
-    /// PEM.
-    pub(crate) fn issue(&self, cn: &str, sans: &[&str]) -> (String, String) {
-        let key = KeyPair::generate().unwrap();
-        let sans: Vec<String> = sans.iter().map(|&san| san.to_owned()).collect();
-        let mut params = CertificateParams::new(sans).unwrap();
-        params.distinguished_name.push(DnType::CommonName, cn);
-        let certificate = params.signed_by(&key, &self.issuer).unwrap();
-        (certificate.pem(), key.serialize_pem())
-    }
-}
-
-/// A directory of its own, removed once dropped.
-pub(crate) struct TempDir(PathBuf);
-
-impl TempDir {
-    pub(crate) fn new(name: &str) -> TempDir {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("oxia-security-{name}-{}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
-    }
-
-    /// The path of the file `name` in the directory.
-    pub(crate) fn path(&self, name: &str) -> String {
-        self.0.join(name).to_str().unwrap().to_owned()
-    }
-
-    /// Writes `contents` to the file `name`, and returns its path.
-    pub(crate) fn write(&self, name: &str, contents: &str) -> String {
-        let path = self.path(name);
-        std::fs::write(&path, contents).unwrap();
-        path
-    }
-
-    /// The options of a self-signed certificate of `cn`, and its key, in the
-    /// directory.
-    pub(crate) fn key_pair(&self, cn: &str) -> TlsOptions {
-        let (cert, key) = self_signed(cn);
-        TlsOptions {
-            cert_file: self.write(&format!("{cn}-cert.pem"), &cert),
-            key_file: self.write(&format!("{cn}-key.pem"), &key),
-            ..TlsOptions::default()
-        }
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Runs `run`, and returns its result with the logs that it wrote, without
-/// their time.
-fn logging<T>(run: impl FnOnce() -> T) -> (T, String) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    let result = tracing::subscriber::with_default(subscriber, run);
-    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    (result, text)
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
