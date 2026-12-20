@@ -63,6 +63,8 @@ TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests:
 TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
 TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
 TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+TestServer_CommandLineFlags = { ported = "oxia_rs::server::tests::test_server_command_line_flags" }
+TestCmdPreRunAppliesRetentionFlags = { ported = "oxia_rs::server::tests::test_cmd_pre_run_applies_retention_flags" }
 TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
 TestExecReturnsConfigFileReadError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 TestExecReturnsConfigFileParseError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
