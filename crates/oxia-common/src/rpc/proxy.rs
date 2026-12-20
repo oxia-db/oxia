@@ -22,14 +22,12 @@ use grpc_compio::client::Endpoint;
 /// `endpoint`, which goes through a proxy only where grpc-go's connections do.
 /// On its own, grpc-compio takes the proxy of `http_proxy` too, and for a
 /// local host; it applies `no_proxy` as Go does.
-pub(super) fn connect_as_go(endpoint: Endpoint) -> Endpoint {
-    if can_use_proxy(endpoint.uri().host().unwrap_or_default(), |name| {
-        std::env::var_os(name)
-    }) {
-        endpoint
-    } else {
-        endpoint.proxy(None)
+pub(super) fn connect_as_go(mut endpoint: Endpoint) -> Endpoint {
+    let host = endpoint.uri().host().unwrap_or_default();
+    if !can_use_proxy(host, |name| std::env::var_os(name)) {
+        endpoint = endpoint.proxy(None);
     }
+    endpoint
 }
 
 /// Whether Go's `httpproxy` can choose a proxy for a gRPC connection to
