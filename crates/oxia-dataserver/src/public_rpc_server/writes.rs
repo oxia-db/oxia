@@ -14,6 +14,7 @@
 
 //! Write and WriteStream.
 
+use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
@@ -62,13 +63,18 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
             };
             let message = match frame {
                 ToShard::Message(message) => message,
-                ToShard::HalfClose => return Ok(()),
+                ToShard::HalfClose => break,
                 ToShard::Cancel => return Err(cancelled()),
             };
             let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
             validate_keys(&request)?;
             slot.send(leader.propose_write(request).await?);
         }
+        // The stream ends with the last response, unless its client cancels it
+        // first
+        drop(pending);
+        while stream.next().await != ToShard::Cancel {}
+        Err::<Infallible, Status>(cancelled())
     };
     let sending = async {
         while let Some(written) = responses.recv().await {
@@ -81,11 +87,9 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok::<(), Status>(())
     };
     let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
-    let mut received = false;
     let streaming = poll_fn(|cx| {
-        if !received && let Poll::Ready(result) = receiving.as_mut().poll(cx) {
-            result?;
-            received = true;
+        if let Poll::Ready(Err(status)) = receiving.as_mut().poll(cx) {
+            return Poll::Ready(Err(status));
         }
         sending.as_mut().poll(cx)
     });
