@@ -20,30 +20,6 @@ on:
     branches:
       - main
       - 'release-*'
-    # What the workspace builds or tests from. None of these checks is
-    # required, so a pull request that skips them can still merge. The tests
-    # read the golden files and the test data of the Go code.
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      # The configuration of cargo and its tools
-      - '.cargo/**'
-      # cargo-nextest's, which runs the simulated tests
-      - '.config/nextest.toml'
-      - 'rust-toolchain'
-      - 'rust-toolchain.toml'
-      - '*rustfmt.toml'
-      - '*clippy.toml'
-      - 'docs/rust/**'
-      # The tests' ledger
-      - 'tests/compat/**'
-      - 'common/proto/**'
-      - '**/testdata/**'
-      # The recipes that the jobs run
-      - 'justfile'
-      - '.github/workflows/rust.yaml'
-      - '.github/scripts/rust/**'
   push:
     branches:
       - main
@@ -62,8 +38,43 @@ env:
 
 jobs:
 
+  # The checks of this workflow are required, so every pull request reports
+  # them: on one that changes nothing the workspace builds or tests from, the
+  # jobs below are skipped by their condition, which satisfies a required
+  # check (a `paths` filter would leave them missing, and block it). If this
+  # job fails, its output is empty and they run; on a push to main, it doesn't
+  # run, and neither does its output skip them.
+  changes:
+    name: Rust changes
+    if: github.event_name == 'pull_request'
+    # GitHub's runners start in seconds, where the jobs below wait on it
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The PR's merge commit and its first parent, the base branch
+          fetch-depth: 2
+      # What the workspace builds or tests from: the tests read the golden
+      # files and the test data of the Go code, the tests' ledger and the
+      # protos; cargo's, nextest's and the tools' configuration; and the
+      # recipes that the jobs run.
+      - name: Check for changes of the Rust workspace
+        id: diff
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|tests/compat/|common/proto/|justfile$|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The Rust workspace didn't change: skipping its jobs"
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Format & Lint
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: cncf-ubuntu-4-16-x86
     steps:
       - uses: actions/checkout@v6
@@ -88,6 +99,12 @@ jobs:
 
   test:
     name: Test (${{ matrix.platform }})
+    # Skipped step by step, not by a condition of the job: a matrix job skipped
+    # by its condition reports one check under its unexpanded name, never the
+    # required `Test (linux-x86_64)` and `Test (macos-arm64)`. Its runner is
+    # then GitHub's, which starts in seconds.
+    needs: changes
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,26 +114,36 @@ jobs:
             runner: cncf-ubuntu-4-16-x86
           - platform: macos-arm64
             runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ needs.changes.outputs.rust == 'false' && 'ubuntu-latest' || matrix.runner }}
+    env:
+      RUST: ${{ needs.changes.outputs.rust != 'false' }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - if: env.RUST == 'true'
+        uses: actions/checkout@v6
+      - if: env.RUST == 'true'
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: ${{ env.JUST_VERSION }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - if: env.RUST == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: env.RUST == 'true'
+        uses: Swatinem/rust-cache@v2
       # The interop tests of gRPC build grpc-go's side
       # (crates/oxia-grpc-interop/grpcinterop)
-      - uses: actions/setup-go@v6
+      - if: env.RUST == 'true'
+        uses: actions/setup-go@v6
         with:
           go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
           cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
-      - run: just rust-test
+      - if: env.RUST == 'true'
+        run: just rust-test
 
   # The workspace under compio-sim (`--cfg compio_sim`, docs/rust/5-testing.md):
   # clippy here, the tests built once by sim-build and run in shards by sim.
   sim-check:
     name: Simulation lint (compio-sim)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: cncf-ubuntu-4-16-x86
     steps:
       - uses: actions/checkout@v6
@@ -133,6 +160,8 @@ jobs:
 
   sim-build:
     name: Simulation build (compio-sim)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: cncf-ubuntu-4-16-x86
     steps:
       - uses: actions/checkout@v6
@@ -192,8 +221,36 @@ jobs:
           --archive-file target/sim/sim-tests.tar.zst --workspace-remap .
           --partition "count:${{ matrix.shard }}/${{ strategy.job-total }}"
 
+  # The one check of the simulation to require: the shards are named by the
+  # matrix, so their names change with the number of shards. It fails unless
+  # the lint, the build and every shard passed, or all were skipped because
+  # the Rust workspace didn't change.
+  sim-result:
+    name: Simulation (compio-sim)
+    needs: [changes, sim-check, sim-build, sim]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RUST: ${{ needs.changes.outputs.rust }}
+          RESULTS: >-
+            sim-check=${{ needs.sim-check.result }}
+            sim-build=${{ needs.sim-build.result }}
+            sim=${{ needs.sim.result }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            case "${result#*=}" in
+              success) ;;
+              skipped) [ "$RUST" = false ] || { echo "::error::$result"; exit 1; } ;;
+              *) echo "::error::$result"; exit 1 ;;
+            esac
+          done
+
   coverage:
     name: Rust Coverage
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: cncf-ubuntu-4-16-x86
     permissions:
       contents: read
