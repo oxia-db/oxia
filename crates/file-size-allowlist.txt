@@ -43,8 +43,6 @@ crates/oxia-dataserver/src/router/stream/tests.rs 819
 crates/oxia-dataserver/src/rpc/rpc_provider/tests.rs 858
 crates/oxia-dataserver/src/server.rs 1495
 crates/oxia-dataserver/src/server/tests.rs 2244
-crates/oxia-dataserver/src/wal/log.rs 873
-crates/oxia-dataserver/src/wal/log/tests.rs 2054
 crates/oxia-dataserver/src/wal/readwrite_segment.rs 625
 crates/oxia-dataserver/src/wal/readwrite_segment/tests.rs 1191
 crates/oxia-runtime/src/sim.rs 677
