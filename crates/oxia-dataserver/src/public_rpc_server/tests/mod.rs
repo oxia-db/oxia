@@ -15,6 +15,8 @@
 //! The tests of the calls of the public port to a shard, by method group,
 //! through [`serve`](super::serve).
 
+#[cfg(not(target_env = "msvc"))]
+mod allocations;
 mod calls;
 mod fixtures;
 mod notifications;

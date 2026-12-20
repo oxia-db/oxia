@@ -108,3 +108,73 @@ fn test_seed_of_reads_the_seed_then_the_first_seed() {
 fn test_seed_of_rejects_a_seed_that_is_not_a_number() {
     let _ = super::seed_of(|name| (name == "OXIA_SIM_SEED").then(|| "x".to_owned()));
 }
+
+#[cfg(compio_sim)]
+fn sweeps_of(vars: &[(&str, &str)]) -> [(std::ops::Range<u64>, bool); 2] {
+    super::sweeps(|name| {
+        vars.iter()
+            .find(|(var, _)| *var == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn test_sweeps_run_the_seeds_once_by_default() {
+    assert_eq!(sweeps_of(&[]), [(0..0, true), (0..4, false)]);
+    assert_eq!(
+        sweeps_of(&[("OXIA_SIM_FIRST_SEED", "8"), ("OXIA_SIM_SEEDS", "16")]),
+        [(8..8, true), (8..24, false)]
+    );
+    assert_eq!(
+        sweeps_of(&[("OXIA_SIM_CHECK_DETERMINISM", "0"), ("OXIA_SIM_SEEDS", "2")]),
+        [(0..0, true), (0..2, false)]
+    );
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn test_sweeps_check_every_seed_unless_told_how_many() {
+    assert_eq!(
+        sweeps_of(&[("OXIA_SIM_CHECK_DETERMINISM", "1"), ("OXIA_SIM_SEEDS", "8")]),
+        [(0..8, true), (8..8, false)]
+    );
+    assert_eq!(
+        sweeps_of(&[
+            ("OXIA_SIM_CHECK_DETERMINISM", "1"),
+            ("OXIA_SIM_CHECK_DETERMINISM_SEEDS", "1"),
+            ("OXIA_SIM_FIRST_SEED", "64"),
+            ("OXIA_SIM_SEEDS", "8"),
+        ]),
+        [(64..65, true), (65..72, false)]
+    );
+    assert_eq!(
+        sweeps_of(&[
+            ("OXIA_SIM_CHECK_DETERMINISM", "1"),
+            ("OXIA_SIM_CHECK_DETERMINISM_SEEDS", "100"),
+            ("OXIA_SIM_SEEDS", "8"),
+        ]),
+        [(0..8, true), (8..8, false)]
+    );
+}
+
+#[cfg(compio_sim)]
+#[test]
+fn test_sweeps_replay_one_seed() {
+    assert_eq!(
+        sweeps_of(&[
+            ("OXIA_SIM_SEED", "5"),
+            ("OXIA_SIM_SEEDS", "64"),
+            ("OXIA_SIM_CHECK_DETERMINISM", "1"),
+            ("OXIA_SIM_CHECK_DETERMINISM_SEEDS", "0"),
+        ]),
+        [(5..5, true), (5..6, false)]
+    );
+}
+
+#[cfg(compio_sim)]
+#[test]
+#[should_panic(expected = "OXIA_SIM_SEEDS=many is not a number")]
+fn test_sweeps_reject_a_count_that_is_not_a_number() {
+    let _ = sweeps_of(&[("OXIA_SIM_SEEDS", "many")]);
+}
