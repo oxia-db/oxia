@@ -264,9 +264,15 @@ fn test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their
                 .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
                 .await;
             if led.is_ok() {
+                // The task that syncs the proposals tries again: it fails too
+                let (ops, synced) = (env.fs.ops(), lc.wal.last_offset());
+                env.fs.fail_at(1);
                 env.runtime.sleep(Duration::from_secs(1)).await;
+                env.fs.stop_failing();
+                let tried_again = env.fs.ops() - ops;
                 if lc.value_of(b"a").await.is_some() {
                     kept += 1;
+                    assert_eq!((tried_again, lc.wal.last_offset()), (1, synced));
                     assert_eq!(lc.status(), ServingStatus::LEADER);
                     new_term(&lc, 3).await.unwrap();
                     become_leader(&lc, 3, 1, &[]).await.unwrap();

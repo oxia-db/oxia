@@ -23,12 +23,14 @@ use oxia_proto::replication::{LogEntry, ServingStatus};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::apply::{Answer, Proposal};
+use super::apply::{Answer, Proposal, Proposals};
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use super::log::write_entry_value;
+use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::Wal;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -71,7 +73,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.propose(|_| value, Some(answer)).await?
         };
         Ok(async move {
-            self.sync().await?;
+            self.sync_to(offset).await?;
             answered
                 .await
                 .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -103,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             };
             self.propose(value, Some(answer)).await?
         };
-        self.sync().await?;
+        self.sync_to(offset).await?;
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -147,7 +149,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.propose(|_| value.encode_to_vec(), Some(answer))
                 .await?
         };
-        self.sync().await?;
+        self.sync_to(offset).await?;
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -225,9 +227,41 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Syncs the log, and advances the head offset to the entries synced.
     pub(super) async fn sync(&self) -> Result<(), LeaderError> {
         self.wal.sync().await?;
+        self.advance_head_offset();
+        Ok(())
+    }
+
+    /// Syncs the log up to the entry `offset`, and advances the head offset to
+    /// the entries synced.
+    pub(super) async fn sync_to(&self, offset: i64) -> Result<(), LeaderError> {
+        self.wal.sync_to(offset).await?;
+        self.advance_head_offset();
+        Ok(())
+    }
+
+    fn advance_head_offset(&self) {
         if let Some(leading) = &self.state.borrow().leading {
             leading.tracker.advance_head_offset(self.wal.last_offset());
         }
-        Ok(())
+    }
+}
+
+/// Syncs the entries of the term once they are proposed, until `proposals` is
+/// closed, as the sync goroutine of Go's log: a write is synced whether its
+/// caller waits for it or not, as the caller of a stream waits for its writes
+/// one after the other, or may have left.
+///
+/// A sync that fails is left to the callers, which sync their entries again,
+/// and get its error. If they left, the next proposal syncs the entries, as in
+/// Go.
+pub(super) async fn sync_proposals<F: Fs>(
+    wal: Rc<Wal<F>>,
+    tracker: Rc<QuorumAckTracker>,
+    proposals: Rc<Proposals>,
+) {
+    while proposals.appended().await {
+        if wal.sync().await.is_ok() {
+            tracker.advance_head_offset(wal.last_offset());
+        }
     }
 }

@@ -35,6 +35,7 @@ use super::leader_controller::{
     LeaderController, Leading, NO_OP_VALUE, ORPHANED_EPHEMERALS_BATCH_SIZE,
 };
 use super::log::{entry_id, write_entry_value};
+use super::write::sync_proposals;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::{Sessions, read_sessions};
 use crate::db::TermOptions;
@@ -296,6 +297,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
 
         let proposals = Rc::new(Proposals::default());
+        let syncer = self.runtime.spawn(sync_proposals(
+            Rc::clone(&self.wal),
+            Rc::clone(&tracker),
+            Rc::clone(&proposals),
+        ));
         let applier = self.runtime.spawn(apply_committed(Applying {
             namespace: self.namespace.clone(),
             shard: self.shard,
@@ -321,6 +327,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.leading = Some(Leading {
                 tracker,
                 proposals,
+                syncer,
                 applier,
                 sessions,
                 expiry,
@@ -349,8 +356,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 ..LogEntryValue::default()
             };
             let value = value.encode_to_vec();
-            self.propose(|_| value, None).await?;
-            self.sync().await?;
+            let offset = self.propose(|_| value, None).await?;
+            self.sync_to(offset).await?;
         }
         self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
             .await;
@@ -417,6 +424,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             leading.expiry.detach();
             leading.proposals.close();
             leading.tracker.close();
+            leading.syncer.await;
             leading.applier.await;
         }
         let followers = std::mem::take(&mut self.state.borrow_mut().followers);
