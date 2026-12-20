@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The filter of a split child seeded with all the data of its parent, from
-//! `split_deferred_filter.go`: the child deletes the records outside its hash
-//! range once the split completes, through its log, in steps, and until then
-//! its reads and its own writes skip them.
-
 use std::rc::Rc;
 
 use base64::Engine as _;
@@ -30,18 +25,20 @@ use oxia_proto::proto::{SplitFilterRequestView, StorageEntryView};
 use roble::Fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::kvstore::{Comparison, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
-use super::notifications::Notifications;
-use super::split_filter::SPLIT_FILTER_KEY;
-use super::split_notifications::{
+use crate::controller::lead::index_key;
+use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
+use crate::db::notifications::Notifications;
+use crate::db::split_filter::SPLIT_FILTER_KEY;
+use crate::db::split_notifications::{
     INHERITED_NOTIFICATIONS_KEY, put_inherited_notifications, split_notifications_range, with_split,
 };
-use super::{Db, DbError, UpdateCallback, decode_entry, put_internal, set_found, set_not_found};
-use crate::controller::lead::index_key;
+use crate::db::{
+    Db, DbError, UpdateCallback, decode_entry, put_internal, set_found, set_not_found,
+};
 
-pub(super) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
+pub(in crate::db) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
 
-const PARTITION_KEY_FIELD: u32 = 8;
+pub(super) const PARTITION_KEY_FIELD: u32 = 8;
 
 /// The filter of a split child seeded with all the data of its parent, in the
 /// parent's term `parent_term`, as Go's `DeferredSplitFilter`: the child
@@ -105,7 +102,7 @@ impl DeferredSplitFilter {
         hash >= self.min_hash && hash <= self.max_hash
     }
 
-    pub(super) fn keeps_value(&self, key: &[u8], value: &[u8]) -> bool {
+    pub(in crate::db) fn keeps_value(&self, key: &[u8], value: &[u8]) -> bool {
         if key.starts_with(INTERNAL_KEY_PREFIX) {
             return true;
         }
@@ -123,7 +120,7 @@ impl DeferredSplitFilter {
     }
 }
 
-pub(super) fn entry_partition_key(mut entry: &[u8]) -> Option<&[u8]> {
+pub(in crate::db) fn entry_partition_key(mut entry: &[u8]) -> Option<&[u8]> {
     let mut partition_key = None;
     while !entry.is_empty() {
         let tag = Tag::decode(&mut entry).ok()?;
@@ -149,7 +146,7 @@ impl<F: Fs> Db<F> {
     /// flushes the database, which runs without the store's log: once the
     /// child acknowledges the snapshot, the parent doesn't send it again. A
     /// parent that is itself the child of an earlier split, seeded with a
-    /// filtered snapshot, has the [`super::SplitFilter`] of that split, which
+    /// filtered snapshot, has the [`crate::db::SplitFilter`] of that split, which
     /// the child drops: it gets no entry of the terms that it covers.
     ///
     /// The child also records the notifications that it delivers of the
@@ -198,7 +195,7 @@ impl<F: Fs> Db<F> {
             .await
     }
 
-    pub(super) async fn apply_split_filter(
+    pub(in crate::db) async fn apply_split_filter(
         &self,
         batch: &mut WriteBatch<'_, F>,
         step: &SplitFilterRequestView<'_>,
@@ -245,7 +242,7 @@ impl<F: Fs> Db<F> {
         Ok(Some(updated))
     }
 
-    pub(super) async fn get_kept(
+    pub(in crate::db) async fn get_kept(
         &self,
         request: &GetRequestView<'_>,
         comparison: Comparison,
@@ -317,7 +314,7 @@ pub struct KeptRecordsIter<F: Fs> {
 }
 
 impl<F: Fs> KeptRecordsIter<F> {
-    pub(super) async fn try_new(
+    pub(in crate::db) async fn try_new(
         it: KeyIter<F>,
         filter: Option<Rc<DeferredSplitFilter>>,
     ) -> Result<Self, DbError> {
@@ -386,7 +383,7 @@ impl<F: Fs> KeptRecordsIter<F> {
     }
 }
 
-pub(super) fn keeps_index_entry(
+pub(in crate::db) fn keeps_index_entry(
     filter: &DeferredSplitFilter,
     index_key_bytes: &[u8],
     primary_key: &[u8],
@@ -407,7 +404,7 @@ pub(super) fn keeps_index_entry(
     })
 }
 
-pub(super) async fn read_deferred_split_filter<F: Fs>(
+pub(in crate::db) async fn read_deferred_split_filter<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
 ) -> Result<Option<DeferredSplitFilter>, DbError> {
@@ -428,10 +425,10 @@ pub(super) async fn read_deferred_split_filter<F: Fs>(
         .map_err(DbError::InvalidDeferredSplitFilter)
 }
 
-pub(super) async fn read_inherited_notifications<F: Fs>(
+pub(in crate::db) async fn read_inherited_notifications<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
-) -> Result<super::split_notifications::InheritedNotifications, DbError> {
+) -> Result<crate::db::split_notifications::InheritedNotifications, DbError> {
     let found = kv
         .get(
             INHERITED_NOTIFICATIONS_KEY,
@@ -448,6 +445,3 @@ pub(super) async fn read_inherited_notifications<F: Fs>(
         .map(Option::unwrap_or_default)
         .map_err(DbError::InvalidInheritedNotifications)
 }
-
-#[cfg(test)]
-pub(crate) mod tests;
