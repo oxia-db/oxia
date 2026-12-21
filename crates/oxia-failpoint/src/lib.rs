@@ -31,3 +31,9 @@ pub use self::failpoint::point;
 #[cfg(any(test, feature = "test-util"))]
 pub use self::failpoint::{disable, enable, eval};
 pub use self::hold::Hold;
+
+// What failpoint! expands to under `--cfg compio_sim`, where the point is.
+#[doc(hidden)]
+pub use self::failpoint::__REGISTRY;
+#[doc(hidden)]
+pub use compio_sim_buggify::{buggify as __buggify, value as __value};

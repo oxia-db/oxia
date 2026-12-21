@@ -16,17 +16,13 @@ use std::cell::Cell;
 use std::future::{pending, ready};
 use std::rc::Rc;
 
-use oxia_rt::Runtime;
+use oxia_rt::dst;
 
 use super::*;
 
-fn run(test: impl AsyncFnOnce(Runtime)) {
-    Runtime::block_on_compio(async |runtime| test(runtime).await).unwrap();
-}
-
 #[test]
 fn test_hold_wait_holds_until_released() {
-    run(async |runtime| {
+    dst::test(|runtime| async move {
         let hold = Hold::default();
         let passed = Rc::new(Cell::new(false));
         let waiting = runtime.spawn({
@@ -47,7 +43,7 @@ fn test_hold_wait_holds_until_released() {
 
 #[test]
 fn test_hold_wait_passes_once_released() {
-    run(async |_| {
+    dst::test(|_| async move {
         let hold = Hold::new();
         hold.release();
         hold.wait().await;
@@ -58,7 +54,7 @@ fn test_hold_wait_passes_once_released() {
 
 #[test]
 fn test_hold_wait_unless_ends_with_the_future() {
-    run(async |_| {
+    dst::test(|_| async move {
         let hold = Hold::new();
         assert_eq!(hold.wait_unless(ready(1)).await, Some(1));
         hold.reached(1).await;
@@ -67,7 +63,7 @@ fn test_hold_wait_unless_ends_with_the_future() {
 
 #[test]
 fn test_hold_wait_unless_ends_with_the_release() {
-    run(async |runtime| {
+    dst::test(|runtime| async move {
         let hold = Hold::new();
         let waiting = runtime.spawn({
             let hold = hold.clone();
