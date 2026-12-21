@@ -527,3 +527,40 @@ fn tls13_suites(config: &CommonConfig) -> Vec<u16> {
 fn pem_block(tag: &str, contents: &[u8]) -> String {
     pem::encode(&pem::Pem::new(tag, contents.to_vec()))
 }
+
+/// Client authentication against the system's authorities, on a system that
+/// has none: rustls refuses the verifier, where Go fails each handshake. The
+/// test runs in a process of its own, whose environment points
+/// rustls-native-certs at an empty file and directory of authorities.
+#[test]
+fn test_try_into_server_tls_conf_refuses_client_auth_without_system_roots() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    let dir = TempDir::new("server-no-system-roots");
+    if std::env::var_os(CHILD).is_some() {
+        let options = TlsOptions {
+            client_auth: true,
+            ..dir.key_pair("server")
+        };
+
+        let (error, _) = logging(|| options.try_into_server_tls_conf().unwrap_err());
+
+        assert!(matches!(error, TlsError::Verifier(_)), "{error}");
+        return;
+    }
+    let empty_dir = dir.path("certs");
+    std::fs::create_dir(&empty_dir).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name =
+        format!("{module}::test_try_into_server_tls_conf_refuses_client_auth_without_system_roots");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .env("SSL_CERT_FILE", dir.write("empty.pem", ""))
+        .env("SSL_CERT_DIR", &empty_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
