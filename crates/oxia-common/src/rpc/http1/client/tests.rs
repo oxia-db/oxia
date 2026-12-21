@@ -79,7 +79,7 @@ fn test_get_reads_the_body_as_the_response_delimits_it() {
 
 #[test]
 fn test_get_fails_on_a_response_that_it_does_not_take() {
-    let cases: [(&[u8], &str); 16] = [
+    let cases: [(&[u8], &str); 18] = [
         (b"", "connection closed before message completed"),
         (
             b"HTTP/1.1 200 OK\r\n",
@@ -113,6 +113,10 @@ fn test_get_fails_on_a_response_that_it_does_not_take() {
             "invalid header value",
         ),
         (
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: \xff\r\n\r\n",
+            "invalid header value",
+        ),
+        (
             b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n9\r\n",
             "length limit exceeded",
         ),
@@ -126,6 +130,10 @@ fn test_get_fails_on_a_response_that_it_does_not_take() {
         ),
         (
             b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1",
+            "connection closed",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\na",
             "connection closed",
         ),
         (

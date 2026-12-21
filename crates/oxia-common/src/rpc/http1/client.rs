@@ -172,11 +172,12 @@ where
             Err(_) => return Err(Error::Invalid("invalid chunk size")),
         };
         connection.consume(len);
-        let size = usize::try_from(size).map_err(|_| Error::LengthLimitExceeded)?;
+        // A size past usize, on a target of 32 bits, is past any limit too
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
         if size == 0 {
             return Ok(body);
         }
-        if body.len() + size > max_body {
+        if body.len().saturating_add(size) > max_body {
             return Err(Error::LengthLimitExceeded);
         }
         let chunk = read_exact(connection, size + 2).await?;
