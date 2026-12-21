@@ -21,8 +21,11 @@ use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
+use oxia_runtime::dst;
+
 use super::*;
 use crate::metric::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
+use crate::rpc::http1;
 use crate::security::TlsOptions;
 use crate::security::tests::{Authority, TempDir};
 
@@ -379,6 +382,114 @@ fn test_start_and_accept_when_the_files_run_out() {
     let response = exchange(&mut TcpStream::from(stream), "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     metrics.close();
+}
+
+/// The accept loop serves the metrics on `/metrics`, and a 404 on any other
+/// path, over compio's sockets: in the simulated build, over compio-sim's
+/// network. The metrics are asked with `HEAD`: their body, which reads the
+/// real process, differs between the runs of a seed.
+#[test]
+fn test_accept_loop_serves_metrics() {
+    dst::test_allowing(PROCFS, |runtime| async move {
+        let (port, stop, serving) = serve_on_listener(&runtime, None).await;
+
+        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let metrics = head(TcpIo::new(stream)).await;
+        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let other = http1::get(TcpIo::new(stream), "localhost", "/other", "*/*", 64).await;
+
+        assert_metrics_head(&metrics);
+        let other = other.unwrap_err();
+        assert!(
+            matches!(other, http1::Error::UnexpectedStatus(StatusCode::NOT_FOUND)),
+            "{other}"
+        );
+        drop(stop);
+        serving.await;
+    });
+}
+
+/// The accept loop serves the metrics over TLS, with HTTP/1.1 as ALPN's
+/// protocol: in the simulated build, over compio-sim's network.
+#[test]
+fn test_accept_loop_serves_metrics_over_tls() {
+    dst::test_allowing(PROCFS, |runtime| async move {
+        let dir = TempDir::new("metrics-accept-tls");
+        let authority = Authority::new("ca");
+        let tls = server_tls(&dir, &authority).unwrap();
+        let mut acceptor = (*tls).clone();
+        acceptor.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = TlsAcceptor::from(Arc::new(acceptor));
+        let (port, stop, serving) = serve_on_listener(&runtime, Some(acceptor)).await;
+        let client = TlsOptions {
+            enabled: Some(true),
+            trusted_ca_file: dir.write("ca.pem", &authority.pem),
+            ..TlsOptions::default()
+        };
+        let mut client = (*client.try_into_client_tls_conf().unwrap().unwrap().config).clone();
+        client.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let client = Arc::new(client);
+        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let stream = compio_tls::TlsConnector::from(client)
+            .connect("localhost", stream)
+            .await
+            .unwrap();
+
+        let metrics = head(TlsIo::new(stream)).await;
+
+        assert_metrics_head(&metrics);
+        drop(stop);
+        serving.await;
+    });
+}
+
+/// The head of the answer to `HEAD /metrics` on `io`.
+async fn head<I: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin>(io: I) -> String {
+    let mut connection = http1::Connection::new(io);
+    let request = b"HEAD /metrics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    connection.write_all(request).await.unwrap();
+    while connection.fill().await.unwrap() {}
+    String::from_utf8(connection.buffered().to_vec()).unwrap()
+}
+
+fn assert_metrics_head(head: &str) {
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("content-type: {TEXT_CONTENT_TYPE}\r\n")),
+        "{head}"
+    );
+    assert!(head.ends_with("connection: close\r\n\r\n"), "{head}");
+    assert!(!head.contains("content-length: 0\r\n"), "{head}");
+}
+
+/// What compio-sim lets the tests of the server call on the real machine: the
+/// process metrics read procfs, and the key pairs of TLS are files.
+const PROCFS: &[&str] = &["open", "stat", "mkdir", "read", "write", "unlink", "rename"];
+
+/// Serves the metrics with [`accept_loop`] on a listener of compio's: its port,
+/// the sender that stops it, and the serving.
+async fn serve_on_listener(
+    runtime: &Runtime,
+    tls: Option<TlsAcceptor>,
+) -> (
+    u16,
+    oneshot::Sender<Infallible>,
+    oxia_runtime::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel();
+    let serving = runtime.spawn({
+        let runtime = runtime.clone();
+        async move { accept_loop(&runtime, &listener, tls, stopped).await }
+    });
+    (port, stop, serving)
 }
 
 /// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.

@@ -46,10 +46,6 @@ fn test_grpc_server_close_before_serve_starts() {
 /// accept waits. The test holds the port, so that no other socket takes it
 /// once it is freed.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "compio-sim#28: a listener from from_std frees its address only once time passes"
-)]
 fn test_grpc_server_close_releases_port() {
     simulate(|runtime| async move {
         for accepting in [false, true] {

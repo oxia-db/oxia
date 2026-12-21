@@ -32,8 +32,7 @@ crc-fast.workspace = true
 futures-io.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["server"] }
+httparse.workspace = true
 jsonwebtoken.workspace = true
 libc.workspace = true
 nanometer.workspace = true
@@ -74,7 +73,6 @@ compio-dst-tls.workspace = true
 oxia-runtime = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 ring.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
 # The machines, processes and network faults of the simulated tests

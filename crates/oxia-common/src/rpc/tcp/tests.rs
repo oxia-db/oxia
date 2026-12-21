@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use compio_tls::TlsConnector;
 use compio_tls::rustls::{ServerConfig, ServerConnection};
-use tokio::io::AsyncReadExt;
 
 use super::*;
+use crate::rpc::http1::Connection;
 use crate::security::TlsOptions;
 use crate::security::tests::TempDir;
 
@@ -59,11 +59,10 @@ fn test_tls_io_reads_the_end_without_close_notify_and_fails_on_a_bad_record() {
                 .connect("localhost", stream)
                 .await
                 .unwrap();
-            let mut io = TlsIo::new(stream);
-            let mut buf = Vec::new();
-            let read = io.read_to_end(&mut buf).await;
+            let mut connection = Connection::new(TlsIo::new(stream));
+            let read = read_to_end(&mut connection).await;
             peer.join().unwrap();
-            read.map(|_| buf)
+            read.map(|()| connection.buffered().to_vec())
         });
         match end {
             None => assert!(read.unwrap().is_empty()),
@@ -84,4 +83,9 @@ fn serve(listener: &StdListener, config: Arc<ServerConfig>, end: Option<&[u8]>) 
         stream.write_all(end).unwrap();
     }
     drop::<StdStream>(stream);
+}
+
+async fn read_to_end(connection: &mut Connection<TlsIo>) -> io::Result<()> {
+    while connection.fill().await? {}
+    Ok(())
 }

@@ -77,7 +77,7 @@ How each thing a Go test relies on converts:
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
 | Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the transport, the router and a shard. |
-| `MockedClock`, and waits in real time | The runtime's virtual clock, always (D26, [implementation plan](implementation-plan.md) §3). A test that waits for an expiry moves the clock, so it neither sleeps nor times out on a slow machine. No Rust test reads the real clock, except the runtime's own tests of its side on compio, which is the real clock. What runs in real time is what needs a real process beside it: the tests in containers, Maelstrom, the chaos job (§3). |
+| `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. |
 | Failpoints | The same names (§4). |
@@ -118,9 +118,9 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   of `tests/control` read the checksums out of the shards' controllers.
 - **What it asks of the Rust client.** Today its only transport is HTTP/2 over a socket,
   and it takes its timers from compio directly. On loopback sockets it runs as it is,
-  in real time. To run on the virtual clock, as every test must (D26), and under the
-  simulation, it needs two things: a transport that hands its frames to a server in the
-  same process ([routing](3-routing.md) §11), and its clock through the runtime's seam.
+  in real time. To run under the simulation (§5), it needs two things: a transport that
+  hands its frames to a server in the same process ([routing](3-routing.md) §11), and
+  its clock through the runtime's seam.
   Both are what a host that embeds Oxia wants from the client anyway. The client lives
   in a repository of its own, so the seam it shares with the server is a crate both
   depend on: the runtime crate, published on its own (D36,
@@ -150,15 +150,18 @@ that a ported test reads like its original:
 
 - **Hooks of a component**: a map from a name to a function, given to the database, the
   log or the leader when it is built, and triggered at the named point.
-- **A registry for the process**: a name set to a value, read at the named point. In
-  Rust these are compio-sim's named failpoints: `buggify!(name = READ_NEXT, p = 0.0)` at
-  the point, which reads the value with `compio_sim_buggify::value`, and a simulated test
-  that forces it with `compio_sim::buggify::force` and `force_value`. compio-sim keeps
-  the forces per simulation, so the servers of a simulated cluster share them. A point
-  is `false` in the normal build, as `disable_trap` compiles them out of the Go
-  binaries, so the tests that force one are simulated only, and the coverage counts the
-  simulated build too (§6). Their probability is 0: they fire only when forced, not in
-  the random sweep of compio-sim's other `buggify!` points.
+- **A registry for the process**: a name set to a value, read at the named point, which
+  fails a call that can't otherwise fail or holds it until the test releases it, so that
+  a race runs in one order. Unit tests reach these points in the normal build (D48), as
+  Go's tests reach `common/failpoint` in a build without `disable_trap`: in a test build
+  of the crate that names the point, a per-thread registry that the test sets; in a
+  release build, nothing. Under `--cfg compio_sim` the same point is compio-sim's
+  `buggify!(name = .., p = 0.0)`, which a scenario of `oxia-integration` may force
+  (§5); its probability is 0, so it fires only when forced.
+
+  Today the six points are compio-sim's `buggify!` only, `false` in the normal build, so
+  the tests that force them run in the simulated build only (§5.3, "Until the move
+  ends"). They move to the form above first, before the unit tests leave the simulation.
 
 Not every name survives. About a dozen fail the creation of a Pebble iterator or a
 batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the
@@ -177,126 +180,153 @@ sequentially on its thread, which leaves only the order in which waiting tasks r
 and when timers, disk operations and messages complete. The simulation decides all of
 them: a whole cluster on one thread, in virtual time, from one seed, with every core of
 every data server as tasks, the network as queues that carry the frames, roble and the
-log on the simulated filesystem, and the coordinator as a script of the calls it makes.
-A failing run replays exactly.
+log on a simulated disk, and the coordinator as a script of the calls it makes. A
+failing run replays exactly.
 
-- **Faults**: connections delayed, broken and cut; a disk that fails an operation; a
-  server that crashes at any point and restarts on what its disk kept.
-- **Checks**: what clients saw is linearizable; no acknowledged write is lost; every
-  replica of a shard has the same checksum at the same offset; and the invariants of
-  `tlaplus/OxiaReplication.tla`, each written as a check over the simulated servers.
-- **What it is for**: the interleavings that the Go tests reach by chance or by
-  `Eventually`. A hop between cores, a role that changes while requests are queued for
-  the shard, a deletion followed by a new shard of the same id
-  ([routing](3-routing.md) §6): each is a schedule the simulation picks, not a race the
-  test hopes for.
+**The simulation runs end-to-end tests only (D48).** A unit test is a plain test on
+compio, run once; it never runs under the simulation, and reads the real clock. The
+simulation's own tests are black-box: they start real data servers, reach them only
+through gRPC, inject faults, and check what the clients saw. They live in one crate,
+`crates/oxia-integration`, beside a few scenarios of one component that need their
+schedules explored. The seeds go where they find bugs: the order of a leader's streams,
+a response lost after the leader applied a write, a disk that drops what it didn't sync
+were all found by a cluster, not by a unit test run under seeds.
 
 It doesn't replace Maelstrom, which runs the real binary and the real transport. And
 the model itself stays what it is today, a tool run by hand: it is not checked in CI on
 each change (D27).
 
-### compio-sim
+### 5.1 compio-sim
 
-The tests run on [compio-sim](https://docs.rs/compio-sim), which simulates
-compio itself: its scheduler, its clock, its random numbers, and machines, processes
-with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
-is the compio-dst crates, the same release with compio-sim's hooks and the same library
-names, so the code is the same in both builds; the workspace's `Cargo.toml` picks one
-or the other. The simulated build has its own target directory, `target/sim`, and
-compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine.
+The simulation is [compio-sim](https://docs.rs/compio-sim), which simulates compio
+itself: its scheduler, its clock, its random numbers, and machines, processes with their
+cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is the
+compio-dst crates, the same release with compio-sim's hooks and the same library names,
+so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
+other. The simulated build has its own target directory, `target/sim`, and compiles on
+Linux only.
 
-- A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
-  runs once on compio in the normal build, and once per seed in the simulated one, where
-  `Runtime::now`, `system_time` and the random numbers read compio-sim's.
-- `dst::run(|runtime| ..)` runs a body once and returns its output: a test that
-  compares what two runs compute, or keeps what it finds across runs, such as one that
-  fails each operation of the disk in turn. In the simulated build it runs the first
-  seed. `dst::test_allowing` and `dst::run_allowing` let the body make the calls of the
-  real machine that they name, by compio-sim's names (`stat`), which otherwise fail the
-  run: a server's options stat its directories through std.
-- `just sim-test` runs every test of the workspace under the cfg. compio-dst starts no
-  runtime outside a simulation, so a test that starts real compio, or needs what
-  compio-sim doesn't simulate, is ignored there and says why:
-  `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`): a real
-  disk (roble's `FileFs`, until roble runs on compio-dst), the server's OS threads or
-  a child process (until the server has a cores seam under the cfg), the kernel's
-  io_uring and limits, the process metrics read from procfs, logs captured on the
-  test's thread, the system's sockets through std and socket2, key pairs read from
-  the real disk, and what varies across seeds. A test that needs machines of their
-  own, as the gRPC connection's with a server that moves or stops answering, is
-  `#[cfg(compio_sim)]`. `Runtime::block_on_compio` called in a simulation starts its
-  runtime on the simulation's world, so its own tests run in each seed.
-  Every test runs in the simulation but those about the real OS by nature, such as
-  the process metrics and real child processes: the ignored tests are listed, with
-  their reasons, in `.github/scripts/rust/sim-ignore-allowlist.txt`, which only
-  shrinks. `just sim-check` fails on a test ignored and not listed, and
-  `just rust-sim-ignores --update` drops the tests that run in the simulation.
-- A test that needs virtual time, as one that sleeps an hour of the log's retention or
-  asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
-  `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
-- `just sim-check` runs clippy on the simulated build. `just sim-test [seeds]` runs the
-  simulated tests as a pull request does, 8 seeds and the first twice to check that it
-  replays (`OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 just sim-test 64` runs main's tier);
-  `just sim-shard <first> <seeds>` runs a range of seeds, each twice, as the nightly run; `just sim-replay <seed> <test>` replays one. They set
+`compio_sim` appears in the code of the other crates only where it puts the real server
+on the simulation: the runtime's clock and random numbers (`oxia-runtime`), the choice
+of compio or compio-dst in their dependencies, the gRPC faults of the connections and
+the servers, and the failpoints (§4). It appears in no test of theirs.
+
+### 5.2 `oxia-integration`
+
+- **The cluster.** Each data server runs as a process of compio-sim on a machine of its
+  own, through `Server::start_on`, with a disk of its own that keeps what the server
+  synced across a crash. A crash kills the process, which ends every task of the server
+  and closes its sockets at once, and loses what the disk hadn't synced, as a power loss
+  does.
+- **The coordinator** is a driver that makes the coordinator's calls: elections with
+  Go's retries, fencing a quorum, ensemble changes, shard assignments, and later splits.
+  When the Rust coordinator exists ([the coordinator and the rest](6-coordinator.md)),
+  it replaces the driver as a process of its own, and the scenarios don't change.
+- **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
+  reads, lists and range scans, sessions, notifications, sequential keys and secondary
+  indexes. The Rust client of `oxia-client-rust` joins it once it builds under the
+  simulation.
+- **Faults**: the network's (compio-sim's `net::partition`, `clog`, `add_latency`, in
+  named shapes such as a leader isolated or a one-way partition); processes crashed,
+  stopped and restarted, and clients killed; a disk that fails an operation or loses
+  what it didn't sync; and gRPC faults on single calls: delayed, aborted, stalled, and
+  answered after the handler ran but lost on the way back. A scheduler of faults draws
+  them from the seed, and heals them all before the checks.
+- **The history.** Every operation of the clients is recorded with its outcome:
+  acknowledged, refused (not applied), or unknown, when the call failed and the write
+  may have been applied, at any time after the call began, even after a retry of it.
+  Every notification, and every change of a shard's term and leader, is recorded too.
+- **Checkers**, run on the history and on what the cluster holds once the faults are
+  healed. They follow Go's behaviour, which is the contract:
+
+  | Checker | What it holds the cluster to |
+  |---|---|
+  | Key-value | A key holds the value of its last acknowledged write or of a later unknown one, never a refused one's; its version is not below the last acknowledged; its modification count is between the acknowledged writes and those plus the unknown ones. Reads made while writing are linearizable. |
+  | Versions | A conditional write on a stale version is refused; versions only grow; no two writes make or replace the same version. |
+  | Notifications | One notification per key per batch, the batch's last operation. A put's type comes from the version it notifies: `KeyCreated` if that version's modification count is 0, else `KeyModified`, so a put and its retry in one batch notify one `KeyModified` for a new key. Every acknowledged write is notified, at its version or a later one; a refused write never is. |
+  | Sessions | A record of a session that is kept alive is never deleted. A dead owner's records are gone one session timeout after the later of its last acknowledged keep-alive and the shard's last change of leader, plus the time to commit the deletion, not counting time when the shard has no leader: the timeout starts again with each new leader, since keep-alives aren't logged. |
+  | Sequences | The keys of a sequence are assigned in order, once each; an unknown append may hold a position or not. |
+  | Secondary indexes | What an index returns is what the records imply. |
+  | Convergence | The replicas of a shard reach the same offsets and hold the same records. |
+
+  The chaos tests of `oxia-db/chaos` check the same rules in real time on Kubernetes; a
+  rule that differs between the two is a bug in one of them.
+- **Scenarios** are a workload, a schedule of faults and the checkers: the six cases of
+  the chaos tests (basic key-value, versions, notifications, ephemeral records,
+  sequences, secondary indexes), leaders that crash or are partitioned away, the power
+  loss of every server, snapshots installed while servers crash, disk faults, keep-alives
+  and dials that time out, and splits. Each scenario is a `#[test]` of the crate, which
+  runs it once per seed. A nightly run also draws the shape of the cluster from the seed.
+- **Scenarios of one component**, through its public API, where only explored schedules
+  find the bug: the log under crashes at each disk operation, the handshakes of the
+  coordinator and of a leader with its followers, the expiry of sessions at their exact
+  deadline, and the router while shards come and go on other cores.
+
+### 5.3 Running it
+
+- `just sim-test [seeds]` runs the scenarios as a pull request does, the first seed
+  twice to check that it replays; `just sim-shard <first> <seeds>` runs a range of
+  seeds as the nightly run; `just sim-replay <seed> <scenario>` replays one. They set
   `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
   where Oxia's are unset. A failing seed is printed with its replay command.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
-  per test: `seeds` seeds per test, the first `checked` of them twice
-  (`OXIA_SIM_CHECK_DETERMINISM_SEEDS`). `just sim-archive` builds the tests once into
-  an archive that nextest runs in shards (`--archive-file .. --partition count:k/n`).
-- **Seed tiers.** The seeds grow with the distance from a change:
+  per test, and `just sim-archive` builds them once into an archive that nextest runs in
+  shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on
+  the simulated build.
+- **Seed tiers.** The seeds grow with the distance from a change: a pull request runs a
+  few per scenario (the first checked to replay), a push to main more, and the nightly
+  run thousands, in 8 shards each (`rust.yaml`, `sim-nightly.yaml`). A scenario that
+  costs more runs fewer, so that a shard of a pull request stays within minutes.
+- CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
+  the build and every shard passed.
 
-  | Run | Seeds per test | Checked to replay | Where | Locally |
-  |---|---|---|---|---|
-  | Pull request | 8 | the first | `rust.yaml`, 8 shards | `just sim-test` or `just sim-nextest` |
-  | Push to main | 64 | the first 8 | `rust.yaml`, 8 shards | `just sim-nextest 64 8` |
-  | Nightly | 4,096 | all | `sim-nightly.yaml`, 8 shards | `just sim-shard 0 4096` |
-  | Coverage | 1 | none | `rust.yaml` | `just rust-coverage` |
-
-  A pull request finds what most seeds find; main finds a rarer seed before the next
-  nightly run, which searches deep. No test runs fewer seeds than the others: the
-  slowest take under a minute of a shard per pull request (`final-status-level` of
-  nextest's `sim` profile lists them).
-- The simulated cluster of `oxia-testing` (`sim`, built under the cfg only) runs each
-  server as a process of compio-sim on a machine of its own, through
-  `Server::start_on`, on listeners of compio's; a crash is `process::kill` and the
-  disk's crash; the network's faults are compio-sim's (`net::partition`, `clog`,
-  `add_latency`). The servers' own listeners, which socket2 makes, aren't in the
-  simulated tests yet: compio-sim simulates such sockets since 0.3.0.
+**Until the move ends**, the simulated build still runs the unit tests: a test whose
+body runs through `oxia_runtime::dst::test` runs once on compio and once per seed under
+the cfg (`dst::run` runs a body once, in the first seed; `dst::test_allowing` and
+`dst::run_allowing` allow the calls of the real machine they name, such as `stat`). A
+test that can't run there is ignored with its reason,
+`#[cfg_attr(compio_sim, ignore = "sim: ..")]`, listed in
+`.github/scripts/rust/sim-ignore-allowlist.txt` (`just rust-sim-ignores`), and a test
+that needs virtual time is skipped by the normal build (`sim_only`, `justfile`). The
+simulated cluster is `oxia-testing`'s `sim` module. These go in that order: the
+cluster moves to `oxia-integration`; the failpoints (§4) and the tests that need
+virtual time become plain; CI simulates `oxia-integration` alone and counts the
+coverage of the normal build alone (§6); then each crate's unit tests drop `dst`, and
+`dst`, the allowlist and `sim_only` are deleted.
 
 ## 6. Coverage and CI
 
-- **Coverage.** Beside the converted tests, the Rust code is covered above 99% (D25),
-  counted in lines: any of lines, regions or branches was acceptable, and lines are the
-  nearest to the statements that Go counts.
-  The Go build fails when a statement is not covered and not marked
-  `// coverage-ignore` with a reason, which is full coverage with exceptions that are
-  written down. The Rust build fails below 99%, from its first change: a bar set later
-  never gets met. Converted tests alone won't reach it, since the Rust code has paths
-  the Go code doesn't, the queues between cores among them, so those get tests of
-  their own.
+- **Coverage.** The unit tests cover the Rust code 100%, in lines, regions and functions
+  (D49), as Go's build fails on a statement that no test runs. A branch that the public
+  behaviour doesn't reach is reached, in this order, as CLAUDE.md says: by making the
+  state impossible and removing the branch; by a failpoint (§4), or the simulated
+  filesystem failing the call; and only for process termination (`main`, exit, signals)
+  and what CI can't provide, by marking it `// coverage-ignore: <reason>`. The coverage
+  counts the normal build alone: a test of `oxia-integration` covers nothing, so a test
+  that moves there leaves its lines to the unit tests.
   The coverage job lists the coverage of each file and each line that no test runs in
   its summary, and posts the totals as a status of the commit: `coverage/rust` on main,
   `coverage/rust/pr` on the head of a pull request. A pull request from a fork can't
   post a status, so its totals are a notice in its checks.
-  Its line totals count each line once, and as covered when a test runs it in any
+  Its totals count each line once, and as covered when a test runs it in any
   instantiation of its function, so that they agree with the lines listed. llvm-cov's
   own totals count a line once for each function with code on it, and count a generic
   function's lines in its instantiation that runs the most of them: a line that only
   another instantiation runs is missed there, with no line listed.
-  A pull request into main also fails when its line coverage is below the one that the
-  run on main posted on its base commit (D43). If that run hasn't posted yet, the job
-  waits for it, then fails. The job's compiler is pinned, since the number moves between
+  A pull request into main also fails when its coverage is below the one that the run
+  on main posted on its base commit (D43). If that run hasn't posted yet, the job waits
+  for it, then fails. The job's compiler is pinned, since the numbers move between
   compiler versions.
-  The job runs the tests twice, in the normal build and in the simulated one,
-  and a line counts as covered when either runs it: the tests that force
-  a failpoint, and the simulated cluster, run in the simulated build only.
-- **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
-  simulation with a new seed, the ledger check, and the size and layout of the files
-  (`just rust-source-files`). A job with both builds: the golden files, the bytes of a
-  write, the mixed clusters, Maelstrom. Longer
-  simulations and Maelstrom runs go nightly.
+  Until the gaps close, the bar is 99% of lines and the base's coverage; it is raised
+  to 100% of all three once they are closed. Until the move of §5.3 ends, the job also
+  runs the tests in the simulated build, and a line counts as covered when either runs
+  it.
+- **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, the
+  simulation of `oxia-integration`, the ledger check, and the size and layout of the
+  files (`just rust-source-files`). A job with both builds: the golden files, the bytes
+  of a write, the mixed clusters, Maelstrom. Longer simulations and Maelstrom runs go
+  nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
   the races it looks for inside a shard, and leaves the queues between cores. These are
   tokio's channels ([routing](3-routing.md) §5), which tokio tests under a concurrency

@@ -28,6 +28,7 @@ pub mod connection;
 pub mod grpc;
 pub mod grpc_server;
 pub mod grpcmetrics;
+pub(crate) mod http1;
 pub mod instance_id;
 pub mod metadata;
 mod proxy;
