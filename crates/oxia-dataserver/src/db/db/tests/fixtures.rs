@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::url::path_escape;
+use oxia_key::url::path_escape;
 
 use super::*;
 

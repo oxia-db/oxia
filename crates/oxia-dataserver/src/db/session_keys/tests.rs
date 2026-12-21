@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::feature::Features;
-use oxia_common::url::path_escape;
+use crate::feature::Features;
+use oxia_key::url::path_escape;
 use oxia_proto::replication::Feature;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use super::*;
 use crate::db::tests::{EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH};

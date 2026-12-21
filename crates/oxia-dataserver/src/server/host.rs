@@ -17,7 +17,6 @@ use std::iter;
 use std::net::TcpListener;
 use std::rc::Rc;
 
-use oxia_common::rpc::grpc_server;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
@@ -127,8 +126,8 @@ impl Server {
             .map_err(StartError::Snapshots)?;
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
-        let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
-        let public = grpc_server::bind("public", &public.bind_address, count).await?;
+        let internal = oxia_http::bind("internal", &internal.bind_address, count).await?;
+        let public = oxia_http::bind("public", &public.bind_address, count).await?;
         let port = |sockets: &[TcpListener]| {
             let address = sockets[0].local_addr();
             address.expect("a bound socket has an address").port()

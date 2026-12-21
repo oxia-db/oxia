@@ -32,16 +32,16 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use http::HeaderMap;
-use oxia_common::compare::Encoder;
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::hash::xxh332;
-use oxia_common::rpc::auth::{
+use oxia_auth::{
     AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, ProviderError, TOKEN_PREFIX,
 };
-use oxia_common::rpc::client_pool::ClientPool;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::ProtocolError;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
+use oxia_rpc::client_pool::ClientPool;
 
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::security::{TlsError, TlsOptions};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
@@ -57,6 +57,7 @@ use oxia_proto::replication::{
     NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
 use oxia_rt::{Runtime, dst};
+use oxia_tls::{TlsError, TlsOptions};
 use roble::FileFs;
 use roble::sim::SimFs;
 use rustix::io::Errno;

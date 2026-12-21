@@ -14,8 +14,8 @@
 
 //! The keys of the sessions, and the shadow keys of their ephemeral records.
 
-use oxia_common::feature::Features;
-use oxia_common::url::path_escape;
+use crate::feature::Features;
+use oxia_key::url::path_escape;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;

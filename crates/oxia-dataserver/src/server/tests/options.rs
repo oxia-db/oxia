@@ -22,7 +22,7 @@ fn test_server_new_without_the_checksums() {
     let _ports = ports();
     let dir = DataDir::new("no-checksums");
     let mut options = options(1, &dir);
-    options.scheduler.checksum.interval = oxia_common::option::Duration::from_secs(-1);
+    options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
     let server = Server::try_new(options).unwrap();
     server.close().unwrap();
 }
@@ -87,7 +87,7 @@ fn test_server_reconfigures_log_level() {
     let _ports = ports();
     let dir = DataDir::new("reconfigure");
     let options = options(1, &dir);
-    oxia_common::logging::configure_logger(tracing::Level::ERROR, false);
+    oxia_logging::configure_logger(tracing::Level::ERROR, false);
     let (publish, watch) = tokio::sync::watch::channel(options.clone());
     let server = Server::try_new_with_options_watch(watch).unwrap();
     assert!(!tracing::enabled!(tracing::Level::DEBUG));

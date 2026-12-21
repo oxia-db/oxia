@@ -21,8 +21,8 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::constant::DEFAULT_NAMESPACE;
-use oxia_common::rpc::grpc::Status;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, Feature, NewTermRequest, NewTermRequestView,

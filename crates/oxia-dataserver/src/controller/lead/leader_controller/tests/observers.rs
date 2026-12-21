@@ -15,11 +15,11 @@
 //! The tests of the observers.
 
 use buffa::Message;
-use oxia_common::constant::{
+use oxia_proto::replication::AddFollowerRequest;
+use oxia_rpc::grpc::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
-use oxia_proto::replication::AddFollowerRequest;
 
 use super::fixtures::{SHARD, simulate};
 use super::requests::{

@@ -17,8 +17,9 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxia_common::metric::{
-    self, Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
+use oxia_metrics::{
+    self as metric, Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter,
+    new_latency_histogram,
 };
 use oxia_rt::Runtime;
 use roble::Fs;

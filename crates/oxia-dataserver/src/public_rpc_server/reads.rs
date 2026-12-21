@@ -16,7 +16,7 @@
 
 use buffa::types::put_len_delimited_header;
 use buffa::{Message, MessageView, SizeCache};
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
     ReadRequestView,

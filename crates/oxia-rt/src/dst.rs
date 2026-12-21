@@ -139,7 +139,7 @@ where
 
 /// The name of the test whose body is the closure `F`: its type's path without
 /// the crate and the closures, e.g. `time::jitter::tests::test_jitter` for
-/// `oxia_common::time::jitter::tests::test_jitter::{{closure}}`.
+/// `oxia_backoff::jitter::tests::test_jitter::{{closure}}`.
 ///
 /// A fixture that wraps the closure of the test is generic over it, so the
 /// type of the fixture's closure holds the test's as its last closure argument:

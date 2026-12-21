@@ -23,11 +23,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
-use oxia_common::codec::{self, CodecError, null_as_default};
-use oxia_common::constant::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
-use oxia_common::option::{Duration, ObservabilityOptions};
-use oxia_common::rpc::auth::AuthOptions;
-use oxia_common::security::TlsOptions;
+use oxia_auth::AuthOptions;
+use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
+use oxia_config::{Duration, ObservabilityOptions};
+use oxia_tls::TlsOptions;
+use oxia_yaml::{self as codec, CodecError, null_as_default};
 use serde::Deserialize;
 
 #[cfg(test)]

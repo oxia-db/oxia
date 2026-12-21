@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;

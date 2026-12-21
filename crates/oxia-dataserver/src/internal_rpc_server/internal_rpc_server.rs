@@ -15,13 +15,14 @@
 //! The entry of the calls of the internal port to a shard, and their handlers.
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::{METADATA_NAMESPACE, ProtocolError};
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
     DeleteShardRequestView, FreezeShardRequestView, GetStatusRequestView, NewTermRequestView,
     RemoveObserverRequestView, TruncateRequestView,
 };
+use oxia_rpc::grpc::METADATA_NAMESPACE;
 use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};

@@ -16,9 +16,9 @@ use std::io;
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::connection::GenericClientStream;
-use oxia_common::rpc::grpc::Status;
-use oxia_common::rpc::grpcmetrics::RpcType;
+use oxia_error::Status;
+use oxia_rpc::connection::GenericClientStream;
+use oxia_rpc::grpcmetrics::RpcType;
 
 use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
 use crate::maelstrom::messages::{
@@ -135,7 +135,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         stream.send(request).await?;
         stream.close_send();
         let response = stream.recv().await?;
-        response.ok_or_else(|| Status::new(oxia_common::rpc::grpc::Code::Internal, "no response"))
+        response.ok_or_else(|| Status::new(oxia_error::Code::Internal, "no response"))
     }
 
     pub(super) async fn call<Res: buffa::Message + Default>(

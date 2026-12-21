@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::compare::{Encoder, PrefixRanges};
+use oxia_key::compare::{Encoder, PrefixRanges};
 use roble::{FileFs, Fs, Scan};
 
 use super::kv::IteratorOpts;

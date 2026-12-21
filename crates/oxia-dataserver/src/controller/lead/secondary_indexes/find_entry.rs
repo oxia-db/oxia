@@ -17,7 +17,7 @@
 
 use std::cmp::Ordering;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, KeyComparisonType};
 use roble::Fs;
 

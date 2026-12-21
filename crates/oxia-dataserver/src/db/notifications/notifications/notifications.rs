@@ -20,7 +20,7 @@ use buffa::types::{
     int64_encoded_len, put_len_delimited_header,
 };
 use buffa::{DecodeError, EncodeSink};
-use oxia_common::constant::INTERNAL_KEY_PREFIX;
+use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::NotificationType;
 use roble::Fs;
 

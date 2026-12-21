@@ -22,11 +22,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
-use oxia_common::constant::{
-    DEFAULT_NAMESPACE, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
-use oxia_common::rpc::connection::GenericClientStream;
-use oxia_common::rpc::grpcmetrics::RpcType;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_rpc::connection::GenericClientStream;
+use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::grpcmetrics::RpcType;
 use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 

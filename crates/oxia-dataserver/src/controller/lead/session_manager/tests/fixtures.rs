@@ -20,7 +20,7 @@ use crate::controller::lead::session_manager::write::on_delete;
 use crate::controller::lead::session_manager::write::on_put;
 use crate::db::Notifications;
 use crate::db::kvstore::WriteBatch;
-use oxia_common::feature::Features;
+use crate::feature::Features;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
     PutRequest, Status,

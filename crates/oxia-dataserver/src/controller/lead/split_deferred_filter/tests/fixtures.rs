@@ -17,7 +17,7 @@ use oxia_proto::proto::ControlRequest;
 use oxia_proto::replication::Feature;
 
 use buffa::{Message, MessageView};
-use oxia_common::hash::xxh332;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType, ListRequest,
     ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView, SecondaryIndex, Status,

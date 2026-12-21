@@ -21,7 +21,7 @@ use std::task::Poll;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;

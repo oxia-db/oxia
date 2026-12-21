@@ -15,7 +15,7 @@
 //! The callback of the writes, which keeps the sessions and the entries of the indexes in step
 //! with the records.
 
-use oxia_common::feature::Features;
+use crate::feature::Features;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, SecondaryIndexView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;

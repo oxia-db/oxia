@@ -21,7 +21,7 @@ use std::task::Poll;
 
 use buffa::MessageView;
 use bytes::Bytes;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
     ReadRequestView,

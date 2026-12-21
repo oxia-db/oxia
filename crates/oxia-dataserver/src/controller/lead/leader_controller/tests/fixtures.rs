@@ -41,7 +41,7 @@ use crate::db::{Db, TermOptions};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET};
 use buffa::MessageView;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntry, LogEntryView};
 use oxia_rt::{JoinHandle, Runtime};

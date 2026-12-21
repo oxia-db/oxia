@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa_types::google::protobuf::Int64Value;
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
+use oxia_rpc::client_pool::ClientPool;
 use oxia_rt::Runtime;
 use serde::Serialize;
 
@@ -81,7 +81,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         let instance_id = instance_id.to_owned();
         let metadata = Rc::new(move || {
             HashMap::from([(
-                oxia_common::constant::METADATA_INSTANCE_ID.to_owned(),
+                oxia_rpc::grpc::METADATA_INSTANCE_ID.to_owned(),
                 instance_id.clone(),
             )])
         });

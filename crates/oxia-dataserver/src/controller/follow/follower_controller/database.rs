@@ -16,7 +16,7 @@ use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
 
 use buffa::EnumValue;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{KeySortingType, NewTermOptionsView};
 use roble::Fs;
 

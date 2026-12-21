@@ -21,11 +21,11 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::constant::METADATA_NAMESPACE;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
 };
+use oxia_rpc::grpc::METADATA_NAMESPACE;
 use oxia_rt::{Runtime, dst};
 use roble::sim::SimFs;
 

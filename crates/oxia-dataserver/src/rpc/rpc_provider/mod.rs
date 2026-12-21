@@ -18,7 +18,7 @@
 //!
 //! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
 //! they stay statuses, which a caller reads with
-//! [`ProtocolError::from_status`](oxia_common::constant::ProtocolError::from_status).
+//! [`ProtocolError::from_status`](oxia_error::ProtocolError::from_status).
 
 mod rpc_provider;
 

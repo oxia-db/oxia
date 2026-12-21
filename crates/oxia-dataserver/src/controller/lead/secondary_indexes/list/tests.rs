@@ -15,12 +15,12 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 use crate::db::DbError;
-use oxia_common::url::path_escape;
+use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
 use oxia_proto::io::oxia::proto::v1::Status;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRangeRequest, PutRequest, WriteRequest};
 
 use crate::controller::lead::secondary_indexes::tests::*;

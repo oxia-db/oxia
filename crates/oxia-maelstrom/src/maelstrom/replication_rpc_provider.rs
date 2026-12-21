@@ -23,12 +23,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_common::rpc::connection::GenericClientStream;
-use oxia_common::rpc::grpc::{Code, Status};
 use oxia_dataserver::rpc::rpc_provider::{
     ReplicateClient, ReplicateStreamProvider, ReplicationRpc,
 };
+use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
+use oxia_rpc::connection::GenericClientStream;
 use oxia_rt::Runtime;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};

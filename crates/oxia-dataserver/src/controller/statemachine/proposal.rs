@@ -16,7 +16,7 @@
 //! appends to its log, and applies to its database once they are committed.
 
 use buffa::MessageView;
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::{ControlRequestView, LogEntryValueView};

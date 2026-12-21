@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::replication::ServingStatus;
 use roble::Fs;
 

@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::task::Poll;
 
 use http::HeaderValue;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_rt::Instant;
 
 use crate::router::stream::tests::fixtures::{

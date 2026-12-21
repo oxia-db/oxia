@@ -23,10 +23,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxia-rpc.workspace = true
+oxia-metrics.workspace = true
+oxia-error.workspace = true
+oxia-config.workspace = true
+oxia-backoff.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 http.workspace = true
-oxia-common.workspace = true
 oxia-dataserver.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true

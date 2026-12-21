@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::{DecodeError, EnumValue};
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{Feature, ServingStatus};
 
 use crate::controller::statemachine::StateMachineError;

@@ -23,10 +23,10 @@ use roble::Disk;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::constant::ProtocolError;
-use oxia_common::crc::Checksum;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_checksum::Checksum;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{
     Feature, GetStatusResponse, KeySortingType, NewTermOptionsView, ServingStatus,
 };

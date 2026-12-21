@@ -14,7 +14,7 @@
 
 //! A get through an index: the record of the entry that a comparison finds from a secondary key.
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, KeyComparisonType};
 use roble::Fs;
 

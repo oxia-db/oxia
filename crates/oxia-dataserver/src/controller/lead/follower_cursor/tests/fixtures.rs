@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use std::path::Path;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;

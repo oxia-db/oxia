@@ -19,7 +19,7 @@ use oxia_proto::replication::Append;
 
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;

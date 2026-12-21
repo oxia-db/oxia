@@ -27,7 +27,7 @@ use std::future::pending;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::DEFAULT_NAMESPACE;
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, Feature, KeySortingType, NewTermOptions,
     NewTermOptionsView, NewTermRequest, NewTermRequestView,

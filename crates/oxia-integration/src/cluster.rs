@@ -20,9 +20,9 @@ use std::rc::Rc;
 
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_common::rpc::sim_faults::GrpcFaults;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
+use oxia_rpc::sim_faults::GrpcFaults;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
@@ -50,7 +50,7 @@ where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    let _ = oxia_common::metric::meter();
+    let _ = oxia_metrics::meter();
     oxia_rt::dst::test_allowing(REAL_CALLS, body);
 }
 
@@ -232,7 +232,7 @@ impl Cluster {
     }
 
     /// Sets the faults of the gRPC calls of the simulation
-    /// (`oxia_common::rpc::sim_faults`): those of its servers and of the
+    /// (`oxia_rpc::sim_faults`): those of its servers and of the
     /// clients of the test, until set again. They are a value of the
     /// simulation, so they end with it, and the cluster turns them off when it
     /// drops: no other simulation sees them.

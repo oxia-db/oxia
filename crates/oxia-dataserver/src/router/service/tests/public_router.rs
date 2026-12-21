@@ -18,11 +18,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use oxia_common::constant::{DEFAULT_NAMESPACE, LeaderHint, ProtocolError};
-use oxia_common::rpc::grpc::{Code, MAX_SEND_MESSAGE_LEN, Status};
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::{Code, Status};
+use oxia_error::{LeaderHint, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
+use oxia_rpc::grpc::MAX_SEND_MESSAGE_LEN;
 use oxia_rt::Runtime;
 
 use super::fixtures::{

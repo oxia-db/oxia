@@ -16,14 +16,14 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpcmetrics::RpcType;
-use oxia_common::rpc::sim_faults::NO_FAULTS;
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
 };
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::grpcmetrics::RpcType;
+use oxia_rpc::sim_faults::NO_FAULTS;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;

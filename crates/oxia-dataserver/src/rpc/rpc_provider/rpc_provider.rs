@@ -17,19 +17,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_common::constant::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::connection::GenericClientStream;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpcmetrics::RpcType;
-use oxia_common::rpc::metadata::MetadataValueSupplier;
-use oxia_common::security::ClientTlsConfig;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::connection::GenericClientStream;
+use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::grpcmetrics::RpcType;
+use oxia_rpc::metadata::MetadataValueSupplier;
 use oxia_rt::Runtime;
+use oxia_tls::ClientTlsConfig;
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);

@@ -28,12 +28,14 @@ name = "oxia-maelstrom-rs"
 path = "src/main.rs"
 
 [dependencies]
+oxia-rpc.workspace = true
+oxia-error.workspace = true
+oxia-config.workspace = true
 # The messages in protobuf's JSON mapping, as Go's protojson writes them
 buffa = { workspace = true, features = ["json"] }
 buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 http.workspace = true
-oxia-common.workspace = true
 oxia-dataserver.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true

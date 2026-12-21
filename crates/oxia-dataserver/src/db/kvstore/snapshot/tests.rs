@@ -15,7 +15,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::{Fs, WriteBuf};
 
 use super::*;

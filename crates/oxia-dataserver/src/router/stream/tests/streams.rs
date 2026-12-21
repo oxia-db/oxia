@@ -22,7 +22,7 @@ use std::time::Duration;
 use std::{iter, thread};
 
 use bytes::Bytes;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use oxia_rt::{Runtime, dst};

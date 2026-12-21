@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use buffa::MessageView;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationEntry, NotificationType, PutRequest, WriteRequest, WriteRequestView,
     WriteResponse,

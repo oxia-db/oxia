@@ -141,7 +141,7 @@ pub enum WalError {
     #[error("{source}")]
     InvalidNamespace {
         /// Why.
-        source: oxia_common::validation::InvalidNamespace,
+        source: oxia_key::validation::InvalidNamespace,
     },
 }
 

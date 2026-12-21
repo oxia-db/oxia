@@ -19,8 +19,8 @@ use std::ops::Bound;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::metric::{Counter, Histogram, LatencyHistogram};
+use oxia_key::compare::Encoder;
+use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use oxia_rt::Runtime;
 use roble::{Db, FileFs, Fs, Scan};
 

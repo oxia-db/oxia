@@ -22,12 +22,12 @@
 //! tells them from its copy of the assignments, which both come to.
 
 use buffa::Message;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, Responses};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
+use oxia_rpc::grpc_server::{Call, Responses};
 
 use super::method::{Method, decode_status};
 use crate::assignment::ShardAssignmentsDispatcher;

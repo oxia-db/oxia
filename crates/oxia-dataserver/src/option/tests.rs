@@ -18,7 +18,7 @@ use std::iter;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Command, Output};
 
-use oxia_common::option::{LogOptions, MetricOptions};
+use oxia_config::{LogOptions, MetricOptions};
 
 use super::*;
 

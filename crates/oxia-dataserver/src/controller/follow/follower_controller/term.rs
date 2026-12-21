@@ -14,8 +14,8 @@
 
 use std::rc::Rc;
 
+use crate::feature;
 use buffa::EnumValue;
-use oxia_common::feature;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{
     EntryId, NewTermOptionsView, NewTermRequestView, NewTermResponse, ServingStatus,

@@ -14,8 +14,8 @@
 
 use std::io::Write as _;
 
-use oxia_common::feature::Features;
-use oxia_common::validation::is_sequence_value;
+use crate::feature::Features;
+use oxia_key::validation::is_sequence_value;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;

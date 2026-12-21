@@ -18,7 +18,7 @@ use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 
 use std::rc::Rc;
 
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
 use oxia_proto::replication::{KeySortingType, ServingStatus};
 
 use super::super::error::FollowerError;

@@ -15,7 +15,7 @@
 use std::cmp::Ordering;
 
 use buffa::{Message, MessageView};
-use oxia_common::hash::xxh332;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, KeyComparisonType, PutRequest, WriteRequest, WriteRequestView,
@@ -227,7 +227,7 @@ pub(crate) async fn control(
     request: &ControlRequest,
     offset: i64,
     callback: &mut impl UpdateCallback,
-) -> Result<oxia_common::crc::Checksum, DbError> {
+) -> Result<oxia_checksum::Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = oxia_proto::proto::ControlRequestView::decode_view(&bytes).unwrap();
     db.process_control_request(view, offset, 0, callback).await

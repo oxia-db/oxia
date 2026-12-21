@@ -14,8 +14,8 @@
 
 //! The tests of the writes.
 
+use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
 use buffa::Message;
-use oxia_common::constant::MIN_SESSION_TIMEOUT;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;

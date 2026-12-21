@@ -18,10 +18,10 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_rpc::client_pool::ClientPool;
 
 use super::*;
 

@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::thread;
 
 use clap::Parser;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_error::{Code, Status};
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
 use tokio::sync::oneshot;
 
 use super::*;

@@ -23,6 +23,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxia-yaml.workspace = true
+oxia-tls.workspace = true
+oxia-rpc.workspace = true
+oxia-metrics.workspace = true
+oxia-logging.workspace = true
+oxia-key.workspace = true
+oxia-http.workspace = true
+oxia-error.workspace = true
+oxia-config.workspace = true
+oxia-checksum.workspace = true
+oxia-backoff.workspace = true
+oxia-auth.workspace = true
 backon.workspace = true
 base64.workspace = true
 buffa.workspace = true
@@ -31,7 +43,6 @@ compio-sim-buggify.workspace = true
 http.workspace = true
 num_cpus.workspace = true
 opentelemetry.workspace = true
-oxia-common.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true

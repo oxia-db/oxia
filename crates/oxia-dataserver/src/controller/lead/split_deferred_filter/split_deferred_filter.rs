@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::time::backoff::new_back_off;
+use oxia_backoff::backoff::new_back_off;
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SplitFilterRequest};
 use oxia_proto::replication::{Feature, ServingStatus};
 use roble::Fs;

@@ -21,10 +21,10 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_common::constant::{LeaderHint, ProtocolError};
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, Requests, Responses, Service};
-use oxia_common::rpc::grpcmetrics::{self, RpcType};
+use oxia_error::{Code, Status};
+use oxia_error::{LeaderHint, ProtocolError};
+use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};
+use oxia_rpc::grpcmetrics::{self, RpcType};
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::router::inbox::{Inbox, Sender, ToCore};

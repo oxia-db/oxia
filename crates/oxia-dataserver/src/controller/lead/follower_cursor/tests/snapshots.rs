@@ -16,8 +16,8 @@ use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::wal::INVALID_OFFSET;
-use oxia_common::rpc::grpc::Code;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Code;
+use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
 use std::rc::Rc;
 

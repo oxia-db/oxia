@@ -19,8 +19,8 @@ use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use oxia_common::crc::Checksum;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
 use oxia_proto::io::oxia::proto::v1::HashRange;

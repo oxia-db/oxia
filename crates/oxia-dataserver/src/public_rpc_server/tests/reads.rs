@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
     ListResponse, RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,

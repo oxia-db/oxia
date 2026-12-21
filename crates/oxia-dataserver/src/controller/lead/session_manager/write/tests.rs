@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use crate::db;
-use oxia_common::feature::Features;
+use crate::feature::Features;
 use oxia_proto::replication::Feature;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
-use oxia_common::hash::xxh332;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };

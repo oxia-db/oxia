@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, PutRequest, WriteRequest};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;

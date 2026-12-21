@@ -17,7 +17,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-use oxia_common::metric::{self, Gauge, KeyValue, Unit};
+use oxia_metrics::{self as metric, Gauge, KeyValue, Unit};
 use serde::Serialize;
 
 /// What `oxia-rs version` prints: the fields of `oxia version`, with the version of

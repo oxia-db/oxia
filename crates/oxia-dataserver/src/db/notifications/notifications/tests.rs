@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use buffa::{Message, MessageField, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, Status, WriteRequest,
     WriteRequestView, WriteResponse,

@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
-use oxia_common::option::Duration;
+use oxia_config::Duration;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
 use oxia_proto::replication::KeySortingType;

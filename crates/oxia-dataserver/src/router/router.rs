@@ -16,9 +16,10 @@ use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
 use http::HeaderMap;
-use oxia_common::constant::{METADATA_NAMESPACE, METADATA_SHARD_ID, ProtocolError};
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::{authority, instance_id};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
+use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
+use oxia_rpc::{authority, instance_id};
 
 use super::method::{Method, ShardIn, decode_status};
 use super::{health, metadata};

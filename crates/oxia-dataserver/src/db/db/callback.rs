@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::feature::Features;
+use crate::feature::Features;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;

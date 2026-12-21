@@ -15,8 +15,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use oxia_common::security::TlsOptions;
 use oxia_dataserver::manifest::Manifest;
+use oxia_tls::TlsOptions;
 
 use super::*;
 

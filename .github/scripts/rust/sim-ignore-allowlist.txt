@@ -19,40 +19,6 @@ crates/oxia-cli/tests/oxia_rs.rs::test_server_with_sconfig sim: OS threads or a 
 crates/oxia-cli/tests/oxia_rs.rs::test_standalone_prints_no_banner_with_json_logs sim: OS threads or a child process
 crates/oxia-cli/tests/oxia_rs.rs::test_standalone_returns_its_errors sim: OS threads or a child process
 crates/oxia-cli/tests/oxia_rs.rs::test_standalone_stops_on_sigterm sim: OS threads or a child process
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_accept_loop_stops_when_an_accept_fails_for_good sim: real compio, on the system's sockets
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_prometheus_metrics sim: process metrics read procfs
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_and_accept_when_the_files_run_out sim: process metrics read procfs
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_closes_connections_in_error sim: process metrics read procfs
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_returns_listen_error sim: process metrics read procfs
-crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_serves_metrics_over_tls sim: process metrics read procfs
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_calls_a_server_of_tls sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_calls_a_server_of_tls_by_its_server_name sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_dials_name_of_tls_target sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_alpn sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_tls sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_an_untrusted_server_of_tls sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_calls_with_a_server_name_that_tls_refuses sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_presents_its_certificate_to_a_server_of_mutual_tls sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_skips_the_verification_when_insecure sim: key pairs read from the real disk
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_binds_one_port_for_each_server sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_returns_listen_error sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_shares_the_connections_of_the_port sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_shares_the_port_of_several_servers_only sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_serve_retries_temporary_errors sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_binds_as_go sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_listens_with_the_largest_backlog sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_address_error sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_listen_error sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_logs_as_go sim: logs captured on the test's thread
-crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_serve_stops_when_its_socket_fails sim: the system's sockets, through std
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_bidi_stream sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_server_stream sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_doesnt_open sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_expires sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_the_client_cancels sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_unary sim: process metrics read procfs
-crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_unauthenticated sim: process metrics read procfs
-crates/oxia-common/src/rpc/tcp/tests.rs::test_tls_io_reads_the_end_without_close_notify_and_fails_on_a_bad_record sim: key pairs read from the real disk
 crates/oxia-dataserver/src/checksum_scheduler/tests.rs::test_checksum_scheduler_run_drops_the_ticks_it_misses sim: real compio, h2 fixtures or a sleep
 crates/oxia-dataserver/src/controller/follow/follower_controller/tests/apply.rs::test_follower_applies_entries_once_synced sim: asserts what varies across seeds
 crates/oxia-dataserver/src/controller/follow/follower_controller/tests/lifecycle.rs::test_follower_reports_its_checksums sim: process metrics read procfs
@@ -157,6 +123,11 @@ crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment
 crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
 crates/oxia-dataserver/src/wal/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
 crates/oxia-dataserver/src/wal/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std
+crates/oxia-http/src/listener/tests.rs::test_bind_binds_one_port_for_each_server sim: the system's sockets, through std and socket2
+crates/oxia-http/src/listener/tests.rs::test_bind_returns_listen_error sim: the system's sockets, through std and socket2
+crates/oxia-http/src/listener/tests.rs::test_bind_shares_the_connections_of_the_port sim: the system's sockets, through std and socket2
+crates/oxia-http/src/listener/tests.rs::test_bind_shares_the_port_of_several_servers_only sim: the system's sockets, through std and socket2
+crates/oxia-http/src/tcp/tests.rs::test_tls_io_reads_the_end_without_close_notify_and_fails_on_a_bad_record sim: key pairs read from the real disk
 crates/oxia-maelstrom/src/maelstrom/grpc_provider/replicate/tests.rs::test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term sim: a database on the real disk
 crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_handle_init_skips_messages_before_init sim: OS threads or a child process
 crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_on_invalid_response_id sim: OS threads or a child process
@@ -165,6 +136,35 @@ crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_when_data_serv
 crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_wal_dir_is_data_dir sim: OS threads or a child process
 crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_serves_data_server_until_input_ends sim: OS threads or a child process
 crates/oxia-maelstrom/tests/maelstrom_node.rs::test_oxia_maelstrom_rs_serves_until_input_ends sim: OS threads or a child process
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_accept_loop_stops_when_an_accept_fails_for_good sim: real compio, on the system's sockets
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_prometheus_metrics sim: process metrics read procfs
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_start_and_accept_when_the_files_run_out sim: process metrics read procfs
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_start_closes_connections_in_error sim: process metrics read procfs
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_start_returns_listen_error sim: process metrics read procfs
+crates/oxia-metrics/src/metrics/metrics/tests.rs::test_start_serves_metrics_over_tls sim: process metrics read procfs
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_calls_a_server_of_tls sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_calls_a_server_of_tls_by_its_server_name sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_dials_name_of_tls_target sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_alpn sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_tls sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_fails_an_untrusted_server_of_tls sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_fails_calls_with_a_server_name_that_tls_refuses sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_presents_its_certificate_to_a_server_of_mutual_tls sim: key pairs read from the real disk
+crates/oxia-rpc/src/connection/tests/tls.rs::test_connection_skips_the_verification_when_insecure sim: key pairs read from the real disk
+crates/oxia-rpc/src/grpc_server/listener/tests/bind.rs::test_grpc_server_serve_retries_temporary_errors sim: the system's sockets, through std and socket2
+crates/oxia-rpc/src/grpc_server/listener/tests/bind.rs::test_grpc_server_start_binds_as_go sim: the system's sockets, through std and socket2
+crates/oxia-rpc/src/grpc_server/listener/tests/bind.rs::test_grpc_server_start_listens_with_the_largest_backlog sim: the system's sockets, through std and socket2
+crates/oxia-rpc/src/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_address_error sim: the system's sockets, through std and socket2
+crates/oxia-rpc/src/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_listen_error sim: the system's sockets, through std and socket2
+crates/oxia-rpc/src/grpc_server/listener/tests/close.rs::test_grpc_server_logs_as_go sim: logs captured on the test's thread
+crates/oxia-rpc/src/grpc_server/listener/tests/close.rs::test_grpc_server_serve_stops_when_its_socket_fails sim: the system's sockets, through std
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_bidi_stream sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_server_stream sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_stream_that_doesnt_open sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_stream_that_expires sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_stream_that_the_client_cancels sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_unary sim: process metrics read procfs
+crates/oxia-rpc/src/grpcmetrics/tests.rs::test_unauthenticated sim: process metrics read procfs
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_polls_where_io_uring_is_refused sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_probes_io_uring_as_it_starts sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_returns_the_error_of_compio sim: a child process, out of the kernel's files

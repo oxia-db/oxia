@@ -20,7 +20,7 @@ use std::time::Duration;
 use std::rc::Weak;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, CreateSessionRequestView, DeleteRequest, Status, WriteRequest,
 };

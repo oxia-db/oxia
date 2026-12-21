@@ -20,7 +20,7 @@ use std::path::Path;
 use std::{fs, ptr};
 
 use buffa::Message;
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};

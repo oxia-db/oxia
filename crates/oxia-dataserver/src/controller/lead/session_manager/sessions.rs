@@ -17,7 +17,7 @@
 use std::cell::RefCell;
 
 use buffa::Message;
-use oxia_common::metric::KeyValue;
+use oxia_metrics::KeyValue;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
     DeleteRequest, PutRequest, WriteRequest,

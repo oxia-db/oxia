@@ -23,10 +23,10 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::{io, iter, mem, thread};
 
-use oxia_common::rpc::auth::{AuthenticationProvider, SendProvider};
-use oxia_common::rpc::grpc_server::GrpcServer;
-use oxia_common::security::rustls::ServerConfig;
+use oxia_auth::{AuthenticationProvider, SendProvider};
+use oxia_rpc::grpc_server::GrpcServer;
 use oxia_rt::Runtime;
+use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;

@@ -16,8 +16,8 @@
 
 use std::rc::Rc;
 
+use crate::feature;
 use buffa::EnumValue;
-use oxia_common::feature;
 use oxia_proto::replication::{
     AddFollowerRequestView, EntryId, Feature, ServingStatus, TruncateRequest,
 };

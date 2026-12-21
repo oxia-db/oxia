@@ -17,7 +17,7 @@
 use crate::db::DbError;
 use crate::db::Notifications;
 use crate::db::kvstore::WriteBatch;
-use oxia_common::feature::Features;
+use crate::feature::Features;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::proto::StorageEntryView;
@@ -26,10 +26,10 @@ use oxia_proto::replication::Feature;
 use std::path::PathBuf;
 use std::task::Poll;
 
+use crate::feature::SUPPORTED;
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::feature::SUPPORTED;
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest, WriteResponse};
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::{LogEntry, LogEntryView};

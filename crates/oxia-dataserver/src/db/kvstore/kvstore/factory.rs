@@ -24,12 +24,12 @@ use std::{fmt, io};
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
-use oxia_common::compare::Encoder;
-use oxia_common::metric::{
+use oxia_key::compare::Encoder;
+use oxia_key::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
+use oxia_metrics::{
     Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter,
     new_latency_histogram,
 };
-use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Options, Wal};
 

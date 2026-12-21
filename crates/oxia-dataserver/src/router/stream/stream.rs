@@ -19,7 +19,8 @@ use std::task::{Context, Waker};
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::{PREFIX_LEN, Status};
+use oxia_error::Status;
+use oxia_rpc::grpc::PREFIX_LEN;
 use oxia_rt::Instant;
 use slotmap::{SecondaryMap, SlotMap, new_key_type};
 

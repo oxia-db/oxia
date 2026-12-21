@@ -19,12 +19,12 @@ pub(in crate::wal::log) use std::pin::pin;
 pub(in crate::wal::log) use std::rc::Rc;
 pub(in crate::wal::log) use std::task::{Context, Poll, Waker};
 
-pub(in crate::wal::log) use oxia_common::metric::labels_for_shard;
+pub(in crate::wal::log) use oxia_metrics::labels_for_shard;
 pub(in crate::wal::log) use roble::sim::SimFs;
 pub(in crate::wal::log) use roble::{Access, Disk, FileFs, WriteBuf};
 
 pub(in crate::wal::log) use buffa::Message;
-pub(in crate::wal::log) use oxia_common::metric;
+pub(in crate::wal::log) use oxia_metrics as metric;
 pub(in crate::wal::log) use oxia_proto::replication::LogEntry;
 pub(in crate::wal::log) use oxia_rt::{Runtime, dst};
 pub(in crate::wal::log) use roble::Fs;

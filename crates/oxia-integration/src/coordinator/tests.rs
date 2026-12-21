@@ -18,7 +18,7 @@ use std::time::Duration;
 use super::*;
 use oxia_proto::io::oxia::proto::v1::Status as KvStatus;
 
-use oxia_common::rpc::sim_faults::GrpcFaults;
+use oxia_rpc::sim_faults::GrpcFaults;
 
 use crate::{Client, History};
 

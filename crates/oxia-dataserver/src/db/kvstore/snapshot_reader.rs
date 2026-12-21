@@ -17,7 +17,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::{Db, FileFs, Fs, Options};
 
 use super::{Comparison, DbError, GetBuf, StoreEnv, formats};

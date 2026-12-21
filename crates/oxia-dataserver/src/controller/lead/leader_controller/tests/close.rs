@@ -25,7 +25,7 @@ use super::requests::{become_leader, delete_shard, get, new_term, write};
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::db::{DbError, INVALID_TERM};
 use crate::wal::INVALID_OFFSET;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Feature, ServingStatus};
 use roble::Fs;
 use std::rc::Rc;

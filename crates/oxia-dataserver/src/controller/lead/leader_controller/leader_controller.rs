@@ -20,9 +20,9 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
+use oxia_metrics::{
     KeyValue, LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
 };

@@ -19,9 +19,9 @@ use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::task::Poll;
 
+use crate::feature;
 use buffa::{EnumValue, Message};
-use oxia_common::feature;
-use oxia_common::metric::{Unit, labels_for_shard, new_sync_gauge};
+use oxia_metrics::{Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue};
 use oxia_proto::replication::{

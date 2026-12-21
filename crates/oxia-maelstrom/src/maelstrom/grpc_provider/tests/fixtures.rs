@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::Message as _;
-use oxia_common::rpc::grpc::Code;
-use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_error::Code;
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
 use serde_json::{Value, json};
 
 use std::cell::{Cell, RefCell};
@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_rt::Runtime;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;

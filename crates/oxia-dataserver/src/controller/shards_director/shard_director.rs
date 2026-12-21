@@ -18,8 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
 use oxia_rt::Runtime;

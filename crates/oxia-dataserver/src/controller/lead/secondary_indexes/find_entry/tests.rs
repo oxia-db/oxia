@@ -16,7 +16,7 @@
 
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 
 use crate::controller::lead::secondary_indexes::tests::*;

@@ -16,9 +16,9 @@ use std::io;
 use std::ops::Bound;
 
 use compio_sim_buggify::buggify;
-use oxia_common::compare::Encoder;
-use oxia_common::constant::INTERNAL_KEY_PREFIX;
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
+use oxia_key::INTERNAL_KEY_PREFIX;
+use oxia_key::compare::Encoder;
 use roble::{FileFs, Fs, IndexedBatch};
 
 use super::factory::BATCH_GET_NEW_ITER;

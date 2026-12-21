@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{GetResponse, PutResponse, Status as KvStatus};
 
 /// The puts that a test made, each with what it learned of it, by key: a put

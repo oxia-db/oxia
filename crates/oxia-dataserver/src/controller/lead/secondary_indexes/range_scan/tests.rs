@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::RangeScanRequestView;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, PutRequest, RangeScanRequest, WriteRequest,
 };

@@ -15,7 +15,7 @@
 //! The tests of the followers.
 
 use buffa::Message;
-use oxia_common::rpc::grpc::Status as GrpcStatus;
+use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::{AddFollowerRequest, FollowerFeatures, TruncateResponse};
 use std::time::Duration;
@@ -35,8 +35,8 @@ use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::db::INVALID_TERM;
 use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{AddFollowerRequestView, EntryId, Feature, ServingStatus};
 use std::rc::Rc;
 

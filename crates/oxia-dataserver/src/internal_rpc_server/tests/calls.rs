@@ -17,7 +17,7 @@ use std::pin::pin;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
 use oxia_proto::replication::{FreezeShardRequest, RemoveObserverRequest};
 
 use super::fixtures::{

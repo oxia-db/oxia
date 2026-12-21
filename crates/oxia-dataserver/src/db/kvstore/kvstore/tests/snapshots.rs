@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_rt::Runtime;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 

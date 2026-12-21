@@ -19,13 +19,16 @@ pub mod assignment;
 mod checksum_scheduler;
 pub mod controller;
 pub mod db;
+pub mod feature;
 mod internal_rpc_server;
 pub mod manifest;
 pub mod option;
 mod public_rpc_server;
+pub mod quorum;
 pub mod router;
 pub mod rpc;
 pub mod server;
+pub mod sharding;
 pub mod standalone;
 pub mod wal;
 

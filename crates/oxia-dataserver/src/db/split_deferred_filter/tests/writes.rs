@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest, WriteRequestView,
     WriteResponse,

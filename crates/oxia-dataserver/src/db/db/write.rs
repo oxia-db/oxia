@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::feature::Features;
 use buffa::MessageField;
-use oxia_common::constant::INTERNAL_KEY_PREFIX;
-use oxia_common::feature::Features;
+use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, PutRequestView,
     PutResponse, Status, WriteRequestView, WriteResponse,

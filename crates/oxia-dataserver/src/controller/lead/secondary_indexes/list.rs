@@ -14,7 +14,7 @@
 
 //! A list through an index: the keys of the records of its entries in a range.
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use roble::{FileFs, Fs};
 

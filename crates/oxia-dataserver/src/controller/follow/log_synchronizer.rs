@@ -21,7 +21,7 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_common::metric::LatencyHistogram;
+use oxia_metrics::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;

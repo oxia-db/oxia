@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use super::*;
 use crate::db::TermOptions;

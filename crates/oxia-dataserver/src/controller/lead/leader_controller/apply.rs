@@ -25,7 +25,7 @@ use std::time::Duration;
 use compio_sim_buggify::buggify;
 
 use buffa::Message;
-use oxia_common::time::backoff::new_back_off;
+use oxia_backoff::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntry;
 use oxia_rt::{Instant, Runtime};

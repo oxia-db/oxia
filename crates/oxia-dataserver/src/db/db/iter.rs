@@ -16,8 +16,8 @@ use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::metric::Counter;
+use oxia_key::compare::Encoder;
+use oxia_metrics::Counter;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::proto::StorageEntryView;
 use roble::{FileFs, Fs};

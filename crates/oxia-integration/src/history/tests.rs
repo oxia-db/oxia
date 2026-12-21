@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::MessageField;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{GetResponse, PutResponse, Status as KvStatus, Version};
 
 use super::*;

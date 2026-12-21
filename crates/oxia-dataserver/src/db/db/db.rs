@@ -15,11 +15,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::feature::Features;
 use buffa::SizeCache;
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::feature::Features;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
+use oxia_metrics::{
     Counter, LatencyHistogram, Unit, labels_for_shard, new_counter, new_latency_histogram,
 };
 use oxia_proto::replication::{Feature, ShardStats};

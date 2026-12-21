@@ -14,7 +14,7 @@
 
 //! The tests of the notifications and the sequence updates.
 
-use oxia_common::rpc::grpc::Status as GrpcStatus;
+use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,
 };
@@ -29,8 +29,8 @@ use super::requests::{become_leader, new_term, new_term_with, read_all, write};
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::db::DbError;
 use crate::wal::INVALID_OFFSET;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;
 use std::rc::Rc;
 

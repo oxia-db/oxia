@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::compare::Encoder;
-use oxia_common::url::path_escape;
+use oxia_key::compare::Encoder;
+use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, Notification, NotificationEntry, NotificationType, PutRequest, SecondaryIndex,
     WriteRequest,

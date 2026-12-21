@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
 use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;

@@ -18,7 +18,7 @@ use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::db::kvstore;
 use crate::wal;
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use std::path::Path;
 use std::rc::Rc;
@@ -26,7 +26,7 @@ use std::rc::Rc;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_proto::replication::{
     Append, BecomeLeaderRequest, BecomeLeaderRequestView, EntryId, KeySortingType, NewTermOptions,
@@ -546,7 +546,7 @@ fn test_director_error_status() {
         Some(ProtocolError::InvalidTerm)
     );
     let status = Status::from(DirectorError::ShardNotMember { shard: 1 });
-    assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Unknown);
+    assert_eq!(status.code(), oxia_error::Code::Unknown);
     let status = Status::from(DirectorError::Leader(LeaderError::Closed));
     assert_eq!(
         ProtocolError::from_status(&status),
@@ -594,7 +594,7 @@ fn test_shard_director_open_routes_each_port_to_its_server() {
         let ToCaller::Close(status) = caller.next().await else {
             panic!("the call got a second response")
         };
-        assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Ok, "{status}");
+        assert_eq!(status.code(), oxia_error::Code::Ok, "{status}");
 
         let caller = call(
             "/io.oxia.proto.v1.OxiaClient/Write",

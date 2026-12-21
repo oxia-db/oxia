@@ -118,7 +118,7 @@ fn test_error_display() {
         ),
         (
             WalError::InvalidNamespace {
-                source: oxia_common::validation::validate_namespace("../x").unwrap_err(),
+                source: oxia_key::validation::validate_namespace("../x").unwrap_err(),
             },
             "namespace \"../x\" contains invalid path traversal sequence",
             true,

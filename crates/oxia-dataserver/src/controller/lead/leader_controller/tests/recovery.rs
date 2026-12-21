@@ -30,7 +30,7 @@ use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::db::INVALID_TERM;
 use crate::wal::{self, INVALID_OFFSET, WalError};
 use buffa::MessageView;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntry, ServingStatus};
 
 #[test]

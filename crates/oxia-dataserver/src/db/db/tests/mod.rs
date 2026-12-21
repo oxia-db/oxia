@@ -36,10 +36,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{fs, io};
 
+use crate::feature::{self, Features};
 use buffa::{EnumValue, Message, MessageView};
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::feature::{self, Features};
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
     ListRequest, ListRequestView, Notification, NotificationBatch, NotificationEntry,

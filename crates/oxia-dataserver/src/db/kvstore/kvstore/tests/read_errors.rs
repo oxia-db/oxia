@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::super::*;

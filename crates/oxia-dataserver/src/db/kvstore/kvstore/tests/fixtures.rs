@@ -31,7 +31,7 @@ use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
 use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Temporality};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
 use oxia_rt::dst;
@@ -746,7 +746,7 @@ pub(crate) fn kv_metric(name: &str, namespace: &str) -> Option<f64> {
 /// The value of the series of the metric `name` whose labels have each of
 /// `labels`, written `key="value"`, as the endpoint of the metrics gives it.
 pub(crate) fn metric(name: &str, labels: &[&str]) -> Option<f64> {
-    oxia_common::metric::gather().lines().find_map(|line| {
+    oxia_metrics::gather().lines().find_map(|line| {
         let (series, value) = line.rsplit_once(' ')?;
         let series = series.strip_prefix(name)?.strip_prefix('{')?;
         let matches = labels.iter().all(|label| series.contains(label));

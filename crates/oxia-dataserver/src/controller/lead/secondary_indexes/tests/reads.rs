@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::RangeScanRequestView;
 use std::task::Poll;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;

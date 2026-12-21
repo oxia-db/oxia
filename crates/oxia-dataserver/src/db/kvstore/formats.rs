@@ -39,7 +39,7 @@ use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::{Access, Caches, Db, Disk, Fs, Options, ReadBuf, Wal, WriteBuf};
 
 use super::{DbError, StoreEnv, remove_all};

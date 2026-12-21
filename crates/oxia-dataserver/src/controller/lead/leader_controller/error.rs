@@ -15,8 +15,8 @@
 //! Why the leader of a shard fails a call.
 
 use buffa::EnumValue;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{Feature, ServingStatus};
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;

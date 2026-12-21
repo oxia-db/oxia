@@ -31,8 +31,8 @@ use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, GetStatusRequestView, GetStatusResponse,

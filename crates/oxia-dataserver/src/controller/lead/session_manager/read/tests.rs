@@ -16,7 +16,7 @@ use crate::db;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::StorageEntry;
 

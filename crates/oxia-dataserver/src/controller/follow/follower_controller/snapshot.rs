@@ -18,7 +18,7 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio_sim_buggify::buggify;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Feature, ServingStatus, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;

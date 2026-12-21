@@ -36,7 +36,7 @@ use crate::controller::statemachine::StateMachineError;
 use crate::db::{Db, DbError, INVALID_TERM};
 use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
 use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntryView, ServingStatus};
 use tokio::sync::oneshot;

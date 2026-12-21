@@ -19,7 +19,7 @@ use std::task::Poll;
 
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::{EnumValue, Message};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Status, WriteRequest};
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,

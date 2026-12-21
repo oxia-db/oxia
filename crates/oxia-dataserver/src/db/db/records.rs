@@ -15,8 +15,8 @@
 use std::cell::Cell;
 use std::io::Write as _;
 
+use crate::feature::{self, Features};
 use buffa::{EnumValue, MessageField, MessageView, SizeCache, ViewEncode};
-use oxia_common::feature::{self, Features};
 use oxia_proto::io::oxia::proto::v1::{GetResponse, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;

@@ -14,9 +14,9 @@
 
 use std::rc::Rc;
 
+use crate::feature;
 use buffa::{Message, RepeatedView, SizeCache};
-use oxia_common::crc::Checksum;
-use oxia_common::feature::{self};
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::control_request;
 use oxia_proto::proto::ControlRequestView;

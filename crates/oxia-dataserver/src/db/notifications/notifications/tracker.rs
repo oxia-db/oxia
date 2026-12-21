@@ -17,7 +17,7 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use oxia_common::metric::{Counter, KeyValue, Unit, new_counter};
+use oxia_metrics::{Counter, KeyValue, Unit, new_counter};
 use roble::Fs;
 
 use super::batches::NotificationBatches;

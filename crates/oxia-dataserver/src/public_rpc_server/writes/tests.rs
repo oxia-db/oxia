@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
 use oxia_proto::io::oxia::proto::v1::{DeleteRangeRequest, DeleteRequest, WriteRequest};
 
 use super::validate_keys;

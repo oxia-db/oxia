@@ -26,7 +26,7 @@
 //! its payload from the segment's buffer, where Go copies it. It appends what
 //! it writes to the caller's vectors, which the caller reuses (D39).
 
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
 
 /// The format of a segment and of its index, which their files' extensions
 /// name.

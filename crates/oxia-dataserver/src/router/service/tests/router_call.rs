@@ -23,8 +23,8 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_rt::{Runtime, dst};
 
 use super::fixtures::{

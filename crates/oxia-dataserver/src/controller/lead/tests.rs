@@ -14,8 +14,8 @@
 
 //! The helpers of the tests of the leader's modules.
 
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use crate::db::kvstore::{Kv, WriteBatch};

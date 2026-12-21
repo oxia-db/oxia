@@ -15,7 +15,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use oxia_common::validation::validate_namespace;
+use oxia_key::validation::validate_namespace;
 use roble::{Disk, Fs, WriteBuf};
 
 use super::factory::{Factory, database_replaced, generation_key, remove_all};

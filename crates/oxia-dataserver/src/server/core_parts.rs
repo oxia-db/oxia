@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxia_common::metric;
+use oxia_metrics as metric;
 use oxia_rt::Runtime;
 use roble::Fs;
 

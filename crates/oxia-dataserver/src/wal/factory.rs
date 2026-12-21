@@ -15,8 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxia_common::metric::labels_for_shard;
-use oxia_common::validation::validate_namespace;
+use oxia_key::validation::validate_namespace;
+use oxia_metrics::labels_for_shard;
 use oxia_rt::Runtime;
 use roble::Fs;
 

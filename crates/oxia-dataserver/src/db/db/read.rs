@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use oxia_common::metric::LatencyHistogram;
+use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
 };

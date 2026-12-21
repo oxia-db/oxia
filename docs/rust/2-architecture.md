@@ -374,7 +374,7 @@ user of it (D3).
   metrics. nanometer, which Oxia and roble record their metrics with, keeps one
   registry for the process, and exports a metric through the first provider in the
   process that it was created with, so the metrics are the process's, as Go's global
-  meter provider has them: `oxia_common::metric` records them through one provider,
+  meter provider has them: `oxia_metrics` records them through one provider,
   whose text format gives the series of every server together. A registry per
   provider is nanometer's to add. The Go tests that start three data servers in one
   process become Rust tests the same way, and so does the simulation.
