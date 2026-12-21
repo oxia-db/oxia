@@ -71,7 +71,11 @@ fn test_http_client_get_json_fails() {
     run(|runtime| async move {
         let server = HttpServer::start(&runtime, None).await;
         server.route("/text", Route::Respond(200, "text".to_owned()));
-        server.route("/large", Route::Respond(200, " ".repeat(MAX_BODY_SIZE + 1)));
+        // Larger than a socket buffer: the client hangs up while it is written
+        server.route(
+            "/large",
+            Route::Respond(200, " ".repeat(16 * MAX_BODY_SIZE)),
+        );
         server.route("/close", Route::Close);
         let client = HttpClient::system();
         let url = |path: &str| format!("{}{path}", server.url);

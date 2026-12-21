@@ -121,8 +121,8 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1 without following redirects, and at most
-  1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each, without following
+  redirects, and at most 1 MiB of each is read.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 
@@ -579,10 +579,12 @@ What the ported tests define (D5). The parts that no file or message shows:
   `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
   serves them, with a 404 for any other path, and an accept that fails for a while is
   retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
-  hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers HTTP/2 over TLS
-  too; it doesn't compress, where promhttp compresses for a scraper that asks for it;
-  and it gives a request's head no deadline, where Go gives it 1 s. These change, with
-  the first release:
+  a small HTTP/1.1 server of Oxia's own: it speaks HTTP/1.1 alone, where Go's offers
+  HTTP/2 over TLS too; it doesn't compress, where promhttp compresses for a scraper
+  that asks for it; it sends no `Date` header, reads no request body (a request with
+  one is answered, then its connection closed), and refuses a head over 64 KiB, where
+  Go takes 1 MiB; and it gives a request's head no deadline, where Go gives it 1 s.
+  These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.

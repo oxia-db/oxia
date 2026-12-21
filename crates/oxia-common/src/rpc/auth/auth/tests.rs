@@ -21,13 +21,14 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::net::TcpListener;
 use compio_tls::TlsAcceptor;
+use futures_io::{AsyncRead, AsyncWrite};
 use oxia_runtime::JoinHandle;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::*;
+use crate::rpc::http1::Connection;
 use crate::rpc::tcp::{TcpIo, TlsIo};
 use crate::security::tests::TempDir;
 
@@ -267,20 +268,21 @@ impl HttpServer {
 pub(crate) const DISCOVERY: &str = "/.well-known/openid-configuration";
 
 async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
-    mut io: I,
+    io: I,
     routes: Rc<RefCell<HashMap<String, Route>>>,
     hits: Rc<RefCell<HashMap<String, usize>>>,
 ) {
-    let mut request = Vec::new();
-    let mut buf = [0; 1024];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        let len = io.read(&mut buf).await.unwrap();
-        if len == 0 {
+    let mut connection = Connection::new(io);
+    while !connection
+        .buffered()
+        .windows(4)
+        .any(|window| window == b"\r\n\r\n")
+    {
+        if !connection.fill().await.unwrap() {
             return;
         }
-        request.extend_from_slice(&buf[..len]);
     }
-    let request = String::from_utf8(request).unwrap();
+    let request = String::from_utf8(connection.buffered().to_vec()).unwrap();
     let path = request.split(' ').nth(1).unwrap().to_owned();
     *hits.borrow_mut().entry(path.clone()).or_default() += 1;
     let route = routes.borrow().get(&path).cloned();
@@ -293,8 +295,11 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
         "HTTP/1.1 {status} Status\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
-    io.write_all(response.as_bytes()).await.unwrap();
-    io.shutdown().await.unwrap();
+    // A client may hang up before the whole response is written, as one does
+    // on a `Content-Length` over its limit: a body larger than the socket's
+    // buffer then fails to write, with EPIPE or ECONNRESET.
+    let _ = connection.write_all(response.as_bytes()).await;
+    let _ = connection.close().await;
 }
 
 /// Runs `test` once, as [`oxia_runtime::dst::run`] does: on compio, or in a

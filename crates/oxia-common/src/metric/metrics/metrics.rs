@@ -21,15 +21,10 @@ use std::sync::{Arc, LazyLock, mpsc};
 use std::task::Poll;
 use std::thread::{self, JoinHandle};
 
-use bytes::Bytes;
 use compio::net::TcpListener;
 use compio_tls::TlsAcceptor;
 use compio_tls::rustls::ServerConfig;
-use http::header::CONTENT_TYPE;
-use http::{HeaderValue, Request, Response, StatusCode};
-use http_body_util::Full;
-use hyper::body::Incoming;
-use hyper::service::service_fn;
+use http::StatusCode;
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
@@ -40,7 +35,8 @@ use tokio::sync::oneshot;
 use super::super::collector::HistogramCollector;
 use super::process::ProcessCollector;
 use crate::rpc::grpc_server::{self, is_temporary};
-use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
+use crate::rpc::http1::{self, Response};
+use crate::rpc::tcp::{self, TcpIo, TlsIo};
 use crate::time::backoff::new_accept_back_off;
 
 /// The target of the logs here: that of the module before it moved into a
@@ -321,16 +317,12 @@ async fn serve_connection(
     peer: SocketAddr,
     tls: Option<TlsAcceptor>,
 ) {
-    let builder = hyper::server::conn::http1::Builder::new();
-    let service = service_fn(handle);
     let served = match tls {
-        None => builder
-            .serve_connection(HyperIo(TcpIo::new(stream)), service)
+        None => http1::serve_connection(TcpIo::new(stream), handle)
             .await
             .map_err(|error| error.to_string()),
         Some(acceptor) => match acceptor.accept(stream).await {
-            Ok(stream) => builder
-                .serve_connection(HyperIo(TlsIo::new(stream)), service)
+            Ok(stream) => http1::serve_connection(TlsIo::new(stream), handle)
                 .await
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
@@ -344,22 +336,21 @@ async fn serve_connection(
     }
 }
 
-async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
-    let (status, content_type, body) = if request.uri().path() == "/metrics" {
-        (StatusCode::OK, TEXT_CONTENT_TYPE, gather())
-    } else {
-        (
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            "404 page not found\n".to_owned(),
-        )
-    };
-    let mut response = Response::new(Full::new(Bytes::from(body)));
-    *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    Ok(response)
+/// The metrics on `/metrics`, as promhttp's handler gives them, and Go's
+/// `404 page not found` on any other path.
+fn handle(path: &str) -> Response {
+    if path == "/metrics" {
+        return Response {
+            status: StatusCode::OK,
+            content_type: TEXT_CONTENT_TYPE,
+            body: gather().into_bytes(),
+        };
+    }
+    Response {
+        status: StatusCode::NOT_FOUND,
+        content_type: "text/plain; charset=utf-8",
+        body: b"404 page not found\n".to_vec(),
+    }
 }
 
 #[cfg(test)]

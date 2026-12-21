@@ -12,25 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The HTTP client that fetches the documents of an OIDC issuer: hyper's
-//! HTTP/1.1 client over the transport's TCP and TLS on compio.
+//! The HTTP client that fetches the documents of an OIDC issuer: the
+//! HTTP/1.1 client of `rpc::http1` over TCP and TLS on compio.
 
-use std::error::Error;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use bytes::Bytes;
 use compio::net::TcpStream;
 use compio_tls::TlsConnector;
 use compio_tls::rustls::ClientConfig;
-use http::header::{ACCEPT, HOST, USER_AGENT};
-use http::{Request, StatusCode, Uri};
-use http_body_util::{BodyExt, Empty, Limited};
+use futures_io::{AsyncRead, AsyncWrite};
+use http::Uri;
 use oxia_runtime::Runtime;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::rpc::tcp::{self, HyperIo, TcpIo, TlsIo};
+use crate::rpc::http1;
+use crate::rpc::tcp::{self, TcpIo, TlsIo};
 use crate::security::ClientTlsConfig;
 
 #[cfg(test)]
@@ -85,14 +82,14 @@ impl HttpClient {
         runtime: &Runtime,
         url: &str,
     ) -> Result<T, String> {
-        let fetched = runtime.timeout(self.timeout, self.get(runtime, url)).await;
+        let fetched = runtime.timeout(self.timeout, self.get(url)).await;
         let body = fetched
             .unwrap_or_else(|_| Err(format!("timed out after {:?}", self.timeout)))
             .map_err(|error| format!("get {url}: {error}"))?;
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))
     }
 
-    async fn get(&self, runtime: &Runtime, url: &str) -> Result<Bytes, String> {
+    async fn get(&self, url: &str) -> Result<Vec<u8>, String> {
         let uri: Uri = url.parse().map_err(|error| format!("{error}"))?;
         let https = match uri.scheme_str() {
             Some("https") => true,
@@ -107,48 +104,21 @@ impl HttpClient {
             .map_err(|error| format!("{error}"))?;
         tcp::set_options(&stream);
         if !https {
-            return request(runtime, TcpIo::new(stream), &uri).await;
+            return request(TcpIo::new(stream), &uri).await;
         }
         let connector = TlsConnector::from(Arc::clone(&self.tls));
         let stream = connector
             .connect(host, stream)
             .await
             .map_err(|error| format!("{error}"))?;
-        request(runtime, TlsIo::new(stream), &uri).await
+        request(TlsIo::new(stream), &uri).await
     }
 }
 
-async fn request<I>(runtime: &Runtime, io: I, uri: &Uri) -> Result<Bytes, String>
-where
-    I: AsyncRead + AsyncWrite + Unpin + 'static,
-{
-    exchange(runtime, io, uri)
-        .await
-        .map_err(|error| format!("{error}"))
-}
-
-async fn exchange<I>(
-    runtime: &Runtime,
-    io: I,
-    uri: &Uri,
-) -> Result<Bytes, Box<dyn Error + Send + Sync>>
-where
-    I: AsyncRead + AsyncWrite + Unpin + 'static,
-{
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(HyperIo(io)).await?;
-    let _connection = runtime.spawn(connection);
+async fn request<I: AsyncRead + AsyncWrite + Unpin>(io: I, uri: &Uri) -> Result<Vec<u8>, String> {
     let authority = uri.authority().map_or("", |authority| authority.as_str());
     let path = uri.path_and_query().map_or("/", |path| path.as_str());
-    let request = Request::get(path)
-        .header(HOST, authority)
-        .header(USER_AGENT, "oxia")
-        .header(ACCEPT, "application/json")
-        .body(Empty::<Bytes>::new())?;
-    let response = sender.send_request(request).await?;
-    if response.status() != StatusCode::OK {
-        return Err(format!("unexpected status {}", response.status()).into());
-    }
-    let body = Limited::new(response.into_body(), MAX_BODY_SIZE);
-    let body = body.collect().await?;
-    Ok(body.to_bytes())
+    http1::get(io, authority, path, "application/json", MAX_BODY_SIZE)
+        .await
+        .map_err(|error| format!("{error}"))
 }
