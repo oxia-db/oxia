@@ -33,5 +33,5 @@ mod proxy;
 #[cfg(compio_sim)]
 pub mod sim_faults;
 
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();

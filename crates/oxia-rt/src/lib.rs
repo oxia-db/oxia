@@ -39,11 +39,11 @@ pub mod allocation;
 pub mod dst;
 mod rng;
 mod runtime;
+mod test_global_allocator;
 mod time;
 
 pub use runtime::{JoinHandle, Runtime, panic_message};
 pub use time::{Elapsed, Instant};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+crate::test_global_allocator!();

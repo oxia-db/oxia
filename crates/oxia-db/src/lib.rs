@@ -69,5 +69,5 @@ use self::db::{
 #[cfg(any(test, feature = "test-util"))]
 pub use self::db::tests;
 
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();

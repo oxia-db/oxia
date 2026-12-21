@@ -30,5 +30,4 @@ pub mod sharding;
 pub mod standalone;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+oxia_rt::test_global_allocator!();
