@@ -218,20 +218,24 @@ jobs:
       # With Docker's own builder, which puts the image in Docker for kind to
       # load. A layer cache in GitHub's cache didn't pay: COPY . . changes with
       # every commit, so it saved only the apk layers, and writing it took
-      # longer than they do. trivy.yaml scans the image of main.
+      # longer than they do. trivy.yaml scans the image of main. The base images
+      # come from mirror.gcr.io (see the Dockerfile), and a transient registry
+      # error retries the build.
       - name: Build docker
         env:
           DOCKER_BUILDKIT: "1"
-        run: docker build -t oxia:latest .
+        run: .github/scripts/retry-registry.sh docker build --build-arg REGISTRY=mirror.gcr.io -t oxia:latest .
       - name: Build docker of the Rust data server
         if: matrix.impl != 'go'
         env:
           DOCKER_BUILDKIT: "1"
         run: docker build -t oxia:latest --build-arg DATA_SERVERS=${{ matrix.impl }} deploy/chaos-mesh/rust
 
+      # kind's default node image, from mirror.gcr.io rather than Docker Hub
       - uses: helm/kind-action@v1.14.0
         with:
           cluster_name: kind
+          node_image: mirror.gcr.io/kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
           kubectl_version: v1.25.5
       - name: Clone oxia helm charts
         run: |
