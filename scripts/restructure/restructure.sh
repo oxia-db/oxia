@@ -21,9 +21,10 @@ test -f Cargo.toml && test -d crates || { echo "run from the repository root" >&
 HERE=$(cd "$(dirname "$0")" && pwd)
 RW=$HERE/rsrewrite/rsrewrite
 CG=$HERE/rsrewrite/cargogen-bin
+# The tools are Go modules of their own, outside the repository's go.work
 for t in rsrewrite:. cargogen-bin:cargogen testutil-bin:testutil; do
   bin=${t%%:*} dir=${t#*:}
-  [ -x "$HERE/rsrewrite/$bin" ] || (cd "$HERE/rsrewrite/$dir" && go build -o "$HERE/rsrewrite/$bin" .)
+  [ -x "$HERE/rsrewrite/$bin" ] || (cd "$HERE/rsrewrite/$dir" && GOWORK=off go build -o "$HERE/rsrewrite/$bin" .)
 done
 
 commit() { git add -A && git commit -q -s -m "$1" -m "${2:-}" && echo "committed: $1"; }

@@ -17,7 +17,8 @@
 set -euo pipefail
 test -f Cargo.toml && test -d crates/oxia-rt || { echo "run from the root of a restructured checkout" >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)/restructure
-[ -x "$HERE/rsrewrite/rsrewrite" ] || (cd "$HERE/rsrewrite" && go build -o rsrewrite .)
+# The rewriter is a Go module of its own, outside the repository's go.work
+[ -x "$HERE/rsrewrite/rsrewrite" ] || (cd "$HERE/rsrewrite" && GOWORK=off go build -o rsrewrite .)
 . "$HERE/lib.sh"
 
 # 1. New files under old paths: the longest prefix wins.
