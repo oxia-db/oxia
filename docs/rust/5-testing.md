@@ -286,8 +286,7 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
   the build and every shard passed.
 
 **Until the move ends**, a few unit tests still need the simulation: those that force a
-failpoint (§4), the tests of `oxia_rt::dst`, and the two of the parsing of the gRPC
-faults' variables, which reads a private function. Their bodies run through
+failpoint (§4) and the tests of `oxia_rt::dst`. Their bodies run through
 `oxia_rt::dst::test`, once per seed (`dst::run` runs a body once, in the first seed).
 Every other unit test runs plain only, on compio, and no test is ignored under the cfg
 (`.github/scripts/rust/sim-ignore-allowlist.txt` stays empty, `just rust-sim-ignores`).
@@ -295,9 +294,10 @@ The simulated runs run the tests of the `sim` profile of `.config/nextest.toml`:
 `oxia-integration` and those few tests. The tests that need machines or virtual time are
 in `oxia-integration` already: the component scenarios of the router (C-HANDSHAKE,
 C-ASSIGN, C-ROUTER, `tests/components.rs`), the connections' keep-alive, dial and
-re-address (E-KEEPALIVE, E-DIAL, E-READDRESS, `tests/connections.rs`), and the harness's
-own tests (`tests/harness.rs`). Next, the failpoint tests go with their points, and `dst`
-and the allowlist are deleted.
+re-address (E-KEEPALIVE, E-DIAL, E-READDRESS, `tests/connections.rs`), the harness's
+own tests (`tests/harness.rs`), and the gRPC faults that the environment asks for, a
+binary per test, as each sets the environment (`tests/grpc_faults_env*.rs`). Next, the
+failpoint tests go with their points, and `dst` and the allowlist are deleted.
 
 **The gRPC faults** are interposed in `oxia-rpc` under the cfg (`sim_faults`):
 every channel of a `Connection` delays a call or aborts it before it opens (with

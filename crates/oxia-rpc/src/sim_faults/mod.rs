@@ -36,10 +36,6 @@ mod client;
 mod config;
 mod server;
 
-#[cfg(test)]
-#[path = "../test/sim_faults.rs"]
-mod tests;
-
 pub use client::ClientFaults;
 pub use config::{GrpcFaults, MethodClass, NO_FAULTS};
 pub use server::ServerFaults;

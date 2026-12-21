@@ -36,9 +36,6 @@ package(oxia-integration)
     | test(/^controller::follow::follower_controller::tests::holds::/)
     | test(/^controller::lead::follower_cursor::tests::hold_back::/)
   ))
-| (package(oxia-rpc) & (
-    test(/^sim_faults::tests::/)
-  ))
 | (package(oxia-rt) & (
     test(/^dst::tests::/)
   ))
