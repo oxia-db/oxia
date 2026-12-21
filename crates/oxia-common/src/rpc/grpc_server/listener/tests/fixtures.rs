@@ -188,6 +188,14 @@ pub(super) fn held_address() -> (Option<socket2::Socket>, String) {
     (None, "127.0.0.1:0".to_owned())
 }
 
+/// Waits until the server on `port` of 127.0.0.1, which [`held_address`]
+/// holds, refuses connections: its close has started. grpc-compio closes the
+/// listener and tells each connection to GOAWAY in the same step.
+pub(super) async fn until_refused(port: u16) {
+    let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    while compio::net::TcpStream::connect(address).await.is_ok() {}
+}
+
 /// grpc-compio's endpoint of the server on `port` of 127.0.0.1.
 pub(super) fn endpoint(port: u16) -> Endpoint {
     Endpoint::from_shared(format!("http://127.0.0.1:{port}")).unwrap()
