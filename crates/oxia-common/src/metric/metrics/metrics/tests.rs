@@ -288,16 +288,7 @@ fn test_start_closes_connections_in_error() {
     if run_alone("test_start_closes_connections_in_error") {
         return;
     }
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let logs = Logs::of_the_process();
     let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     stream.write_all(b"garbage\r\n\r\n").unwrap();
@@ -340,8 +331,9 @@ fn test_accept_loop_stops_when_an_accept_fails_for_good() {
 }
 
 /// When the files run out, the metrics don't start, an accept that fails is
-/// retried until a file is free, as Go's `http.Server.Serve` does, and a
-/// server closes while its accepts fail: in a process of its own, whose files
+/// retried until a file is free, as Go's `http.Server.Serve` does, with a
+/// warning, and a server closes while its accepts fail: in a process of its
+/// own, whose logs the test reads and whose files
 /// the test runs out of, with the sockets of its clients open before. io_uring
 /// takes the limit of files of an accept when the accept starts: the servers
 /// start under the lowered limit.
@@ -355,6 +347,7 @@ fn test_start_and_accept_when_the_files_run_out() {
     if run_alone("test_start_and_accept_when_the_files_run_out") {
         return;
     }
+    let logs = Logs::of_the_process();
     let limit = getrlimit(Resource::Nofile);
     let lowered = Rlimit {
         current: Some(64),
@@ -381,6 +374,9 @@ fn test_start_and_accept_when_the_files_run_out() {
     drop(files);
     let response = exchange(&mut TcpStream::from(stream), "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    let logs = logs.text();
+    assert!(logs.contains("Accept failed, retrying"), "{logs}");
+    assert!(logs.contains("delay="), "{logs}");
     metrics.close();
 }
 
@@ -626,11 +622,32 @@ fn run_alone(test: &str) -> bool {
 struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl Logs {
+    /// The logs of every thread of the process, from the debug level, for a
+    /// test that runs in a process of its own ([`run_alone`]): the servers log
+    /// from threads of their own.
+    fn of_the_process() -> Logs {
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let logs = logs.clone();
+                move || logs.clone()
+            })
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        logs
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
     fn wait_for_failure(&self, peer: SocketAddr) {
         let failure = format!("Failed to serve a connection of the metrics peer={peer} ");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let logs = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            let logs = self.text();
             if logs.contains(&failure) {
                 return;
             }
