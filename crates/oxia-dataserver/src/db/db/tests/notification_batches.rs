@@ -92,6 +92,108 @@ fn test_db_notifications() {
     });
 }
 
+/// A batch notifies each key once, with its last operation, as Go does. A put
+/// is notified with the type of the version that it wrote: KEY_CREATED for a
+/// record never modified, KEY_MODIFIED otherwise, whatever the key held before
+/// the batch. A range delete is notified under its start key.
+#[test]
+fn test_db_notifications_type_of_the_notified_version() {
+    simulate(async move |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        db.enable_feature(Feature::FEATURE_ORDERED_WRITES);
+        let created = NotificationType::KEY_CREATED;
+        let version =
+            |response: &WriteResponse, i: usize| Some(response.puts[i].version.version_id);
+        let ordered = |op_index, request: PutRequest| PutRequest {
+            op_index,
+            ..request
+        };
+        let write = async |offset, request: &WriteRequest| {
+            let response = write_with(&db, request, offset, 1000, &mut NoOpCallback)
+                .await
+                .unwrap();
+            let mut reader = db.notifications_reader(offset);
+            let batches = read_notifications(&db, &mut reader).await.unwrap().unwrap();
+            let summaries: Vec<_> = batches.iter().map(summary).collect();
+            assert_eq!(summaries.len(), 1, "offset {offset}");
+            let (_, _, _, notifications) = summaries.into_iter().next().unwrap();
+            (response, notifications)
+        };
+
+        // Two puts of a new key: the last one modified the record that the
+        // first one created
+        let request = puts(vec![put("k", "0"), put("k", "1")]);
+        let (w0, notifications) = write(0, &request).await;
+        let modified = NotificationType::KEY_MODIFIED;
+        assert_eq!(
+            notifications,
+            [("k".into(), modified, version(&w0, 1), None)]
+        );
+
+        // A delete, then a put of the key: the put created a new record
+        let request = WriteRequest {
+            deletes: vec![DeleteRequest {
+                op_index: 0,
+                ..delete("k")
+            }],
+            puts: vec![ordered(1, put("k", "2"))],
+            ..Default::default()
+        };
+        let (w1, notifications) = write(1, &request).await;
+        assert_eq!(
+            notifications,
+            [("k".into(), created, version(&w1, 0), None)]
+        );
+
+        // A put of a new key, then its delete
+        let request = WriteRequest {
+            puts: vec![ordered(0, put("n", "0"))],
+            deletes: vec![DeleteRequest {
+                op_index: 1,
+                ..delete("n")
+            }],
+            ..Default::default()
+        };
+        let (_, notifications) = write(2, &request).await;
+        let deleted = NotificationType::KEY_DELETED;
+        assert_eq!(notifications, [("n".into(), deleted, None, None)]);
+
+        // A put of a key, then a range delete from it, and a put of another
+        // key that the range covered
+        let request = WriteRequest {
+            puts: vec![ordered(0, put("r", "0")), ordered(2, put("r/1", "0"))],
+            delete_ranges: vec![DeleteRangeRequest {
+                op_index: 1,
+                ..delete_range("r", "s")
+            }],
+            ..Default::default()
+        };
+        let (w3, notifications) = write(3, &request).await;
+        let range_deleted = NotificationType::KEY_RANGE_DELETED;
+        let expected = [
+            ("r".into(), range_deleted, None, Some("s".into())),
+            ("r/1".into(), created, version(&w3, 1), None),
+        ];
+        assert_eq!(notifications, expected);
+
+        // A range delete, then a put of its start key
+        let request = WriteRequest {
+            delete_ranges: vec![DeleteRangeRequest {
+                op_index: 0,
+                ..delete_range("r", "s")
+            }],
+            puts: vec![ordered(1, put("r", "1"))],
+            ..Default::default()
+        };
+        let (w4, notifications) = write(4, &request).await;
+        assert_eq!(
+            notifications,
+            [("r".into(), created, version(&w4, 0), None)]
+        );
+        db.close().await.unwrap();
+    });
+}
+
 /// With the notifications disabled, a write records no batch, and a reader
 /// fails.
 #[test]

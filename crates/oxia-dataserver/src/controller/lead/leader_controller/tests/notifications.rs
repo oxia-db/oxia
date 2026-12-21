@@ -61,6 +61,36 @@ fn test_leader_controller_notifications() {
     });
 }
 
+/// Two puts of a new key in one write, such as a put that a client sends again
+/// in the same batch, reach a subscriber as one notification: KEY_MODIFIED at
+/// the second version, as in Go, since the type is the one of the version
+/// notified. Not in the Go tests.
+#[test]
+fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
+        env.eventually(|| batches.borrow().len() == 1).await;
+
+        let response = lc
+            .write(puts(vec![put("k", "0"), put("k", "1")]))
+            .await
+            .unwrap();
+        env.eventually(|| batches.borrow().len() == 2).await;
+        let batch = batches.borrow()[1].clone();
+        assert_eq!(batch.offset, 0);
+        assert_eq!(batch.notifications.len(), 1);
+        assert_eq!(batch.notifications[0].key.as_deref(), Some(&b"k"[..]));
+        let notification = batch.notifications[0].value.as_option().unwrap();
+        assert_eq!(notification.r#type, NotificationType::KEY_MODIFIED);
+        let version_id = response.puts[1].version.version_id;
+        assert_eq!(notification.version_id, Some(version_id));
+
+        drop(subscription);
+        lc.close().await.unwrap();
+    });
+}
+
 /// A read ends while a subscription goes on, which the next write notifies.
 /// Not in the Go tests.
 #[test]
