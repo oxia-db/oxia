@@ -173,7 +173,7 @@ impl GrpcFaults {
 
     /// The faults that the variables `var` gives ask for, as
     /// [`from_env`](Self::from_env).
-    pub(super) fn from_vars(var: impl Fn(&str) -> Option<String>) -> Self {
+    fn from_vars(var: impl Fn(&str) -> Option<String>) -> Self {
         if var("OXIA_SIM_GRPC_FAULTS").is_some_and(|value| value == "0") {
             return GrpcFaults::none();
         }

@@ -35,7 +35,7 @@ pub(super) const LOG_TARGET: &str = "oxia_rpc::grpc_server::listener";
 /// The most often that a client may ping the server: Go's
 /// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
 /// client that pings more often is sent GOAWAY `too_many_pings`.
-pub(super) const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
+const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 
 /// Whether a client may ping with no call open: Go's
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.

@@ -18,7 +18,6 @@ use std::path::Path;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Context, Waker};
 use std::time::Duration;
 use std::{iter, thread};
 
@@ -324,22 +323,6 @@ pub(in crate::router) fn spawn_all(runtime: &Runtime, tasks: Vec<Task>) {
     for task in tasks {
         runtime.spawn(task).detach();
     }
-}
-
-/// Serves an inbox with its `task`, as a thread that has other work does:
-/// from time to time.
-pub(in crate::router) async fn now_and_then(runtime: Runtime, mut task: Task) {
-    loop {
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(task.as_mut().poll(&mut cx).is_pending());
-        pause(&runtime).await;
-    }
-}
-
-/// Leaves the other tasks some time, or none.
-pub(in crate::router) async fn pause(runtime: &Runtime) {
-    let pause = Duration::from_millis(runtime.random_below(4));
-    runtime.sleep(pause).await;
 }
 
 /// What the fake shards did, in order.

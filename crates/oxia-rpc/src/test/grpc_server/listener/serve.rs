@@ -24,7 +24,6 @@ use http::{HeaderMap, HeaderValue};
 use super::fixtures::*;
 use crate::connection::Connection;
 use crate::grpc_server::GrpcServer;
-use crate::grpc_server::listener::server::KEEP_ALIVE_MIN_TIME;
 use oxia_error::{Code, Status};
 use oxia_http::bind;
 use oxia_tls::TlsOptions;
@@ -38,45 +37,6 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
         let channel = client(server.port());
         let message: Bytes = (0..1 << 20).map(|i: u32| i as u8).collect();
         assert_eq!(unary(&channel, &message).await, Ok(vec![message]));
-        server.close().await;
-    });
-}
-
-/// The server takes pings as often as every 5 s, with no call open, as Go's
-/// `EnforcementPolicy` does, so Oxia's clients, which ping every 10 s even
-/// when idle, keep their connections; a client that pings more often loses
-/// its connection, which the server ends with GOAWAY `too_many_pings`.
-#[test]
-fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
-    simulated(|runtime| async move {
-        let server = start(&runtime, "127.0.0.1:0").await;
-        let pinging = |interval| {
-            endpoint(server.port())
-                .http2_keep_alive_interval(interval)
-                .keep_alive_while_idle(true)
-                .http2_max_pings_without_data(None)
-                .connect_lazy()
-        };
-
-        // Idle, at Go's limit: as many pings as make the three strikes after
-        // which a stricter server sends GOAWAY
-        let at_the_limit = pinging(KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
-        assert!(unary(&at_the_limit, b"before").await.is_ok());
-        runtime.sleep(KEEP_ALIVE_MIN_TIME * 4).await;
-        assert_eq!(
-            unary(&at_the_limit, b"after").await,
-            Ok(vec![Bytes::from("after")])
-        );
-
-        // More often: the server ends the connection after a few strikes,
-        // with the call that it carries
-        let too_often = pinging(Duration::from_millis(100));
-        let hung = call(&too_often, HANG, HeaderMap::new(), None, b"");
-        let status = runtime.timeout(Duration::from_secs(60), hung).await;
-        let status = status
-            .expect("the server keeps the connection")
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Unavailable, "{status}");
         server.close().await;
     });
 }

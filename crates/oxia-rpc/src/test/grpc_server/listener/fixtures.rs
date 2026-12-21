@@ -250,16 +250,6 @@ where
     crate::connection::tests::logging(|| Runtime::block_on_compio(test).expect("compio starts"));
 }
 
-/// Runs `test` through [`dst::test`](oxia_rt::dst::test), once per seed on
-/// compio-sim, with the logs written: for a test that needs virtual time.
-pub(super) fn simulated<F, Fut>(test: F)
-where
-    F: Fn(Runtime) -> Fut + Sync,
-    Fut: Future<Output = ()>,
-{
-    crate::connection::tests::logging(|| oxia_rt::dst::test(test));
-}
-
 /// Runs `future` on a runtime of compio's, alone among the tests that bind
 /// ports: in Go's order, which runs a package's tests one at a time, so that a
 /// port that a test frees stays free until it checks it.

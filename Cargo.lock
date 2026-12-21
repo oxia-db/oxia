@@ -2091,6 +2091,7 @@ dependencies = [
  "buffa",
  "bytes",
  "compio-sim",
+ "grpc-compio",
  "http",
  "oxia-backoff",
  "oxia-config",
@@ -2102,6 +2103,8 @@ dependencies = [
  "oxia-rt",
  "roble",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2194,7 +2197,6 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-dst-tls",
- "compio-sim",
  "compio-sim-buggify",
  "compio-tls",
  "grpc-compio",

@@ -12,19 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The tests of the harness itself (docs/rust/5-testing.md §5): what the
+//! simulated build of the crates gives the scenarios, through their public
+//! API.
+
+#![cfg(compio_sim)]
+
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_rt::Runtime;
-
-use super::*;
-use crate::connection::Connection;
-use crate::connection::tests::{logging, start_service};
-use crate::grpc_server::{Call, Service};
 use oxia_error::{Code, Status};
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::connection::Connection;
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::sim_faults::{GrpcFaults, MethodClass, NO_FAULTS};
+use oxia_rt::{Instant, Runtime};
+
+/// In a simulation, an instant of std is the instant of the run that it is,
+/// by its distance from now, before now or after.
+#[test]
+fn test_instant_from_std_in_a_simulation_counts_from_its_start() {
+    oxia_integration::test(|runtime| async move {
+        runtime.sleep(Duration::from_secs(10)).await;
+        let now = std::time::Instant::now();
+        let past = Instant::from_std(now - Duration::from_secs(3));
+        assert_eq!(runtime.now() - past, Duration::from_secs(3));
+        let ahead = Instant::from_std(now + Duration::from_secs(2));
+        assert_eq!(ahead - runtime.now(), Duration::from_secs(2));
+    });
+}
+
+/// Outside a simulation, the runtime of a simulated build reads the clocks of
+/// the system.
+#[test]
+fn test_runtime_outside_a_simulation_reads_the_system_clocks() {
+    let runtime = Runtime::compio();
+    let before = Instant::from_std(std::time::Instant::now());
+    assert!(runtime.now() >= before);
+    assert!(runtime.system_time() > std::time::UNIX_EPOCH);
+}
 
 #[test]
 fn test_method_class_of_the_methods_of_oxia() {
@@ -116,81 +145,6 @@ fn test_grpc_faults_with_rate_caps_at_a_thousand() {
 }
 
 #[test]
-fn test_grpc_faults_from_vars() {
-    let vars = |pairs: &'static [(&'static str, &'static str)]| {
-        move |name: &str| {
-            let value = pairs.iter().find(|(key, _)| *key == name);
-            value.map(|(_, value)| (*value).to_owned())
-        }
-    };
-    assert_eq!(GrpcFaults::from_vars(vars(&[])), GrpcFaults::default());
-    let off = vars(&[
-        ("OXIA_SIM_GRPC_FAULTS", "0"),
-        ("OXIA_SIM_GRPC_FAULT_READ", "7"),
-    ]);
-    assert_eq!(GrpcFaults::from_vars(off), GrpcFaults::none());
-    let set = vars(&[
-        ("OXIA_SIM_GRPC_FAULTS", "1"),
-        ("OXIA_SIM_GRPC_FAULT_READ", "7"),
-        ("OXIA_SIM_GRPC_FAULT_NOTIFY", "400"),
-        ("OXIA_SIM_GRPC_FAULT_SCALE", "3"),
-        ("OXIA_SIM_GRPC_FAULT_DELAY_MAX_MS", "50"),
-    ]);
-    let faults = GrpcFaults::from_vars(set);
-    assert_eq!(faults.rate(MethodClass::Read), 21);
-    assert_eq!(faults.rate(MethodClass::Write), 30);
-    assert_eq!(faults.rate(MethodClass::Coordinator), 60);
-    assert_eq!(faults.rate(MethodClass::Notify), 1000);
-    assert_eq!(faults.delay_max(), Duration::from_millis(50));
-}
-
-#[test]
-#[should_panic(expected = "OXIA_SIM_GRPC_FAULT_WRITE=\"often\" is not a number")]
-fn test_grpc_faults_from_vars_refuses_what_isnt_a_number() {
-    let _ = GrpcFaults::from_vars(|name| {
-        (name == "OXIA_SIM_GRPC_FAULT_WRITE").then(|| "often".to_owned())
-    });
-}
-
-/// A write of the clients, which [`Echo`] answers.
-const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
-
-/// Answers each call with its request, whatever its method.
-struct Echo;
-
-impl Service for Echo {
-    async fn call(&self, mut call: Call) -> Status {
-        let echoed = match call.requests.single().await {
-            Ok(message) => call.responses.send(message).await,
-            Err(status) => Err(status),
-        };
-        echoed.err().unwrap_or_else(|| Status::new(Code::Ok, ""))
-    }
-}
-
-/// Runs `test` on compio-sim with a server of [`Echo`] and a connection to it.
-fn with_echo<F, Fut>(test: F)
-where
-    F: Fn(Runtime, Rc<Connection>) -> Fut + Sync,
-    Fut: Future<Output = ()>,
-{
-    logging(|| {
-        oxia_rt::dst::test(|runtime| async {
-            let server = start_service(&runtime, Rc::new(Echo)).await;
-            let target = format!("127.0.0.1:{}", server.port());
-            let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {}));
-            test(runtime, connection.unwrap()).await;
-            server.close().await;
-        });
-    });
-}
-
-async fn write(connection: &Connection, metadata: HeaderMap) -> Result<Bytes, Status> {
-    let request = Bytes::from_static(b"put");
-    connection.invoke(WRITE, request, metadata, None).await
-}
-
-#[test]
 fn test_grpc_faults_leave_a_simulation_without_them_alone() {
     with_echo(|_, connection| async move {
         for _ in 0..20 {
@@ -261,10 +215,56 @@ fn test_grpc_faults_inject_each_kind_of_fault() {
     });
 }
 
+/// A write of the clients, which [`Echo`] answers.
+const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+
+/// The codes that the gRPC faults abort a call with before it opens, as a
+/// channel or a proxy fails one.
+const ABORT_CODES: [Code; 5] = [
+    Code::Unavailable,
+    Code::DeadlineExceeded,
+    Code::Internal,
+    Code::Canceled,
+    Code::ResourceExhausted,
+];
+
+/// Answers each call with its request, whatever its method.
+struct Echo;
+
+impl Service for Echo {
+    async fn call(&self, mut call: Call) -> Status {
+        let echoed = match call.requests.single().await {
+            Ok(message) => call.responses.send(message).await,
+            Err(status) => Err(status),
+        };
+        echoed.err().unwrap_or_else(|| Status::new(Code::Ok, ""))
+    }
+}
+
+/// Runs `test` on compio-sim with a server of [`Echo`] and a connection to it.
+fn with_echo<F, Fut>(test: F)
+where
+    F: Fn(Runtime, Rc<Connection>) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    oxia_integration::test(|runtime| async {
+        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::new(Echo), None, None);
+        let server = server.await.expect("the server starts");
+        let target = format!("127.0.0.1:{}", server.port());
+        let connection = ClientPool::new(&runtime, None, None)
+            .replication_rpc(&target)
+            .expect("a target of host:port");
+        test(runtime, connection).await;
+        server.close().await;
+    });
+}
+
+async fn write(connection: &Connection, metadata: HeaderMap) -> Result<Bytes, Status> {
+    let request = Bytes::from_static(b"put");
+    connection.invoke(WRITE, request, metadata, None).await
+}
+
 /// Whether `status` is that of a call aborted before it opened.
 fn is_abort(status: &Status) -> bool {
-    let code = status.code() as i32;
-    config::ABORT_CODES
-        .iter()
-        .any(|abort| *abort as i32 == code)
+    ABORT_CODES.contains(&status.code())
 }

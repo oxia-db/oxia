@@ -13,20 +13,15 @@
 // limitations under the License.
 
 //! The tests of the connection: its calls, its TLS, its health checks and
-//! its close, on grpc-compio's channel, in both builds; and, in the simulated
-//! build, what needs machines of their own: a name that moves to another
-//! address, and the keep-alive of a server that stops answering.
+//! its close, on grpc-compio's channel. What needs machines of their own (a
+//! name that moves to another address, the keep-alive of a server that stops
+//! answering) is in oxia-integration's `tests/connections.rs`.
 
 mod calls;
 mod close;
 mod fixtures;
 mod reset;
-#[cfg(compio_sim)]
-mod sim;
 mod tls;
 mod wire;
 
 pub(crate) use self::fixtures::{Fake, Health, UNARY, logging, run, start, until};
-// The servers of the tests of the gRPC faults (`rpc::sim_faults`)
-#[cfg(compio_sim)]
-pub(crate) use self::fixtures::start_service;
