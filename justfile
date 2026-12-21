@@ -265,9 +265,12 @@ rust-test:
     cargo test --workspace --locked -- {{ sim_only_skips }}
 
 # The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
-# tests"): test code, which isn't counted.
+# tests"): test code, which isn't counted. llvm-cov names a test file by the
+# #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
+# pattern allows any directories between src/ and test/.
 
-coverage_ignore := '/crates/[^/]+/src/test/'
+coverage_ignore := '/crates/[^/]+/src/(.*/)?test/'
+
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
 # every test again under `--cfg compio_sim`, writing
