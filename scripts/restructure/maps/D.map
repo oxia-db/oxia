@@ -1,4 +1,4 @@
-# oxia-common → function crates (rust-crate-structure-plan §3). Longest prefix wins.
+# oxia-common → function crates (docs/rust/implementation-plan.md §2). Longest prefix wins.
 # A module that is a crate's only one keeps its name in the module paths
 oxia_common::codec::tests oxia_yaml::codec::tests
 oxia_common::crc::tests oxia_checksum::crc::tests
@@ -38,7 +38,17 @@ oxia_common::option oxia_config
 oxia_common::logging oxia_logging
 oxia_common::rpc::tcp oxia_http::tcp
 oxia_common::rpc::http1 oxia_http::http1
+# The tests of bind and its helpers, and maps_ipv4, moved to oxia-http with it
 oxia_common::rpc::grpc_server::listener::bind oxia_http::bind
+oxia_common::rpc::grpc_server::listener::bind::maps_ipv4 oxia_http::maps_ipv4
+oxia_common::rpc::grpc_server::listener::tests::bind::test_bind_binds_one_port_for_each_server oxia_http::listener::tests::test_bind_binds_one_port_for_each_server
+oxia_common::rpc::grpc_server::listener::tests::bind::test_bind_returns_listen_error oxia_http::listener::tests::test_bind_returns_listen_error
+oxia_common::rpc::grpc_server::listener::tests::bind::test_bind_shares_the_port_of_several_servers_only oxia_http::listener::tests::test_bind_shares_the_port_of_several_servers_only
+oxia_common::rpc::grpc_server::listener::tests::bind::test_bind_shares_the_connections_of_the_port oxia_http::listener::tests::test_bind_shares_the_connections_of_the_port
+oxia_common::rpc::grpc_server::listener::tests::bind::test_is_temporary oxia_http::listener::tests::test_is_temporary
+oxia_common::rpc::grpc_server::listener::tests::bind::test_split_host_port oxia_http::listener::tests::test_split_host_port
+oxia_common::rpc::grpc_server::listener::tests::bind::test_preferred oxia_http::listener::tests::test_preferred
+oxia_common::rpc::grpc_server::listener::tests::bind::test_socket_address oxia_http::listener::tests::test_socket_address
 oxia_common::rpc::grpc_server::listener::server::StartError oxia_http::StartError
 oxia_common::rpc::grpc_server::listener::StartError oxia_http::StartError
 oxia_common::rpc::grpc_server::StartError oxia_http::StartError
