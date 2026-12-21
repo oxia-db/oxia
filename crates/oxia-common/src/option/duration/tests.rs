@@ -218,3 +218,17 @@ fn test_duration_deserialize_rejects_invalid_duration() {
 fn test_duration_from_secs() {
     assert_eq!(Duration::from_secs(-90), Duration(-90 * S));
 }
+
+/// As Go's `ToDuration`: a negative duration is none.
+#[test]
+fn test_duration_to_duration() {
+    assert_eq!(
+        Duration::from_secs(90).to_duration(),
+        std::time::Duration::from_secs(90)
+    );
+    assert_eq!(Duration::ZERO.to_duration(), std::time::Duration::ZERO);
+    assert_eq!(
+        Duration::from_secs(-1).to_duration(),
+        std::time::Duration::ZERO
+    );
+}

@@ -131,6 +131,20 @@ fn test_parse_stat_refuses_a_malformed_stat() {
     assert!(parse_stat("42 (a) R 1 2 3 4 5 6 7 8 9 10 x 75 0 0 20 0 8 0 1234 5678 90").is_none());
 }
 
+/// Each field that the metrics read refuses the stat on its own: the CPU
+/// times, the start, the virtual size and the resident pages.
+#[test]
+fn test_parse_stat_refuses_each_field_that_isnt_a_number() {
+    let fields = "R 1 2 3 4 5 6 7 8 9 10 150 75 0 0 20 0 8 0 1234 5678 90";
+    for at in [11, 12, 19, 20, 21] {
+        let mut malformed: Vec<&str> = fields.split(' ').collect();
+        malformed[at] = "x";
+        let stat = format!("42 (a) {}", malformed.join(" "));
+
+        assert!(parse_stat(&stat).is_none(), "field {at}: {stat}");
+    }
+}
+
 #[test]
 fn test_parse_boot_time() {
     assert_eq!(
