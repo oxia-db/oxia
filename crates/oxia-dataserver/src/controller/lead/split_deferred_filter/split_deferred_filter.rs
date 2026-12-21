@@ -171,7 +171,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
             self.propose(|_| value, Some(answer)).await?
         };
-        self.sync().await?;
+        self.sync_to(offset).await?;
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))

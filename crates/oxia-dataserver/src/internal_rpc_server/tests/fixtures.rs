@@ -22,7 +22,6 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_common::constant::METADATA_NAMESPACE;
-use oxia_common::rpc::connection::TcpDialer;
 use oxia_common::rpc::grpc::Status;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
@@ -277,8 +276,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     crate::tests::dst_test(|runtime| async move {
-        let rpc =
-            ReplicationRpcProvider::new(runtime.clone(), None, Rc::new(TcpDialer), String::new);
+        let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
         test(Env::new(runtime, rpc)).await;
     });
 }

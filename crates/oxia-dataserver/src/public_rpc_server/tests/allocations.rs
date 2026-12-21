@@ -23,14 +23,17 @@ use buffa::MessageView;
 use bytes::Bytes;
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::io::oxia::proto::v1::{
-    GetResponse, RangeScanRequest, RangeScanRequestView, ReadRequest, ReadRequestView,
+    GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
+    ReadRequestView,
 };
 use oxia_runtime::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message};
 use crate::controller::shards_director::tests::{Sd, simulate};
 use crate::db::tests::{get_value, poll_now, put, puts};
-use crate::public_rpc_server::reads::{MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT};
+use crate::public_rpc_server::reads::{
+    MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
+};
 use crate::public_rpc_server::serve;
 use crate::router::shards::Shard;
 
@@ -76,6 +79,54 @@ fn test_public_rpc_server_read_allocations() {
         let (two_n, messages) = read("a", 6);
         assert_eq!(messages.len(), 2);
         assert_eq!(two_n - one_n, buffer_of_last(messages));
+        drop(leader);
+        Shard::close(led).await;
+    });
+}
+
+/// A List allocates only the buffers of its messages, each of them once but
+/// the first, which grows as the keys come, and none for a next message that
+/// doesn't come.
+#[test]
+fn test_public_rpc_server_list_allocations() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let leader = led.leader().unwrap();
+        let calls = Calls::new();
+        // Each key counts for 1.5 KiB, with the 2 bytes of its length. With
+        // 1 KiB, the doubling of the first buffer would end at the length of a
+        // full message, and `Bytes` takes a full `Vec` without allocating
+        let full = MAX_TOTAL_LIST_KEY_SIZE.div_ceil(1536);
+        let key = |i: usize| format!("a-{i:01532}");
+        let records = (0..3 * full).map(|i| put(key(i), "v"));
+        calls.call(&led, "Write", &puts(records.collect())).await;
+
+        // What a List of `count` keys allocates past the leader's own, and its
+        // messages
+        let list = |count: usize| {
+            let request = message(&ListRequest {
+                start_inclusive: key(0).into(),
+                end_exclusive: key(count).into(),
+                ..ListRequest::default()
+            });
+            let (leader_n, list) = allocated_bytes(|| {
+                let request = ListRequestView::decode_view(&request).unwrap();
+                poll_now(leader.list(&request, async |_: &[u8]| Ok(())))
+            });
+            assert!(matches!(list, Poll::Ready(Ok(()))));
+            let (n, messages) = serve_now(&calls, &led, "List", request);
+            (n - leader_n, messages)
+        };
+        list(3 * full);
+        let (mut last_n, _) = list(full);
+        // As much as a message that isn't full: no buffer for a next one
+        assert_eq!(last_n, list(full - 1).0);
+        for count in [2, 3] {
+            let (n, messages) = list(count * full);
+            assert_eq!(messages.len(), count);
+            assert_eq!(n - last_n, buffer_of_last(messages), "{count}");
+            last_n = n;
+        }
         drop(leader);
         Shard::close(led).await;
     });

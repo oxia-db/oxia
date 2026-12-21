@@ -328,6 +328,107 @@ fn test_wal_recovers_segment_that_failed_to_be_created() {
     }
 }
 
+/// A write dropped as it rolls the segment over, at each operation, leaves
+/// the entries of the segment readable, and in its file: the next sync writes
+/// the segment out when the roll-over didn't. Not in the Go tests.
+#[test]
+fn test_wal_append_dropped_in_a_rollover_keeps_the_entries() {
+    for options in [OPTIONS, NO_SYNC] {
+        for n in 1.. {
+            let dropped = simulate(async |fs, runtime| {
+                let wal = open(&fs, &runtime, options).await;
+                let offset = fill_segment_unsynced(&wal).await;
+                let next = entry(offset, PAYLOAD);
+                fs.pause_at(n);
+                let dropped = {
+                    let mut append = pin!(wal.append_async(&next, None));
+                    poll_now(append.as_mut()).is_pending()
+                };
+                if dropped {
+                    wal.append_async(&next, None).await.unwrap();
+                }
+                wal.sync().await.unwrap();
+                assert!(wal.state.borrow().pending_close.is_empty());
+                assert_eq!(wal.last_offset(), offset);
+                forget_recent(&wal);
+                let entries = expected_entries(0..offset + 1);
+                assert_eq!(values(&wal, 0..offset + 1).await, entries);
+                wal.close().await.unwrap();
+
+                let wal = open(&fs, &runtime, options).await;
+                assert_eq!(wal.last_offset(), offset);
+                assert_eq!(values(&wal, 0..offset + 1).await, entries);
+                dropped
+            });
+            if !dropped {
+                break;
+            }
+        }
+    }
+}
+
+/// Without syncs, a roll-over waits for the sync that writes the segment out,
+/// and then writes out the entries appended since that sync began: the sync's
+/// write doesn't hold them. Not in the Go tests.
+#[test]
+fn test_wal_rollover_during_a_sync_keeps_the_entries() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, NO_SYNC).await;
+        wal.append_async(&entry(0, PAYLOAD), None).await.unwrap();
+        let mut sync = pin!(wal.sync());
+        fs.pause_at(1);
+        assert!(poll_now(sync.as_mut()).is_pending());
+        let offset = fill_segment_unsynced(&wal).await;
+        let next = entry(offset, PAYLOAD);
+        let mut append = pin!(wal.append_async(&next, None));
+        // Its first operation, numbered as the sync's, yields once too
+        assert!(poll_now(append.as_mut()).is_pending());
+        assert!(poll_now(append.as_mut()).is_pending());
+        sync.await.unwrap();
+        append.await.unwrap();
+        wal.sync().await.unwrap();
+        assert_eq!(wal.last_offset(), offset);
+        forget_recent(&wal);
+        let entries = expected_entries(0..offset + 1);
+        assert_eq!(values(&wal, 0..offset + 1).await, entries);
+        wal.close().await.unwrap();
+
+        let wal = open(&fs, &runtime, NO_SYNC).await;
+        assert_eq!(wal.last_offset(), offset);
+        assert_eq!(values(&wal, 0..offset + 1).await, entries);
+    });
+}
+
+/// Without syncs, a roll-over closes the segments in a turn of the syncs: one
+/// dropped as it waits for the turn leaves its segment pending, and the next
+/// roll-over closes that segment before its own. Not in the Go tests.
+#[test]
+fn test_wal_rollover_without_sync_closes_the_segments_left_pending() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, NO_SYNC).await;
+        let offset = fill_segment_unsynced(&wal).await;
+        let next = entry(offset, PAYLOAD);
+        let held = wal.hold_syncs().await;
+        {
+            let mut append = pin!(wal.append_async(&next, None));
+            assert!(poll_now(append.as_mut()).is_pending());
+        }
+        drop(held);
+        assert_eq!(wal.state.borrow().pending_close.len(), 1);
+
+        wal.append_async(&next, None).await.unwrap();
+        let last = fill_segment_unsynced(&wal).await;
+        wal.append_async(&entry(last, PAYLOAD), None).await.unwrap();
+        assert!(wal.state.borrow().pending_close.is_empty());
+        wal.sync().await.unwrap();
+        forget_recent(&wal);
+        assert_eq!(
+            values(&wal, 0..last + 1).await,
+            expected_entries(0..last + 1)
+        );
+    });
+}
+
 #[test]
 fn test_wal_append_async_with_previous_crc_rejects_wrong_offset() {
     simulate(async |fs, runtime| {

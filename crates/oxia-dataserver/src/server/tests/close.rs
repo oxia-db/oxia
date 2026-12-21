@@ -222,7 +222,8 @@ fn test_server_close_reports_the_panic_of_a_core() {
         let client = connect(&runtime, internal_port).await;
         bind(&client).await;
         let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        assert!(call.await.is_err());
+        let (_, (code, ..)) = answer(call).await;
+        assert_ne!(code, "0");
         for _ in 0..2 {
             drops.recv().await.unwrap();
         }

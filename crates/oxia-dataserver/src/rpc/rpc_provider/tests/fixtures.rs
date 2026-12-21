@@ -55,7 +55,7 @@ impl FakeReplicationServer {
         self.events.borrow_mut().push(event);
     }
 
-    async fn serve(&self, mut call: Call<'_>) -> Result<(), Status> {
+    async fn serve(&self, mut call: Call) -> Result<(), Status> {
         let value = |name| {
             let value = call.metadata().get(name);
             value.map(|value| value.to_str().unwrap().to_owned())
@@ -123,7 +123,7 @@ impl FakeReplicationServer {
 }
 
 impl Service for FakeReplicationServer {
-    async fn call<'a>(&'a self, call: Call<'a>) -> Status {
+    async fn call(&self, call: Call) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
             Err(status) => status,

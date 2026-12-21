@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! TCP connections as Go's have them, for the servers and the clients of
-//! gRPC: their options, and the traits of IO that h2 takes, over TCP or TLS.
+//! gRPC and of HTTP/1.1: their options, and the traits of IO that hyper
+//! takes, through [`HyperIo`], over TCP or TLS.
 
 use std::io;
 use std::pin::Pin;
@@ -75,10 +76,9 @@ pub(crate) fn set_options(stream: &TcpStream) {
     let _ = socket.set_tcp_keepalive(&KEEPALIVE);
 }
 
-/// A TCP connection with tokio's traits of IO, which h2 takes: compio's
-/// buffered stream, as the spike of the transport measured it (D44), behind
-/// a shim. It reads out of the stream's buffer, so that h2's buffer needs no
-/// zeroing.
+/// A TCP connection with tokio's traits of IO, for [`HyperIo`]: compio's
+/// buffered stream, behind a shim. It reads out of the stream's buffer, so
+/// that the reader's buffer needs no zeroing.
 #[derive(Debug)]
 pub(crate) struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
 
@@ -121,7 +121,7 @@ impl AsyncWrite for TcpIo {
     }
 }
 
-/// A TLS connection over TCP, with tokio's traits of IO, which h2 takes:
+/// A TLS connection over TCP, with tokio's traits of IO, for [`HyperIo`]:
 /// compio-tls's stream, whose traits are those of futures, behind a shim. A
 /// peer that closes without TLS's `close_notify` ends the reads, as Go's TLS
 /// reports the end of the connection.

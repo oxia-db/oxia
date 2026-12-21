@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntry;
 use oxia_runtime::{Instant, Runtime};
 use roble::Fs;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use super::error::LeaderError;
 use super::leader_controller::{HOLD_APPLY, Metrics};
@@ -58,17 +58,28 @@ pub(super) struct Proposals {
     queue: RefCell<VecDeque<Proposal>>,
     waker: RefCell<Option<Waker>>,
     closed: Cell<bool>,
+    /// Notifies the task that syncs the log of a proposal, or of the close.
+    appended: Notify,
 }
 
 impl Proposals {
     pub(super) fn push(&self, proposal: Proposal) {
         self.queue.borrow_mut().push_back(proposal);
         self.wake();
+        self.appended.notify_one();
     }
 
     pub(super) fn close(&self) {
         self.closed.set(true);
         self.wake();
+        self.appended.notify_one();
+    }
+
+    /// Waits for a proposal pushed since the last wait, and returns `false`
+    /// once the proposals are closed.
+    pub(super) async fn appended(&self) -> bool {
+        self.appended.notified().await;
+        !self.closed.get()
     }
 
     fn wake(&self) {

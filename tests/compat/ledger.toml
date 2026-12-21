@@ -63,6 +63,8 @@ TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests:
 TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
 TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
 TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+TestServer_CommandLineFlags = { ported = "oxia_rs::server::tests::test_server_command_line_flags" }
+TestCmdPreRunAppliesRetentionFlags = { ported = "oxia_rs::server::tests::test_cmd_pre_run_applies_retention_flags" }
 TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
 TestExecReturnsConfigFileReadError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 TestExecReturnsConfigFileParseError = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
@@ -297,10 +299,10 @@ TestClientPoolGetRpcReusesConnection = { ported = "oxia_common::rpc::client_pool
 TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: Connection::close returns nothing, and closing it again does nothing. test_client_pool_close_closes_the_connections checks the close." }
 TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_ignores_connection_close_error" }
 TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_common::rpc::client_pool::tests::test_client_pool_remove_connection_keeps_other_targets" }
-TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia_common::rpc::connection::tests::test_connection_reconnects_to_new_address_of_restarted_server" }
-TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::test_connection_dials_name_of_tls_target" }
+TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia_common::rpc::connection::tests::sim::test_connection_reconnects_to_new_address_of_restarted_server" }
+TestConnectionDialsNameOfTLSTarget = { ported = "oxia_common::rpc::connection::tests::tls::test_connection_dials_name_of_tls_target" }
 TestConnectionReturnsClientError = { not_applicable = "As TestClientPoolGetRpcReturnsConnectionError: the data server's connections have no call credentials, so none can require TLS." }
-TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::test_connection_close_stops_health_ping_in_flight" }
+TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_common::rpc::connection::tests::close::test_connection_close_stops_health_ping_in_flight" }
 TestLoggingClientRpcWrite = { not_applicable = "The client of the OxiaClient service that Go's pool gives with GetClientRpc, which nothing in this repository calls: the clients live in their own repositories, and the data server calls only the health and replication services." }
 TestLoggingClientRpcGetNotifications = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
 TestLoggingClientRpcGetSequenceUpdates = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
@@ -490,11 +492,11 @@ TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side,
 
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_common::rpc::authority::tests::test_get_authority" }
-TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_before_serve_starts" }
-TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_close_releases_port" }
-TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_start_returns_listen_error" }
+TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_common::rpc::grpc_server::listener::tests::close::test_grpc_server_close_before_serve_starts" }
+TestGrpcServerCloseReleasesPort = { ported = "oxia_common::rpc::grpc_server::listener::tests::close::test_grpc_server_close_releases_port" }
+TestGrpcServerStartReturnsListenError = { ported = "oxia_common::rpc::grpc_server::listener::tests::bind::test_grpc_server_start_returns_listen_error" }
 TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::server::tests::security::test_server_start_rejects_invalid_auth_options" }
-TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::test_grpc_server_serve_logs_failure" }
+TestGrpcServerServeLogsFailure = { ported = "oxia_common::rpc::grpc_server::listener::tests::close::test_grpc_server_serve_stops_when_its_socket_fails" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_common::rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }

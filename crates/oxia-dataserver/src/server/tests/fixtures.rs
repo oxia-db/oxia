@@ -241,7 +241,7 @@ pub(super) fn new_term_request(term: i64) -> NewTermRequest {
 /// as the coordinator of [`INSTANCE`], and returns its answer, which must be
 /// `Ok`.
 pub(super) async fn coordinate<Res: Message + Default>(
-    client: &SendRequest<Bytes>,
+    client: &Client,
     path: &str,
     request: &impl Message,
 ) -> Res {
@@ -265,98 +265,35 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
 }
 
 /// Binds the server of `client` to the instance of [`INSTANCE`].
-pub(super) async fn bind(client: &SendRequest<Bytes>) {
+pub(super) async fn bind(client: &Client) {
     let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
     let (_, (code, ..)) = answer(call).await;
     assert_eq!(code, "0");
 }
 
-/// A client of h2's, on the runtime of compio's of the test, to `port` of
+/// A client, on the runtime of the test, of the server on `port` of
 /// 127.0.0.1.
-pub(super) async fn connect(runtime: &Runtime, port: u16) -> SendRequest<Bytes> {
-    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap();
-    let io = TcpIo(Box::pin(AsyncStream::new(stream)));
-    let (client, connection) = h2::client::handshake(io).await.unwrap();
-    runtime
-        .spawn(async move {
-            let _ = connection.await;
-        })
-        .detach();
-    client
+pub(super) async fn connect(runtime: &Runtime, port: u16) -> Client {
+    client_of(runtime, port)
 }
 
 /// The messages of a call, as they come.
-pub(super) struct Messages {
-    body: RecvStream,
-    deframer: MessageDeframer,
-}
+pub(super) struct Messages(Response);
 
 impl Messages {
     /// The messages of the answer to `call`.
-    pub(super) async fn of(call: ResponseFuture) -> Self {
-        Messages {
-            body: call.await.unwrap().into_body(),
-            deframer: MessageDeframer::new(usize::MAX),
-        }
+    pub(super) async fn of(call: Response) -> Self {
+        Messages(call)
     }
 
     /// The next message, or None once the call has no more.
     pub(super) async fn next(&mut self) -> Option<Bytes> {
-        loop {
-            if let Some(message) = self.deframer.take_message().unwrap() {
-                return Some(message);
-            }
-            let data = self.body.data().await?.unwrap();
-            let flow_control = self.body.flow_control();
-            flow_control.release_capacity(data.len()).unwrap();
-            self.deframer.push(data);
-        }
+        self.0.next().await
     }
 
     /// The code of the status that the call ends with, after its messages.
-    pub(super) async fn end(mut self) -> String {
-        let trailers = self.body.trailers().await.unwrap().unwrap();
-        let code = trailers.get("grpc-status").unwrap();
-        code.to_str().unwrap().to_owned()
-    }
-}
-
-/// A TCP connection with tokio's traits of IO, which h2 takes, as the
-/// transport has it.
-pub(super) struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
-
-impl AsyncRead for TcpIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let stream = &mut self.0;
-        let available = ready!(stream.as_mut().poll_fill_buf(cx))?;
-        let len = available.len().min(buf.remaining());
-        buf.put_slice(&available[..len]);
-        stream.as_mut().consume(len);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for TcpIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        futures_io::AsyncWrite::poll_write(self.0.as_mut(), cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_flush(self.0.as_mut(), cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_close(self.0.as_mut(), cx)
+    pub(super) async fn end(self) -> String {
+        self.0.end().await
     }
 }
 

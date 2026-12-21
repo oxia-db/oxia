@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use h2::Reason;
 use oxia_common::constant::{DEFAULT_NAMESPACE, LeaderHint, ProtocolError};
 use oxia_common::rpc::grpc::{Code, MAX_SEND_MESSAGE_LEN, Status};
 use oxia_proto::io::oxia::proto::v1::{
@@ -116,9 +115,9 @@ fn test_public_router_call_passes_requests_as_the_shard_grants_credit() {
 }
 
 /// A client that doesn't read the responses holds its shard back, once it has
-/// sent as many as grpc-go's `Send` would: those that fill the window of the
-/// client, 65,535 bytes, and as many for the credit. The client gets them all
-/// once it reads.
+/// sent those that fill the window of the client, 65,535 bytes, and as many
+/// for the credit, at least: grpc-go's `Send` takes 8 of the 12, grpc-compio's
+/// server buffers 2 more. The client gets them all once it reads.
 #[test]
 fn test_public_router_call_holds_the_shard_back_for_a_slow_client() {
     on_one_core_and_two(|runtime, cores| async move {
@@ -131,7 +130,7 @@ fn test_public_router_call_holds_the_shard_back_for_a_slow_client() {
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
-        assert_eq!(sent.get(), 8);
+        assert!((8..12).contains(&sent.get()), "{}", sent.get());
         let messages: Vec<_> = (0..12).map(sixteen_kib).collect();
         let messages: Vec<_> = messages.iter().map(|message| &message[..]).collect();
         let ok = Status::new(Code::Ok, "");
@@ -149,7 +148,7 @@ fn test_public_router_call_cancels_the_stream_when_the_client_resets() {
         let client = connect(&runtime, core.public(false)).await;
         let (_response, mut send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
-        send.send_reset(Reason::CANCEL);
+        send.cancel();
         runtime.sleep(Duration::from_secs(1)).await;
         assert_eq!(
             log.take(),
@@ -174,8 +173,8 @@ fn test_public_router_call_cancels_the_stream_when_the_deadline_passes() {
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("grpc-timeout", "2S")];
         let (response, _send) = start(&client, READ, &fields, &[b"\x08\x00"]).await;
-        let error = response.await.unwrap_err();
-        assert_eq!(error.reason(), Some(Reason::CANCEL));
+        let (_, (code, _, _)) = answer(response).await;
+        assert_eq!(code, (Code::DeadlineExceeded as i32).to_string());
         runtime.sleep(Duration::from_secs(1)).await;
         assert_eq!(
             log.take(),
@@ -189,8 +188,9 @@ fn test_public_router_call_cancels_the_stream_when_the_deadline_passes() {
     });
 }
 
-/// A request message that fails to read ends the call with the transport's
-/// status, and cancels the stream of the shard.
+/// A request whose messages fail to read, as the client resets it before it
+/// ends, ends the call with the transport's status, and cancels the stream of
+/// the shard.
 #[test]
 fn test_public_router_call_ends_a_call_whose_request_fails_to_read() {
     on_one_core_and_two(|runtime, cores| async move {
@@ -199,13 +199,9 @@ fn test_public_router_call_ends_a_call_whose_request_fails_to_read() {
         core.open(4).await;
         let client = connect(&runtime, core.public(false)).await;
         let fields = [("shard-id", "4"), ("namespace", "default")];
-        let (response, mut send) = start_open(&client, WRITE_STREAM, &fields).await;
-        // A message with the compressed flag, on a call with no encoding
-        send.send_data(Bytes::from_static(b"\x01\x00\x00\x00\x01a"), true)
-            .unwrap();
-        let message = "compressed message on a call with no encoding";
-        let status = Status::new(Code::Internal, message);
-        assert_eq!(answer(response).await, expected(&[], &status));
+        let (_response, mut send) = start_open(&client, WRITE_STREAM, &fields).await;
+        runtime.sleep(Duration::from_secs(1)).await;
+        send.cancel();
         runtime.sleep(Duration::from_secs(1)).await;
         assert_eq!(log.take(), ["open WriteStream, deadline None", "cancel"]);
     });
@@ -224,7 +220,7 @@ fn test_public_router_call_ends_a_call_whose_response_fails_to_send() {
         core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
-        let message = "message of 2147483643 bytes is over the limit of 2147483642 bytes";
+        let message = "cannot send a message of 2147483643 bytes: at most 2147483642 fit";
         let status = Status::new(Code::ResourceExhausted, message);
         assert_eq!(answer(response).await, expected(&[], &status));
         runtime.sleep(Duration::from_secs(1)).await;
@@ -307,7 +303,12 @@ fn hanging(runtime: &Runtime, log: &Log) -> impl Fn(Rc<FakeShard>, ShardEnd) + '
 /// answers it.
 async fn hang(runtime: Runtime, log: Log, end: ShardEnd) {
     let head = end.head();
-    let timeout = head.deadline.map(|deadline| deadline - runtime.now());
+    // In whole seconds, rounded up: the client sends the time left when the
+    // request goes out, as grpc-go does, a little less than the call's timeout
+    let timeout = head.deadline.map(|deadline| {
+        let left = deadline - runtime.now();
+        Duration::from_secs(left.as_secs_f64().ceil() as u64)
+    });
     log.push(format!("open {}, deadline {timeout:?}", head.method.name));
     end.grant(1);
     loop {

@@ -16,8 +16,8 @@ use buffa::{Message, MessageView};
 use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::io::oxia::proto::v1::{
-    GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListResponse,
-    RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
+    GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
+    ListResponse, RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
     ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
 };
 use oxia_proto::replication::Feature;
@@ -25,7 +25,9 @@ use oxia_proto::replication::Feature;
 use super::fixtures::{Calls, expected_keys, lead, many_keys};
 use crate::controller::shards_director::tests::simulate;
 use crate::db::tests::{get_value, put, puts};
-use crate::public_rpc_server::reads::{MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT};
+use crate::public_rpc_server::reads::{
+    MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
+};
 use crate::router::shards::Shard;
 
 #[test]
@@ -375,6 +377,74 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             let (responses, status) = calls.call(&led, "RangeScan", &request).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             assert!(responses == expected, "{start} to {end}");
+        }
+        drop(leader);
+        Shard::close(led).await;
+    });
+}
+
+/// The messages of a List, encoded a key at a time, are the bytes of the
+/// `ListResponse`s that Go's batcher builds. Not in the Go tests.
+#[test]
+fn test_public_rpc_server_list_messages() {
+    simulate(async |env| {
+        let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
+        let leader = led.leader().unwrap();
+        let calls = Calls::new();
+        // Each key counts for 1 KiB, with the 2 bytes of its length, and the
+        // first one for a byte less
+        let full = MAX_TOTAL_LIST_KEY_SIZE / 1024;
+        let key = |i: usize| format!("a-{i:0digits$}", digits = if i == 0 { 1019 } else { 1020 });
+        let records = (0..full + 3).map(|i| put(key(i), "v"));
+        calls.call(&led, "Write", &puts(records.collect())).await;
+
+        // The range of each list, whether its end is included, and the keys of
+        // each of its messages
+        let lists: [(String, String, bool, &[usize]); 4] = [
+            // Full to the byte, then the rest
+            (key(1), key(full + 2), true, &[full, 2]),
+            // A byte short of full, so one more key, then nothing
+            (key(0), key(full), true, &[full + 1]),
+            // Nothing in the range
+            ("b".into(), "c".into(), true, &[0]),
+            // Without the end
+            (key(1), key(full + 2), false, &[full, 1]),
+        ];
+        for (start, end, end_inclusive, counts) in lists {
+            let request = PbListRequest {
+                start_inclusive: start.into(),
+                end_exclusive: end.into(),
+                end_inclusive,
+                ..PbListRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let mut keys = Vec::new();
+            leader
+                .list(
+                    &ListRequestView::decode_view(&bytes).unwrap(),
+                    async |key: &[u8]| {
+                        keys.push(key.to_vec());
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(keys.len(), counts.iter().sum::<usize>());
+            let mut keys = keys.into_iter();
+            let expected: Vec<Vec<u8>> = counts
+                .iter()
+                .map(|count| {
+                    let response = ListResponse {
+                        keys: keys.by_ref().take(*count).collect(),
+                        end_inclusive,
+                        ..ListResponse::default()
+                    };
+                    response.encode_to_vec()
+                })
+                .collect();
+            let (responses, status) = calls.call(&led, "List", &request).await;
+            assert_eq!(status.code(), Code::Ok, "{}", status.message());
+            assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
         Shard::close(led).await;

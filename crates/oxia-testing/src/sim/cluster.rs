@@ -20,7 +20,6 @@ use std::rc::Rc;
 
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_common::rpc::connection::{Dialer, TcpDialer};
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
 use oxia_runtime::Runtime;
@@ -270,10 +269,6 @@ impl Host for SimHost {
     type Fs = SimFs;
     fn fs(&self) -> SimFs {
         self.fs.clone()
-    }
-
-    fn dialer(&self) -> Rc<dyn Dialer> {
-        Rc::new(TcpDialer)
     }
 
     fn runtime(&self) -> Runtime {

@@ -1,0 +1,175 @@
+# The tests that the simulated build skips, with
+# `#[cfg_attr(compio_sim, ignore = "<reason>")]`, which
+# .github/scripts/rust/sim-ignores.sh checks (docs/rust/5-testing.md,
+# "compio-sim"). Each line is `<file>::<test> <reason>`, sorted (LC_ALL=C).
+# Every test runs in the simulation, but those about the real OS by nature,
+# such as the process metrics read from procfs and real child processes: the
+# list only shrinks. `just rust-sim-ignores --update` drops the entries of the
+# tests that run in the simulation; a new ignore is added by hand, in review.
+crates/oxia-cli/src/common/banner/tests.rs::test_instance_id_field_shows_instance_id sim: OS threads or a child process
+crates/oxia-cli/src/common/banner/tests.rs::test_instance_id_field_shows_unassigned sim: OS threads or a child process
+crates/oxia-cli/src/health/tests.rs::test_health_cmd sim: OS threads or a child process
+crates/oxia-cli/src/health/tests.rs::test_health_cmd_dials_localhost_without_host sim: OS threads or a child process
+crates/oxia-cli/src/health/tests.rs::test_health_cmd_rejects_invalid_target sim: OS threads or a child process
+crates/oxia-cli/src/health/tests.rs::test_health_cmd_tls sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_health_checks_the_readiness_of_a_standalone_server sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_server_prints_no_banner_with_json_logs sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_server_stops_on_sigterm sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_server_with_sconfig sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_standalone_prints_no_banner_with_json_logs sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_standalone_returns_its_errors sim: OS threads or a child process
+crates/oxia-cli/tests/oxia_rs.rs::test_standalone_stops_on_sigterm sim: OS threads or a child process
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_accept_loop_stops_when_an_accept_fails_for_good sim: real compio, on the system's sockets
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_prometheus_metrics sim: process metrics read procfs
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_and_accept_when_the_files_run_out sim: process metrics read procfs
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_closes_connections_in_error sim: process metrics read procfs
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_returns_listen_error sim: process metrics read procfs
+crates/oxia-common/src/metric/metrics/metrics/tests.rs::test_start_serves_metrics_over_tls sim: process metrics read procfs
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_calls_a_server_of_tls sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_calls_a_server_of_tls_by_its_server_name sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_dials_name_of_tls_target sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_alpn sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_a_server_of_tls_without_tls sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_an_untrusted_server_of_tls sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_fails_calls_with_a_server_name_that_tls_refuses sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_presents_its_certificate_to_a_server_of_mutual_tls sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/connection/tests/tls.rs::test_connection_skips_the_verification_when_insecure sim: key pairs read from the real disk
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_binds_one_port_for_each_server sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_returns_listen_error sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_shares_the_connections_of_the_port sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_bind_shares_the_port_of_several_servers_only sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_serve_retries_temporary_errors sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_binds_as_go sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_listens_with_the_largest_backlog sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_address_error sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_listen_error sim: the system's sockets, through std and socket2
+crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_close_releases_port compio-sim#28: a listener from from_std frees its address only once time passes
+crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_logs_as_go sim: logs captured on the test's thread
+crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_serve_stops_when_its_socket_fails sim: the system's sockets, through std
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_bidi_stream sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_server_stream sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_doesnt_open sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_expires sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_stream_that_the_client_cancels sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_unary sim: process metrics read procfs
+crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_unauthenticated sim: process metrics read procfs
+crates/oxia-common/src/rpc/tcp/tests.rs::test_tls_io_reads_the_end_without_close_notify_and_fails_on_a_bad_record sim: key pairs read from the real disk
+crates/oxia-dataserver/src/checksum_scheduler/tests.rs::test_checksum_scheduler_run_drops_the_ticks_it_misses sim: real compio, h2 fixtures or a sleep
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/apply.rs::test_follower_applies_entries_once_synced sim: asserts what varies across seeds
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/lifecycle.rs::test_follower_reports_its_checksums sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/term.rs::test_follower_controller_new_term_converts_after_interrupted_conversion sim: real disk, roble FileFs
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/term.rs::test_follower_controller_new_term_converts_database_to_term_key_sorting sim: real disk, roble FileFs
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/term.rs::test_follower_controller_new_term_converts_database_with_records sim: real disk, roble FileFs
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/term.rs::test_follower_controller_new_term_fails_to_recover_database sim: real disk, roble FileFs
+crates/oxia-dataserver/src/controller/follow/follower_controller/tests/term.rs::test_follower_controller_new_term_recovers_from_failed_conversion sim: real disk, roble FileFs
+crates/oxia-dataserver/src/controller/lead/follower_cursor/tests/commit_offset.rs::test_follower_cursor_reports_its_ack_offset sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/follower_cursor/tests/snapshots.rs::test_follower_cursor_records_its_snapshots sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/follower_cursor/tests/streaming.rs::test_follower_cursor_logs_the_entries_at_debug_level sim: logs captured on the test thread
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests/metrics.rs::test_leader_controller_reports_its_checksums_and_write_latency sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests/metrics.rs::test_leader_controller_reports_offset_gauges_while_leading sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests/metrics.rs::test_leader_controller_reports_the_checksums_of_the_entries_it_replays sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests/metrics.rs::test_leader_controller_reports_the_follower_ack_offset_gauge sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/leader_controller/tests/metrics.rs::test_leader_controller_reports_the_observer_ack_offset_gauge sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/lead/secondary_indexes/write/tests.rs::test_wrapper_update_callback_allocations sim: asserts what varies across seeds
+crates/oxia-dataserver/src/controller/lead/session_manager/read/tests.rs::test_read_sessions_skips_malformed_sessions sim: logs captured on the test thread
+crates/oxia-dataserver/src/controller/lead/session_manager/sessions/tests.rs::test_session_manager_records_the_sessions sim: process metrics read procfs
+crates/oxia-dataserver/src/controller/statemachine/statemachine/tests.rs::test_apply_log_entry_allocations sim: asserts what varies across seeds
+crates/oxia-dataserver/src/db/db/tests/golden.rs::test_db_go_databases sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/db/tests/golden.rs::test_db_golden sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/db/tests/process_write.rs::test_db_process_write_allocations sim: asserts what varies across seeds
+crates/oxia-dataserver/src/db/db/tests/process_write.rs::test_db_process_write_logs_operations_at_debug_level sim: logs captured on the test thread
+crates/oxia-dataserver/src/db/db/tests/state.rs::test_db_stats_without_the_size_of_the_files sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/db/tests/writes.rs::test_db_records_its_metrics sim: process metrics read procfs
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests/kv.rs::test_kv_read_write_ops_metrics sim: process metrics read procfs
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests/snapshots.rs::test_snapshot_loader_on_files sim: real disk, roble FileFs
+crates/oxia-dataserver/src/db/kvstore/kvstore/tests/write_batch.rs::test_write_batch_go_batches sim: reads Go test data through std
+crates/oxia-dataserver/src/db/notifications/notifications/tests.rs::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level sim: logs captured on the test thread
+crates/oxia-dataserver/src/db/notifications/trimmer/tests.rs::test_notifications_trimmer_run_keeps_trimming_after_failure sim: logs captured on the test thread
+crates/oxia-dataserver/src/db/split_filter/tests.rs::test_filter_db_for_split_logs sim: logs captured on the test thread
+crates/oxia-dataserver/src/internal_rpc_server/tests/calls.rs::test_internal_calls_log_their_requests sim: logs captured on the test thread
+crates/oxia-dataserver/src/manifest/tests.rs::test_manifest_golden sim: real disk, roble FileFs
+crates/oxia-dataserver/src/manifest/tests.rs::test_manifest_open_creates_directory_and_file sim: real disk, roble FileFs
+crates/oxia-dataserver/src/manifest/tests.rs::test_manifest_open_unreadable_file sim: real disk, roble FileFs
+crates/oxia-dataserver/src/manifest/tests.rs::test_read_instance_id_missing_manifest sim: real disk, roble FileFs
+crates/oxia-dataserver/src/public_rpc_server/tests/notifications.rs::test_public_rpc_server_get_sequence_updates sim: logs captured on the test thread
+crates/oxia-dataserver/src/public_rpc_server/tests/reads.rs::test_public_rpc_server_list_and_range_scan_end_inclusive sim: asserts what varies across seeds
+crates/oxia-dataserver/src/public_rpc_server/tests/sessions.rs::test_public_rpc_server_close_session_error sim: logs captured on the test thread
+crates/oxia-dataserver/src/public_rpc_server/tests/sessions.rs::test_public_rpc_server_sessions sim: logs captured on the test thread
+crates/oxia-dataserver/src/public_rpc_server/tests/sessions.rs::test_public_rpc_server_sessions_not_leader sim: logs captured on the test thread
+crates/oxia-dataserver/src/public_rpc_server/tests/writes.rs::test_write_stream_sends_no_response_after_a_failed_write sim: asserts what varies across seeds
+crates/oxia-dataserver/src/router/inbox/tests.rs::test_inbox_run_wakes_across_threads sim: OS threads or a child process
+crates/oxia-dataserver/src/router/no_shard/tests/calls.rs::test_calls_between_threads sim: OS threads or a child process
+crates/oxia-dataserver/src/router/service/tests/router_call.rs::test_router_call_between_threads sim: OS threads or a child process
+crates/oxia-dataserver/src/router/stream/tests/streams.rs::test_streams_between_threads sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_closes_in_go_order sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_closes_what_the_shards_share_after_the_ports sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_reports_the_panic_of_a_core sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_reports_the_panic_of_a_task sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_stops_every_core_once_one_stops sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/close.rs::test_server_close_waits_for_the_calls_left sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/metrics.rs::test_server_new_serves_its_metrics sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/metrics.rs::test_server_serves_the_go_metrics sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/options.rs::test_server_new_without_the_checksums sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/options.rs::test_server_reconfigures_log_level sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/options.rs::test_server_start_fills_the_defaults sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/replication.rs::test_server_new_with_replication_rpc_calls_the_followers_through_it sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/replication.rs::test_server_sends_a_snapshot_to_a_follower_behind_the_log sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/replication.rs::test_server_split_as_the_coordinator_drives_it sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/security.rs::test_server_start_authenticates_public_requests sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/security.rs::test_server_start_does_not_authenticate_internal_requests_by_default sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/security.rs::test_server_start_rejects_invalid_auth_options sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/security.rs::test_server_start_serves_tls sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_new_fails_when_snapshots_cannot_be_removed sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_new_fails_when_the_database_dir_is_under_a_file sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_binds_the_cores_to_the_instance_of_the_manifest sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_checks_the_authority_as_its_options_say sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_fails_when_a_core_panics sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_fails_when_compio_fails sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_fails_without_its_manifest sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_releases_what_it_started_on_error sim: OS threads or a child process
+crates/oxia-dataserver/src/server/tests/start.rs::test_server_start_releases_what_it_started_on_startup_error sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_compat_public_rpc_server sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_authenticates_public_requests sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_closes_the_shards_that_led_when_one_fails sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_fails_when_data_dir_is_file sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_fails_when_metrics_port_is_in_use sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_fails_when_shard_has_unsupported_feature sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_fails_when_shard_is_at_last_term sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_fails_when_tls_cert_is_missing sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_new_standalone_releases_what_it_started_on_error sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_public_health_check sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_config_default sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_corrupted_committed_wal_entry sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_leads_every_shard_on_every_core sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_secondary_index_name_validation sim: OS threads or a child process
+crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_sequence_key_validation sim: OS threads or a child process
+crates/oxia-dataserver/src/wal/factory/tests.rs::test_factory_on_file_fs sim: real disk, roble FileFs
+crates/oxia-dataserver/src/wal/log/read/tests.rs::test_wal_read_latency_recorded_once_per_entry sim: process metrics read procfs
+crates/oxia-dataserver/src/wal/log/sync/tests.rs::test_wal_sync_failure_records_no_latency sim: process metrics read procfs
+crates/oxia-dataserver/src/wal/log/tests/golden.rs::test_wal_golden sim: real disk, roble FileFs
+crates/oxia-dataserver/src/wal/log/tests/golden.rs::test_wal_golden_on_file_fs sim: real disk, roble FileFs
+crates/oxia-dataserver/src/wal/log/tests/lifecycle.rs::test_wal_on_file_fs sim: real disk, roble FileFs
+crates/oxia-dataserver/src/wal/log/tests/metrics.rs::test_wal_records_its_metrics sim: process metrics read procfs
+crates/oxia-dataserver/src/wal/log/tests/metrics.rs::test_wal_recovery_failure_unregisters_gauge sim: process metrics read procfs
+crates/oxia-dataserver/src/wal/reader/tests.rs::test_reader_on_file_fs sim: real disk, roble FileFs
+crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_open_logs_index_rebuild sim: logs captured on the test thread
+crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
+crates/oxia-dataserver/src/wal/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
+crates/oxia-dataserver/src/wal/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std
+crates/oxia-grpc-interop/src/tests.rs::test_grpc_go_client_against_rust_server sim: OS threads or a child process
+crates/oxia-grpc-interop/src/tests.rs::test_grpc_go_client_against_rust_server_over_tls sim: OS threads or a child process
+crates/oxia-grpc-interop/src/tests.rs::test_rust_client_against_grpc_go_server sim: OS threads or a child process
+crates/oxia-grpc-interop/src/tests.rs::test_rust_client_against_grpc_go_server_over_tls sim: OS threads or a child process
+crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_polls_where_io_uring_is_refused sim: a child process, on the kernel's io_uring
+crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_probes_io_uring_as_it_starts sim: a child process, on the kernel's io_uring
+crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_returns_the_error_of_compio sim: a child process, out of the kernel's files
+crates/oxia-testing/src/maelstrom/grpc_provider/replicate/tests.rs::test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term sim: a database on the real disk
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_handle_init_skips_messages_before_init sim: OS threads or a child process
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_on_invalid_response_id sim: OS threads or a child process
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_on_malformed_message sim: OS threads or a child process
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_cant_start sim: OS threads or a child process
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_wal_dir_is_data_dir sim: OS threads or a child process
+crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_serves_data_server_until_input_ends sim: OS threads or a child process
+crates/oxia-testing/tests/maelstrom_node.rs::test_oxia_maelstrom_rs_serves_until_input_ends sim: OS threads or a child process

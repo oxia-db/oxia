@@ -202,7 +202,8 @@ compio itself: its scheduler, its clock, its random numbers, and machines, proce
 with their cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio
 is the compio-dst crates, the same release with compio-sim's hooks and the same library
 names, so the code is the same in both builds; the workspace's `Cargo.toml` picks one
-or the other. The simulated build has its own target directory, `target/sim`.
+or the other. The simulated build has its own target directory, `target/sim`, and
+compiles on Linux only: on macOS, the simulated tests need CI or a Linux machine.
 
 - A test whose body runs through `oxia_runtime::dst::test(|runtime| async move { .. })`
   runs once on compio in the normal build, and once per seed in the simulated one, where
@@ -218,11 +219,18 @@ or the other. The simulated build has its own target directory, `target/sim`.
   compio-sim doesn't simulate, is ignored there and says why:
   `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`): a real
   disk (roble's `FileFs`, until roble runs on compio-dst), the server's OS threads or
-  a child process (until the server has a cores seam under the cfg), `block_on_compio`
-  itself, the process metrics read from procfs, logs captured on the test's thread,
-  and what varies across seeds. The tests of the gRPC connection and listener on h2
-  that start real compio are skipped by name (`.github/scripts/rust/sim-skip-h2.txt`):
-  they go with the h2 code.
+  a child process (until the server has a cores seam under the cfg), the kernel's
+  io_uring and limits, the process metrics read from procfs, logs captured on the
+  test's thread, the system's sockets through std and socket2, key pairs read from
+  the real disk, and what varies across seeds. A test that needs machines of their
+  own, as the gRPC connection's with a server that moves or stops answering, is
+  `#[cfg(compio_sim)]`. `Runtime::block_on_compio` called in a simulation starts its
+  runtime on the simulation's world, so its own tests run in each seed.
+  Every test runs in the simulation but those about the real OS by nature, such as
+  the process metrics and real child processes: the ignored tests are listed, with
+  their reasons, in `.github/scripts/rust/sim-ignore-allowlist.txt`, which only
+  shrinks. `just sim-check` fails on a test ignored and not listed, and
+  `just rust-sim-ignores --update` drops the tests that run in the simulation.
 - A test that needs virtual time, as one that sleeps an hour of the log's retention or
   asserts an exact deadline, is simulated only: the normal build skips it (`sim_only`,
   `justfile`), which `just rust-test` and the coverage pass to libtest as `--skip`.
@@ -250,13 +258,12 @@ or the other. The simulated build has its own target directory, `target/sim`.
   nightly run, which searches deep. No test runs fewer seeds than the others: the
   slowest take under a minute of a shard per pull request (`final-status-level` of
   nextest's `sim` profile lists them).
-- Sockets that socket2 or std made aren't simulated until compio-sim 0.3.0, so the
-  servers' own listeners stay out of the simulated tests until then. The simulated
-  cluster of `oxia-testing` (`sim`, built under the cfg only) runs each server as a
-  process of compio-sim on a machine of its own, through `Server::start_on`, on
-  listeners of compio's, which compio-sim simulates; a crash is `process::kill` and the
+- The simulated cluster of `oxia-testing` (`sim`, built under the cfg only) runs each
+  server as a process of compio-sim on a machine of its own, through
+  `Server::start_on`, on listeners of compio's; a crash is `process::kill` and the
   disk's crash; the network's faults are compio-sim's (`net::partition`, `clog`,
-  `add_latency`).
+  `add_latency`). The servers' own listeners, which socket2 makes, aren't in the
+  simulated tests yet: compio-sim simulates such sockets since 0.3.0.
 
 ## 6. Coverage and CI
 
@@ -282,8 +289,8 @@ or the other. The simulated build has its own target directory, `target/sim`.
   run on main posted on its base commit (D43). If that run hasn't posted yet, the job
   waits for it, then fails. The job's compiler is pinned, since the number moves between
   compiler versions.
-  The job runs the tests twice, in the normal build and in the simulated one
-  (`sim_tests`), and a line counts as covered when either runs it: the tests that force
+  The job runs the tests twice, in the normal build and in the simulated one,
+  and a line counts as covered when either runs it: the tests that force
   a failpoint, and the simulated cluster, run in the simulated build only.
 - **Jobs.** A Rust job: format, lint, tests on Linux and macOS, coverage, a short
   simulation with a new seed, the ledger check, and the size and layout of the files

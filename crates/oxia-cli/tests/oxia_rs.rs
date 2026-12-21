@@ -189,6 +189,28 @@ fn test_server_returns_its_errors() {
     }
 }
 
+/// The data server takes the flags beside its configuration file, for what the
+/// file leaves out: here the directories, which it refuses.
+#[test]
+fn test_server_takes_the_flags_beside_its_config_file() {
+    let dir = TempDir::new("server-flags-sconfig");
+    let config = dir.path("dataserver.yaml");
+    std::fs::write(&config, "server: { public: { bindAddress: nowhere } }\n").unwrap();
+    let same = dir.path("same");
+    let out = oxia_rs(&[
+        "server",
+        "--sconfig",
+        &config,
+        "--data-dir",
+        &same,
+        "--wal-dir",
+        &same,
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("are the same directory"), "{stderr}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
@@ -300,6 +322,15 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
         stderr.starts_with("Error: ") && stderr.contains("unknown service"),
         "{stderr}"
     );
+    // A local server is never behind the proxy of the environment
+    for variable in ["HTTPS_PROXY", "HTTP_PROXY"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
+            .args(["health", "--host=127.0.0.1", &port])
+            .env(variable, "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{variable}: {out:?}");
+    }
     server.stop("TERM");
 
     let out = health(&[]);

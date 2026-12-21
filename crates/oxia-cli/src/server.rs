@@ -17,14 +17,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, thread};
 
-use clap::Args;
-use oxia_dataserver::option::Options;
+use clap::{ArgAction, Args};
+use oxia_common::codec;
+use oxia_common::option::Duration as DurationFlag;
+use oxia_common::security::TlsOptions;
+use oxia_dataserver::option::{Options, OptionsError};
 use oxia_dataserver::server::Server;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tokio::sync::watch;
 
 use crate::common::banner::{self, Field};
+use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
 #[derive(Debug, Args)]
@@ -50,33 +54,104 @@ pub(crate) struct Cmd {
     #[arg(long, default_value = "./data/wal")]
     wal_dir: PathBuf,
     /// Whether to sync data in write-ahead-log
-    #[arg(long, default_value_t = true)]
+    #[arg(long, default_value_t = true, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     wal_sync_data: bool,
+    /// Retention time for the entries in the write-ahead-log
+    #[arg(long, default_value = "1h")]
+    wal_retention_time: DurationFlag,
+    /// Retention time for the db notifications to clients
+    #[arg(long, default_value = "1h")]
+    notifications_retention_time: DurationFlag,
     /// Directory where to store data
     #[arg(long, default_value = "./data/db")]
     data_dir: PathBuf,
     /// Max size of the shared DB cache
     #[arg(long, default_value_t = 100)]
     db_cache_size_mb: i64,
-    /// Enable pprof profiler (not supported: accepted for compatibility)
-    #[arg(long)]
-    profile: bool,
+    /// Number of cores that serve the shards. 0 for as many as the CPUs that the process may use
+    #[arg(long, default_value_t = 0)]
+    cores: usize,
+    /// Authentication provider name. supported: oidc
+    #[arg(long, default_value = "")]
+    auth_provider_name: String,
+    // Not a doc comment, where rustdoc wants the URL to be a link
+    #[arg(
+        long,
+        default_value = "",
+        help = r#"Authentication provider params, in JSON, such as {"issuers":{"https://issuer1.com":{"allowedAudiences":"aud1,aud2","userNameClaim":"sub","staticKeyFile":"/path/to/key.pem"}}}"#
+    )]
+    auth_provider_params: String,
+    /// Tls certificate file
+    #[arg(long, default_value = "")]
+    tls_cert_file: String,
+    /// Tls key file
+    #[arg(long, default_value = "")]
+    tls_key_file: String,
+    /// Tls minimum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    tls_min_version: u16,
+    /// Tls maximum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    tls_max_version: u16,
+    /// Tls trusted ca file
+    #[arg(long, default_value = "")]
+    tls_trusted_ca_file: String,
+    /// Tls insecure skip verify
+    #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    tls_insecure_skip_verify: bool,
+    /// Tls client auth
+    #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    tls_client_auth: bool,
+    /// Internal server tls certificate file
+    #[arg(long, default_value = "")]
+    internal_tls_cert_file: String,
+    /// Internal server tls key file
+    #[arg(long, default_value = "")]
+    internal_tls_key_file: String,
+    /// Internal server tls minimum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    internal_tls_min_version: u16,
+    /// Internal server tls maximum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    internal_tls_max_version: u16,
+    /// Internal server tls trusted ca file
+    #[arg(long, default_value = "")]
+    internal_tls_trusted_ca_file: String,
+    /// Internal server tls insecure skip verify
+    #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    internal_tls_insecure_skip_verify: bool,
+    /// Internal server tls client auth
+    #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    internal_tls_client_auth: bool,
+    /// Peer tls certificate file
+    #[arg(long, default_value = "")]
+    peer_tls_cert_file: String,
+    /// Peer tls key file
+    #[arg(long, default_value = "")]
+    peer_tls_key_file: String,
+    /// Peer tls minimum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    peer_tls_min_version: u16,
+    /// Peer tls maximum version
+    #[arg(long, default_value_t = 0, value_parser = parse_tls_version)]
+    peer_tls_max_version: u16,
+    /// Peer tls trusted ca file
+    #[arg(long, default_value = "")]
+    peer_tls_trusted_ca_file: String,
+    /// Peer tls insecure skip verify
+    #[arg(long, default_value_t = false, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    peer_tls_insecure_skip_verify: bool,
+    /// Peer tls server name
+    #[arg(long, default_value = "")]
+    peer_tls_server_name: String,
 }
 
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
     /// banner to the output that `banner` opens, if any.
     pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
-        let options = match &self.sconfig {
-            Some(path) => Options::read(path).map_err(io::Error::other)?,
-            None => {
-                // Checked before the banner, as Go does
-                let mut options = self.options();
-                options.fill_defaults();
-                options.validate().map_err(io::Error::other)?;
-                options
-            }
-        };
+        // Checked before the banner, as Go does
+        let options = self.options().map_err(io::Error::other)?;
         if let Some(out) = banner {
             print_banner(&mut out(), &options);
         }
@@ -99,7 +174,20 @@ impl Cmd {
         server.close().map_err(io::Error::other)
     }
 
-    fn options(&self) -> Options {
+    /// The options of the flags and of the configuration file, which Go reads
+    /// over those of the flags: a flag counts where the file has no value.
+    fn options(&self) -> Result<Options, OptionsError> {
+        let mut options = self.flags();
+        if let Some(path) = &self.sconfig {
+            let flags = std::mem::replace(&mut options, codec::read_yaml(path)?);
+            fill_from_flags(&mut options, flags);
+        }
+        options.fill_defaults();
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn flags(&self) -> Options {
         let mut options = Options::default();
         options
             .server
@@ -118,9 +206,102 @@ impl Cmd {
             .clone_from(&self.metrics_addr);
         options.storage.wal.dir.clone_from(&self.wal_dir);
         options.storage.wal.sync = Some(self.wal_sync_data);
+        options.storage.wal.retention = self.wal_retention_time;
+        options.storage.notification.retention = self.notifications_retention_time;
         options.storage.database.dir.clone_from(&self.data_dir);
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
+        options.server.cores = self.cores;
+        let auth = &mut options.server.public.auth;
+        auth.provider.clone_from(&self.auth_provider_name);
+        auth.provider_params.clone_from(&self.auth_provider_params);
+        options.server.public.tls = TlsOptions {
+            cert_file: self.tls_cert_file.clone(),
+            key_file: self.tls_key_file.clone(),
+            min_version: self.tls_min_version,
+            max_version: self.tls_max_version,
+            trusted_ca_file: self.tls_trusted_ca_file.clone(),
+            insecure_skip_verify: self.tls_insecure_skip_verify,
+            client_auth: self.tls_client_auth,
+            ..TlsOptions::default()
+        };
+        options.server.internal.tls = TlsOptions {
+            cert_file: self.internal_tls_cert_file.clone(),
+            key_file: self.internal_tls_key_file.clone(),
+            min_version: self.internal_tls_min_version,
+            max_version: self.internal_tls_max_version,
+            trusted_ca_file: self.internal_tls_trusted_ca_file.clone(),
+            insecure_skip_verify: self.internal_tls_insecure_skip_verify,
+            client_auth: self.internal_tls_client_auth,
+            ..TlsOptions::default()
+        };
+        options.replication.tls = TlsOptions {
+            cert_file: self.peer_tls_cert_file.clone(),
+            key_file: self.peer_tls_key_file.clone(),
+            min_version: self.peer_tls_min_version,
+            max_version: self.peer_tls_max_version,
+            trusted_ca_file: self.peer_tls_trusted_ca_file.clone(),
+            insecure_skip_verify: self.peer_tls_insecure_skip_verify,
+            server_name: self.peer_tls_server_name.clone(),
+            ..TlsOptions::default()
+        };
         options
+    }
+}
+
+/// Gives `options`, which a configuration file set, the values of `flags` that
+/// the file left out. As for the defaults of the options, those are its zero
+/// values: a flag wins over a `false` of the file too, where Go keeps the
+/// `false`.
+fn fill_from_flags(options: &mut Options, flags: Options) {
+    let (public, internal) = (&mut options.server.public, &mut options.server.internal);
+    fill(&mut public.bind_address, flags.server.public.bind_address);
+    let auth = flags.server.public.auth;
+    fill(&mut public.auth.provider, auth.provider);
+    fill(&mut public.auth.provider_params, auth.provider_params);
+    fill_tls(&mut public.tls, flags.server.public.tls);
+    fill(
+        &mut internal.bind_address,
+        flags.server.internal.bind_address,
+    );
+    fill_tls(&mut internal.tls, flags.server.internal.tls);
+    fill(&mut options.server.cores, flags.server.cores);
+    fill_tls(&mut options.replication.tls, flags.replication.tls);
+    let (wal, database) = (&mut options.storage.wal, &mut options.storage.database);
+    fill(&mut wal.dir, flags.storage.wal.dir);
+    fill(&mut wal.sync, flags.storage.wal.sync);
+    fill(&mut wal.retention, flags.storage.wal.retention);
+    fill(&mut database.dir, flags.storage.database.dir);
+    fill(
+        &mut database.read_cache_size_mb,
+        flags.storage.database.read_cache_size_mb,
+    );
+    fill(
+        &mut options.storage.notification.retention,
+        flags.storage.notification.retention,
+    );
+    fill(
+        &mut options.observability.metric.bind_address,
+        flags.observability.metric.bind_address,
+    );
+}
+
+fn fill_tls(options: &mut TlsOptions, flags: TlsOptions) {
+    fill(&mut options.cert_file, flags.cert_file);
+    fill(&mut options.key_file, flags.key_file);
+    fill(&mut options.min_version, flags.min_version);
+    fill(&mut options.max_version, flags.max_version);
+    fill(&mut options.trusted_ca_file, flags.trusted_ca_file);
+    fill(
+        &mut options.insecure_skip_verify,
+        flags.insecure_skip_verify,
+    );
+    fill(&mut options.server_name, flags.server_name);
+    fill(&mut options.client_auth, flags.client_auth);
+}
+
+fn fill<T: Default + PartialEq>(option: &mut T, flag: T) {
+    if *option == T::default() {
+        *option = flag;
     }
 }
 

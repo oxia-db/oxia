@@ -21,14 +21,14 @@
 //! the Rust code calls have a getter yet.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use oxia_runtime::Runtime;
 
-use crate::rpc::connection::{Connection, ConnectionFailureCallback, Dialer, TcpDialer};
+use crate::rpc::connection::{Connection, ConnectionFailureCallback};
 use crate::rpc::grpc::Status;
 use crate::rpc::metadata::MetadataValueSupplier;
 use crate::security::ClientTlsConfig;
@@ -46,10 +46,11 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// the connections that no call holds.
 pub struct ClientPool {
     runtime: Runtime,
-    connections: Rc<RefCell<HashMap<String, Rc<Connection>>>>,
+    /// Ordered by target, and not hashed: closing the connections wakes their
+    /// tasks in this order, which a simulation must replay.
+    connections: Rc<RefCell<BTreeMap<String, Rc<Connection>>>>,
     tls: Option<ClientTlsConfig>,
     metadata: Option<MetadataValueSupplier>,
-    dialer: Rc<dyn Dialer>,
 }
 
 impl fmt::Debug for ClientPool {
@@ -76,16 +77,7 @@ impl ClientPool {
             connections: Rc::default(),
             tls,
             metadata,
-            dialer: Rc::new(TcpDialer),
         }
-    }
-
-    /// The pool, whose connections reach their servers through `dialer`, in
-    /// place of [`TcpDialer`], as grpc-go's `WithContextDialer`.
-    #[must_use]
-    pub fn with_dialer(mut self, dialer: Rc<dyn Dialer>) -> Self {
-        self.dialer = dialer;
-        self
     }
 
     /// Closes every connection of the pool, as Go's `Close`.
@@ -127,7 +119,6 @@ impl ClientPool {
             self.tls.clone(),
             self.metadata.clone(),
             self.remove_connection_callback(),
-            Rc::clone(&self.dialer),
         )?;
         let mut connections = self.connections.borrow_mut();
         connections.insert(target.to_owned(), Rc::clone(&connection));
@@ -143,7 +134,7 @@ impl ClientPool {
 
 /// Removes the connection to `target` from `connections`, and closes it, as
 /// Go's `removeConnection`.
-fn remove_connection(connections: &Weak<RefCell<HashMap<String, Rc<Connection>>>>, target: &str) {
+fn remove_connection(connections: &Weak<RefCell<BTreeMap<String, Rc<Connection>>>>, target: &str) {
     let Some(connections) = connections.upgrade() else {
         return;
     };

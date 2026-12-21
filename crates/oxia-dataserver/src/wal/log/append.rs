@@ -20,7 +20,7 @@ use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
 use super::Wal;
-use super::log::{release, unique};
+use super::log::unique;
 use crate::wal::readwrite_segment::ReadWriteSegment;
 use crate::wal::{INVALID_OFFSET, WalError};
 
@@ -171,21 +171,28 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
+    /// Opens the next segment for the appends, and leaves `rolled` pending
+    /// until its records are in its file: a sync closes it, or without
+    /// [`Options::sync_data`] the roll-over itself, as Go's does. If that
+    /// fails, or the append is dropped, the next sync closes it.
+    ///
+    /// [`Options::sync_data`]: crate::wal::Options::sync_data
     async fn roll_over(
         &self,
         rolled: Rc<ReadWriteSegment<F>>,
     ) -> Result<Rc<ReadWriteSegment<F>>, WalError> {
         let base_offset = self.state.borrow().last_appended + 1;
         let next = Rc::new(self.open_segment(base_offset, rolled.last_crc()).await?);
-        self.state.borrow_mut().current = Some(next.clone());
-        if self.options.sync_data {
-            self.state.borrow_mut().pending_close.push(rolled);
-            return Ok(next);
+        {
+            let mut state = self.state.borrow_mut();
+            state.current = Some(next.clone());
+            state.pending_close.push(rolled);
         }
-        let synced = rolled.sync_file_if_needed().await;
-        self.read_only().add(rolled.base_offset());
-        let closed = release(rolled).await;
-        synced.and(closed)?;
+        if !self.options.sync_data {
+            let _turn = self.syncs.lock().await;
+            let pending = self.state.borrow().pending_close.clone();
+            self.close_pending(pending).await?;
+        }
         Ok(next)
     }
 }

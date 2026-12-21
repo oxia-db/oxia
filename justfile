@@ -268,7 +268,7 @@ rust-test:
 coverage_ignore := '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/'
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
-# the simulated tests (sim_tests) under `--cfg compio_sim`, writing
+# every test again under `--cfg compio_sim`, writing
 # target/sim/coverage.json: only they reach the failpoints, which a test
 # forces in a simulation, and the simulated cluster. The summary counts a line
 # that either runs.
@@ -277,7 +277,7 @@ rust-coverage:
         --json --output-path target/coverage.json -- {{ sim_only_skips }}
     {{ sim_env }} OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
         cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
-        --json --output-path target/sim/coverage.json -- {{ sim_tests }}
+        --json --output-path target/sim/coverage.json
 
 # Fail when the lines that the two reports of rust-coverage cover are below
 # fail_under %
@@ -295,30 +295,30 @@ rust-check-coverage fail_under="99":
 # with its reason.
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
-# What the simulated runs skip: the tests of the gRPC connection and listener
-# on h2 that start real compio (.github/scripts/rust/sim-skip-h2.txt), which go
-# with the h2 code. Every other test runs under the cfg; one that can't says why
-# with `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`).
-sim_tests := `grep -v '^#' .github/scripts/rust/sim-skip-h2.txt | sed 's/^/--skip /' | tr '\n' ' '`
 
-# The tests that need virtual time, which the normal build skips: those of
-# Oxia's gRPC server and connection on h2 (the files that grpc-compio
-# replaces), and of the router, the WAL and the checksums, that ran on Oxia's
-# own simulator and assert exact times or wait out minutes. They run in
-# sim_tests.
-sim_only := "rpc::grpc_server::grpc_server::tests:: rpc::connection::tests::test_keepalive_ rpc::grpc_server::listener::tests::test_grpc_server_serve_on_ checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim db::notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone db::notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes wal::factory::tests::test_factory_new_wal_trims_until_closed wal::trimmer::tests:: router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
+# The tests that need virtual time, which the normal build skips: those that
+# wait out keep-alive pings, and those of the router, the WAL and the
+# checksums, that ran on Oxia's own simulator and assert exact times or wait
+# out minutes. The simulated runs run them.
+sim_only := "rpc::grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim db::notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone db::notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes wal::factory::tests::test_factory_new_wal_trims_until_closed wal::trimmer::tests:: router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
-# Check the Rust workspace under compio-sim
-sim-check:
+# The tests that the simulated build skips only get fewer: each is listed,
+# with its reason, in .github/scripts/rust/sim-ignore-allowlist.txt, and
+# `--update` drops those that run in the simulation. No build needed.
+rust-sim-ignores *args:
+    .github/scripts/rust/sim-ignores.sh {{ args }}
+
+# Check the Rust workspace under compio-sim, and that it skips no new test
+sim-check: rust-sim-ignores
     {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
 # pull request's CI does: 8, the first twice to check that it replays
 # (OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 checks 8, as main's, and
-# OXIA_SIM_CHECK_DETERMINISM=0 none): those of sim_tests, or those that the
-# arguments filter, e.g. `just sim-test 1000 jitter`
-sim-test seeds="8" *args=sim_tests:
+# OXIA_SIM_CHECK_DETERMINISM=0 none): every test, or those that the arguments
+# filter, e.g. `just sim-test 1000 jitter`
+sim-test seeds="8" *args:
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS=${OXIA_SIM_CHECK_DETERMINISM_SEEDS:-1} \
         cargo test --workspace --locked -- {{ args }}
@@ -337,11 +337,11 @@ sim-archive:
 sim-nextest seeds="8" checked="1" *args="--workspace --locked":
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
-        cargo nextest run --profile sim {{ args }} -- {{ sim_tests }}
+        cargo nextest run --profile sim {{ args }}
 
 # Run `seeds` seeds per test from seed `first`, as the nightly run shards a deep
 # run, e.g. `just sim-shard 4096 1024`
-sim-shard first seeds *args=sim_tests:
+sim-shard first seeds *args:
     {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
         OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
         cargo test --workspace --locked -- {{ args }}

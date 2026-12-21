@@ -377,7 +377,7 @@ struct TestService {
 }
 
 impl Service for TestService {
-    async fn call<'a>(&'a self, call: Call<'a>) -> Status {
+    async fn call(&self, call: Call) -> Status {
         match self.serve(call).await {
             Ok(()) => Status::new(Code::Ok, ""),
             Err(status) => status,
@@ -386,7 +386,7 @@ impl Service for TestService {
 }
 
 impl TestService {
-    async fn serve(&self, call: Call<'_>) -> Result<(), Status> {
+    async fn serve(&self, call: Call) -> Result<(), Status> {
         let method = call.method().to_owned();
         let Call {
             mut requests,
@@ -460,7 +460,7 @@ impl TestService {
     /// Sends the responses that `request` asks for, each after its interval.
     async fn respond(
         &self,
-        responses: &mut Responses<'_>,
+        responses: &mut Responses,
         request: &StreamingOutputCallRequest,
     ) -> Result<(), Status> {
         for parameters in &request.response_parameters {
