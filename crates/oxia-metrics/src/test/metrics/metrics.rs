@@ -21,7 +21,7 @@ use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
@@ -221,7 +221,6 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_prometheus_metrics() {
     let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
     let port = metrics.port();
@@ -247,7 +246,6 @@ fn test_prometheus_metrics() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
@@ -262,7 +260,6 @@ fn test_start_serves_metrics_over_tls() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
@@ -283,7 +280,6 @@ fn test_start_returns_listen_error() {
 /// and the port serves the next ones: in a process of its own, whose logs the
 /// test reads, to wait for the server to be done with each connection.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_closes_connections_in_error() {
     if run_alone("test_start_closes_connections_in_error") {
         return;
@@ -314,7 +310,6 @@ fn test_start_closes_connections_in_error() {
 /// An accept that fails for good stops the serving, which logs it: here on a
 /// socket that doesn't listen.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, on the system's sockets")]
 fn test_accept_loop_stops_when_an_accept_fails_for_good() {
     logging(|| {
         Runtime::block_on_compio(async |runtime| {
@@ -339,7 +334,6 @@ fn test_accept_loop_stops_when_an_accept_fails_for_good() {
 /// start under the lowered limit.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_start_and_accept_when_the_files_run_out() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use socket2::{Domain, Socket, Type};
@@ -386,7 +380,7 @@ fn test_start_and_accept_when_the_files_run_out() {
 /// real process, differs between the runs of a seed.
 #[test]
 fn test_accept_loop_serves_metrics() {
-    dst::test_allowing(PROCFS, |runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let (port, stop, serving) = serve_on_listener(&runtime, None).await;
 
         let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
@@ -406,14 +400,15 @@ fn test_accept_loop_serves_metrics() {
         );
         drop(stop);
         serving.await;
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The accept loop serves the metrics over TLS, with HTTP/1.1 as ALPN's
 /// protocol: in the simulated build, over compio-sim's network.
 #[test]
 fn test_accept_loop_serves_metrics_over_tls() {
-    dst::test_allowing(PROCFS, |runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let dir = TempDir::new("metrics-accept-tls");
         let authority = Authority::new("ca");
         let tls = server_tls(&dir, &authority).unwrap();
@@ -442,7 +437,8 @@ fn test_accept_loop_serves_metrics_over_tls() {
         assert_metrics_head(&metrics);
         drop(stop);
         serving.await;
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The head of the answer to `HEAD /metrics` on `io`.
@@ -463,10 +459,6 @@ fn assert_metrics_head(head: &str) {
     assert!(head.ends_with("connection: close\r\n\r\n"), "{head}");
     assert!(!head.contains("content-length: 0\r\n"), "{head}");
 }
-
-/// What compio-sim lets the tests of the server call on the real machine: the
-/// process metrics read procfs, and the key pairs of TLS are files.
-const PROCFS: &[&str] = &["open", "stat", "mkdir", "read", "write", "unlink", "rename"];
 
 /// Serves the metrics with [`accept_loop`] on a listener of compio's: its port,
 /// the sender that stops it, and the serving.
