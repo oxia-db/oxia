@@ -158,10 +158,6 @@ crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment
 crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
 crates/oxia-dataserver/src/wal/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
 crates/oxia-dataserver/src/wal/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std
-crates/oxia-grpc-interop/src/tests.rs::test_grpc_go_client_against_rust_server sim: OS threads or a child process
-crates/oxia-grpc-interop/src/tests.rs::test_grpc_go_client_against_rust_server_over_tls sim: OS threads or a child process
-crates/oxia-grpc-interop/src/tests.rs::test_rust_client_against_grpc_go_server sim: OS threads or a child process
-crates/oxia-grpc-interop/src/tests.rs::test_rust_client_against_grpc_go_server_over_tls sim: OS threads or a child process
 crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_polls_where_io_uring_is_refused sim: a child process, on the kernel's io_uring
 crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_probes_io_uring_as_it_starts sim: a child process, on the kernel's io_uring
 crates/oxia-runtime/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_returns_the_error_of_compio sim: a child process, out of the kernel's files

@@ -128,13 +128,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - if: env.RUST == 'true'
         uses: Swatinem/rust-cache@v2
-      # The interop tests of gRPC build grpc-go's side
-      # (crates/oxia-grpc-interop/grpcinterop)
-      - if: env.RUST == 'true'
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
-          cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       - if: env.RUST == 'true'
         run: just rust-test
 
@@ -282,10 +275,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: crates/oxia-grpc-interop/grpcinterop/go.mod
-          cache-dependency-path: crates/oxia-grpc-interop/grpcinterop/go.sum
       - name: Run the tests under cargo-llvm-cov
         run: just rust-coverage
       # The coverage of each file, and each line that no test runs, in the
