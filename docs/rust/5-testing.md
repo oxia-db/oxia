@@ -292,8 +292,10 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
 **Until the move ends**, a few unit tests still need the simulation: those that force a
 failpoint (§4) and the tests of `oxia_rt::dst`. Their bodies run through
 `oxia_rt::dst::test`, once per seed (`dst::run` runs a body once, in the first seed).
-Every other unit test runs plain only, on compio, and no test is ignored under the cfg
-(`.github/scripts/rust/sim-ignore-allowlist.txt` stays empty, `just rust-sim-ignores`).
+Every other unit test runs plain only, on compio, and no unit test is ignored under the
+cfg. A scenario is ignored there only while a bug outside Oxia keeps it from passing,
+listed with its reason in `.github/scripts/rust/sim-ignore-allowlist.txt`
+(`just rust-sim-ignores`).
 The simulated runs run the tests of the `sim` profile of `.config/nextest.toml`:
 `oxia-integration` and those few tests. The tests that need machines or virtual time are
 in `oxia-integration` already: the component scenarios of the router (C-HANDSHAKE,

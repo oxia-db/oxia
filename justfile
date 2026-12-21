@@ -320,9 +320,10 @@ sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO
 # reaches no cargo that the plugin runs.
 sim_config := "--config sim/config.toml"
 
-# No test is ignored under the simulated build: the unit tests that don't need
-# it run plain only, and .github/scripts/rust/sim-ignore-allowlist.txt stays
-# empty. No build needed.
+# The simulated build ignores only the tests listed, each with its reason, in
+# .github/scripts/rust/sim-ignore-allowlist.txt: the scenarios that a bug
+# outside Oxia keeps from passing (the unit tests that don't need the
+# simulation run plain only). No build needed.
 rust-sim-ignores *args:
     .github/scripts/rust/sim-ignores.sh {{ args }}
 
