@@ -18,9 +18,10 @@ members = [
     "crates/oxia-cli",
     "crates/oxia-common",
     "crates/oxia-dataserver",
+    "crates/oxia-integration",
+    "crates/oxia-maelstrom",
     "crates/oxia-proto",
     "crates/oxia-rt",
-    "crates/oxia-testing",
 ]
 resolver = "3"
 

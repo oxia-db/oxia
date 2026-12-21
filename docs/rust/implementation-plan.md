@@ -57,7 +57,8 @@ the Go code is gone:
 | `oxia-dataserver` | The data server. The `wal` module, a shard's log ([architecture](2-architecture.md) §4). The `db` module, a shard's database on roble ([architecture](2-architecture.md) §5). Shards with their leader and follower roles, sessions, the cores and their queues, the router, the control thread, the assignments, health, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
-| `oxia-testing` | The simulated cluster and its checkers ([testing](5-testing.md) §5), and the node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+| `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
+| `oxia-integration` | The end-to-end tests on compio-sim: the simulated cluster, its faults and its checkers ([testing](5-testing.md) §5). | No |
 
 The crates follow the top of the Go tree (`common`, `oxiad/dataserver`,
 `oxiad/coordinator`, `cmd`), and inside a crate the modules follow the Go packages, which
@@ -150,7 +151,7 @@ three checkpoints are met. What is met, and what isn't:
   the other. The coordinator, the probes and the load are Go's. Maelstrom's `lin-kv`
   workload passes in CI with partitions on Rust data servers under Go's coordinator
   node (`Maelstrom (rust)`, PR #2129, with the fix of terms of PR #2131), not yet with
-  Go and Rust data servers in one run. `oxia-testing` simulates a cluster of Rust data
+  Go and Rust data servers in one run. `oxia-integration` simulates a cluster of Rust data
   servers on one thread, over a simulated network, driven as Go's coordinator does
   (PR #2108, PR #2112, PR #2115, PR #2126, PR #2127, PR #2128). The checks of the
   properties of `tlaplus/OxiaReplication.tla` on that simulation, and its scenario of
@@ -230,7 +231,7 @@ need only a standalone server pass, with the Rust client and the server in one p
 - The follower role, the leader's replication to its followers, the quorum, terms and
   fencing, truncation.
 - The connections a shard opens, per core ([routing](3-routing.md) §10).
-- The simulation and the Maelstrom node, in `oxia-testing`.
+- The simulation, in `oxia-integration`, and the Maelstrom node, in `oxia-maelstrom`.
 
 **Checkpoint.** A cluster with a Go leader and Rust followers, and one with a Rust
 leader and Go followers, pass the cluster tests, and their checksums agree. Maelstrom's

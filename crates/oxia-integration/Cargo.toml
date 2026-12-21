@@ -13,8 +13,8 @@
 # limitations under the License.
 
 [package]
-name = "oxia-testing"
-description = "The simulated cluster and the Maelstrom node of the Rust data server (not shipped)"
+name = "oxia-integration"
+description = "The end-to-end tests of Oxia on compio-sim: a simulated cluster, built under `--cfg compio_sim` only (not shipped)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,15 +22,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# The node that Maelstrom runs, as Go's oxia-maelstrom
-[[bin]]
-name = "oxia-maelstrom-rs"
-path = "src/main.rs"
-
 [dependencies]
-# The messages in protobuf's JSON mapping, as Go's protojson writes them
-buffa = { workspace = true, features = ["json"] }
-buffa-types = { workspace = true, features = ["json"] }
+buffa.workspace = true
 bytes.workspace = true
 http.workspace = true
 oxia-common.workspace = true
@@ -38,25 +31,11 @@ oxia-dataserver.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble = { workspace = true, features = ["sim"] }
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-tracing.workspace = true
-# The logs of the node, which it writes to stderr: stdout is Maelstrom's
-tracing-subscriber.workspace = true
 
-# The simulated cluster (`sim`), built under `--cfg compio_sim` only: compio-sim's
-# machines, processes and network.
+# compio-sim's machines, processes and network, which the cluster runs on
 [target.'cfg(compio_sim)'.dependencies]
 compio-sim.workspace = true
-
-[build-dependencies]
-buffa-build.workspace = true
-protox.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

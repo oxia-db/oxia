@@ -27,7 +27,7 @@ use super::*;
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         assert_eq!(cluster.len(), 3);
         assert!(!cluster.is_empty());
@@ -50,7 +50,7 @@ fn test_cluster_starts_its_servers_on_the_network() {
 
 #[test]
 fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         cluster.crash(0);
@@ -71,7 +71,7 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
 
 #[test]
 fn test_cluster_start_fails_as_the_server() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.fs(0).fail_at(1);
         let error = cluster.start(0).await.unwrap_err();
@@ -102,7 +102,7 @@ fn test_cluster_start_fails_as_the_server() {
 #[test]
 #[should_panic(expected = "server 0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let _ = cluster.start(0).await;

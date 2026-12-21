@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What tests the Rust data server from outside it, as the Go code has it
-//! beside the server: the node that Maelstrom runs, as `oxiad/maelstrom`, and
-//! the simulation of a cluster on compio-sim, under `--cfg compio_sim`
-//! (docs/rust/5-testing.md).
+//! The node that Maelstrom runs against the Rust data server, as
+//! `oxiad/maelstrom` is in Go (docs/rust/5-testing.md). The simulation of a
+//! cluster is in `oxia-integration`.
 
 pub mod maelstrom;
-#[cfg(compio_sim)]
-pub mod sim;
 
 /// The messages of `replication.proto` and `client.proto`, in protobuf's JSON
 /// mapping, which the Maelstrom nodes exchange.

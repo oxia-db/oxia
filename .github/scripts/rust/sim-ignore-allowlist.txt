@@ -157,14 +157,14 @@ crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment
 crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
 crates/oxia-dataserver/src/wal/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
 crates/oxia-dataserver/src/wal/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std
+crates/oxia-maelstrom/src/maelstrom/grpc_provider/replicate/tests.rs::test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term sim: a database on the real disk
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_handle_init_skips_messages_before_init sim: OS threads or a child process
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_on_invalid_response_id sim: OS threads or a child process
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_on_malformed_message sim: OS threads or a child process
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_cant_start sim: OS threads or a child process
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_wal_dir_is_data_dir sim: OS threads or a child process
+crates/oxia-maelstrom/src/maelstrom/node/tests.rs::test_run_serves_data_server_until_input_ends sim: OS threads or a child process
+crates/oxia-maelstrom/tests/maelstrom_node.rs::test_oxia_maelstrom_rs_serves_until_input_ends sim: OS threads or a child process
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_polls_where_io_uring_is_refused sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_probes_io_uring_as_it_starts sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_returns_the_error_of_compio sim: a child process, out of the kernel's files
-crates/oxia-testing/src/maelstrom/grpc_provider/replicate/tests.rs::test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term sim: a database on the real disk
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_handle_init_skips_messages_before_init sim: OS threads or a child process
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_on_invalid_response_id sim: OS threads or a child process
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_on_malformed_message sim: OS threads or a child process
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_cant_start sim: OS threads or a child process
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_fails_when_data_server_wal_dir_is_data_dir sim: OS threads or a child process
-crates/oxia-testing/src/maelstrom/node/tests.rs::test_run_serves_data_server_until_input_ends sim: OS threads or a child process
-crates/oxia-testing/tests/maelstrom_node.rs::test_oxia_maelstrom_rs_serves_until_input_ends sim: OS threads or a child process

@@ -352,6 +352,6 @@ sim-replay seed *args:
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
-    cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs
+    cargo build --release --locked -p oxia-maelstrom --bin oxia-maelstrom-rs
     mkdir -p bin
     cp target/release/oxia-maelstrom-rs bin/

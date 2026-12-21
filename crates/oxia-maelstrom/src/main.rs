@@ -22,7 +22,7 @@ use std::env;
 use std::io::{self, BufReader};
 use std::process::ExitCode;
 
-use oxia_testing::maelstrom::node;
+use oxia_maelstrom::maelstrom::node;
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt().with_writer(io::stderr).init();

@@ -289,11 +289,11 @@ test that can't run there is ignored with its reason,
 `#[cfg_attr(compio_sim, ignore = "sim: ..")]`, listed in
 `.github/scripts/rust/sim-ignore-allowlist.txt` (`just rust-sim-ignores`), and a test
 that needs virtual time is skipped by the normal build (`sim_only`, `justfile`). The
-simulated cluster is `oxia-testing`'s `sim` module. These go in that order: the
-cluster moves to `oxia-integration`; the failpoints (§4) and the tests that need
-virtual time become plain; CI simulates `oxia-integration` alone and counts the
-coverage of the normal build alone (§6); then each crate's unit tests drop `dst`, and
-`dst`, the allowlist and `sim_only` are deleted.
+simulated cluster is already in `oxia-integration`. The rest goes in that order:
+the failpoints (§4) and the tests that need virtual time become plain; CI simulates
+`oxia-integration` alone and counts the coverage of the normal build alone (§6); then
+each crate's unit tests drop `dst`, and `dst`, the allowlist and `sim_only` are
+deleted.
 
 **The gRPC faults** are interposed in `oxia-common` under the cfg (`rpc::sim_faults`):
 every channel of a `Connection` delays a call or aborts it before it opens (with

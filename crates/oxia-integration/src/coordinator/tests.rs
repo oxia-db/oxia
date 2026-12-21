@@ -20,11 +20,11 @@ use oxia_proto::io::oxia::proto::v1::Status as KvStatus;
 
 use oxia_common::rpc::sim_faults::GrpcFaults;
 
-use crate::sim::{Client, History};
+use crate::{Client, History};
 
 #[test]
 fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         for i in 0..cluster.len() {
             cluster.start(i).await.unwrap();
@@ -60,7 +60,7 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 
 #[test]
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         for i in 0..cluster.len() {
             cluster.start(i).await.unwrap();
@@ -95,7 +95,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
 
 #[test]
 fn test_coordinator_elect_fails_without_a_quorum() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(3, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.elect().await.unwrap_err();
@@ -108,7 +108,7 @@ fn test_coordinator_elect_fails_without_a_quorum() {
 
 #[test]
 fn test_coordinator_add_follower_needs_a_leader() {
-    crate::sim::test(|_| async {
+    crate::test(|_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.add_follower(0).await.unwrap_err();
@@ -135,7 +135,7 @@ const CATCH_UP: Duration = Duration::from_secs(120);
 
 #[test]
 fn test_coordinator_keeps_the_acked_writes_under_grpc_faults() {
-    crate::sim::test(|runtime| async move {
+    crate::test(|runtime| async move {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
         cluster.set_grpc_faults(GrpcFaults::from_env());
         for i in 0..cluster.len() {
