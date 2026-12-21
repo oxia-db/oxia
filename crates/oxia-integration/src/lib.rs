@@ -20,7 +20,12 @@
 //! of its own, which compio-sim simulates; the servers and their clients reach
 //! each other over compio-sim's network, which a test can partition, clog and
 //! slow down (`compio_sim::net`).
+//!
+//! The [`checkers`] are pure logic over a recorded history, with no runtime,
+//! network or simulation: they are built in every build, so their unit tests
+//! run in the plain one.
 
+pub mod checkers;
 #[cfg(compio_sim)]
 mod client;
 #[cfg(compio_sim)]

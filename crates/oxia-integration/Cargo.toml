@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-integration"
-description = "The end-to-end tests of Oxia on compio-sim: a simulated cluster, built under `--cfg compio_sim` only (not shipped)"
+description = "The end-to-end tests of Oxia on compio-sim: a simulated cluster, built under `--cfg compio_sim` only, and the checkers of its histories (not shipped)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
