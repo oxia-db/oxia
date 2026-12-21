@@ -116,6 +116,71 @@ fn test_wal_recover_after_lost_rolled_over_segment() {
     });
 }
 
+/// A crash of the process between a roll-over and the next sync leaves the
+/// segment before the last one short: the entries it had since the last sync
+/// were only in memory. The recovery goes on from it, as from an empty one,
+/// and the log ends at its last entry. Not in the Go tests.
+#[test]
+fn test_wal_recover_after_rolled_over_segment_cut_short() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        append_entries(&wal, 0..5, PAYLOAD).await;
+        for _ in 0..2 {
+            let offset = fill_segment_unsynced(&wal).await;
+            wal.append_async(&entry(offset, PAYLOAD), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(wal.state.borrow().pending_close.len(), 2);
+        // The files keep what was written, and no more
+        drop(wal);
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        assert_eq!(wal.first_offset(), 0);
+        assert_eq!(wal.last_offset(), 4);
+        assert_eq!(list_segments(&fs, Path::new(DIR)).await.unwrap(), [0]);
+        append_entries(&wal, 5..10, "recovered").await;
+        let mut values_after = expected(0..5, PAYLOAD);
+        values_after.extend(expected(5..10, "recovered"));
+        assert_eq!(values(&wal, 0..10).await, values_after);
+        crcs_chain(&wal, 0..10).await;
+        wal.close().await.unwrap();
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        assert_eq!(wal.last_offset(), 9);
+        assert_eq!(values(&wal, 0..10).await, values_after);
+    });
+}
+
+/// An index file older than the records of its segment, as a crash can keep
+/// from before the segment was reopened for writes, makes a whole segment
+/// look short: the recovery rebuilds the index from the records before it
+/// deletes anything. Not in the Go tests.
+#[test]
+fn test_wal_recover_rebuilds_an_index_older_than_its_segment() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        append_entries(&wal, 0..5, PAYLOAD).await;
+        wal.close().await.unwrap();
+        let older = file_bytes(&fs, &idx_path(0)).await;
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        let next = fill_segment(&wal).await;
+        append_entries(&wal, next..next + 5, PAYLOAD).await;
+        wal.close().await.unwrap();
+        create_file(&fs, &idx_path(0), &older).await;
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        assert_eq!(wal.last_offset(), next + 4);
+        assert_eq!(list_segments(&fs, Path::new(DIR)).await.unwrap(), [0, next]);
+        forget_recent(&wal);
+        let mut values_before = expected_entries(0..next);
+        values_before[..5].clone_from_slice(&expected(0..5, PAYLOAD));
+        values_before.extend(expected(next..next + 5, PAYLOAD));
+        assert_eq!(values(&wal, 0..next + 5).await, values_before);
+    });
+}
+
 #[test]
 fn test_wal_recover_logs_discarded_segment() {
     let (mut lost, mut discarded) = (0, 0);
@@ -134,7 +199,7 @@ fn test_wal_recover_logs_discarded_segment() {
                 "WARN oxia_dataserver::wal::readonly_segment: The segment index file is missing or corrupted and the index is being rebuilt. path=wal/{lost}.idxx"
             ),
             format!(
-                "WARN oxia_dataserver::wal::log::recovery: Discarding trailing wal segment that follows a segment with no entries. wal_path=wal base_offset={discarded}"
+                "WARN oxia_dataserver::wal::log::recovery: Discarding trailing wal segment that follows a segment with missing entries. wal_path=wal base_offset={discarded}"
             ),
         ]
     );

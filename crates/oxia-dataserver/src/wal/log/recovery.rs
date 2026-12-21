@@ -26,12 +26,12 @@ impl<F: Fs> Wal<F> {
         let mut segments = list_segments(&self.fs, &self.path).await?;
         let mut last_crc = 0;
         while let [.., previous, last] = segments[..] {
-            match self.read_only().last_crc(previous).await {
+            match self.last_crc_before(previous, last).await {
                 Ok(crc) => {
                     last_crc = crc;
                     break;
                 }
-                Err(WalError::EmptySegment { .. }) => {}
+                Err(WalError::EmptySegment { .. } | WalError::SegmentNotFound { .. }) => {}
                 Err(e) => return Err(e),
             }
             self.discard_trailing_segment(last).await?;
@@ -55,11 +55,30 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
+    /// The CRC of entry `last - 1`, which the first record of the segment of
+    /// `last` chains after: the segment of `previous` ends with it, unless a
+    /// crash cut that segment short. When the index of that segment says it
+    /// is short, the index is rebuilt from the records, and asked again: an
+    /// index file older than the records would say so of a whole segment.
+    async fn last_crc_before(&self, previous: i64, last: i64) -> Result<u32, WalError> {
+        let found = self.read_only().last_crc(last - 1).await;
+        if !matches!(found, Err(WalError::SegmentNotFound { .. })) {
+            return found;
+        }
+        SegmentConfig::try_new(&self.fs, &self.path, previous)
+            .await?
+            .remove_index(&self.fs)
+            .await?;
+        self.read_only().close().await?;
+        self.reopen_read_only().await?;
+        self.read_only().last_crc(last - 1).await
+    }
+
     async fn discard_trailing_segment(&self, base_offset: i64) -> Result<(), WalError> {
         tracing::warn!(
             wal_path = %self.path.display(),
             base_offset,
-            "Discarding trailing wal segment that follows a segment with no entries."
+            "Discarding trailing wal segment that follows a segment with missing entries."
         );
         SegmentConfig::try_new(&self.fs, &self.path, base_offset)
             .await?

@@ -16,7 +16,7 @@ use roble::{Disk, Fs, WriteBuf};
 
 use super::readwrite_segment::ReadWriteSegment;
 use crate::wal::WalError;
-use crate::wal::file_io::{io_error, is_not_found, read_exact};
+use crate::wal::file_io::{io_error, read_exact};
 use crate::wal::segment_config::SCAN_CHUNK;
 
 impl<F: Fs> ReadWriteSegment<F> {
@@ -44,17 +44,7 @@ impl<F: Fs> ReadWriteSegment<F> {
         // so that a crash before the close that writes it again doesn't leave
         // it next to newer records
         if self.config.exists {
-            match self.fs.remove(&self.config.idx_path).await {
-                Ok(()) => {}
-                Err(e) if is_not_found(&e) => {}
-                Err(e) => {
-                    let error = io_error(
-                        "failed to remove stale segment index file",
-                        &self.config.idx_path,
-                    );
-                    return Err(error(e));
-                }
-            }
+            self.config.remove_index(&self.fs).await?;
         }
 
         let mut index = Vec::new();

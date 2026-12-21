@@ -114,8 +114,9 @@ impl<F: Fs> ReadOnlySegments<F> {
         holding(segment, offset)
     }
 
-    pub(super) async fn last_crc(&self, base_offset: i64) -> Result<u32, WalError> {
-        let segment = self.get(base_offset).await?;
+    /// The CRC of the last record of the segment that holds entry `offset`.
+    pub(super) async fn last_crc(&self, offset: i64) -> Result<u32, WalError> {
+        let segment = self.get(offset).await?;
         let last_crc = segment.last_crc();
         release(segment).await?;
         Ok(last_crc)

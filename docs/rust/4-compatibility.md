@@ -339,7 +339,7 @@ operations:
 | Operation | On disk |
 |---|---|
 | Opening an empty directory | A segment `0.txnx`. |
-| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. A last segment with no entry is deleted, and recovery goes on from the one before. |
+| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
 | Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
 | Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
@@ -359,6 +359,19 @@ directory before the first entries it acknowledges after each open of the segmen
 only after the open that creates it: an earlier open may have created it and closed it
 before any sync, as a shard's controllers do when a new term makes a server a
 follower.
+
+**A crash between a roll-over and the next sync** can leave the segment before the
+last one short: its last entry isn't the one just before the last one's first. The Rust
+log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
+The Go log writes them into its mapping, which only a crash of the machine loses. The
+Go recovery then opens the last segment, and counts the missing entries as the log's. The
+Rust recovery deletes the last segment, as when the one before it has no entry, and
+goes on from that one (D22): the syncs close the segments rolled over in order before
+they acknowledge, so none of the deleted entries was acknowledged. When the index file
+of that segment says it is short, the recovery rebuilds the index from the records
+before it deletes anything: an index file older than the records, as a Go server before
+0.17 leaves beside a segment it reopens for writes, would make a whole segment look
+short.
 
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
