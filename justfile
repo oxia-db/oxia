@@ -248,6 +248,16 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
+# Each Go test of a package that has a table in the tests' ledger,
+# crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
+# that it is owed (docs/rust/5-testing.md §2): no build needed. It reads the Go
+# tests with git, at the baseline commit of Cargo.toml, which a shallow clone
+# lacks.
+
+# Check that the tests' ledger has the Go tests of the baseline
+rust-ledger:
+    python3 .github/scripts/rust/ledger.py
+
 # The workspace denies unsafe code and warns on missing docs: -D warnings
 # keeps both from decaying one allow at a time.
 
@@ -348,22 +358,6 @@ sim-shard first seeds *args:
 # Replay one seed of compio-sim, e.g. `just sim-replay 10 test_internal_handshake_from_two_coordinators`
 sim-replay seed *args:
     {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo nextest run --profile sim --workspace --locked {{ args }}
-
-# The tests' ledger, tests/compat/ledger.toml (docs/rust/5-testing.md §2): each
-# Go test of a package that has a table, at the baseline commit of Cargo.toml,
-# has an entry, and each Rust test that it names exists. A Rust test can be in
-# one build only: on Linux alone, under compio-sim alone, or outside it alone.
-# So it lists the tests of the normal and the simulated builds, and runs on
-# Linux only, as the simulated build does. It reads the Go tests with git, at
-# the baseline, which a shallow clone lacks.
-
-# Check the tests' ledger against the Go tests and the Rust tests, on Linux
-rust-ledger:
-    @mkdir -p target/sim
-    cargo test --workspace --locked --no-run --message-format=json-render-diagnostics > target/test-build.json
-    {{ sim_env }} cargo test --workspace --locked --no-run --message-format=json-render-diagnostics \
-        > target/sim/test-build.json
-    python3 .github/scripts/rust/ledger.py target/test-build.json target/sim/test-build.json
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:

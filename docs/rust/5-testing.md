@@ -63,11 +63,9 @@ point a test at a server that is already running.
 - **A ledger.** A file, `crates/oxia-compat/ledger.toml`, lists every Go test function of
   the baseline commit with one of two states: ported, with the name of the Rust
   test, or not applicable, with the reason. CI fails when a Go test of the baseline
-  has no entry in its package's table, nor an `# Owed` comment, and when a Rust test
-  that the ledger names isn't among those that `cargo test -- --list` lists
-  (`just rust-ledger`). Some Rust tests build on Linux alone, some under compio-sim
-  alone and some outside it alone, so the check lists the tests of the normal and the
-  simulated builds, on Linux. It is the test half of following `main`
+  has no entry in its package's table, nor an `# Owed` comment there
+  (`just rust-ledger`), and when a Rust test that the ledger names doesn't exist (a
+  test of `oxia-compat`). It is the test half of following `main`
   ([compatibility](4-compatibility.md) §6): a Go change that adds a test adds a line
   that is owed.
 - **With its source file.** A Go source file and its `_test.go` are ported in one

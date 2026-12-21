@@ -16,8 +16,8 @@
 # baseline (Cargo.toml, workspace.metadata.oxia), each with the Rust test that
 # ports it, or the reason why none does. The tests of a package with no table
 # are still owed. `just rust-ledger` checks that each test of a package with a
-# table has an entry or an # Owed comment there, and that each ported test
-# exists. Benchmarks are not listed.
+# table has an entry or an # Owed comment there, and tests/ledger.rs that each
+# ported test exists. Benchmarks are not listed.
 #
 # One table per Go package, and in it one entry per test:
 #   TestName = { ported = "<path of the Rust test>" }
