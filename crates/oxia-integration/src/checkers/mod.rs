@@ -79,7 +79,7 @@ pub mod history;
 pub mod key_order;
 pub mod kv;
 pub mod notifications;
-// pub mod ranges;
+pub mod ranges;
 // pub mod secondary_index;
 // pub mod sequences;
 pub mod sessions;
