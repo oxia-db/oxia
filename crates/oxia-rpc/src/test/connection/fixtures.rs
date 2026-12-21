@@ -212,17 +212,6 @@ where
     logging(|| Runtime::block_on_compio(test).expect("compio starts"));
 }
 
-/// Runs `test` through [`dst::test`](oxia_rt::dst::test), once per seed on
-/// compio-sim, with the logs written.
-#[cfg(compio_sim)]
-pub(crate) fn simulated<F, Fut>(test: F)
-where
-    F: Fn(Runtime) -> Fut + Sync,
-    Fut: Future<Output = ()>,
-{
-    logging(|| oxia_rt::dst::test(test));
-}
-
 /// Runs `run` with the logs, from the debug level, going nowhere: so that
 /// they are written.
 pub(crate) fn logging<T>(run: impl FnOnce() -> T) -> T {

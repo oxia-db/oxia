@@ -302,11 +302,10 @@ rust-check-coverage fail_under="99":
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
-# The unit tests that need virtual time, which the normal build skips: the one
-# that waits out keep-alive pings, and those of the router that need machines
-# of their own, which move to oxia-integration. The simulated runs run them
+# The unit tests that need virtual time, which the normal build skips: those of
+# the router that need machines of their own, which move to oxia-integration. The simulated runs run them
 # (the `sim` profile of .config/nextest.toml).
-sim_only := "grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers"
+sim_only := "router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
 # No test is ignored under the simulated build: the unit tests that don't need

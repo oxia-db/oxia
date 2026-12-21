@@ -41,5 +41,12 @@ oxia-rt.workspace = true
 roble = { workspace = true, features = ["sim"] }
 tokio = { workspace = true, features = ["sync"] }
 
+# What the tests of the gRPC connections and of the harness call directly: a
+# channel of grpc-compio's, and the logs, written so that their fields run
+[target.'cfg(compio_sim)'.dev-dependencies]
+grpc-compio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
 [lints]
 workspace = true

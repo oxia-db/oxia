@@ -41,9 +41,7 @@ package(oxia-integration)
     | test(=router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go)
   ))
 | (package(oxia-rpc) & (
-    test(/^connection::tests::sim::/)
-    | test(/^sim_faults::tests::/)
-    | test(=grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients)
+    test(/^sim_faults::tests::/)
   ))
 | (package(oxia-rt) & (
     test(/^dst::tests::/)
