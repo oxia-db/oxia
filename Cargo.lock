@@ -435,9 +435,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst"
-version = "0.19.2-dst.3"
+version = "0.19.2-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a299e42e54513dbc57a06e35bbcb8061d75d3805983dcfbf612e1c2a36095dda"
+checksum = "d6d573489574e18e6a3d84fe4e3b00a737e7125d2c2b66d6f1b1297275188fc7"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -451,9 +451,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-driver"
-version = "0.12.6-dst.3"
+version = "0.12.6-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25285c6552460e4dc5fa51a216af1f1f4f08a1a3cf0de9694210b44bbb20fdc3"
+checksum = "60ee020b5c94b6da06b48c3ff28441f4f2e42ab5c574c9956d349855bd3b2c43"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -480,9 +480,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-executor"
-version = "0.1.4-dst.3"
+version = "0.1.4-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be95fb26b809a8ae6fd4da1e70c50389e826dc30b02a3c900e0d65cfcc46009e"
+checksum = "2ef15c1b9600a815d6e8cc4f5b40b876f20fdcc8f67d0e60fc64981280786f07"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -493,9 +493,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-fs"
-version = "0.12.1-dst.3"
+version = "0.12.1-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7438b84d8d3049b34ade9776b54e5e25eb957433526947a77bbf2087787d6b9"
+checksum = "72548e285448bfe822fd44e6d912b3a35cf347a3cbfdac4653d64071ea3ab8fc"
 dependencies = [
  "cfg_aliases",
  "compio-buf",
@@ -512,9 +512,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-io"
-version = "0.10.1-dst.3"
+version = "0.10.1-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ee0adad4264b9121d6cc1c7f4758c4801d5b66287b7907ea0a4115732414cfb"
+checksum = "d66f35d973a7d1c4557b08254e35a11ea31cbc00c84ed84921a3c9e3d211cc99"
 dependencies = [
  "compio-buf",
  "futures-util",
@@ -528,9 +528,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-macros"
-version = "0.2.1-dst.3"
+version = "0.2.1-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eebef8054203a994f3a640571f6216723c689ffcaf711e4aca10dd0d61db525"
+checksum = "a30e32c182fb56b7cbd4880c48c9d2b4fd8b86de3dcf2c649ef38ea2932342dd"
 dependencies = [
  "darling",
  "proc-macro-crate",
@@ -541,9 +541,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-net"
-version = "0.12.5-dst.3"
+version = "0.12.5-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ff320ff070e30dfd1c1b39f2969f05e2f1c31deaf2fe9116a452f0326c9779c"
+checksum = "df4d02152f95da29d07d247cffd4e8906acb7fc95bc3415b324f9be95bf6d879"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -562,9 +562,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-runtime"
-version = "0.12.6-dst.3"
+version = "0.12.6-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92260dc6f174736caf4cc471f5562003f699c3cb385534acb14cd874ba761023"
+checksum = "cda34194c4c31c3635a1293db7cb0930a5dc93ac4e8054368bd3cdc501f47e54"
 dependencies = [
  "compio-buf",
  "compio-dst-driver",
@@ -582,9 +582,9 @@ dependencies = [
 
 [[package]]
 name = "compio-dst-tls"
-version = "0.10.0-dst.3"
+version = "0.10.0-dst.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81d397bd2c88166fa9fc6bef3061deaf1e4393cdb57aa1e2fa4a914e88467f79"
+checksum = "0c1edcd785da1f4bc719e3118ae818f878ad2e6b819b17eaddb96b1691b69e2d"
 dependencies = [
  "compio-buf",
  "compio-dst-io",
@@ -716,9 +716,9 @@ dependencies = [
 
 [[package]]
 name = "compio-sim"
-version = "0.4.0"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30e1faaf4c252664b4a06ed1af3769d73dfb5f28fd6baa3b72d062cdb60e1334"
+checksum = "9cc7dad836978525b7ba2496fb95a6cd72ea91b63f16e533d9cadae97ef3225a"
 dependencies = [
  "compio-dst",
  "compio-sim-buggify",
@@ -729,9 +729,9 @@ dependencies = [
 
 [[package]]
 name = "compio-sim-buggify"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c52fb8df76ff5db03ccf11a2590942dbf69652fecd8075c989b0daf47a2b1c"
+checksum = "91a7917e818f7733f837d045f86d460e8ad59bfb7e4edfc4a9cc7619ed6e543a"
 
 [[package]]
 name = "compio-tls"
@@ -1326,9 +1326,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "545f34755151754a529bcd66b6a9306420a348c73fd4c0d054a3ef3b790de52d"
+checksum = "940cb7f44219750aee973bbeafe6fd0093f84863efc37ac5ec85b4ebbb8bd877"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1361,9 +1361,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio-fault"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3874b4b9c8444bd74be2e3b2f1fb44d64c604233e6f28677a88e5c650480285e"
+checksum = "6c74f931a705463a946bf0fc8192d739df28755de470b32bcffe9276d31e064f"
 dependencies = [
  "grpc-compio",
 ]
