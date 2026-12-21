@@ -368,7 +368,7 @@ fn test_db_checksum_updates_on_write() {
 /// writes have the same checksum.
 #[test]
 fn test_db_checksum_deterministic() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let request = puts(vec![put("a", "1"), put("b", "2"), put("c", "3")]);
         let mut checksums = Vec::new();
         for _ in 0..2 {
@@ -380,7 +380,8 @@ fn test_db_checksum_deterministic() {
             db.close().await.unwrap();
         }
         assert_eq!(checksums[0], checksums[1]);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -433,7 +434,6 @@ fn test_db_stats() {
 /// The statistics don't fail, as Go's: a size that the walk of the files
 /// can't read is 0.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_db_stats_without_the_size_of_the_files() {
     on_disk("db-stats", async |factory, fs| {
         let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))

@@ -91,14 +91,15 @@ pub fn simulate_with_wal(test: impl AsyncFn(Stores) + Send + Sync + 'static) {
     simulate_stores(true, test);
 }
 
-/// Runs `test` through [`dst::test`], on stores that keep a log of their writes
+/// Runs `test` on compio, on stores that keep a log of their writes
 /// if `use_wal`, as [`simulate_with_wal`], or else as [`simulate`].
 pub fn simulate_stores(use_wal: bool, test: impl AsyncFn(Stores) + Send + Sync + 'static) {
     let test = Arc::new(test);
-    dst::test(|runtime| {
+    Runtime::block_on_compio(|runtime| {
         let test = Arc::clone(&test);
         async move { test(Stores::new(runtime, use_wal)).await }
-    });
+    })
+    .expect("compio starts");
 }
 
 impl Stores {
@@ -739,11 +740,12 @@ impl Lcg {
     }
 }
 
-/// Runs `test` once, through [`dst::run`], on stores that keep a log of their
+/// Runs `test` once on compio, on stores that keep a log of their
 /// writes if `use_wal`, and returns what it computes: for a test that compares
 /// the results of several runs.
 pub fn compute<T: 'static>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T + 'static) -> T {
-    dst::run(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
+    Runtime::block_on_compio(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
+        .expect("compio starts")
 }
 
 /// The key of the session `id`.

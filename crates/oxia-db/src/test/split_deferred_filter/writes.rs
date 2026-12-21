@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest, WriteRequestView,
     WriteResponse,
 };
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::super::split_deferred_filter::*;
 use super::fixtures::*;
@@ -259,7 +259,7 @@ fn test_deferred_split_filter_child_write_fails_when_drop_callback_fails() {
 
 #[test]
 fn test_db_set_deferred_split_filter_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=20 {
             let stores = Stores::new(runtime.clone(), true);
@@ -279,5 +279,6 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
             failures += usize::from(result.is_err());
         }
         assert!(failures > 0, "no write failed");
-    });
+    })
+    .expect("compio starts");
 }

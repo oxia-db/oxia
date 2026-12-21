@@ -17,7 +17,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
@@ -82,7 +82,6 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
 
 /// A pass that fails is logged, and the next one runs all the same.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     assert_eq!(
         trimming_interval(Duration::from_millis(1)),
@@ -391,7 +390,7 @@ fn test_notifications_trimmer_trim_notifications_fails_on_client_entry() {
 /// batch fail, the reads of the binary search, and the commit.
 #[test]
 fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         // A key longer than a block of a table, of 16 KiB, and one longer than
         // the cache, of 1 MiB
         let key = vec![b'k'; 20 * 1024];
@@ -441,7 +440,8 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             "(Read)", "(Read)", "(Read)", "(Read)", "(Read)", "(Write)", "(Sync)",
         ];
         assert_eq!(failed_ops, expected);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A pass fails on a key among those of the batches that holds no offset: the

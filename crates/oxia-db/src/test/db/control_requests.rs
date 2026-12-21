@@ -21,7 +21,7 @@ use super::*;
 /// the log of a store that keeps one.
 #[test]
 fn test_db_process_control_request_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         let mut failures = 0;
         for n in 1.. {
@@ -52,7 +52,8 @@ fn test_db_process_control_request_fails_when_write_fails() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A control request that enables a feature that this binary doesn't support

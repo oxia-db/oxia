@@ -79,7 +79,7 @@ fn test_db_secondary_index_name_validation() {
 /// recording it, as a leader that answered the client with the error does.
 #[test]
 fn test_db_rejected_write() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let setup = puts(vec![
             put("a", "a"),
             PutRequest {
@@ -166,7 +166,8 @@ fn test_db_rejected_write() {
             rejecting.close().await.unwrap();
             dropping.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A failure that the request doesn't cause leaves the request to be retried,
@@ -175,7 +176,7 @@ fn test_db_rejected_write() {
 /// damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let failing = FakeCallback {
             on_put: |key| Err(injected_failure(key)),
             ..Default::default()
@@ -228,5 +229,6 @@ fn test_db_failed_write_is_not_rejected() {
             assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{name}");
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }

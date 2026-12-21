@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::tests::poll_now;
@@ -106,7 +106,7 @@ fn test_sequence_waiters_end_in_order() {
 /// waits for a key wakes when a write gives one.
 #[test]
 fn test_sequence_waiter_receives_the_last_key() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
         waiters.updated(b"a", b"a-1");
@@ -122,7 +122,8 @@ fn test_sequence_waiter_receives_the_last_key() {
         runtime.sleep(Duration::from_millis(1)).await;
         waiters.updated(b"a", b"a-5");
         assert_eq!(task.await, b"a-5");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A waiter that the database ended still receives the key that it was
@@ -142,14 +143,15 @@ fn test_sequence_waiter_receives_its_key_once_ended() {
 /// as the channel closes.
 #[test]
 fn test_sequence_waiter_wakes_its_task_when_ended() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
         let task = runtime.spawn(async move { waiter.receive(&mut Vec::new()).await });
         runtime.sleep(Duration::from_millis(1)).await;
         drop(waiters);
         assert!(!task.await);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A waiter whose sequence a write updates during the read of its last key

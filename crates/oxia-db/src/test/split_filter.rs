@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
@@ -222,7 +222,7 @@ fn test_filter_db_for_split_secondary_index_keys_with_separator() {
 /// partition key, is placed by the hash of its key.
 #[test]
 fn test_filter_db_for_split_partitioned_record_internal_keys() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let (left, right) = split_ranges();
         let partition_key = key_in_range("pk-{}", &left);
         let session_id = 5;
@@ -278,12 +278,13 @@ fn test_filter_db_for_split_partitioned_record_internal_keys() {
             assert_eq!(kept, expected);
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_filter_db_for_split_dangling_internal_keys() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let (left, right) = split_ranges();
         let idx_key = index_entry_key("myidx", b"sec", "missing");
         let shadow = shadow_key(1, "missing");
@@ -299,7 +300,8 @@ fn test_filter_db_for_split_dangling_internal_keys() {
             assert!(key_exists(&db, &shadow).await);
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -470,7 +472,7 @@ fn test_filter_db_for_split_chunked_commits() {
 /// changes, as they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_read_failure() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=30 {
             let stores = Stores::new(runtime.clone(), false);
@@ -498,7 +500,8 @@ fn test_filter_db_for_split_read_failure() {
             failures += usize::from(failed);
         }
         assert!(failures > 0, "no read failed");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -554,7 +557,7 @@ fn test_filter_db_for_split_fails_on_corrupted_notification_batch() {
 /// they fit in one chunk.
 #[test]
 fn test_filter_db_for_split_fails_when_storage_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=20 {
             let stores = Stores::new(runtime.clone(), true);
@@ -576,13 +579,14 @@ fn test_filter_db_for_split_fails_when_storage_fails() {
             failures += usize::from(failed);
         }
         assert!(failures > 0, "no commit failed");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A chunk that fails to commit fails the filter.
 #[test]
 fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=20 {
             let stores = Stores::new(runtime.clone(), true);
@@ -600,11 +604,11 @@ fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
             failures += usize::from(result.is_err());
         }
         assert!(failures > 0, "no chunk failed");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_filter_db_for_split_logs() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -633,7 +637,7 @@ fn test_filter_db_for_split_logs() {
 
 #[test]
 fn test_db_set_split_filter_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
@@ -653,7 +657,8 @@ fn test_db_set_split_filter_fails_when_write_fails() {
             failures += usize::from(result.is_err());
         }
         assert!(failures > 0, "no write failed");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Splits the hash space in two halves.

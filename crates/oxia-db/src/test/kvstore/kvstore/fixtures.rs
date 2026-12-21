@@ -34,7 +34,6 @@ use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Tempora
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
-use oxia_rt::dst;
 use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
@@ -64,7 +63,7 @@ pub const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
     crate::tests::logged(|| {
-        dst::run(async move |runtime| {
+        Runtime::block_on_compio(async move |runtime| {
             let fs = SimFs::new();
             let options = FactoryOptions {
                 data_dir: PathBuf::from("data"),
@@ -75,6 +74,7 @@ pub fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
             let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
             test(factory, fs).await
         })
+        .expect("compio starts")
     })
 }
 

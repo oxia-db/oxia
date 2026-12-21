@@ -16,7 +16,7 @@ use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::NewTermOptions;
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::INVALID_OFFSET;
@@ -52,7 +52,7 @@ fn test_db_update_term() {
 /// the Go tests.
 #[test]
 fn test_db_update_term_records() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let cases = [
             (
                 options(false, 0, &[]),
@@ -97,7 +97,8 @@ fn test_db_update_term_records() {
             assert_eq!(db.read_term().await.unwrap(), (12, options), "{json}");
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The features of a term are kept with it: a database that opens again reads
@@ -158,7 +159,7 @@ fn test_db_update_term_survives_crash() {
 /// durable.
 #[test]
 fn test_db_update_term_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let options = options(true, 0, &[]);
         let none = (INVALID_TERM, TermOptions::default());
         let recorded = (5, options.clone());
@@ -207,7 +208,8 @@ fn test_db_update_term_fails_when_write_fails() {
             }
             assert!(failures > 0, "use_wal: {use_wal}");
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A term recorded without options, as the releases before them recorded it,

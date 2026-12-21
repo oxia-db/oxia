@@ -397,7 +397,6 @@ fn test_kv_batch_checksum_chaining() {
 /// methods from the keys they decode to, have the same size and checksum, and
 /// commit. Not in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: reads Go test data through std")]
 fn test_write_batch_go_batches() {
     simulate(async |factory, _| {
         let mut shard = 0;

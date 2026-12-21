@@ -55,9 +55,9 @@ use oxia_proto::proto::{
 use oxia_proto::replication::{
     Feature, KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView,
 };
+use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use oxia_rt::{Runtime, dst};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
@@ -80,4 +80,6 @@ use crate::{
 pub use self::fixtures::*;
 pub use self::golden::decode_key;
 pub use self::golden::{GO_BATCH_FEATURES, go_batches};
-pub use self::harness::{CapturedLogs, OnDisk, dst_test, logged, output};
+#[cfg(compio_sim)]
+pub use self::harness::dst_test;
+pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};

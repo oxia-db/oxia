@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationEntry, NotificationType, PutRequest, WriteRequest, WriteRequestView,
     WriteResponse,
 };
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
@@ -276,7 +276,7 @@ fn test_db_inherited_notifications_child_of_child() {
 
 #[test]
 fn test_db_close_inherited_notifications_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
@@ -306,12 +306,13 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
             failures > 0,
             "no write failed to close the inherited notifications"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_db_process_control_request_fails_when_closing_inherited_notifications_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
@@ -332,7 +333,8 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
             failures += usize::from(result.is_err());
         }
         assert!(failures > 0, "no step failed");
-    });
+    })
+    .expect("compio starts");
 }
 
 fn quarter_keys() -> (Vec<String>, Vec<HashRange>) {
