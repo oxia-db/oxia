@@ -102,28 +102,6 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
     });
 }
 
-/// A connection that the network resets fails its open calls with
-/// `Unavailable`, and the next call dials again.
-#[test]
-fn test_connection_fails_the_call_when_the_connection_resets() {
-    run(|runtime| async move {
-        let server = machine::add("server", machine::add_datacenter());
-        let _process = serve_on(server);
-        let connection = connect(&runtime, &target_of(server));
-        until_answered(&runtime, &connection).await;
-        let stream = connection
-            .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
-            .await
-            .unwrap();
-
-        net::reset(Group::outside(), server);
-
-        let status = stream.recv_msg().await.unwrap_err();
-        assert_eq!(status.code(), Code::Unavailable, "{status}");
-        until_answered(&runtime, &connection).await;
-    });
-}
-
 /// A dial that the server never answers fails with `Unavailable` after
 /// grpc-go's 20 s.
 #[test]

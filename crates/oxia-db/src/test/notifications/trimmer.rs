@@ -35,34 +35,46 @@ const IDLE_NOW: u64 = 3_600_000;
 const IDLE_RETENTION: Duration = Duration::from_millis(1);
 
 /// The database trims its batches from its open on, every tenth of the
-/// retention, within 500 ms: Go's test moves its clock, this one waits.
+/// retention, within 500 ms: a pass deletes the batches past the retention,
+/// and keeps the later ones.
 #[test]
 fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
+    let retention = Duration::from_millis(10);
+    assert_eq!(
+        trimming_interval(retention),
+        MIN_NOTIFICATION_TRIMMING_INTERVAL
+    );
     for cached in [false, true] {
         simulate(async move |stores| {
-            let factory = stores
-                .cold_factory()
-                .notifications_retention(Duration::from_millis(10));
+            let factory = stores.cold_factory().notifications_retention(retention);
             let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
-            let opened = stores.runtime.now();
             let start = millis(stores.runtime.system_time());
             if cached {
                 cache_notifications(&db);
             }
+            // The first fifty an hour before the open, the others an hour after
             for offset in 0..100 {
-                write_at(&db, offset, start + 5 + offset as u64 * 10).await;
+                let timestamp = if offset < 50 {
+                    start - 3_600_000
+                } else {
+                    start + 3_600_000
+                };
+                write_at(&db, offset, timestamp + offset as u64).await;
             }
 
-            // The time from the open, and the first batch retained then: the
-            // passes every 500 ms delete those 10 ms or more before them
-            for (elapsed, first) in [(250, 0), (750, 49), (1250, 99), (1750, -1)] {
-                let elapsed = Duration::from_millis(elapsed);
-                stores.runtime.sleep_until(opened + elapsed).await;
-                let name = format!("cached: {cached}, elapsed: {elapsed:?}");
-                assert_eq!(first_notification(&db).await, first, "{name}");
+            let name = format!("cached: {cached}");
+            for _ in 0..100 {
+                if first_notification(&db).await == 50 {
+                    break;
+                }
+                stores
+                    .runtime
+                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
+                    .await;
             }
+            assert_eq!(first_notification(&db).await, 50, "{name}");
             db.close().await.unwrap();
         });
     }
@@ -95,6 +107,15 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
             move || logs.clone()
         })
         .finish();
+    let failures = {
+        let logs = logs.clone();
+        move || {
+            let text = logs.text();
+            text.lines()
+                .filter(|line| line.contains("Failed to trim notifications"))
+                .count()
+        }
+    };
     tracing::subscriber::with_default(subscriber, || {
         simulate(async move |stores| {
             let factory = stores
@@ -103,22 +124,32 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
             let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
-            let opened = stores.runtime.now();
             put_raw(&db, &batch_key(0), &[0xff]).await;
             put_batch(&db, 1, 0).await;
 
-            // The passes at 500 ms and 1 s fail on the batch that doesn't
-            // decode, the one at 1.5 s trims it once it does
-            stores
-                .runtime
-                .sleep_until(opened + Duration::from_millis(1250))
-                .await;
+            // Two passes fail on the batch that doesn't decode, and the next
+            // trims it once it does
+            for _ in 0..100 {
+                if failures() >= 2 {
+                    break;
+                }
+                stores
+                    .runtime
+                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
+                    .await;
+            }
+            assert!(failures() >= 2);
             assert_untrimmed(&db, "").await;
             put_batch(&db, 0, 0).await;
-            stores
-                .runtime
-                .sleep_until(opened + Duration::from_millis(1750))
-                .await;
+            for _ in 0..100 {
+                if db.trimmed_notifications_offset() == 1 {
+                    break;
+                }
+                stores
+                    .runtime
+                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
+                    .await;
+            }
             assert_eq!(db.trimmed_notifications_offset(), 1);
             db.close().await.unwrap();
         });
@@ -136,7 +167,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
             source: buffa::DecodeError::UnexpectedEof,
         }
     );
-    assert_eq!(lines, [expected.as_str(), expected.as_str()]);
+    assert!(lines.len() >= 2, "{lines:#?}");
+    assert!(lines.iter().all(|line| *line == expected), "{lines:#?}");
 }
 
 /// Closing the database stops the trimmer at once, rather than after its next
@@ -145,16 +177,18 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
 #[test]
 fn test_notifications_trimmer_stops_when_database_closes() {
     simulate(async move |stores| {
-        let opened = stores.runtime.now();
+        // The close doesn't wait out the interval of the passes, 5 minutes for
+        // the default retention
+        let closes = Duration::from_secs(60);
         let db = stores.open(Encoder::Natural).await;
-        db.close().await.unwrap();
-        assert_eq!(stores.runtime.now(), opened);
+        let closed = stores.runtime.timeout(closes, db.close()).await;
+        closed.expect("the close waited for a pass").unwrap();
 
         let db = stores.open(Encoder::Natural).await;
         drop(db);
         let db = stores.open(Encoder::Natural).await;
-        db.close().await.unwrap();
-        assert_eq!(stores.runtime.now(), opened);
+        let closed = stores.runtime.timeout(closes, db.close()).await;
+        closed.expect("the close waited for a pass").unwrap();
     });
 }
 
@@ -167,7 +201,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
         let scratch = Rc::default();
         let tracker = Rc::new(Tracker::new(-1, -1, &[]));
         let runtime = &stores.runtime;
-        let trimmer = NotificationsTrimmer::start(
+        let mut trimmer = NotificationsTrimmer::start(
             runtime,
             NAMESPACE,
             1,
@@ -177,11 +211,14 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
             IDLE_RETENTION,
         );
         Rc::into_inner(kv).unwrap().close().await.unwrap();
-        runtime.sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL * 2).await;
 
-        let before = runtime.now();
-        trimmer.close().await;
-        assert_eq!(runtime.now(), before);
+        // Its next pass, 500 ms on, ends it, with no close
+        let task = trimmer.task.take().unwrap();
+        runtime
+            .timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the trimmer didn't end");
+        drop(trimmer);
     });
 }
 

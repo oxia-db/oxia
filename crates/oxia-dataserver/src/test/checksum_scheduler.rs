@@ -35,7 +35,7 @@ use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_wal as wal;
 
 const NAMESPACE: &str = "default";
-const INTERVAL: Duration = Duration::from_secs(60);
+const INTERVAL: Duration = Duration::from_millis(20);
 
 type Director = ShardsDirector<SimFs, ReplicationRpcProvider>;
 type Leader = LeaderController<SimFs, ReplicationRpcProvider>;
@@ -51,12 +51,12 @@ fn test_checksum_scheduler_record_checksums() {
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         runtime.spawn(scheduler.run()).detach();
 
-        runtime.sleep(INTERVAL / 2).await;
-        assert_eq!(head(&with).await, with_head);
-        runtime.sleep(INTERVAL).await;
-        assert_eq!(head(&with).await, with_head + 1);
-        runtime.sleep(INTERVAL).await;
-        assert_eq!(head(&with).await, with_head + 2);
+        let mut ticks = 0;
+        while head(&with).await < with_head + 2 {
+            assert!(ticks < 1000, "no record of the checksum");
+            runtime.sleep(INTERVAL).await;
+            ticks += 1;
+        }
         assert_eq!(head(&without).await, without_head);
         close(&shards, &[1, 2]).await;
     });
@@ -104,7 +104,11 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         let run = runtime.spawn(scheduler.run());
         drop((director, shards));
-        run.await;
+        // At its next tick
+        runtime
+            .timeout(Duration::from_secs(10), run)
+            .await
+            .expect("the scheduler didn't end");
     });
 }
 

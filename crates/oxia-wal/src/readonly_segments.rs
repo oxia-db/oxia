@@ -40,8 +40,11 @@ pub(super) struct ReadOnlySegments<F: Fs> {
 
 struct State<F: Fs> {
     all: BTreeSet<i64>,
-    open: BTreeMap<i64, (Rc<ReadOnlySegment<F>>, Instant)>,
+    open: OpenSegments<F>,
 }
+
+// The open segments by base offset, with when each was opened.
+type OpenSegments<F> = BTreeMap<i64, (Rc<ReadOnlySegment<F>>, Instant)>;
 
 impl<F: Fs> std::fmt::Debug for ReadOnlySegments<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -108,7 +111,7 @@ impl<F: Fs> ReadOnlySegments<F> {
             state
                 .open
                 .insert(base_offset, (segment.clone(), self.runtime.now()));
-            self.evict(&mut state)
+            evict(&mut state.open, self.runtime.now())
         };
         release_all(evicted).await?;
         holding(segment, offset)
@@ -207,19 +210,20 @@ impl<F: Fs> ReadOnlySegments<F> {
         };
         release_all(open.into_values().map(|(s, _)| s).collect()).await
     }
+}
 
-    fn evict(&self, state: &mut State<F>) -> Vec<Rc<ReadOnlySegment<F>>> {
-        let now = self.runtime.now();
-        let mut evicted = Vec::new();
-        let keys: Vec<i64> = state.open.keys().copied().collect();
-        for key in keys {
-            let expired = now - state.open[&key].1 > MAX_OPEN_TIME;
-            if expired || state.open.len() > MAX_OPEN_SEGMENTS {
-                evicted.extend(state.open.remove(&key).map(|(s, _)| s));
-            }
+// Removes from `open` the segments opened more than MAX_OPEN_TIME before `now`,
+// and the lowest ones past MAX_OPEN_SEGMENTS, and returns them to release.
+fn evict<F: Fs>(open: &mut OpenSegments<F>, now: Instant) -> Vec<Rc<ReadOnlySegment<F>>> {
+    let mut evicted = Vec::new();
+    let keys: Vec<i64> = open.keys().copied().collect();
+    for key in keys {
+        let expired = now - open[&key].1 > MAX_OPEN_TIME;
+        if expired || open.len() > MAX_OPEN_SEGMENTS {
+            evicted.extend(open.remove(&key).map(|(s, _)| s));
         }
-        evicted
     }
+    evicted
 }
 
 fn holding<F: Fs>(

@@ -189,7 +189,8 @@ fn test_stream_that_expires() {
         let (_server, connection) = serve(&runtime).await;
 
         let mut metadata = HeaderMap::new();
-        metadata.insert("grpc-timeout", HeaderValue::from_static("50m"));
+        // Long enough that the stream opens before it ends on a loaded machine
+        metadata.insert("grpc-timeout", HeaderValue::from_static("2S"));
         let stream = connection.new_stream(EXPIRED_CALL, RpcType::BidiStream, metadata, None);
         let stream = stream.await.unwrap();
         // The `grpc-timeout` is the client's deadline too, in grpc-compio

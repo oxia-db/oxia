@@ -173,15 +173,23 @@ fn test_public_router_call_cancels_the_stream_when_the_deadline_passes() {
         let core = Core::new(&runtime, cores, hanging(&runtime, &log));
         core.open(0).await;
         let client = connect(&runtime, core.public(false)).await;
-        let fields = [("grpc-timeout", "2S")];
+        let fields = [("grpc-timeout", "1S")];
         let (response, _send) = start(&client, READ, &fields, &[b"\x08\x00"]).await;
         let (_, (code, _, _)) = answer(response).await;
         assert_eq!(code, (Code::DeadlineExceeded as i32).to_string());
-        runtime.sleep(Duration::from_secs(1)).await;
+        // The shard's stream is canceled once the call ended
+        let mut events = log.take();
+        for _ in 0..1000 {
+            if events.last().is_some_and(|event| event == "cancel") {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+            events.extend(log.take());
+        }
         assert_eq!(
-            log.take(),
+            events,
             [
-                "open Read, deadline Some(2s)",
+                "open Read, deadline Some(1s)",
                 "message",
                 "half-close",
                 "cancel"

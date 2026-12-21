@@ -202,9 +202,24 @@ fn test_read_only_segments_get_evicts_expired_segments() {
         write_segments(&fs, 3).await;
         let group = open(&fs, &runtime).await;
         group.get(0).await.unwrap();
-        runtime.sleep(MAX_OPEN_TIME * 2).await;
         group.get(ENTRIES).await.unwrap();
+
+        // The first was opened two of MAX_OPEN_TIME before the eviction, the
+        // second at its time
+        let now = Instant::default() + MAX_OPEN_TIME * 2;
+        let evicted = {
+            let mut state = group.state.borrow_mut();
+            state.open.get_mut(&0).unwrap().1 = Instant::default();
+            state.open.get_mut(&ENTRIES).unwrap().1 = now;
+            evict(&mut state.open, now)
+        };
+        assert_eq!(
+            evicted.iter().map(|s| s.base_offset()).collect::<Vec<_>>(),
+            [0]
+        );
+        release_all(evicted).await.unwrap();
         assert_eq!(open_segments(&group), [ENTRIES]);
+        group.close().await.unwrap();
     });
 }
 
@@ -228,17 +243,25 @@ fn test_read_only_segments_get_evicts_lowest_segments() {
 fn test_read_only_segments_get_reports_eviction_failure() {
     dst::test(|runtime| async move {
         let fs = SimFs::new();
-        write_segments(&fs, 2).await;
+        write_segments(&fs, 7).await;
         let fs = FaultFs::new(fs, "wal/0.txnx", Fault::Close);
         let group = ReadOnlySegments::open(fs, runtime.clone(), Path::new(DIR))
             .await
             .unwrap();
-        group.get(0).await.unwrap();
-        runtime.sleep(MAX_OPEN_TIME * 2).await;
+        for i in 0..MAX_OPEN_SEGMENTS as i64 {
+            group.get(i * ENTRIES).await.unwrap();
+        }
 
-        let err = group.get(ENTRIES).await.unwrap_err();
+        // One more evicts the lowest, whose release fails
+        let next = MAX_OPEN_SEGMENTS as i64 * ENTRIES;
+        let err = group.get(next).await.unwrap_err();
         assert!(err.to_string().contains(INJECTED), "{err}");
-        assert_eq!(open_segments(&group), [ENTRIES]);
+        assert_eq!(
+            open_segments(&group),
+            (1..=MAX_OPEN_SEGMENTS as i64)
+                .map(|i| i * ENTRIES)
+                .collect::<Vec<_>>()
+        );
         group.close().await.unwrap();
         assert!(open_segments(&group).is_empty());
     });

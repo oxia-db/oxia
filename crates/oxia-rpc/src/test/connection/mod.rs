@@ -20,6 +20,7 @@
 mod calls;
 mod close;
 mod fixtures;
+mod reset;
 #[cfg(compio_sim)]
 mod sim;
 mod tls;

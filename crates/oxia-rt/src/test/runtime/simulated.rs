@@ -121,15 +121,25 @@ fn test_join_handle_drop_cancels_and_detach_runs() {
     dst::test(|rt| async move {
         let ran = Rc::new(Cell::new(0));
         let task = |n| {
-            let (rt, ran) = (rt.clone(), ran.clone());
-            rt.clone().spawn(async move {
-                rt.sleep(TICK).await;
+            let ran = ran.clone();
+            rt.spawn(async move {
+                yield_now().await;
                 ran.set(ran.get() + n);
             })
         };
+        // Spawned first, so it would run before the detached one if its drop
+        // didn't cancel it
         drop(task(1));
         task(10).detach();
-        rt.sleep(2 * TICK).await;
+        for _ in 0..1000 {
+            if ran.get() != 0 {
+                break;
+            }
+            yield_now().await;
+        }
+        for _ in 0..10 {
+            yield_now().await;
+        }
         assert_eq!(ran.get(), 10);
     });
 }
@@ -158,4 +168,18 @@ fn assert_elapsed(elapsed: Duration, expected: Duration) {
     } else {
         assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
     }
+}
+
+// Lets the other tasks of the core run once.
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
 }

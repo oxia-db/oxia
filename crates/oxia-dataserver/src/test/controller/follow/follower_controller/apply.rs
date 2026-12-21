@@ -365,7 +365,7 @@ fn test_follower_crash_after_wal_trim() {
         },
         trimmer: wal::TrimmerOptions {
             retention: Duration::from_secs(3600),
-            check_interval: Duration::from_secs(60),
+            check_interval: Duration::from_millis(10),
         },
     };
     simulate(async move |env| {
@@ -383,7 +383,8 @@ fn test_follower_crash_after_wal_trim() {
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);
         let value = "v".repeat(500);
-        let timestamp = fc.now_millis();
+        // Written two hours ago: past the retention
+        let timestamp = fc.now_millis() - 2 * 3600 * 1000;
         for offset in 0..=20 {
             let key = format!("key-{offset:02}");
             let mut append = add_request(1, offset, &[(&key, &value)], offset - 1);
@@ -391,10 +392,7 @@ fn test_follower_crash_after_wal_trim() {
             stream.add_request(append).await;
         }
         env.eventually(|| fc.commit_offset() == 19).await;
-        assert_eq!(fc.wal.first_offset(), 0);
-
-        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
-        assert_eq!(fc.wal.first_offset(), 19);
+        env.eventually(|| fc.wal.first_offset() == 19).await;
 
         drop(stream);
         let crashed = env.crash(fc);

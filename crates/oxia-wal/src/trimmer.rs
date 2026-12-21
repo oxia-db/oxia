@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::rc::Rc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::Message;
 use oxia_proto::replication::LogEntry;
@@ -101,13 +101,9 @@ impl Trimmer {
         F: Fs + 'static,
         P: CommitOffsetProvider + 'static,
     {
-        let check_interval = if options.check_interval.is_zero() {
-            DEFAULT_CHECK_INTERVAL
-        } else {
-            options.check_interval
-        };
+        let check_interval = check_interval(&options);
         let stop = Rc::new(Notify::new());
-        let trimming = Trimming::new(wal, provider, runtime.clone(), options.retention);
+        let trimming = Trimming::new(wal, provider, options.retention);
         let task = runtime.clone().spawn({
             let stop = stop.clone();
             async move {
@@ -116,7 +112,7 @@ impl Trimmer {
                     .await
                     .is_err()
                 {
-                    if let Err(error) = trimming.trim().await {
+                    if let Err(error) = trimming.trim(runtime.system_time()).await {
                         tracing::error!(
                             wal_path = %trimming.wal.path().display(),
                             %error,
@@ -139,12 +135,11 @@ impl Trimmer {
 pub(super) struct Trimming<F: Fs, P> {
     wal: Rc<Wal<F>>,
     provider: P,
-    runtime: Runtime,
     retention: Duration,
 }
 
 impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
-    pub(super) fn new(wal: Rc<Wal<F>>, provider: P, runtime: Runtime, retention: Duration) -> Self {
+    pub(super) fn new(wal: Rc<Wal<F>>, provider: P, retention: Duration) -> Self {
         let retention = if retention.is_zero() {
             DEFAULT_RETENTION
         } else {
@@ -153,22 +148,17 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
         Trimming {
             wal,
             provider,
-            runtime,
             retention,
         }
     }
 
-    pub(super) async fn trim(&self) -> Result<(), WalError> {
+    pub(super) async fn trim(&self, now: SystemTime) -> Result<(), WalError> {
         let generation = self.wal.generation();
         let last = self.wal.last_offset();
         if last == INVALID_OFFSET {
             return Ok(());
         }
-        let now = self
-            .runtime
-            .system_time()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let cutoff = i128::try_from(now.as_millis()).unwrap_or(i128::MAX)
             - i128::try_from(self.retention.as_millis()).unwrap_or(i128::MAX);
 
@@ -215,6 +205,14 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
         let entry = LogEntry::decode_from_slice(record.payload)
             .map_err(|source| WalError::Decode { offset, source })?;
         Ok(i128::from(entry.timestamp))
+    }
+}
+
+fn check_interval(options: &TrimmerOptions) -> Duration {
+    if options.check_interval.is_zero() {
+        DEFAULT_CHECK_INTERVAL
+    } else {
+        options.check_interval
     }
 }
 
