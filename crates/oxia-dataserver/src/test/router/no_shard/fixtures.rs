@@ -27,7 +27,7 @@ use tracing::Level;
 use crate::router::method::decode_status;
 use crate::router::service::tests::{
     Answer, Client as RouterClient, Core, Response, Sending, Task, answer, connect, drop_call,
-    expected, framed, now_and_then, server_on, serving, spawn_all, start, start_open,
+    expected, framed, server_on, serving, spawn_all, start, start_open,
 };
 use oxia_db::tests::Logs;
 
@@ -62,13 +62,6 @@ pub(super) fn serve_without_the_coordinator(runtime: &Runtime, n: usize) -> (Vec
     let coordinator = tasks.remove(n);
     spawn_all(runtime, tasks);
     (cores, coordinator)
-}
-
-/// Runs the `tasks` of a server as threads that read their inboxes late.
-pub(super) fn spawn_late(runtime: &Runtime, tasks: Vec<Task>) {
-    for task in tasks {
-        runtime.spawn(now_and_then(runtime.clone(), task)).detach();
-    }
 }
 
 /// Lets the server do what it can: the time of a simulation moves once every

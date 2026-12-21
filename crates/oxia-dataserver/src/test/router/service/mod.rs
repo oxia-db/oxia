@@ -26,6 +26,5 @@ pub(crate) use self::fixtures::{
     serving, serving_and_closing, start,
 };
 pub(in crate::router) use self::fixtures::{
-    Core, connect, framed, now_and_then, on_two_threads, pause, server_on, simulate, spawn_all,
-    start_open,
+    Core, connect, framed, on_two_threads, server_on, simulate, spawn_all, start_open,
 };

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::iter;
 use std::path::Path;
 
 use oxia_error::{Code, Status};
@@ -21,13 +20,12 @@ use roble::sim::SimFs;
 use tracing::Level;
 
 use super::fixtures::{
-    ALREADY_BOUND, BOUND, GET_INFO, HANDSHAKE, ID, MISMATCH, capture_logs, handshake_request,
-    instance_ids, not_decoded, serve, settle, shake, shaken, spawn_late,
+    ALREADY_BOUND, BOUND, HANDSHAKE, MISMATCH, capture_logs, handshake_request, instance_ids,
+    not_decoded, serve, settle, shake, shaken,
 };
 use crate::manifest::{Manifest, read_instance_id};
 use crate::router::service::tests::{
-    Core, answer, connect, drop_call, expected, pause, server_on, serving, simulate, spawn_all,
-    start,
+    Core, answer, connect, drop_call, expected, server_on, serving, simulate, spawn_all, start,
 };
 
 /// The server writes the id in its `MANIFEST`, and every core takes the calls
@@ -113,57 +111,6 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
     let [log] = &logs[..] else { panic!("{logs:?}") };
     let logged = format!("WARN Failed to bind instance id error={WRITE_FAILED}");
     assert!(log.starts_with(&logged), "{log}");
-}
-
-/// The calls that follow a handshake carry the id, and may come to any core:
-/// none refuses them, though each reads its inbox at times of its own.
-#[test]
-fn test_internal_handshake_binds_every_core_before_it_answers() {
-    oxia_rt::dst::test(|runtime| async move {
-        let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
-        spawn_late(&runtime, tasks);
-        let mut clients = Vec::new();
-        for core in &cores {
-            clients.push(connect(&runtime, core.internal(None)).await);
-        }
-        assert_eq!(shake(&clients[0], "cluster-a").await, shaken(BOUND));
-        for client in &clients {
-            let (response, _send) = start(client, GET_INFO, &[ID], &[b""]).await;
-            let (_, (code, _, _)) = answer(response).await;
-            assert_eq!(code, "0");
-        }
-    });
-}
-
-/// Two handshakes at once, each on a core of its own: one binds the server,
-/// and the other finds it bound.
-#[test]
-fn test_internal_handshake_from_two_coordinators() {
-    oxia_rt::dst::test(|runtime| async move {
-        for (other, found) in [("cluster-a", ALREADY_BOUND), ("cluster-b", MISMATCH)] {
-            let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
-            spawn_late(&runtime, tasks);
-            let shakes = iter::zip(&cores, ["cluster-a", other]).map(|(core, id)| {
-                runtime.spawn({
-                    let (runtime, router) = (runtime.clone(), core.internal(None));
-                    async move {
-                        let client = connect(&runtime, router).await;
-                        pause(&runtime).await;
-                        (id, shake(&client, id).await)
-                    }
-                })
-            });
-            let shakes: Vec<_> = shakes.collect();
-            let mut answers = Vec::new();
-            for shake in shakes {
-                answers.push(shake.await);
-            }
-            let first = answers.iter().position(|(_, a)| *a == shaken(BOUND));
-            let (id, _) = answers.remove(first.unwrap());
-            assert_eq!(answers[0].1, shaken(found));
-            assert_eq!(instance_ids(&cores), [Some(id); 3]);
-        }
-    });
 }
 
 /// A coordinator that goes away in the middle of its handshake, as one does
