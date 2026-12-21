@@ -48,7 +48,7 @@ order, with its HTTP statuses: more than one `host`, the content type, a malform
 header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
 whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
 ended is followed by a reset with `NO_ERROR`, as grpc-go does. The server is
-grpc-compio's, on `h2`; where it differs, it is because of `h2`:
+grpc-compio's, on `h2`; where it differs, it is because of `h2` or of gRPC C++:
 
 - `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
   any check. grpc-go does so only for `connection`, and lets `te` other than
@@ -56,6 +56,9 @@ grpc-compio's, on `h2`; where it differs, it is because of `h2`:
   through. Clients of gRPC send none of them.
 - The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
   so that a message and its prefix fit in one send of `h2`'s.
+- A request whose head is refused with an HTTP status other than 200, such as a
+  wrong content type or method, is answered after a random pause of 100 ms to 1 s,
+  as gRPC C++ does, where grpc-go answers at once. Clients of gRPC send none of them.
 
 **Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
 such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
@@ -131,10 +134,11 @@ grpc-compio's `Channel`, as the server side is grpc-compio's, and do what grpc-g
 `ClientConn` does with Oxia's options: a target is dialed when a call first needs it,
 and again after its connection broke; `tls://host:port` is dialed with TLS, with the
 system's authorities unless options are given; a dial gives up after 20 s; and the
-connection pings the server once it has read nothing for 10 s, and fails when nothing
-comes within 3 s. Calls fail with grpc-go's codes at the points where grpc-go fails
-them: `UNAVAILABLE` for a connection that can't be dialed or that broke,
-`DEADLINE_EXCEEDED` for a deadline that passed, which resets the call with `CANCEL`,
+connection pings the server once it has read nothing for 10 s, also with no call open
+and for as long as it stays idle, and fails when nothing comes within 3 s. Calls fail
+with grpc-go's codes at the points where grpc-go fails them: `UNAVAILABLE` for a
+connection that can't be dialed or that broke, `DEADLINE_EXCEEDED`
+for a deadline that passed, which resets the call with `CANCEL`,
 and the code of its HTTP status for a response that isn't gRPC's. The texts of the
 statuses are the Rust server's own (D46). A connection makes unary calls and opens
 client, server and bidirectional streams; a message that doesn't decode ends its call

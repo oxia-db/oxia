@@ -54,6 +54,7 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
             endpoint(server.port())
                 .http2_keep_alive_interval(interval)
                 .keep_alive_while_idle(true)
+                .http2_max_pings_without_data(None)
                 .connect_lazy()
         };
 
