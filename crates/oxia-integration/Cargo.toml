@@ -22,24 +22,24 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
-oxia-rpc.workspace = true
-oxia-metrics.workspace = true
-oxia-error.workspace = true
-oxia-config.workspace = true
-oxia-backoff.workspace = true
+# The crate is built under `--cfg compio_sim` only (each module is gated), and so
+# are its dependencies: the plain build compiles none of them.
+[target.'cfg(compio_sim)'.dependencies]
 buffa.workspace = true
 bytes.workspace = true
+# compio-sim's machines, processes and network, which the cluster runs on
+compio-sim.workspace = true
 http.workspace = true
+oxia-backoff.workspace = true
+oxia-config.workspace = true
 oxia-dataserver.workspace = true
+oxia-error.workspace = true
+oxia-metrics.workspace = true
 oxia-proto.workspace = true
+oxia-rpc.workspace = true
 oxia-rt.workspace = true
 roble = { workspace = true, features = ["sim"] }
 tokio = { workspace = true, features = ["sync"] }
-
-# compio-sim's machines, processes and network, which the cluster runs on
-[target.'cfg(compio_sim)'.dependencies]
-compio-sim.workspace = true
 
 [lints]
 workspace = true

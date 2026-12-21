@@ -22,6 +22,8 @@
 //! slow down (`compio_sim::net`).
 
 #[cfg(compio_sim)]
+mod checks;
+#[cfg(compio_sim)]
 mod client;
 #[cfg(compio_sim)]
 mod cluster;
@@ -29,12 +31,18 @@ mod cluster;
 mod coordinator;
 #[cfg(compio_sim)]
 mod history;
+#[cfg(compio_sim)]
+mod runner;
 
+#[cfg(compio_sim)]
+pub use checks::{check_history, wait_caught_up};
 #[cfg(compio_sim)]
 pub use client::Client;
 #[cfg(compio_sim)]
-pub use cluster::{Cluster, REAL_CALLS, test};
+pub use cluster::Cluster;
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
 pub use history::History;
+#[cfg(compio_sim)]
+pub use runner::{REAL_CALLS, scenario, test};

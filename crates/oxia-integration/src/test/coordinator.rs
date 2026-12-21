@@ -18,9 +18,7 @@ use std::time::Duration;
 use super::*;
 use oxia_proto::io::oxia::proto::v1::Status as KvStatus;
 
-use oxia_rpc::sim_faults::GrpcFaults;
-
-use crate::{Client, History};
+use crate::Client;
 
 #[test]
 fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
@@ -121,87 +119,4 @@ fn test_coordinator_add_follower_needs_a_leader() {
         let client = Client::new(&cluster);
         assert_eq!(format!("{client:?}"), "Client { .. }");
     });
-}
-
-/// The rounds of [`test_coordinator_keeps_the_acked_writes_under_grpc_faults`],
-/// each of `PUTS` puts to `KEYS` keys, then a crash of a server.
-const ROUNDS: usize = 4;
-const PUTS: usize = 6;
-const KEYS: u64 = 3;
-
-/// How long the followers have, once the faults stop, to catch up with the
-/// leader.
-const CATCH_UP: Duration = Duration::from_secs(120);
-
-#[test]
-fn test_coordinator_keeps_the_acked_writes_under_grpc_faults() {
-    crate::test(|runtime| async move {
-        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
-        cluster.set_grpc_faults(GrpcFaults::from_env());
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        let coordinator = Coordinator::new(&cluster);
-        let client = Client::new(&cluster);
-        let mut history = History::new();
-        let mut leader = elect_and_add_followers(&coordinator).await;
-        for round in 0..ROUNDS {
-            for n in 0..PUTS {
-                let key = format!("k{}", runtime.random_u64() % KEYS);
-                let value = format!("{round}-{n}");
-                let result = client.write(leader, &key, value.as_bytes()).await;
-                history.record(&key, value.as_bytes(), &result);
-            }
-            let crashed = usize::try_from(runtime.random_u64() % 3).unwrap();
-            cluster.crash(crashed);
-            cluster.start(crashed).await.unwrap();
-            if crashed == leader {
-                leader = elect_and_add_followers(&coordinator).await;
-            } else {
-                coordinator
-                    .add_follower_with_retries(crashed)
-                    .await
-                    .unwrap();
-            }
-        }
-
-        // The faults stop, as a network heals: what the cluster kept is
-        // checked through calls that nothing fails
-        cluster.set_grpc_faults(GrpcFaults::none());
-        assert!(coordinator.leader_serves().await);
-        let head = coordinator.check_status(leader).await.unwrap().head_offset;
-        for i in (0..cluster.len()).filter(|i| *i != leader) {
-            let caught_up = async {
-                while coordinator.check_status(i).await.unwrap().head_offset < head {
-                    runtime.sleep(Duration::from_millis(100)).await;
-                }
-            };
-            let caught_up = runtime.timeout(CATCH_UP, caught_up).await;
-            assert!(
-                caught_up.is_ok(),
-                "follower {i} is behind the leader's {head}"
-            );
-            assert_eq!(coordinator.check_status(i).await.unwrap().head_offset, head);
-        }
-        for key in history.keys() {
-            let read = client.check_get(leader, key).await.unwrap();
-            if let Err(violation) = history.check(key, read.as_ref()) {
-                panic!("{violation}, in {history:?}");
-            }
-        }
-        let (acked, _) = history.counts();
-        assert!(acked > 0, "no put was acknowledged: {history:?}");
-    });
-}
-
-/// Elects a leader, and adds the servers that the election couldn't fence as
-/// followers, as Go's election does.
-async fn elect_and_add_followers(coordinator: &Coordinator<'_>) -> usize {
-    let leader = coordinator.elect_with_retries().await;
-    for i in 0..3 {
-        if i != leader {
-            coordinator.add_follower_with_retries(i).await.unwrap();
-        }
-    }
-    leader
 }
