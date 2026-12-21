@@ -219,3 +219,24 @@ fn test_replicate_client_drop_cancels_the_call() {
         server.close().await;
     });
 }
+
+/// A follower whose port refuses the connection fails the open of each call.
+#[test]
+fn test_replication_rpc_provider_calls_to_a_refused_port() {
+    run(|runtime| async move {
+        let refused = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().to_string()
+        };
+        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+        let request = TruncateRequest {
+            term: 1,
+            ..Default::default()
+        };
+        let status = provider.truncate(&refused, &request).await.unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+        let stream = provider.get_replicate_stream(&refused, DEFAULT_NAMESPACE, 1, 1, &[]);
+        assert!(stream.await.is_err());
+        provider.close().await;
+    });
+}
