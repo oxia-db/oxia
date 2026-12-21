@@ -15,6 +15,7 @@
 use crate::controller::lead::leader_controller::LeaderError;
 use oxia_proto::replication::Feature;
 use oxia_proto::replication::ServingStatus;
+use roble::Fs;
 use tokio::sync::oneshot;
 
 use std::cell::Cell;
@@ -37,9 +38,9 @@ use crate::controller::lead::leader_controller::tests::{
     add_follower, become_leader, capture_logs, freeze, get as get_record, new_term,
     new_term_with_features, read_all, simulate,
 };
-use oxia_db::DbError;
 use oxia_db::tests::{index_key_of, session_of, shadow_of};
 use oxia_db::tests::{notification_batch, read_notifications, text};
+use oxia_db::{Db, DbError};
 
 #[test]
 fn test_leader_controller_deferred_split_filter() {
@@ -398,25 +399,25 @@ fn test_leader_controller_split_child_copies_parent() {
             puts: vec![put(&left[4], None)],
             ..WriteRequest::default()
         };
-        let bytes = next.encode_to_vec();
-        let mut versions = Vec::new();
-        for db in [&parent, &child] {
-            let mut response = WriteResponse::default();
-            db.process_write(
-                WriteRequestView::decode_view(&bytes).unwrap(),
-                head + 1,
-                0,
-                &mut WrapperUpdateCallback::default(),
-                &mut response,
-            )
-            .await
-            .unwrap();
-            versions.push(response.puts[0].version.version_id);
-        }
-        assert_eq!(versions[0], versions[1]);
+        assert_eq!(
+            put_version(&parent, &next, head + 1).await,
+            put_version(&child, &next, head + 1).await
+        );
 
         child.close().await.unwrap();
         drop(parent);
         lc.close().await.unwrap();
     });
+}
+
+/// The version id of the record that `write`, applied at `offset`, puts.
+async fn put_version<F: Fs>(db: &Db<F>, write: &WriteRequest, offset: i64) -> i64 {
+    let bytes = write.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let callback = &mut WrapperUpdateCallback::default();
+    let mut response = WriteResponse::default();
+    db.process_write(view, offset, 0, callback, &mut response)
+        .await
+        .unwrap();
+    response.puts[0].version.version_id
 }

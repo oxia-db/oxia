@@ -23,7 +23,7 @@ use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FreezeShardRequest,
     NewTermOptions, NewTermRequest, RemoveObserverRequest,
 };
-use roble::sim::SimFs;
+use roble::Fs;
 use std::future::pending;
 
 use oxia_db::kvstore::GetBuf;
@@ -45,7 +45,10 @@ use oxia_proto::replication::{
 use oxia_wal::INVALID_OFFSET;
 use std::cell::RefCell;
 
-pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
+pub(crate) async fn new_term<F: Fs + 'static>(
+    lc: &Lc<F>,
+    term: i64,
+) -> Result<NewTermResponse, LeaderError> {
     let request = NewTermRequest {
         shard: SHARD,
         term,
@@ -54,8 +57,8 @@ pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, Lead
     new_term_with(lc, &request).await
 }
 
-pub(super) async fn new_term_with(
-    lc: &Lc,
+pub(super) async fn new_term_with<F: Fs + 'static>(
+    lc: &Lc<F>,
     request: &NewTermRequest,
 ) -> Result<NewTermResponse, LeaderError> {
     let bytes = request.encode_to_vec();
@@ -87,8 +90,8 @@ pub(super) fn become_leader_request(
     }
 }
 
-pub(crate) async fn become_leader(
-    lc: &Lc,
+pub(crate) async fn become_leader<F: Fs + 'static>(
+    lc: &Lc<F>,
     term: i64,
     replication_factor: u32,
     features: &[Feature],
@@ -100,8 +103,8 @@ pub(crate) async fn become_leader(
     become_leader_with(lc, &request).await
 }
 
-pub(super) async fn become_leader_with(
-    lc: &Lc,
+pub(super) async fn become_leader_with<F: Fs + 'static>(
+    lc: &Lc<F>,
     request: &BecomeLeaderRequest,
 ) -> Result<(), LeaderError> {
     let bytes = request.encode_to_vec();
@@ -128,7 +131,7 @@ pub(super) fn head(response: &NewTermResponse) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
-pub(crate) async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
+pub(crate) async fn get<F: Fs>(db: &Db<F>, key: &str) -> GetResponse {
     let request = GetRequest {
         key: key.into(),
         include_value: true,
@@ -138,7 +141,7 @@ pub(crate) async fn get(db: &Db<SimFs>, key: &str) -> GetResponse {
     get_with(db, &request).await
 }
 
-pub(super) async fn get_with(db: &Db<SimFs>, request: &GetRequest) -> GetResponse {
+pub(super) async fn get_with<F: Fs>(db: &Db<F>, request: &GetRequest) -> GetResponse {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();

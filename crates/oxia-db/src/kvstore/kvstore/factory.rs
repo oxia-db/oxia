@@ -220,6 +220,15 @@ impl<F: Fs> Factory<F> {
             .join(format!("shard-{shard}"))
     }
 
+    /// The directory of the snapshots of a shard: those taken of its store, and
+    /// the one being installed.
+    pub(super) fn snapshots_dir(&self, shard: i64) -> PathBuf {
+        self.options
+            .data_dir
+            .join(KEYWORD_NAMESPACE_SNAPSHOTS)
+            .join(format!("shard-{shard}"))
+    }
+
     /// Counts the replacements of the store of `shard` of `namespace` since
     /// the factory was made, as Go's `DatabaseGeneration`: a snapshot loader
     /// made for it, or its deletion. A caller that took a checkpoint compares
@@ -235,8 +244,8 @@ impl<F: Fs> Factory<F> {
     /// Opens the store of a shard, which it creates if there is none, with the
     /// key encoding `key_sorting`, or with its own when that is `None`, as
     /// Go's `NewKV`. A store in another encoding is converted to it, and a
-    /// conversion that stopped before it did is finished or undone
-    /// (`formats`).
+    /// conversion, or the installation of a snapshot, that stopped before it
+    /// did is finished or undone (`formats`).
     ///
     /// # Errors
     ///
@@ -284,11 +293,7 @@ impl<F: Fs> Factory<F> {
                 db,
                 encoder,
                 fs: self.env.fs.clone(),
-                snapshots_dir: self
-                    .options
-                    .data_dir
-                    .join(KEYWORD_NAMESPACE_SNAPSHOTS)
-                    .join(format!("shard-{shard}")),
+                snapshots_dir: self.snapshots_dir(shard),
                 snapshot_counter: Rc::clone(&self.snapshot_counter),
                 generations: Rc::clone(&self.generations),
                 generation_key: generation_key(namespace, shard),
@@ -358,10 +363,10 @@ impl<F: Fs> Factory<F> {
 
 /// Removes the snapshots that a previous run of the server left in
 /// `data_dir`, the directory of the stores, as Go's factory does when it
-/// opens: the files of each. Their directories stay, empty, as roble's
-/// filesystem removes none; a snapshot takes one that holds no file. The
-/// server calls it once, before its cores open their factories, and the cores
-/// share the directory of the snapshots.
+/// opens: the files of each, those that it was installing too. Their
+/// directories stay, empty, as roble's filesystem removes none; a snapshot
+/// takes one that holds no file. The server calls it once, before its cores
+/// open their factories, and the cores share the directory of the snapshots.
 ///
 /// # Errors
 ///

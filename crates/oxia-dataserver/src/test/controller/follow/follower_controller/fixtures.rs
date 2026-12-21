@@ -26,7 +26,6 @@ use oxia_proto::replication::{
     NewTermRequest, SnapshotChunk, TruncateRequest,
 };
 use oxia_rt::JoinHandle;
-use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
@@ -51,7 +50,7 @@ use crate::router::method::{Port, find};
 use crate::router::stream::ShardEnd;
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
 use oxia_db::NoOpCallback;
-use oxia_db::kvstore::tests::{FaultFs, TempDir};
+use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::CapturedLogs;
 #[cfg(compio_sim)]
@@ -66,7 +65,7 @@ pub(super) const SHARD: i64 = 0;
 pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
-pub(super) struct Env<F: Fs = SimFs> {
+pub(super) struct Env<F: Fs = DirFs> {
     pub(super) kv: Rc<Factory<F>>,
     pub(super) leader_kv: Factory<F>,
     pub(super) wal: wal::Factory<F>,
@@ -160,7 +159,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn append_uncommitted_entries(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         count: i64,
     ) {
         let stream = self.append_entries(fc, 1);
@@ -203,7 +202,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) fn append_entries(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         term: i64,
     ) -> ReplicateStream {
         let (caller, end) = self.open_stream(REPLICATE, term);
@@ -216,7 +215,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn install_snapshot(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), FollowerError> {
         let (result, status) = self.install_snapshot_with_status(fc, chunks).await;
@@ -228,26 +227,14 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn install_snapshot_with_status(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         chunks: &[SnapshotChunk],
     ) -> (Result<(), FollowerError>, Status) {
-        let (caller, end) = self.open_stream(SEND_SNAPSHOT, 1);
+        let (caller, end, sender) = self.send_snapshot(chunks);
         let handler = {
             let fc = Rc::clone(fc);
             self.runtime
                 .spawn(async move { fc.install_snapshot(end).await })
-        };
-        let caller = Rc::new(caller);
-        let sender = {
-            let caller = Rc::clone(&caller);
-            let chunks = chunks.to_vec();
-            self.runtime.spawn(async move {
-                for chunk in chunks {
-                    caller.credit().await;
-                    caller.send(Bytes::from(chunk.encode_to_vec()));
-                }
-                caller.half_close();
-            })
         };
         let result = handler.await;
         drop(sender);
@@ -261,6 +248,28 @@ impl<F: Fs + 'static> Env<F> {
                 ToCaller::NotHere(_) => unreachable!("one core"),
             }
         }
+    }
+
+    /// The stream on which a leader sends `chunks`, and the task that sends
+    /// them.
+    pub(super) fn send_snapshot(
+        &self,
+        chunks: &[SnapshotChunk],
+    ) -> (Rc<CallerEnd>, ShardEnd, JoinHandle<()>) {
+        let (caller, end) = self.open_stream(SEND_SNAPSHOT, 1);
+        let caller = Rc::new(caller);
+        let sender = {
+            let caller = Rc::clone(&caller);
+            let chunks = chunks.to_vec();
+            self.runtime.spawn(async move {
+                for chunk in chunks {
+                    caller.credit().await;
+                    caller.send(Bytes::from(chunk.encode_to_vec()));
+                }
+                caller.half_close();
+            })
+        };
+        (caller, end, sender)
     }
 
     pub(super) async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
@@ -319,7 +328,7 @@ impl<F: Fs + 'static> Env<F> {
 
     pub(super) async fn install_split_test_snapshot(
         &self,
-        fc: &Rc<FollowerController<SimFs>>,
+        fc: &Rc<FollowerController<F>>,
         term: i64,
         options: &TermOptions,
     ) {
@@ -409,7 +418,7 @@ impl ReplicateStream {
     }
 }
 
-/// Runs `test` on compio, with an environment on [`SimFs`].
+/// Runs `test` on compio, with an environment on [`DirFs`].
 pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
     logged_test(move |runtime| {
         let test = test.clone();
@@ -419,11 +428,19 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
 
 pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
     let dir = TempDir::new(name);
+    run_on(FaultFs::default(), &dir.0, test)
+}
+
+/// Runs `test` on a runtime of its own, with an environment in `base_dir` of
+/// `fs`, as one life of the process.
+pub(super) fn run_on<F: Fs + 'static, T>(
+    fs: F,
+    base_dir: &Path,
+    test: impl AsyncFnOnce(Env<F>) -> T,
+) -> T {
     oxia_db::tests::logged(|| {
-        Runtime::block_on_compio(async |runtime| {
-            test(Env::new(FaultFs::default(), runtime, &dir.0)).await
-        })
-        .unwrap()
+        Runtime::block_on_compio(async |runtime| test(Env::new(fs, runtime, base_dir)).await)
+            .unwrap()
     })
 }
 
@@ -625,12 +642,12 @@ pub(super) async fn assert_split_test_keys<F: Fs + 'static>(
     }
 }
 
-impl Env<SimFs> {
+impl Env<DirFs> {
     pub(super) fn sim(runtime: Runtime) -> Self {
-        Env::new(SimFs::new(), runtime, Path::new(""))
+        Env::new(DirFs::default(), runtime, Path::new(""))
     }
 
-    pub(super) fn crash(&self, fc: Rc<FollowerController<SimFs>>) -> Crashed {
+    pub(super) fn crash(&self, fc: Rc<FollowerController<DirFs>>) -> Crashed {
         self.fs.crash();
         std::mem::forget(fc);
         Crashed {
@@ -661,13 +678,13 @@ impl Env<SimFs> {
 }
 
 pub(super) struct Crashed {
-    pub(super) kv: Rc<Factory<SimFs>>,
-    pub(super) wal: wal::Factory<SimFs>,
+    pub(super) kv: Rc<Factory<DirFs>>,
+    pub(super) wal: wal::Factory<DirFs>,
     pub(super) runtime: Runtime,
 }
 
 impl Crashed {
-    pub(super) async fn open(&self) -> Rc<FollowerController<SimFs>> {
+    pub(super) async fn open(&self) -> Rc<FollowerController<DirFs>> {
         FollowerController::new(
             Rc::clone(&self.kv),
             &self.wal,

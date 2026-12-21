@@ -52,7 +52,7 @@ pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
+pub(crate) type Lc<F = SimFs> = LeaderController<F, FakeReplicationRpc>;
 
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,

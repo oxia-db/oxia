@@ -33,7 +33,8 @@ use crate::controller::lead::{
 };
 use crate::controller::statemachine::apply_log_entry;
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
-use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
+use oxia_db::kvstore::tests::DirFs;
+use oxia_db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use oxia_db::split_deferred_filter::tests::control;
 use oxia_db::tests::session_of;
 use oxia_db::tests::text;
@@ -358,9 +359,19 @@ pub(super) fn child_observer_request() -> oxia_proto::replication::AddFollowerRe
     }
 }
 
-pub(super) async fn install_split_snapshot(env: &Env) -> (Db<SimFs>, i64) {
-    let mut loader = env
-        .kv
+/// Installs the snapshot that the leader sends as the store of the child, on a
+/// filesystem of its own, which renames directories.
+pub(super) async fn install_split_snapshot(env: &Env) -> (Db<DirFs>, i64) {
+    let kv = Factory::new(
+        StoreEnv::new(DirFs::default(), env.runtime.clone()),
+        FactoryOptions {
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+            ..FactoryOptions::default()
+        },
+    );
+    let mut loader = kv
         .new_snapshot_loader(NAMESPACE, CHILD_SHARD)
         .await
         .unwrap();
@@ -373,9 +384,7 @@ pub(super) async fn install_split_snapshot(env: &Env) -> (Db<SimFs>, i64) {
     }
     loader.complete().await.unwrap();
     loader.close().await.unwrap();
-    let child = Db::open(&env.kv, NAMESPACE, CHILD_SHARD, None)
-        .await
-        .unwrap();
+    let child = Db::open(&kv, NAMESPACE, CHILD_SHARD, None).await.unwrap();
     let (parent_term, _) = child.read_term().await.unwrap();
     let filter = Filter {
         parent_term,
@@ -393,7 +402,7 @@ pub(super) async fn install_split_snapshot(env: &Env) -> (Db<SimFs>, i64) {
     (child, offset)
 }
 
-pub(super) async fn apply_observer_entries(env: &Env, child: &Db<SimFs>, after: i64, last: i64) {
+pub(super) async fn apply_observer_entries(env: &Env, child: &Db<DirFs>, after: i64, last: i64) {
     env.eventually(|| env.rpc.sent("child-leader").contains(&last))
         .await;
     let mut callback = WrapperUpdateCallback::default();

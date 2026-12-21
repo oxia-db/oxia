@@ -319,10 +319,11 @@ bet on small shards.
   one. The conversion of a store to another key encoding renames its directories with
   `Fs::rename`, which renames a directory on disk and not on the simulated filesystem, so
   its tests run on disk; it empties the directories it removes, and takes an empty one for
-  a missing one. The installation of a snapshot waits for them. The snapshots of a
-  previous run are removed with the standard library when the server starts, before its
-  cores open their stores, and the directory of a snapshot that is closed stays, empty,
-  until then. Its `destroy` empties the directory of a store, which Go removes.
+  a missing one. So does the installation of a snapshot, whose tests run on a layer over
+  the simulated filesystem that renames directories ([testing](5-testing.md) §2). The
+  snapshots of a previous run are emptied when the server starts, before its cores open
+  their stores, and their directories stay, as does that of a snapshot that is closed.
+  Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal

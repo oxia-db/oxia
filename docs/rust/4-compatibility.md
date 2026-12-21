@@ -221,8 +221,9 @@ Everything a Go data server keeps, under its two directories:
 |---|---|---|
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
-| `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. | §2.1. |
+| `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. In the Rust server, the backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
+| `<db>/snapshots/shard-<id>/install/` | In the Rust server, a snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -416,16 +417,17 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
-- **Installed** by clearing the log, closing the store, removing the shard's directory,
-  writing each file straight into it, syncing the files, the directory and its parent,
-  and opening it. The answer is the commit offset read from the installed store.
+- **Installed** by clearing the log, closing the store, writing and syncing the files of
+  the new one, and opening it in place of the old one. The answer is the commit offset
+  read from the installed store.
 
 **The installation is made safe against a crash** (D22). The Go server removes the old
-store before it writes the first file of the new one, so a crash in between leaves the
-shard with neither. The Rust server keeps one whole store on disk at every step, and
-makes each step durable before the next one relies on it:
+store before it writes the first file of the new one, straight into its directory, so a
+crash in between leaves the shard with neither. The Rust server keeps one whole store on
+disk at every step, and makes each step durable before the next one relies on it:
 
-1. It writes the new files under `snapshots`, and syncs them and their directory.
+1. It writes the new files in `snapshots/shard-<id>/install`, and syncs them and their
+   directory. It also syncs `<db>`, where the directory of the namespace may be new.
 2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
    directory.
 3. It renames the new store into place, and syncs the directories on both sides of
@@ -434,30 +436,36 @@ makes each step durable before the next one relies on it:
 
 A rename is durable only once its directory is synced. Without the syncs of steps 2
 and 3, a machine crash could keep the removal of the backup and lose the rename that
-replaced it, which leaves no store at all. The tests crash the installation after each
-of these operations, on the simulated disk
-([implementation plan](implementation-plan.md) §3), and check that the shard opens
-with the old store or the new one.
+replaced it, which leaves no store at all. The tests stop the installation at each
+operation on the disk, by a failure, the death of the process and a crash of the
+machine, on the simulated disk ([testing](5-testing.md) §2), and check that the shard
+opens with the old store or the new one. Until step 4, the shard takes the disk of both
+stores, where the Go server needs room for one.
 
-It uses no name the Go server doesn't know: either server clears `snapshots` when it
-starts, and either, when it opens a shard, puts a backup back if the store is missing
-and removes it if the store is there, which the Go server already does for an
+It leaves nothing that the Go server doesn't repair: either server clears `snapshots`
+when it starts, and either, when it opens a shard, puts a backup back if the store is
+missing and removes it if the store is there, which the Go server already does for an
 interrupted conversion (`checkConvertDB`). So after a crash at any point, whichever
 implementation starts next finds the old store or the new one, whole.
 
+**An installation that fails** before it replaces the store leaves the follower with the
+old one and an empty log. Its head is then the store's commit offset, of no term, as with
+a snapshot just installed: the leader streams the entries after it if its log still has
+the next one, and sends the snapshot again otherwise. The Go follower goes on with an
+empty store, which has lost the term too.
+
 **The backup is put back before the key encoding is read.** A shard opened without a
 key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the
-store's marker file (§2.1). The Rust server restores a backup first, so the marker it
-reads is the restored store's. The Go server does it in the other order today
-(`newKVPebble`): with the store missing it finds no marker and takes the hierarchical
-encoding, then restores the backup and converts it. In Go alone that does no harm: the
-only thing that leaves a backup there is an interrupted conversion, and a natural store
+store's marker file (§2.1). Both servers restore a backup first, so the marker they read
+is the restored store's. The Go server did it in the other order before PR #1918
+(`newKVPebble`): with the store missing it found no marker and took the hierarchical
+encoding, then restored the backup and converted it. In Go alone that did no harm: the
+only thing that left a backup there was an interrupted conversion, and a natural store
 is only ever being converted to the hierarchical encoding, which is what the fallback
-picks. The installation above is what makes it wrong: it leaves a natural store under
-the backup name with no conversion under way, and a Go server that opened it this way
-would convert a namespace sorted naturally to the hierarchical encoding. So the scheme
-depends on a fix of that order in the Go release a node downgrades to (§5), with a
-test of this crash followed by a downgrade.
+picked. The installation above is what makes it wrong: it leaves a natural store under
+the backup name with no conversion under way, and a Go server without the fix would
+convert a namespace sorted naturally to the hierarchical encoding. So the scheme depends
+on that fix in the Go release a node downgrades to: it is in none yet (§5).
 
 The files are Pebble's, moved as they are from one node to another. So a snapshot from
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
@@ -655,7 +663,7 @@ any moment, including after a crash:
 - **An interrupted conversion or snapshot.** What one implementation left half done,
   the other finishes or discards as the first would (§2.1, §2.3). For a snapshot left
   between its two renames, that needs the Go server to put a backup back before it
-  reads the key encoding, which it doesn't do yet (§2.3).
+  reads the key encoding, which `main` does since PR #1918, and no release yet (§2.3).
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 

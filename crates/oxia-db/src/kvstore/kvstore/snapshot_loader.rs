@@ -20,18 +20,27 @@ use roble::{Disk, Fs, WriteBuf};
 
 use super::factory::{Factory, database_replaced, generation_key, remove_all};
 use crate::DbError;
+use crate::kvstore::formats::{
+    holds_files, make_db_backup_path, remove_stale_backup, rename_durably,
+};
 
-/// Writes the files of a snapshot that a leader sends, chunk by chunk, in place
-/// of the store of a shard, as Go's `pebbleSnapshotLoader`: the files of a
-/// checkpoint of the leader's store, which roble and Pebble both open.
+/// Installs a snapshot that a leader sends, chunk by chunk, in place of the
+/// store of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
+/// of the leader's store, which roble and Pebble both open.
 ///
-/// The store is removed when the loader is created. Once
-/// [`complete`](Self::complete), its files and the directory are durable: the
-/// leader doesn't send the snapshot again once the follower acknowledged it.
-/// [`close`](Self::close) removes what a loader that didn't complete wrote.
+/// Unlike Go's, which removes the store first, it writes the files under
+/// `snapshots`, and [`complete`](Self::complete) replaces the store with them:
+/// a crash at any point leaves one of the two whole, which the next open of
+/// the shard finds (D22, `docs/rust/4-compatibility.md` §2.3). Once it
+/// completes, the snapshot is durable: the leader doesn't send it again once
+/// the follower acknowledged it. [`close`](Self::close) removes what a loader
+/// that didn't complete wrote.
 pub struct SnapshotLoader<F: Fs> {
     fs: F,
+    /// The directory of the store.
     dir: PathBuf,
+    /// Where the files are written.
+    staged_dir: PathBuf,
     /// The file being written, and the offset of its next chunk.
     file: Option<(F::Disk, u64)>,
     complete: bool,
@@ -49,10 +58,9 @@ impl<F: Fs> fmt::Debug for SnapshotLoader<F> {
 
 impl<F: Fs> Factory<F> {
     /// A loader of a snapshot in place of the store of `shard` of
-    /// `namespace`, as Go's `NewSnapshotLoader`. It removes the files of the
-    /// store, which must be closed: the store is replaced from here on,
-    /// whether or not the snapshot completes. roble's filesystem removes no
-    /// directory: the empty ones stay.
+    /// `namespace`, as Go's `NewSnapshotLoader`. The store must be closed, and
+    /// stay so until the loader is: its generation counts the replacement from
+    /// here on, whether or not the snapshot completes.
     ///
     /// # Errors
     ///
@@ -66,14 +74,19 @@ impl<F: Fs> Factory<F> {
         validate_namespace(namespace)?;
         let fs = self.env.fs.clone();
         let dir = self.database_dir(namespace, shard);
-        // The store is replaced from here on, whether or not the install
-        // completes
+        let staged_dir = self.snapshots_dir(shard).join("install");
         database_replaced(&self.generations, &generation_key(namespace, shard));
-        remove_all(&fs, &dir).await?;
-        fs.mkdir_all(&dir).await?;
+        // What an installation that a crash interrupted left
+        remove_all(&fs, &staged_dir).await?;
+        fs.mkdir_all(&staged_dir).await?;
+        // The first store of the namespace makes its directory, which must
+        // survive a crash too
+        fs.mkdir_all(dir.parent().unwrap_or(Path::new(""))).await?;
+        fs.sync_dir(&self.options.data_dir).await?;
         Ok(SnapshotLoader {
             fs,
             dir,
+            staged_dir,
             file: None,
             complete: false,
         })
@@ -110,7 +123,7 @@ impl<F: Fs> SnapshotLoader<F> {
                     name: name.to_owned(),
                 });
             }
-            let disk = self.fs.create(&self.dir.join(name)).await?;
+            let disk = self.fs.create(&self.staged_dir.join(name)).await?;
             self.file = Some((disk, 0));
         }
         let Some((disk, offset)) = &mut self.file else {
@@ -133,22 +146,38 @@ impl<F: Fs> SnapshotLoader<F> {
         Ok(())
     }
 
-    /// Makes the names of the files durable, and that of the directory of the
-    /// store, which was created again, as Go's `Complete`.
+    /// Replaces the store with the files of the snapshot, as Go's `Complete`
+    /// makes them durable: the store is moved to its backup, and the files to
+    /// its place, before the backup is removed. Each step is durable before
+    /// the next one relies on it. If it fails, or stops, the next open of the
+    /// shard finds the store or the snapshot, whole.
     ///
     /// # Errors
     ///
-    /// [`DbError::Store`]: the filesystem failed.
+    /// - [`DbError::InconsistentSnapshot`]: the last file isn't finished.
+    /// - [`DbError::Store`]: the filesystem failed.
     pub async fn complete(&mut self) -> Result<(), DbError> {
-        self.fs.sync_dir(&self.dir).await?;
-        let parent = self.dir.parent().unwrap_or(Path::new(""));
-        self.fs.sync_dir(parent).await?;
+        if self.file.is_some() {
+            return Err(DbError::InconsistentSnapshot {
+                reason: "last file not finished",
+            });
+        }
+        self.fs.sync_dir(&self.staged_dir).await?;
+        let backup = make_db_backup_path(&self.dir);
+        // With no store in its place, a backup is the store of the shard, and
+        // stays until the snapshot is there
+        if holds_files(&self.fs, &self.dir).await? {
+            remove_stale_backup(&self.fs, &self.dir).await?;
+            rename_durably(&self.fs, &self.dir, &backup).await?;
+        }
+        rename_durably(&self.fs, &self.staged_dir, &self.dir).await?;
+        remove_all(&self.fs, &backup).await?;
         self.complete = true;
         Ok(())
     }
 
     /// Ends the loader, as Go's `Close`: unless it completed, it removes the
-    /// files it wrote.
+    /// files that it wrote.
     ///
     /// # Errors
     ///
@@ -161,7 +190,7 @@ impl<F: Fs> SnapshotLoader<F> {
         if self.complete {
             return Ok(());
         }
-        Ok(remove_all(&self.fs, &self.dir).await?)
+        Ok(remove_all(&self.fs, &self.staged_dir).await?)
     }
 }
 
