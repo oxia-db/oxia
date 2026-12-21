@@ -36,8 +36,8 @@ use super::apply::state_applier;
 use super::database::{DbProvider, close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
-use crate::db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
-use crate::wal::{self, INVALID_OFFSET, Wal};
+use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
+use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 
 /// The failpoint, compio-sim's `buggify!`, that holds the response of an
 /// installed snapshot, for the [`Duration`] that a test forces, before the

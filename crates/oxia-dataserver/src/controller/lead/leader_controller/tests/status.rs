@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 
 use crate::controller::statemachine::tests::control_entry;
-use crate::db::tests::{feature_enable, put, puts};
+use oxia_db::tests::{feature_enable, put, puts};
 
 use super::fixtures::{NAMESPACE, SHARD, simulate};
 use super::requests::{
@@ -27,10 +27,10 @@ use super::requests::{
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
-use crate::db::DbError;
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
+use oxia_db::DbError;
 use oxia_proto::replication::{DeleteShardRequestView, Feature, ServingStatus};
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_leader_controller_is_feature_enabled() {

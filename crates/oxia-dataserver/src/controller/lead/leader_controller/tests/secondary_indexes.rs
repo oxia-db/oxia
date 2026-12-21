@@ -23,7 +23,7 @@ use crate::controller::lead::secondary_indexes::tests::{
     found, get_request, got, scanned, scanned_record,
 };
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
-use crate::db::tests::{index, put, puts};
+use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::{Lc, simulate};
 use super::requests::{delete, indexed_puts, list_with, range_scan_with, read_one, scanned_keys};

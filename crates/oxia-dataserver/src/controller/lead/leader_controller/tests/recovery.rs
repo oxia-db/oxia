@@ -20,18 +20,18 @@ use std::future::ready;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
-use crate::db::tests::{put, puts};
+use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, Lc, for_each_failing_op, simulate};
 use super::requests::{
     add_follower, become_leader, become_leader_request, head, new_term, read_value, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::db::INVALID_TERM;
-use crate::wal::{self, INVALID_OFFSET, WalError};
 use buffa::MessageView;
+use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntry, ServingStatus};
+use oxia_wal::{self as wal, INVALID_OFFSET, WalError};
 
 #[test]
 fn test_leader_controller_crash_after_wal_trim() {

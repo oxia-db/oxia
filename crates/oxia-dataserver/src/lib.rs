@@ -18,8 +18,6 @@
 pub mod assignment;
 mod checksum_scheduler;
 pub mod controller;
-pub mod db;
-pub mod feature;
 mod internal_rpc_server;
 pub mod manifest;
 pub mod option;
@@ -30,10 +28,6 @@ pub mod rpc;
 pub mod server;
 pub mod sharding;
 pub mod standalone;
-pub mod wal;
-
-#[cfg(test)]
-mod tests;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 #[cfg(all(test, not(target_env = "msvc")))]

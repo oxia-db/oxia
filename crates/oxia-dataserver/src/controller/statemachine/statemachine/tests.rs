@@ -32,12 +32,12 @@ use roble::sim::SimFs;
 
 use super::super::proposal;
 use super::*;
-use crate::db::tests::{
+use oxia_db::tests::{
     FAILURE_KEY, FakeCallback, NAMESPACE, delete, feature_enable, get, get_value, poll_now, put,
     puts, read_notifications, simulate, status_of, write_with,
 };
-use crate::db::{INVALID_OFFSET, NoOpCallback, Rejection};
-use crate::wal;
+use oxia_db::{INVALID_OFFSET, NoOpCallback, Rejection};
+use oxia_wal as wal;
 
 /// A write applies as the follower receives it from the leader.
 #[test]

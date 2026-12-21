@@ -26,14 +26,13 @@ use oxia_proto::replication::{
 use roble::sim::SimFs;
 use std::future::pending;
 
-use crate::db::kvstore::GetBuf;
-use crate::db::tests::{Logs, put, puts};
+use oxia_db::kvstore::GetBuf;
+use oxia_db::tests::{Logs, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::db::Db;
-use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
+use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -43,6 +42,7 @@ use oxia_proto::replication::{
     FreezeShardRequestView, FreezeShardResponse, LogEntry, NewTermRequestView, NewTermResponse,
     RemoveObserverRequestView, RemoveObserverResponse,
 };
+use oxia_wal::INVALID_OFFSET;
 use std::cell::RefCell;
 
 pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {

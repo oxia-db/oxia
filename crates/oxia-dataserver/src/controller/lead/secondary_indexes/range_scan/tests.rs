@@ -27,9 +27,9 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
-use crate::db::Db;
-use crate::db::tests::session_of;
-use crate::db::tests::{index, put, puts, simulate, status, text, write_with};
+use oxia_db::Db;
+use oxia_db::tests::session_of;
+use oxia_db::tests::{index, put, puts, simulate, status, text, write_with};
 
 /// A range scan through an index returns the records whose secondary key is
 /// in its range, in the order of their secondary keys, with them, until the

@@ -23,6 +23,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxia-wal.workspace = true
+oxia-db.workspace = true
 oxia-yaml.workspace = true
 oxia-tls.workspace = true
 oxia-rpc.workspace = true
@@ -54,6 +56,8 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+oxia-wal = { workspace = true, features = ["test-util"] }
+oxia-db = { workspace = true, features = ["test-util"] }
 futures-io.workspace = true
 # The client of the tests that call the routers through their gRPC servers
 grpc-compio.workspace = true

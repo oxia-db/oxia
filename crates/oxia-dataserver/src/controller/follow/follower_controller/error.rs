@@ -18,8 +18,8 @@ use oxia_error::{Code, Status};
 use oxia_proto::replication::{Feature, ServingStatus};
 
 use crate::controller::statemachine::StateMachineError;
-use crate::db::DbError;
-use crate::wal::WalError;
+use oxia_db::DbError;
+use oxia_wal::WalError;
 
 pub(super) fn unavailable(
     context: impl Into<String>,

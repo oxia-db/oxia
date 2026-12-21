@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
-use crate::feature::Features;
+use oxia_db as db;
+use oxia_db::feature::Features;
 use oxia_proto::replication::Feature;
 
 use buffa::{Message, MessageView};
@@ -32,14 +32,14 @@ use crate::controller::lead::tests::{
 };
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::tests::{index_key_of, session_of, shadow_of};
+use oxia_db::tests::{index_key_of, session_of, shadow_of};
 use oxia_rt::dst;
 
-use crate::db::tests::{
+use oxia_db::tests::{
     NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,
     put_statuses, puts, simulate, stored_value, text, write_with,
 };
-use crate::db::{Db, filter_db_for_split};
+use oxia_db::{Db, filter_db_for_split};
 
 #[test]
 fn test_split_child_session_created_during_catch_up() {

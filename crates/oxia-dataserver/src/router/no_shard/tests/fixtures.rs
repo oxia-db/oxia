@@ -24,12 +24,12 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tracing::Level;
 
-use crate::db::tests::Logs;
 use crate::router::method::decode_status;
 use crate::router::service::tests::{
     Answer, Client as RouterClient, Core, Response, Sending, Task, answer, connect, drop_call,
     expected, framed, now_and_then, server_on, serving, spawn_all, start, start_open,
 };
+use oxia_db::tests::Logs;
 
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";

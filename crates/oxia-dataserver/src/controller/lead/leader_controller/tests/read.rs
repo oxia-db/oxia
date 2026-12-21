@@ -23,7 +23,7 @@ use oxia_rt::allocation::allocated_bytes;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::db::tests::{get_value, poll_now, put, puts};
+use oxia_db::tests::{get_value, poll_now, put, puts};
 
 use super::fixtures::{Env, Lc, SHARD, simulate};
 use super::requests::{
@@ -31,12 +31,12 @@ use super::requests::{
     range_scan_with, read_all, read_one, scanned_keys, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::db::DbError;
-use crate::db::kvstore::GetBuf;
-use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
+use oxia_db::DbError;
+use oxia_db::kvstore::GetBuf;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_rt::JoinHandle;
+use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;

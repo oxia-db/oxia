@@ -17,8 +17,8 @@ use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
-use crate::db::{INVALID_TERM, TermOptions};
-use crate::wal::INVALID_OFFSET;
+use oxia_db::{INVALID_TERM, TermOptions};
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_follower_duplicate_entry_ack_after_reconnect() {

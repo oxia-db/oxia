@@ -38,10 +38,10 @@ use oxia_tls::TlsOptions;
 use roble::FileFs;
 
 use super::*;
-use crate::db::kvstore::{self, StoreEnv};
-use crate::db::{Db, NoOpCallback, TermOptions};
-use crate::tests::OnDisk;
-use crate::wal::codec::Codec;
+use oxia_db::kvstore::{self, StoreEnv};
+use oxia_db::tests::OnDisk;
+use oxia_db::{Db, NoOpCallback, TermOptions};
+use oxia_wal::codec::Codec;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";

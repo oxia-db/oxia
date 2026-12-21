@@ -15,19 +15,19 @@
 //! What the writes do to the sessions: the shadow keys of the ephemeral records, and the
 //! end of a session when its key is deleted.
 
-use crate::feature::Features;
+use oxia_db::feature::Features;
 use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::db::kvstore::WriteBatch;
-use crate::db::session_keys::delete_shadow_key;
-use crate::db::{self, Notifications, decode_record};
+use oxia_db::kvstore::WriteBatch;
+use oxia_db::session_keys::delete_shadow_key;
+use oxia_db::{self as db, Notifications, decode_record};
 
-use crate::db::index_keys::delete_entries;
-use crate::db::session_keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
+use oxia_db::index_keys::delete_entries;
+use oxia_db::session_keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
 
 /// Writes to `batch` what the put of `key` does to the sessions: an ephemeral
 /// put fails with SESSION_DOES_NOT_EXIST unless its session exists, and

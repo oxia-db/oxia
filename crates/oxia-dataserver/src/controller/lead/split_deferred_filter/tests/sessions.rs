@@ -19,8 +19,8 @@ use super::fixtures::{
     stored,
 };
 use crate::controller::lead::leader_controller::tests::simulate;
-use crate::db::tests::session_of;
-use crate::db::tests::{notification_batch, text};
+use oxia_db::tests::session_of;
+use oxia_db::tests::{notification_batch, text};
 
 #[test]
 fn test_session_delete_deferred_split_filter_notifications() {

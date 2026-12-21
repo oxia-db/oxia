@@ -30,7 +30,7 @@ use super::log::write_entry_value;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::Wal;
+use oxia_wal::Wal;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -48,7 +48,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   applies it.
     /// - Those of the log.
     ///
-    /// [`DbError::WriteRejected`]: crate::db::DbError::WriteRejected
+    /// [`DbError::WriteRejected`]: oxia_db::DbError::WriteRejected
     pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, LeaderError> {
         self.propose_write(request).await?.await
     }

@@ -143,8 +143,8 @@ where
 ///
 /// A fixture that wraps the closure of the test is generic over it, so the
 /// type of the fixture's closure holds the test's as its last closure argument:
-/// `db::tests::get::test_get` for `oxia_dataserver::db::tests::simulate<(),
-/// oxia_dataserver::db::tests::get::test_get::{{closure}}>::{{closure}}`.
+/// `db::tests::get::test_get` for `oxia_db::tests::simulate<(),
+/// oxia_db::tests::get::test_get::{{closure}}>::{{closure}}`.
 #[cfg_attr(not(any(test, compio_sim)), expect(dead_code))]
 fn test_name<F>() -> &'static str {
     closure_path(std::any::type_name::<F>())

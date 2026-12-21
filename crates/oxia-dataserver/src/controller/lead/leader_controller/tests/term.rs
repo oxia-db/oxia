@@ -21,8 +21,8 @@ use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 use std::future::ready;
 
 use crate::controller::statemachine::tests::{control_entry, write_entry};
-use crate::db::tests::shadow_of;
-use crate::db::tests::{feature_enable, get_value, put, put_raw, puts};
+use oxia_db::tests::shadow_of;
+use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{
@@ -33,12 +33,12 @@ use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::controller::statemachine::StateMachineError;
-use crate::db::{Db, DbError, INVALID_TERM};
-use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
+use oxia_db::{Db, DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
 use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntryView, ServingStatus};
+use oxia_wal::INVALID_OFFSET;
 use tokio::sync::oneshot;
 
 #[test]

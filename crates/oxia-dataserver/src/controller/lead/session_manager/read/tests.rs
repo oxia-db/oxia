@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
+use oxia_db as db;
 use std::time::Duration;
 
 use buffa::Message;
@@ -24,11 +24,9 @@ use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::session_manager::manager::*;
 use crate::controller::lead::session_manager::tests::*;
-use crate::db::Db;
-use crate::db::tests::{
-    NAMESPACE, compute, put, put_raw, put_statuses, puts, simulate, write_with,
-};
-use crate::db::tests::{session_of, shadow_of};
+use oxia_db::Db;
+use oxia_db::tests::{NAMESPACE, compute, put, put_raw, put_statuses, puts, simulate, write_with};
+use oxia_db::tests::{session_of, shadow_of};
 
 /// A new leader restores the sessions whatever the key sorting of the shard,
 /// with their own timeout and client: with the natural sorting, the shadow

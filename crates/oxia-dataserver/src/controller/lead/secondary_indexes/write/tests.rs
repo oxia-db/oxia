@@ -14,10 +14,10 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use crate::db::DbError;
-use crate::db::Notifications;
-use crate::db::kvstore::WriteBatch;
-use crate::feature::Features;
+use oxia_db::DbError;
+use oxia_db::Notifications;
+use oxia_db::feature::Features;
+use oxia_db::kvstore::WriteBatch;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::proto::StorageEntryView;
@@ -26,9 +26,9 @@ use oxia_proto::replication::Feature;
 use std::path::PathBuf;
 use std::task::Poll;
 
-use crate::feature::SUPPORTED;
 use buffa::{Message, MessageView};
 use oxia_checksum::Checksum;
+use oxia_db::feature::SUPPORTED;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest, WriteResponse};
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
@@ -43,13 +43,13 @@ use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::tests::{Write, assert_writes, keys, new_kv, put_records};
 use crate::controller::statemachine::apply_log_entry;
-use crate::db::Db;
-use crate::db::index_keys::*;
-use crate::db::kvstore::{IteratorOpts, Kv};
-use crate::db::tests::{index_key_of, session_of, shadow_of};
+use oxia_db::Db;
+use oxia_db::index_keys::*;
+use oxia_db::kvstore::{IteratorOpts, Kv};
+use oxia_db::tests::{index_key_of, session_of, shadow_of};
 use oxia_rt::dst;
 
-use crate::db::tests::{
+use oxia_db::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, compute, feature_enable, go_batches, index, poll_now,
     put, put_statuses, puts, simulate, text, write_with,
 };

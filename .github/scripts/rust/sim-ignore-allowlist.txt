@@ -39,20 +39,6 @@ crates/oxia-dataserver/src/controller/lead/secondary_indexes/write/tests.rs::tes
 crates/oxia-dataserver/src/controller/lead/session_manager/read/tests.rs::test_read_sessions_skips_malformed_sessions sim: logs captured on the test thread
 crates/oxia-dataserver/src/controller/lead/session_manager/sessions/tests.rs::test_session_manager_records_the_sessions sim: process metrics read procfs
 crates/oxia-dataserver/src/controller/statemachine/statemachine/tests.rs::test_apply_log_entry_allocations sim: asserts what varies across seeds
-crates/oxia-dataserver/src/db/db/tests/golden.rs::test_db_go_databases sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/db/tests/golden.rs::test_db_golden sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/db/tests/process_write.rs::test_db_process_write_allocations sim: asserts what varies across seeds
-crates/oxia-dataserver/src/db/db/tests/process_write.rs::test_db_process_write_logs_operations_at_debug_level sim: logs captured on the test thread
-crates/oxia-dataserver/src/db/db/tests/state.rs::test_db_stats_without_the_size_of_the_files sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/db/tests/writes.rs::test_db_records_its_metrics sim: process metrics read procfs
-crates/oxia-dataserver/src/db/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/kvstore/kvstore/tests/kv.rs::test_kv_read_write_ops_metrics sim: process metrics read procfs
-crates/oxia-dataserver/src/db/kvstore/kvstore/tests/snapshots.rs::test_snapshot_loader_on_files sim: real disk, roble FileFs
-crates/oxia-dataserver/src/db/kvstore/kvstore/tests/write_batch.rs::test_write_batch_go_batches sim: reads Go test data through std
-crates/oxia-dataserver/src/db/notifications/notifications/tests.rs::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level sim: logs captured on the test thread
-crates/oxia-dataserver/src/db/notifications/trimmer/tests.rs::test_notifications_trimmer_run_keeps_trimming_after_failure sim: logs captured on the test thread
-crates/oxia-dataserver/src/db/split_filter/tests.rs::test_filter_db_for_split_logs sim: logs captured on the test thread
 crates/oxia-dataserver/src/internal_rpc_server/tests/calls.rs::test_internal_calls_log_their_requests sim: logs captured on the test thread
 crates/oxia-dataserver/src/manifest/tests.rs::test_manifest_golden sim: real disk, roble FileFs
 crates/oxia-dataserver/src/manifest/tests.rs::test_manifest_open_creates_directory_and_file sim: real disk, roble FileFs
@@ -110,19 +96,20 @@ crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_corrupted_commit
 crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_leads_every_shard_on_every_core sim: OS threads or a child process
 crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_secondary_index_name_validation sim: OS threads or a child process
 crates/oxia-dataserver/src/standalone/tests.rs::test_standalone_sequence_key_validation sim: OS threads or a child process
-crates/oxia-dataserver/src/wal/factory/tests.rs::test_factory_on_file_fs sim: real disk, roble FileFs
-crates/oxia-dataserver/src/wal/log/read/tests.rs::test_wal_read_latency_recorded_once_per_entry sim: process metrics read procfs
-crates/oxia-dataserver/src/wal/log/sync/tests.rs::test_wal_sync_failure_records_no_latency sim: process metrics read procfs
-crates/oxia-dataserver/src/wal/log/tests/golden.rs::test_wal_golden sim: real disk, roble FileFs
-crates/oxia-dataserver/src/wal/log/tests/golden.rs::test_wal_golden_on_file_fs sim: real disk, roble FileFs
-crates/oxia-dataserver/src/wal/log/tests/lifecycle.rs::test_wal_on_file_fs sim: real disk, roble FileFs
-crates/oxia-dataserver/src/wal/log/tests/metrics.rs::test_wal_records_its_metrics sim: process metrics read procfs
-crates/oxia-dataserver/src/wal/log/tests/metrics.rs::test_wal_recovery_failure_unregisters_gauge sim: process metrics read procfs
-crates/oxia-dataserver/src/wal/reader/tests.rs::test_reader_on_file_fs sim: real disk, roble FileFs
-crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_open_logs_index_rebuild sim: logs captured on the test thread
-crates/oxia-dataserver/src/wal/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
-crates/oxia-dataserver/src/wal/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
-crates/oxia-dataserver/src/wal/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std
+crates/oxia-db/src/db/tests/golden.rs::test_db_go_databases sim: real disk, roble FileFs
+crates/oxia-db/src/db/tests/golden.rs::test_db_golden sim: real disk, roble FileFs
+crates/oxia-db/src/db/tests/process_write.rs::test_db_process_write_allocations sim: asserts what varies across seeds
+crates/oxia-db/src/db/tests/process_write.rs::test_db_process_write_logs_operations_at_debug_level sim: logs captured on the test thread
+crates/oxia-db/src/db/tests/state.rs::test_db_stats_without_the_size_of_the_files sim: real disk, roble FileFs
+crates/oxia-db/src/db/tests/writes.rs::test_db_records_its_metrics sim: process metrics read procfs
+crates/oxia-db/src/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots sim: real disk, roble FileFs
+crates/oxia-db/src/kvstore/kvstore/tests/factory.rs::test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed sim: real disk, roble FileFs
+crates/oxia-db/src/kvstore/kvstore/tests/kv.rs::test_kv_read_write_ops_metrics sim: process metrics read procfs
+crates/oxia-db/src/kvstore/kvstore/tests/snapshots.rs::test_snapshot_loader_on_files sim: real disk, roble FileFs
+crates/oxia-db/src/kvstore/kvstore/tests/write_batch.rs::test_write_batch_go_batches sim: reads Go test data through std
+crates/oxia-db/src/notifications/notifications/tests.rs::test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level sim: logs captured on the test thread
+crates/oxia-db/src/notifications/trimmer/tests.rs::test_notifications_trimmer_run_keeps_trimming_after_failure sim: logs captured on the test thread
+crates/oxia-db/src/split_filter/tests.rs::test_filter_db_for_split_logs sim: logs captured on the test thread
 crates/oxia-http/src/listener/tests.rs::test_bind_binds_one_port_for_each_server sim: the system's sockets, through std and socket2
 crates/oxia-http/src/listener/tests.rs::test_bind_returns_listen_error sim: the system's sockets, through std and socket2
 crates/oxia-http/src/listener/tests.rs::test_bind_shares_the_connections_of_the_port sim: the system's sockets, through std and socket2
@@ -168,3 +155,16 @@ crates/oxia-rpc/src/grpcmetrics/tests.rs::test_unauthenticated sim: process metr
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_polls_where_io_uring_is_refused sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_probes_io_uring_as_it_starts sim: a child process, on the kernel's io_uring
 crates/oxia-rt/src/runtime/tests/compio_runtime.rs::test_runtime_block_on_compio_returns_the_error_of_compio sim: a child process, out of the kernel's files
+crates/oxia-wal/src/factory/tests.rs::test_factory_on_file_fs sim: real disk, roble FileFs
+crates/oxia-wal/src/log/read/tests.rs::test_wal_read_latency_recorded_once_per_entry sim: process metrics read procfs
+crates/oxia-wal/src/log/sync/tests.rs::test_wal_sync_failure_records_no_latency sim: process metrics read procfs
+crates/oxia-wal/src/log/tests/golden.rs::test_wal_golden sim: real disk, roble FileFs
+crates/oxia-wal/src/log/tests/golden.rs::test_wal_golden_on_file_fs sim: real disk, roble FileFs
+crates/oxia-wal/src/log/tests/lifecycle.rs::test_wal_on_file_fs sim: real disk, roble FileFs
+crates/oxia-wal/src/log/tests/metrics.rs::test_wal_records_its_metrics sim: process metrics read procfs
+crates/oxia-wal/src/log/tests/metrics.rs::test_wal_recovery_failure_unregisters_gauge sim: process metrics read procfs
+crates/oxia-wal/src/reader/tests.rs::test_reader_on_file_fs sim: real disk, roble FileFs
+crates/oxia-wal/src/readonly_segment/tests.rs::test_read_only_segment_open_logs_index_rebuild sim: logs captured on the test thread
+crates/oxia-wal/src/readonly_segment/tests.rs::test_read_only_segment_reads_go_segments sim: reads Go test data through std
+crates/oxia-wal/src/readwrite_segment/recovery/tests.rs::test_read_write_segment_open_logs_discarded_data sim: logs captured on the test thread
+crates/oxia-wal/src/readwrite_segment/tests/go_segments.rs::test_read_write_segment_writes_go_segments sim: reads Go test data through std

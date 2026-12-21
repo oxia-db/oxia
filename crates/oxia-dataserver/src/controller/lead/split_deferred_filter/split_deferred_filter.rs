@@ -23,8 +23,8 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::db::{DeferredSplitFilter, PrefixIter};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_db::{DeferredSplitFilter, PrefixIter};
 
 pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 

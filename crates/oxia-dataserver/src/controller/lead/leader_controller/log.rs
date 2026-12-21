@@ -28,9 +28,9 @@ use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::{StateMachineError, apply_log_entry};
-use crate::db::{Db, DbError, INVALID_TERM};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
+use oxia_db::{Db, DbError, INVALID_TERM};
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Applies to the database the entries of the log after `commit_offset`,

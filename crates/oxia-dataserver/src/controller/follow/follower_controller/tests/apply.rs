@@ -28,9 +28,9 @@ use super::fixtures::*;
 use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::tests::{delete_range, list, put, puts};
-use crate::db::{Db, INVALID_TERM};
-use crate::wal::{self, INVALID_OFFSET};
+use oxia_db::tests::{delete_range, list, put, puts};
+use oxia_db::{Db, INVALID_TERM};
+use oxia_wal::{self as wal, INVALID_OFFSET};
 
 #[test]
 fn test_follower() {

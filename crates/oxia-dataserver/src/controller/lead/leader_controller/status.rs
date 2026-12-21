@@ -22,7 +22,7 @@ use roble::Fs;
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::INVALID_OFFSET;
+use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Sets the write-freeze of the shard, as Go's `Freeze`. A frozen leader

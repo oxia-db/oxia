@@ -17,7 +17,7 @@
 use crate::controller::lead::secondary_indexes::list::secondary_index_list;
 use crate::controller::lead::secondary_indexes::range_scan::secondary_index_range_scan;
 use crate::controller::lead::secondary_indexes::write::WrapperUpdateCallback;
-use crate::db::DbError;
+use oxia_db::DbError;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
@@ -33,8 +33,8 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::db::Db;
-use crate::db::tests::{Stores, index, poll_now, put, puts, simulate, write_with};
+use oxia_db::Db;
+use oxia_db::tests::{Stores, index, poll_now, put, puts, simulate, write_with};
 
 /// A list or a range scan through an index fails when a read of the disk
 /// fails: as it starts, or as it moves, which reads the next entries and, for

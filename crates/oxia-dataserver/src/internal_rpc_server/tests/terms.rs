@@ -33,7 +33,7 @@ use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
 use crate::router::stream::Open;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::wal;
+use oxia_wal as wal;
 
 #[test]
 fn test_internal_new_term_follower_error() {

@@ -19,8 +19,8 @@ use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::task::Poll;
 
-use crate::feature;
 use buffa::{EnumValue, Message};
+use oxia_db::feature;
 use oxia_metrics::{Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue};
@@ -38,8 +38,8 @@ use super::log::{entry_id, write_entry_value};
 use super::write::sync_proposals;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::{Sessions, read_sessions};
-use crate::db::TermOptions;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_db::TermOptions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Fences the shard in the term of `request`, as Go's `NewTerm`: it

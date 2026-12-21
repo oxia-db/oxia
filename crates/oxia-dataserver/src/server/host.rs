@@ -21,10 +21,10 @@ use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use crate::db::kvstore;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_db::kvstore;
 
 use super::control::Running;
 use super::core_parts::{Assignments, CoreParts, InstanceId, director_parts};

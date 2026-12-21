@@ -38,9 +38,9 @@ use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
-use crate::db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{self, Wal};
+use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
+use oxia_wal::{self as wal, Wal};
 
 /// The failpoint, compio-sim's `buggify!`, that holds the apply of a committed
 /// entry, for the [`Duration`] that a test forces: a test closes the leader

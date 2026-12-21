@@ -31,11 +31,11 @@ use super::shards_director::ShardsDirector;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::db::Checkpoint;
 use crate::router::shards::{Entry, Shard};
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::{internal_rpc_server, public_rpc_server};
+use oxia_db::Checkpoint;
 
 /// A shard of the server, and the controller that serves it.
 pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {

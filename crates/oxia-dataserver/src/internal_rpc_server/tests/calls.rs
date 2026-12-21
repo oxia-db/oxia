@@ -24,11 +24,11 @@ use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, HANDSHAKE, NEW_TERM,
     REMOVE_OBSERVER, TRUNCATE, become_leader, capture_logs, new_term, simulate,
 };
-use crate::db::tests::poll_now;
 use crate::internal_rpc_server::serve;
 use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
 use crate::router::stream::{Open, ToCaller};
+use oxia_db::tests::poll_now;
 
 /// A coordinator that goes away before the shard reads its request ends the
 /// call without an answer, whatever the method.

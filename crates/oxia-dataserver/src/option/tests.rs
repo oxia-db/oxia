@@ -561,7 +561,7 @@ const CHILD: &str = "OXIA_TEST_CHILD";
 /// with `$PWD` set to `pwd`.
 fn child(name: &str, case: &str, cwd: &Path, pwd: &Path) -> Output {
     let (_, module) = module_path!().split_once("::").unwrap();
-    crate::tests::output(
+    oxia_db::tests::output(
         Command::new(env::current_exe().unwrap())
             .args([format!("{module}::{name}").as_str(), "--exact"])
             .env(CHILD, case)

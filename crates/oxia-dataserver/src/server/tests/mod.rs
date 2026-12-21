@@ -70,9 +70,6 @@ use super::server::start_cores;
 use super::*;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::{self, GetBuf, StoreEnv};
-use crate::db::tests::{put, puts};
-use crate::db::{Db, NoOpCallback};
 use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::router::no_shard::tests::ok;
@@ -83,8 +80,11 @@ use crate::router::service::tests::{
 use crate::router::shards::Entry;
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::tests::{OnDisk, output};
-use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal};
+use oxia_db::kvstore::{self, GetBuf, StoreEnv};
+use oxia_db::tests::{OnDisk, output};
+use oxia_db::tests::{put, puts};
+use oxia_db::{Db, NoOpCallback};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 mod close;
 mod fixtures;

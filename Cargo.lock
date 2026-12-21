@@ -1964,6 +1964,7 @@ dependencies = [
  "oxia-backoff",
  "oxia-checksum",
  "oxia-config",
+ "oxia-db",
  "oxia-error",
  "oxia-http",
  "oxia-key",
@@ -1973,6 +1974,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
+ "oxia-wal",
  "oxia-yaml",
  "protox",
  "rcgen",
@@ -1981,6 +1983,34 @@ dependencies = [
  "serde",
  "serde_json",
  "slotmap",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-db"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-sim-buggify",
+ "nanometer",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "oxia-checksum",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "roble",
+ "rustix",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -2183,6 +2213,28 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-wal"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "compio",
+ "compio-dst",
+ "compio-sim",
+ "compio-sim-buggify",
+ "oxia-checksum",
+ "oxia-db",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "roble",
+ "thiserror",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]

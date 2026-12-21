@@ -15,10 +15,10 @@
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::wal::INVALID_OFFSET;
 use oxia_error::Code;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
+use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 use std::path::Path;
@@ -28,8 +28,8 @@ use roble::Disk;
 use roble::Fs;
 
 use super::fixtures::*;
-use crate::db::kvstore::tests::metric;
-use crate::db::tests::{put, puts, write};
+use oxia_db::kvstore::tests::metric;
+use oxia_db::tests::{put, puts, write};
 
 #[test]
 fn test_follower_cursor_send_snapshot() {

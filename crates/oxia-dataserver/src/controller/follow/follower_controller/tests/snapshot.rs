@@ -23,9 +23,9 @@ use oxia_proto::replication::{KeySortingType, ServingStatus};
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
-use crate::db::INVALID_TERM;
 use crate::router::stream::ToCaller;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::INVALID_TERM;
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_follower_handle_snapshot() {

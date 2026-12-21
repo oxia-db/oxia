@@ -26,10 +26,10 @@ use tokio::sync::Mutex;
 use super::shard_director::{Controller, ShardDirector};
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::db::kvstore;
 use crate::router::shards::Entry;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal;
+use oxia_db::kvstore;
+use oxia_wal as wal;
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their

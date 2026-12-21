@@ -30,9 +30,9 @@ use crate::controller::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
-use crate::db::split_deferred_filter::tests::{control, step_request};
-use crate::db::tests::index_key_of;
-use crate::db::tests::{poll_now, text};
+use oxia_db::split_deferred_filter::tests::{control, step_request};
+use oxia_db::tests::index_key_of;
+use oxia_db::tests::{poll_now, text};
 
 #[test]
 fn test_secondary_indexes_deferred_split_filter() {

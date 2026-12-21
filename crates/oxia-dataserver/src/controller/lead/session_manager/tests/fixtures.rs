@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
+use oxia_db as db;
 
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::lead::session_manager::sessions::Sessions;
 use crate::controller::lead::session_manager::write::on_delete;
 use crate::controller::lead::session_manager::write::on_put;
-use crate::db::Notifications;
-use crate::db::kvstore::WriteBatch;
-use crate::feature::Features;
+use oxia_db::Notifications;
+use oxia_db::feature::Features;
+use oxia_db::kvstore::WriteBatch;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
@@ -40,8 +40,8 @@ use roble::sim::SimFs;
 use crate::controller::lead::leader_controller::tests::{
     Env as LeaderEnv, Lc, become_leader, new_term,
 };
-use crate::db::tests::session_of;
-use crate::db::tests::{Logs, put, puts};
+use oxia_db::tests::session_of;
+use oxia_db::tests::{Logs, put, puts};
 
 /// The session of the tests.
 pub(in crate::controller::lead::session_manager) const SESSION_ID: i64 = 12345;

@@ -17,8 +17,8 @@ use crate::controller::lead::leader_controller::log::{DbProvider, log_state};
 use crate::controller::lead::leader_controller::tests::{
     NAMESPACE, NoProvider, SHARD, for_each_failing_op, simulate, write,
 };
-use crate::db::TermOptions;
-use crate::wal::CommitOffsetProvider;
+use oxia_db::TermOptions;
+use oxia_wal::CommitOffsetProvider;
 use std::cell::Cell;
 use std::rc::Rc;
 

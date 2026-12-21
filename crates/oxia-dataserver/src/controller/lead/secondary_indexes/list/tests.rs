@@ -14,7 +14,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use crate::db::DbError;
+use oxia_db::DbError;
 use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
@@ -26,10 +26,10 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRangeRequest, PutRequest, WriteReque
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
 use crate::controller::lead::tests::{new_kv, put_records};
-use crate::db::tests::session_of;
+use oxia_db::tests::session_of;
 use oxia_rt::dst;
 
-use crate::db::tests::{
+use oxia_db::tests::{
     Stores, index, list, put, put_statuses, puts, range_scan, simulate, text, write_with,
 };
 

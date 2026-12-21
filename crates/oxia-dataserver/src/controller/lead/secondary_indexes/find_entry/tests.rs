@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::PutRequest;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
 use crate::controller::lead::tests::{new_kv, put_records};
-use crate::db::tests::{index, put, puts, simulate, write_with};
+use oxia_db::tests::{index, put, puts, simulate, write_with};
 
 /// A get through an index with HIGHER finds the key that extends the requested
 /// one with the separator, whose entry sorts among the entries of the

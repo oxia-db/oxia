@@ -24,11 +24,11 @@ use oxia_proto::replication::{FreezeShardRequest, FreezeShardRequestView};
 
 use super::fixtures::{Calls, SHARD, finish, lead, lead_with, message, settle, within, write_on};
 use crate::controller::shards_director::tests::{simulate, simulate_once};
-use crate::db::tests::{poll_now, put, puts};
 use crate::public_rpc_server::serve;
 use crate::public_rpc_server::writes::MAX_WRITE_STREAM_PENDING_WRITES;
 use crate::router::shards::Shard;
 use crate::router::stream::{ToCaller, credit_of};
+use oxia_db::tests::{poll_now, put, puts};
 
 #[test]
 fn test_public_rpc_server_write() {

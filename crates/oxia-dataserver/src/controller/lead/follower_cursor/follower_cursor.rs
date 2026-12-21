@@ -40,9 +40,9 @@ use super::cursor::Cursor;
 use crate::controller::lead::quorum_ack_tracker::{
     CursorAcker, QuorumAckError, QuorumAckTracker, new_no_op_cursor_acker,
 };
-use crate::db::{Db, DbError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
-use crate::wal::{Wal, WalError};
+use oxia_db::{Db, DbError};
+use oxia_wal::{Wal, WalError};
 
 /// The failpoint, compio-sim's `buggify!`, that holds back, for the [`Duration`]
 /// that a test forces, the advertisement of a

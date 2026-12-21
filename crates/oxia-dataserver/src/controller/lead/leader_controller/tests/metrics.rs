@@ -15,16 +15,16 @@
 //! The tests of the metrics.
 
 use crate::controller::statemachine::tests::control_entry;
-use crate::db::kvstore::tests::{kv_metric, metric};
+use oxia_db::kvstore::tests::{kv_metric, metric};
 
 use super::fixtures::{NoProvider, SHARD, simulate};
 use super::requests::{
     add_observer, become_leader, become_leader_request, become_leader_with, feature_enable_values,
     new_term, remove_observer, write,
 };
-use crate::db::INVALID_TERM;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::INVALID_TERM;
 use oxia_proto::replication::Feature;
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 #[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]

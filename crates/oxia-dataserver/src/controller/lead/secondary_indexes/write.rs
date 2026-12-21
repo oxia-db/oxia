@@ -15,18 +15,18 @@
 //! The callback of the writes, which keeps the sessions and the entries of the indexes in step
 //! with the records.
 
-use crate::feature::Features;
+use oxia_db::feature::Features;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, SecondaryIndexView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::db::index_keys::delete_entries;
-use crate::db::kvstore::WriteBatch;
-use crate::db::{DbError, Notifications, UpdateCallback};
+use oxia_db::index_keys::delete_entries;
+use oxia_db::kvstore::WriteBatch;
+use oxia_db::{DbError, Notifications, UpdateCallback};
 
 use crate::controller::lead::session_manager;
-use crate::db::index_keys::index_key;
+use oxia_db::index_keys::index_key;
 
 /// The callback of the writes of the leader and of the followers, as Go's
 /// `WrapperUpdateOperationCallback`: a write keeps the shadow keys of the

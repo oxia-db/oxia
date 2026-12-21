@@ -32,12 +32,12 @@ use crate::controller::lead::{
     secondary_index_range_scan,
 };
 use crate::controller::statemachine::apply_log_entry;
-use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use crate::db::split_deferred_filter::tests::control;
-use crate::db::tests::session_of;
-use crate::db::tests::text;
-use crate::db::{Db, DeferredSplitFilter as Filter};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
+use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
+use oxia_db::split_deferred_filter::tests::control;
+use oxia_db::tests::session_of;
+use oxia_db::tests::text;
+use oxia_db::{Db, DeferredSplitFilter as Filter};
 use oxia_proto::replication::{LogEntryView, SnapshotResponse};
 
 pub(super) fn child_range() -> HashRange {

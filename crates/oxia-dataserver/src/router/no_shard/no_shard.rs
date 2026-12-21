@@ -17,9 +17,9 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
 
-use crate::feature;
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
+use oxia_db::feature;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};

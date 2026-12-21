@@ -24,7 +24,7 @@ use oxia_rpc::authority::Problem;
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::db::tests::{WakeCounter, poll_now};
+use oxia_db::tests::{WakeCounter, poll_now};
 
 /// The log of a new version shows the leaders of the shards, and the
 /// authorities, in order and as text.

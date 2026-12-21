@@ -22,8 +22,8 @@ use oxia_proto::replication::{Feature, ServingStatus};
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::controller::lead::session_manager::SessionError;
 use crate::controller::statemachine::StateMachineError;
-use crate::db::DbError;
-use crate::wal::WalError;
+use oxia_db::DbError;
+use oxia_wal::WalError;
 
 /// Why the leader of a shard fails a call.
 #[derive(Debug, thiserror::Error)]

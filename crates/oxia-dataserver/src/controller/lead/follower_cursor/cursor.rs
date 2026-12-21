@@ -37,10 +37,10 @@ use super::follower_cursor::{
 use crate::controller::lead::quorum_ack_tracker::{
     CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker,
 };
-use crate::db::Db;
-use crate::db::kvstore::Snapshot;
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, Reader, Wal};
+use oxia_db::Db;
+use oxia_db::kvstore::Snapshot;
+use oxia_wal::{INVALID_OFFSET, Reader, Wal};
 
 pub(super) struct Cursor<F: Fs, R> {
     pub(super) runtime: Runtime,

@@ -21,10 +21,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, KeyComparisonType};
 use roble::Fs;
 
-use crate::db::{DbError, PrefixIter};
+use oxia_db::{DbError, PrefixIter};
 
 use super::get::IndexGetBuf;
-use crate::db::index_keys::{ENTRIES_END, NUL, SEPARATOR, parse_secondary_index_key};
+use oxia_db::index_keys::{ENTRIES_END, NUL, SEPARATOR, parse_secondary_index_key};
 
 /// Walks `it` from where the seek left it to the entry that the get of
 /// `request` finds, as Go's `doSecondaryGet` does, and reads the keys of the

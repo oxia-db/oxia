@@ -14,8 +14,8 @@
 
 use std::rc::Rc;
 
-use crate::feature;
 use buffa::EnumValue;
+use oxia_db::feature;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{
     EntryId, NewTermOptionsView, NewTermRequestView, NewTermResponse, ServingStatus,
@@ -27,7 +27,7 @@ use super::database::{close_db, encoder_of, init_database};
 use super::error::{FollowerError, unavailable};
 use super::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::log_state;
-use crate::db::{INVALID_TERM, TermOptions};
+use oxia_db::{INVALID_TERM, TermOptions};
 
 impl<F: Fs + 'static> FollowerController<F> {
     /// Fences the follower in the term of `request`, as Go's `NewTerm`: it

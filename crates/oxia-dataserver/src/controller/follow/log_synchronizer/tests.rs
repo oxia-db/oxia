@@ -23,8 +23,8 @@ use super::*;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
-use crate::tests::{CapturedLogs, dst_test};
-use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, WalError};
+use oxia_db::tests::{CapturedLogs, dst_test};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
 fn test_log_synchronizer_duplicate_ack_only_synced() {

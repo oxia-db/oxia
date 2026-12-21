@@ -27,10 +27,10 @@ use super::requests::{
     remove_observer, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::db::INVALID_TERM;
-use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
+use oxia_db::INVALID_TERM;
 use oxia_proto::replication::{AddFollowerRequestView, EntryId, ServingStatus};
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_leader_controller_add_observer_follower() {

@@ -27,11 +27,11 @@ use crate::controller::lead::leader_controller::tests::{
     become_leader, new_term as leader_new_term,
 };
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use crate::db::tests::{put, puts};
-use crate::db::{DeferredSplitFilter, TermOptions};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
+use oxia_db::tests::{put, puts};
+use oxia_db::{DeferredSplitFilter, TermOptions};
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_follower_split_hash_range_filtering() {
@@ -300,7 +300,7 @@ fn test_follower_split_deferred_filter() {
             .await;
         env.eventually(|| fc.commit_offset() == 7).await;
         let db = fc.db().unwrap();
-        let response = crate::db::tests::get(&db, &crate::db::tests::get_value("a"))
+        let response = oxia_db::tests::get(&db, &oxia_db::tests::get_value("a"))
             .await
             .unwrap();
         assert_eq!(response.version.version_id, 7);
@@ -359,13 +359,13 @@ fn test_follower_split_deferred_filter_notifications() {
 
             let db = fc.db().unwrap();
             let mut reader = db.notifications_reader(0);
-            let batches = crate::db::tests::read_notifications(&db, &mut reader)
+            let batches = oxia_db::tests::read_notifications(&db, &mut reader)
                 .await
                 .unwrap()
                 .unwrap();
             let notified: Vec<String> = batches
                 .iter()
-                .flat_map(crate::db::tests::notification_keys)
+                .flat_map(oxia_db::tests::notification_keys)
                 .collect();
             assert_eq!(notified, keys, "{parent_range:?}");
             drop(db);

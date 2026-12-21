@@ -21,6 +21,7 @@ members = [
     "crates/oxia-cli",
     "crates/oxia-config",
     "crates/oxia-dataserver",
+    "crates/oxia-db",
     "crates/oxia-error",
     "crates/oxia-http",
     "crates/oxia-integration",
@@ -32,6 +33,7 @@ members = [
     "crates/oxia-rpc",
     "crates/oxia-rt",
     "crates/oxia-tls",
+    "crates/oxia-wal",
     "crates/oxia-yaml",
 ]
 resolver = "3"
@@ -139,6 +141,7 @@ oxia-backoff = { path = "crates/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-checksum" }
 oxia-config = { path = "crates/oxia-config" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
+oxia-db = { path = "crates/oxia-db" }
 oxia-error = { path = "crates/oxia-error" }
 oxia-http = { path = "crates/oxia-http" }
 oxia-key = { path = "crates/oxia-key" }
@@ -148,6 +151,7 @@ oxia-proto = { path = "crates/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-rt" }
 oxia-tls = { path = "crates/oxia-tls" }
+oxia-wal = { path = "crates/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-yaml" }
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.

@@ -27,7 +27,6 @@ use oxia_rt::Runtime;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::db::kvstore;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
@@ -35,6 +34,7 @@ use crate::router::no_shard::serve_coordinator;
 use crate::router::shards::Shard;
 use crate::router::stream::CoreId;
 use crate::router::table::{ShardTable, ToControl};
+use oxia_db::kvstore;
 
 use super::core_parts::{Factory, NewShards};
 use super::core_task::{Core, Ports, TcpPorts, spawn_core};

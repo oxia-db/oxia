@@ -18,10 +18,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use roble::{FileFs, Fs};
 
-use crate::db::{Db, DbError, ListPrefixIter};
+use oxia_db::{Db, DbError, ListPrefixIter};
 
 use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
-use crate::db::index_keys::{
+use oxia_db::index_keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
 

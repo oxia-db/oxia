@@ -16,10 +16,10 @@ use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::db::kvstore;
-use crate::wal;
+use oxia_db::kvstore;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
+use oxia_wal as wal;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -39,9 +39,6 @@ use std::future::pending;
 use super::*;
 use crate::controller::shards_director::{director_error::*, shards_director::*};
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::{FactoryOptions, StoreEnv};
-use crate::db::read_checkpoint;
-use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::{Shard, Shards};
@@ -49,7 +46,10 @@ use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::ToControl;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::kvstore::{FactoryOptions, StoreEnv};
+use oxia_db::read_checkpoint;
+use oxia_db::tests::{Logs, put, puts};
+use oxia_wal::INVALID_OFFSET;
 
 const NAMESPACE: &str = "default";
 
@@ -745,13 +745,15 @@ impl Env {
 /// of a core.
 pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    crate::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
+    oxia_db::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
 /// Runs `test` once, as [`dst::run`](oxia_rt::dst::run) does, for a test
 /// that keeps what it finds across runs.
 pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
-    crate::tests::logged(|| oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await));
+    oxia_db::tests::logged(|| {
+        oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await)
+    });
 }
 
 impl Env {

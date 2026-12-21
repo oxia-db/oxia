@@ -37,11 +37,11 @@ use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
-use crate::db::kvstore::tests::kv_metric;
-use crate::db::read_checkpoint;
-use crate::db::tests::{put, puts};
-use crate::db::{DbError, INVALID_TERM, TermOptions};
-use crate::wal::{CommitOffsetProvider, INVALID_OFFSET};
+use oxia_db::kvstore::tests::kv_metric;
+use oxia_db::read_checkpoint;
+use oxia_db::tests::{put, puts};
+use oxia_db::{DbError, INVALID_TERM, TermOptions};
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
 #[test]
 fn test_follower_restore_commit_offset() {

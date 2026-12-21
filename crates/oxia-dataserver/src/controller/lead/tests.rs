@@ -18,9 +18,9 @@ use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
-use crate::db::kvstore::{Kv, WriteBatch};
-use crate::db::tests::{NAMESPACE, Stores, dump, text};
-use crate::db::{Db, DbError};
+use oxia_db::kvstore::{Kv, WriteBatch};
+use oxia_db::tests::{NAMESPACE, Stores, dump, text};
+use oxia_db::{Db, DbError};
 
 /// A write that a callback adds to a batch.
 #[derive(Debug)]

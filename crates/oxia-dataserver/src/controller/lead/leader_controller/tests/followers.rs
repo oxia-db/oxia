@@ -21,8 +21,8 @@ use oxia_proto::replication::{AddFollowerRequest, FollowerFeatures, TruncateResp
 use std::time::Duration;
 
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::tests::{get_value, put, puts};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_db::tests::{get_value, put, puts};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{
@@ -32,12 +32,12 @@ use super::requests::{
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
-use crate::db::INVALID_TERM;
-use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
+use oxia_db::INVALID_TERM;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{AddFollowerRequestView, EntryId, Feature, ServingStatus};
+use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 #[test]

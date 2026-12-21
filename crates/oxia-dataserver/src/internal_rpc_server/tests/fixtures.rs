@@ -31,8 +31,6 @@ use roble::sim::SimFs;
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::shards_director::{ShardDirector, ShardsDirector};
-use crate::db::kvstore::{self, FactoryOptions, StoreEnv};
-use crate::db::tests::{Logs, poll_now};
 use crate::internal_rpc_server::serve;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
@@ -41,7 +39,9 @@ use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller
 use crate::router::table::ToControl;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use crate::wal;
+use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
+use oxia_db::tests::{Logs, poll_now};
+use oxia_wal as wal;
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -275,7 +275,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 /// of a core whose followers are reached over TCP.
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    crate::tests::dst_test(|runtime| async move {
+    oxia_db::tests::dst_test(|runtime| async move {
         let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
         test(Env::new(runtime, rpc)).await;
     });
@@ -287,7 +287,7 @@ pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
     rpc: impl FnOnce(Runtime) -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
-    crate::tests::logged(|| {
+    oxia_db::tests::logged(|| {
         dst::run(async move |runtime| test(Env::new(runtime.clone(), rpc(runtime))).await);
     });
 }

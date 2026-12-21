@@ -16,13 +16,13 @@ use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::wal::INVALID_OFFSET;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
 use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MAX;
 use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MIN;
+use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -31,7 +31,7 @@ use std::time::Duration;
 use oxia_proto::replication::SnapshotResponse;
 
 use super::fixtures::*;
-use crate::db::tests::Logs;
+use oxia_db::tests::Logs;
 
 #[test]
 fn test_follower_cursor() {

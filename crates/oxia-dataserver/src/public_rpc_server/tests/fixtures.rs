@@ -29,11 +29,11 @@ use oxia_proto::replication::{
 };
 
 use crate::controller::shards_director::tests::{Env, Sd};
-use crate::db::tests::Logs;
 use crate::public_rpc_server::serve;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller, credit_of};
+use oxia_db::tests::Logs;
 
 pub(super) const SHARD: i64 = 1;
 

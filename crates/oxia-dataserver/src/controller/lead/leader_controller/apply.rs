@@ -38,8 +38,8 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
-use crate::db::{Db, DbError};
-use crate::wal::Wal;
+use oxia_db::{Db, DbError};
+use oxia_wal::Wal;
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 

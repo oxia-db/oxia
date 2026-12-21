@@ -18,7 +18,7 @@ use crate::controller::lead::secondary_indexes::get::IndexGetBuf;
 use crate::controller::lead::secondary_indexes::get::secondary_index_get;
 use crate::controller::lead::secondary_indexes::list::secondary_index_list;
 use crate::controller::lead::secondary_indexes::range_scan::secondary_index_range_scan;
-use crate::db::DbError;
+use oxia_db::DbError;
 use oxia_proto::io::oxia::proto::v1::GetRequestView;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
@@ -32,8 +32,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::sim::SimFs;
 
-use crate::db::Db;
-use crate::db::tests::{NAMESPACE, Stores, index, put, puts, status, text};
+use oxia_db::Db;
+use oxia_db::tests::{NAMESPACE, Stores, index, put, puts, status, text};
 
 /// The session of the tests.
 pub(in crate::controller::lead::secondary_indexes) const SESSION_ID: i64 = 12345;

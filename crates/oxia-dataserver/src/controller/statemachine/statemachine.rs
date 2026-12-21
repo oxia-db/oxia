@@ -20,7 +20,7 @@ use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use crate::db::{self, Db, UpdateCallback, filter_write_request_for_split};
+use oxia_db::{self as db, Db, UpdateCallback, filter_write_request_for_split};
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database

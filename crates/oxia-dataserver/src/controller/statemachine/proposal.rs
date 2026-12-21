@@ -24,7 +24,7 @@ use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
 use super::StateMachineError;
-use crate::db::{Db, DbError, UpdateCallback};
+use oxia_db::{Db, DbError, UpdateCallback};
 
 /// A request of a leader at an offset of its log, as Go's `Proposal`.
 #[derive(Debug)]

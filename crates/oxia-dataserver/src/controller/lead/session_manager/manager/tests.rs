@@ -20,7 +20,7 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::session_manager::tests::*;
-use crate::db::kvstore::tests::kv_metric;
+use oxia_db::kvstore::tests::kv_metric;
 
 /// The timeout of a new session is from 2 s to 5 min, as Go's `createSession`
 /// checks it.
