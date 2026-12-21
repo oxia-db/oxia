@@ -81,26 +81,26 @@ compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
 # crates above under `cfg(not(compio_sim))` and these under `cfg(compio_sim)`:
 # a second compio wouldn't see the simulated clock. Once compio ships the
 # hooks, only the manifests change (compio-rs/compio#1217).
-compio-dst = "=0.19.2-dst.3"
-compio-dst-io = "=0.10.1-dst.3"
-compio-dst-tls = { version = "=0.10.0-dst.3", default-features = false, features = ["ring"] }
+compio-dst = "=0.19.2-dst.4"
+compio-dst-io = "=0.10.1-dst.4"
+compio-dst-tls = { version = "=0.10.0-dst.4", default-features = false, features = ["ring"] }
 # The deterministic simulation of compio: a seeded scheduler, virtual time,
 # and simulated machines, processes, disks and networks, under `--cfg
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
-compio-sim = { version = "0.4.0", default-features = false }
+compio-sim = { version = "0.4.2", default-features = false }
 # compio-sim's named failpoints (`buggify!`), for the library code: no
 # dependencies, and without `--cfg compio_sim` it compiles to `false`.
-compio-sim-buggify = "0.4.0"
+compio-sim-buggify = "0.4.2"
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.9.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.9.1", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # gRPC-level faults of the simulated cluster (`--cfg compio_sim` only): delays
 # and aborts of the calls a channel makes (gRFC A33). It takes grpc-compio with
 # its default features, as it has no features of its own.
-grpc-compio-fault = "0.9.0"
+grpc-compio-fault = "0.9.1"
 # The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
 # metrics to Prometheus, as Go's net/http does, and the client that fetches
 # the discovery document and the keys of an OIDC issuer. No dependencies.
