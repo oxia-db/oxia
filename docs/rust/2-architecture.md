@@ -12,12 +12,12 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-common`, `rpc` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
 | Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver` |
 | Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3). | `oxia-dataserver` |
-| Log | The shard's write-ahead log (§4). | `oxia-dataserver`, `wal` |
-| Database | The shard's records, on roble (§5). | `oxia-dataserver`, `db` |
+| Log | The shard's write-ahead log (§4). | `oxia-wal` |
+| Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The crates are in the [implementation plan](implementation-plan.md) §2.

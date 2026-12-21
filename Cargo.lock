@@ -1928,6 +1928,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-compat"
+version = "0.0.0-dev"
+
+[[package]]
 name = "oxia-config"
 version = "0.0.0-dev"
 dependencies = [

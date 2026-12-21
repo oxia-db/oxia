@@ -19,6 +19,7 @@ members = [
     "crates/oxia-backoff",
     "crates/oxia-checksum",
     "crates/oxia-cli",
+    "crates/oxia-compat",
     "crates/oxia-config",
     "crates/oxia-dataserver",
     "crates/oxia-db",
