@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
+use oxia_common::constant::{MAX_SESSION_TIMEOUT, ProtocolError};
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
@@ -77,7 +77,9 @@ fn test_public_rpc_server_sessions() {
             let calls = Calls::new();
             let request = CreateSessionRequest {
                 shard: SHARD,
-                session_timeout_ms: 5_000,
+                // The longest timeout: the session must not expire on the real
+                // clock of a loaded machine between the calls
+                session_timeout_ms: u32::try_from(MAX_SESSION_TIMEOUT.as_millis()).unwrap(),
                 ..CreateSessionRequest::default()
             };
             let (responses, status) = calls.call(&led, "CreateSession", &request).await;
