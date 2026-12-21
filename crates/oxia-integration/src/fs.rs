@@ -18,6 +18,10 @@ use std::path::Path;
 use compio::fs::{File, OpenOptions};
 use roble::{Access, DirEntry, Disk, DiskUsage, FileDisk, FileFs, Fs, ReadBuf, WriteBuf};
 
+#[cfg(test)]
+#[path = "test/fs.rs"]
+mod tests;
+
 /// roble's [`FileFs`], as a server of the cluster runs it, on its machine's
 /// disk of compio-sim.
 ///
