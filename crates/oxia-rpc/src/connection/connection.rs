@@ -337,8 +337,9 @@ impl Drop for Connection {
 }
 
 /// grpc-compio's endpoint of `authority`, with `tls` if any, and grpc-go's
-/// settings of Oxia's clients, with h2's windows. It fails on a server name
-/// that TLS refuses.
+/// settings of Oxia's clients, with h2's windows: their keep-alive PINGs go on
+/// while idle, with no limit on those without data, as grpc-go's. It fails on
+/// a server name that TLS refuses.
 fn endpoint(
     authority: &Authority,
     tls: Option<&ClientTlsConfig>,
@@ -356,6 +357,7 @@ fn endpoint(
         .http2_keep_alive_interval(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIME)
         .keep_alive_timeout(DEFAULT_GRPC_CLIENT_KEEP_ALIVE_TIMEOUT)
         .keep_alive_while_idle(true)
+        .http2_max_pings_without_data(None)
         .connect_timeout(MIN_CONNECT_TIMEOUT)
         .initial_stream_window_size(65_535)
         .initial_connection_window_size(65_535)
