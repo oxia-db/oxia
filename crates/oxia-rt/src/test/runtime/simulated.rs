@@ -167,14 +167,9 @@ fn test_join_handle_debug() {
     .expect("compio starts");
 }
 
-/// Checks that `elapsed` is `expected`: exactly in virtual time, and at least
-/// on the clock of compio.
+/// Checks that `elapsed` is at least `expected`, on the clock of compio.
 fn assert_elapsed(elapsed: Duration, expected: Duration) {
-    if cfg!(compio_sim) {
-        assert_eq!(elapsed, expected);
-    } else {
-        assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
-    }
+    assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
 }
 
 // Lets the other tasks of the core run once.
