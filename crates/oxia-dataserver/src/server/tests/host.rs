@@ -124,11 +124,47 @@ fn test_server_start_on_fails_as_its_host() {
         options.server.public.bind_address = "refused:0".to_owned();
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Bind(_)), "{error}");
+        let mut options = host_options(1);
+        options.server.internal.bind_address = "refused:0".to_owned();
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Bind(_)), "{error}");
 
         let host = TestHost::new(&disks, &runtime);
         host.fs.fail_at(1);
         let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
         assert!(matches!(error, StartError::Snapshots(_)), "{error}");
+        // The operations of the disk after the removal of the snapshots read or
+        // write the manifest
+        let manifest_failed = async |n| {
+            let host = TestHost::new(&disks, &runtime);
+            host.fs.fail_at(n);
+            let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
+            matches!(error, StartError::Manifest(_))
+        };
+        let mut n = 1;
+        while !manifest_failed(n).await {
+            n += 1;
+        }
+
+        // Options that don't validate, and TLS that can't be configured, on a
+        // port or for the replication
+        let mut options = host_options(1);
+        options.storage.wal.dir = PathBuf::from("/data/db");
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Options(_)), "{error}");
+        let invalid_tls = TlsOptions {
+            enabled: Some(true),
+            min_version: 0x0301,
+            ..TlsOptions::default()
+        };
+        let mut options = host_options(1);
+        options.server.public.tls = invalid_tls.clone();
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Tls(_)), "{error}");
+        let mut options = host_options(1);
+        options.replication.tls = invalid_tls;
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Tls(_)), "{error}");
     });
 }
 
