@@ -30,7 +30,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, GetStatusRequest, GetStatusResponse,
-    HandshakeRequest, NewTermRequest, NewTermResponse, ServingStatus,
+    HandshakeRequest, NewTermOptions, NewTermRequest, NewTermResponse, ServingStatus,
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::grpc::METADATA_INSTANCE_ID;
@@ -68,6 +68,7 @@ pub struct Coordinator<'c> {
     term: Cell<i64>,
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
+    new_term_options: Option<NewTermOptions>,
 }
 
 impl<'c> Coordinator<'c> {
@@ -83,7 +84,16 @@ impl<'c> Coordinator<'c> {
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
+            new_term_options: None,
         }
+    }
+
+    /// Sets the options of the terms that it starts from then on, such as
+    /// the sorting of the keys and the notifications, which a server takes
+    /// from the first term of its shard. Without them, a server enables no
+    /// notifications and keeps its default sorting.
+    pub fn set_new_term_options(&mut self, options: NewTermOptions) {
+        self.new_term_options = Some(options);
     }
 
     /// The term of the last election.
@@ -338,6 +348,7 @@ impl<'c> Coordinator<'c> {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: SHARD,
             term,
+            options: self.new_term_options.clone().into(),
             ..NewTermRequest::default()
         };
         decode(&self.call(i, "NewTerm", &request).await?)

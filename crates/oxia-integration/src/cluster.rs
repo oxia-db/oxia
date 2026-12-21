@@ -49,7 +49,7 @@ const INTERNAL_PORT: u16 = 6649;
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
     runtime: Runtime,
-    cores: NonZeroUsize,
+    options: Options,
     servers: Vec<Slot>,
     /// Whether [`set_grpc_faults`](Self::set_grpc_faults) set the faults of
     /// the simulation, which the cluster turns off when it drops
@@ -87,12 +87,27 @@ impl Cluster {
                 running: RefCell::default(),
             })
             .collect();
+        let mut options = Options::default();
+        options.server.cores = cores.get();
+        // Every address of its machine, as a server binds by default: a socket of
+        // IPv6's that takes IPv4's clients too, where the system maps them
+        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
+        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
+        options.storage.database.dir = PathBuf::from("/oxia/db");
+        options.storage.wal.dir = PathBuf::from("/oxia/wal");
         Cluster {
             runtime: Runtime::compio(),
-            cores,
+            options,
             servers,
             grpc_faults: Cell::new(false),
         }
+    }
+
+    /// Changes the options that the servers start with from then on, such as
+    /// the size of their block cache. The cores, the ports and the
+    /// directories are the cluster's: changing them breaks it.
+    pub fn configure(&mut self, configure: impl FnOnce(&mut Options)) {
+        configure(&mut self.options);
     }
 
     /// The runtime of the test, which no crash of a server ends.
@@ -170,7 +185,7 @@ impl Cluster {
         let host = Rc::new(SimHost {
             fs: slot.fs.clone(),
         });
-        let options = self.options();
+        let options = self.options.clone();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -230,18 +245,6 @@ impl Cluster {
             process::kill(running.process);
         }
         slot.fs.crash();
-    }
-
-    fn options(&self) -> Options {
-        let mut options = Options::default();
-        options.server.cores = self.cores.get();
-        // Every address of its machine, as a server binds by default: a socket of
-        // IPv6's that takes IPv4's clients too, where the system maps them
-        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
-        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
-        options.storage.database.dir = PathBuf::from("/oxia/db");
-        options.storage.wal.dir = PathBuf::from("/oxia/wal");
-        options
     }
 }
 
