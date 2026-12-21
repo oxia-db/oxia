@@ -43,7 +43,6 @@ crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_
 crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_listens_with_the_largest_backlog sim: the system's sockets, through std and socket2
 crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_address_error sim: the system's sockets, through std and socket2
 crates/oxia-common/src/rpc/grpc_server/listener/tests/bind.rs::test_grpc_server_start_returns_listen_error sim: the system's sockets, through std and socket2
-crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_close_releases_port compio-sim#28: a listener from from_std frees its address only once time passes
 crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_logs_as_go sim: logs captured on the test's thread
 crates/oxia-common/src/rpc/grpc_server/listener/tests/close.rs::test_grpc_server_serve_stops_when_its_socket_fails sim: the system's sockets, through std
 crates/oxia-common/src/rpc/grpcmetrics/tests.rs::test_bidi_stream sim: process metrics read procfs
