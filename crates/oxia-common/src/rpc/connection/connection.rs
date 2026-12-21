@@ -164,7 +164,7 @@ impl Connection {
             }
             tls
         });
-        let channel = endpoint(address, tls.as_ref())
+        let channel = endpoint(&authority, tls.as_ref())
             .map(|endpoint| endpoint.connect_lazy())
             .map_err(|error| {
                 let message = format!(
@@ -334,15 +334,17 @@ impl Drop for Connection {
     }
 }
 
-/// grpc-compio's endpoint of `address`, with `tls` if any, and grpc-go's
+/// grpc-compio's endpoint of `authority`, with `tls` if any, and grpc-go's
 /// settings of Oxia's clients, with h2's windows. It fails on a server name
 /// that TLS refuses.
 fn endpoint(
-    address: &str,
+    authority: &Authority,
     tls: Option<&ClientTlsConfig>,
 ) -> Result<Endpoint, grpc_compio::transport::Error> {
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let mut endpoint = Endpoint::from_shared(format!("{scheme}://{address}"))?;
+    // A scheme and an authority are a URI that grpc-compio takes
+    let mut endpoint = Endpoint::from_shared(format!("{scheme}://{authority}"))
+        .expect("checked: a scheme and a host:port authority");
     if let Some(tls) = tls {
         let config = grpc_compio::transport::ClientTlsConfig::from_rustls(Arc::clone(&tls.config))
             .domain_name(tls.server_name.clone());
