@@ -67,11 +67,10 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The status of `error`, which is logged, as Go's `complain`: not at all
 /// for a call that its client cancelled, and at debug level for the
 /// failures that redirect the client to another node.
-pub(super) fn complain(message: &str, error: LeaderError) -> Status {
-    let cancelled = matches!(error, LeaderError::Cancelled);
-    let status = Status::from(error);
+pub(super) fn complain(message: &str, error: impl Into<Status>) -> Status {
+    let status = error.into();
     match ProtocolError::from_status(&status) {
-        _ if cancelled => {}
+        _ if status.code() == Code::Canceled => {}
         Some(ProtocolError::NodeIsNotLeader | ProtocolError::ResourceUnavailable) => {
             tracing::debug!(error = %status.message(), "{message}");
         }

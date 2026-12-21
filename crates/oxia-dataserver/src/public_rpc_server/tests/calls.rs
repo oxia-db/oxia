@@ -24,12 +24,13 @@ use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
+    CreateSessionRequest, ListRequest, NamespaceShardsAssignment, RangeScanRequest, ReadRequest,
+    ShardAssignment, ShardAssignments,
 };
 
-use super::fixtures::{Calls, SHARD, finish, lead, message};
-use crate::controller::shards_director::tests::simulate;
-use crate::db::tests::{poll_now, puts};
+use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_on};
+use crate::controller::shards_director::tests::{simulate, simulate_once};
+use crate::db::tests::{poll_now, put, puts};
 use crate::public_rpc_server::serve;
 use crate::router::inbox::inbox;
 use crate::router::method::{Port, find};
@@ -182,4 +183,45 @@ fn test_public_rpc_server_closed_director() {
             Some(ProtocolError::ResourceUnavailable)
         );
     });
+}
+
+/// The server logs the calls that the leader fails, as Go's: a write that the
+/// disk refuses as a warning, and the calls of a leader that closed, which its
+/// clients retry on another node, at debug level.
+#[test]
+fn test_public_rpc_server_logs_the_failed_calls() {
+    let logs = capture_logs(|| {
+        simulate_once(async |env| {
+            let led = lead(&env, &[]).await;
+            let calls = Calls::new();
+            let write = puts(vec![put("a", "v")]);
+            env.fs.fail_at(1);
+            calls.call(&led, "Write", &write).await;
+            env.fs.stop_failing();
+
+            led.leader().unwrap().close().await.unwrap();
+            calls.call(&led, "Write", &write).await;
+            let (caller, served) = calls.stream(&led, "WriteStream", None);
+            write_on(&caller, &write).await;
+            finish(&caller).await;
+            served.await;
+            calls.call(&led, "Read", &ReadRequest::default()).await;
+            calls.call(&led, "List", &ListRequest::default()).await;
+            let scan = RangeScanRequest::default();
+            calls.call(&led, "RangeScan", &scan).await;
+            Shard::close(led).await;
+        });
+    });
+    let expected = [
+        ("WARN", "Failed to perform write operation"),
+        ("DEBUG", "Failed to perform write operation"),
+        ("DEBUG", "Failed to perform write operation"),
+        ("DEBUG", "Failed to perform read operation"),
+        ("DEBUG", "Failed to perform list operation"),
+        ("DEBUG", "Failed to perform range scan operation"),
+    ];
+    assert_eq!(logs.len(), expected.len(), "{logs:#?}");
+    for (log, (level, message)) in logs.iter().zip(expected) {
+        assert!(log.contains(level) && log.contains(message), "{logs:#?}");
+    }
 }
