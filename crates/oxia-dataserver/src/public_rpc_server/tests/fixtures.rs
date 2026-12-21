@@ -21,19 +21,19 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::constant::DEFAULT_NAMESPACE;
-use oxia_common::rpc::grpc::Status;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, Feature, NewTermRequest, NewTermRequestView,
 };
 
 use crate::controller::shards_director::tests::{Env, Sd};
-use crate::db::tests::Logs;
 use crate::public_rpc_server::serve;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller, credit_of};
+use oxia_db::tests::Logs;
 
 pub(super) const SHARD: i64 = 1;
 
@@ -172,7 +172,7 @@ impl Calls {
         director: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
-    ) -> (CallerEnd, oxia_runtime::JoinHandle<()>) {
+    ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let (caller, end) = self.open(director, method, request);
         let director = Rc::clone(director);
         let runtime = director.runtime().clone();

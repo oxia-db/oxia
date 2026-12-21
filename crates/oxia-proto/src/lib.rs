@@ -32,7 +32,7 @@ mod generated {
 
 pub use generated::*;
 
-mod key_sorting;
+mod metadata_ext;
 
 #[cfg(test)]
 mod tests;

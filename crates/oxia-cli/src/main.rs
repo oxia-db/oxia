@@ -31,7 +31,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use oxia_common::logging::{self, configure_logger};
+use oxia_logging::{self as logging, configure_logger};
 use tracing::Level;
 
 use crate::common::version::Info;

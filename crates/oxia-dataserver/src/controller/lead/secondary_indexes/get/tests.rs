@@ -14,7 +14,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use crate::db::DbError;
+use oxia_db::DbError;
 use oxia_proto::io::oxia::proto::v1::GetRequestView;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::io::oxia::proto::v1::KeyComparisonType;
@@ -23,16 +23,17 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, PutRequest, WriteRequest};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
-use crate::controller::lead::tests::{new_kv, put_records, session_of};
-use crate::db::tests::{get, index, poll_now, put, put_statuses, puts, simulate, write_with};
+use crate::controller::lead::tests::{new_kv, put_records};
+use oxia_db::tests::session_of;
+use oxia_db::tests::{get, index, poll_now, put, put_statuses, puts, simulate, write_with};
 
 #[test]
 fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {

@@ -19,20 +19,20 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
     NewTermRequestView,
 };
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 use std::future::pending;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shards_director::ShardDirector;
-use crate::db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use crate::router::inbox::inbox;
 use crate::router::shards::Shards;
 use crate::router::stream::CoreId;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::wal;
+use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
+use oxia_wal as wal;
 
 const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_secs(60);

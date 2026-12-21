@@ -15,8 +15,8 @@
 use std::iter;
 use std::path::Path;
 
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_runtime::{Runtime, dst};
+use oxia_error::{Code, Status};
+use oxia_rt::{Runtime, dst};
 use roble::sim::SimFs;
 use tracing::Level;
 

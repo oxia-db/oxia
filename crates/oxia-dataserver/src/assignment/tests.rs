@@ -17,14 +17,14 @@ use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
-use oxia_common::metric::gather;
-use oxia_common::rpc::authority::Problem;
+use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
+use oxia_rpc::authority::Problem;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::db::tests::{WakeCounter, poll_now};
+use oxia_db::tests::{WakeCounter, poll_now};
 
 /// The log of a new version shows the leaders of the shards, and the
 /// authorities, in order and as text.

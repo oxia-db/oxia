@@ -15,17 +15,18 @@
 //! The callback of the writes, which keeps the sessions and the entries of the indexes in step
 //! with the records.
 
-use oxia_common::feature::Features;
+use oxia_db::feature::Features;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, SecondaryIndexView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::db::kvstore::WriteBatch;
-use crate::db::{DbError, Notifications, UpdateCallback};
+use oxia_db::index_keys::delete_entries;
+use oxia_db::kvstore::WriteBatch;
+use oxia_db::{DbError, Notifications, UpdateCallback};
 
-use super::keys::index_key;
 use crate::controller::lead::session_manager;
+use oxia_db::index_keys::index_key;
 
 /// The callback of the writes of the leader and of the followers, as Go's
 /// `WrapperUpdateOperationCallback`: a write keeps the shadow keys of the
@@ -210,20 +211,6 @@ fn write_entries<F: Fs>(
     for index in indexes {
         index_key(key, index, buf);
         batch.put(buf, &[])?;
-    }
-    Ok(())
-}
-
-/// Deletes the entries that the `indexes` of the record at `key` give it.
-pub(crate) fn delete_entries<F: Fs>(
-    batch: &mut WriteBatch<'_, F>,
-    key: &[u8],
-    indexes: &[SecondaryIndexView<'_>],
-    buf: &mut Vec<u8>,
-) -> Result<(), DbError> {
-    for index in indexes {
-        index_key(key, index, buf);
-        batch.delete(buf)?;
     }
     Ok(())
 }

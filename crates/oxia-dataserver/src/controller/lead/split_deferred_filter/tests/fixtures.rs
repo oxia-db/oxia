@@ -17,7 +17,7 @@ use oxia_proto::proto::ControlRequest;
 use oxia_proto::replication::Feature;
 
 use buffa::{Message, MessageView};
-use oxia_common::hash::xxh332;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, HashRange, KeyComparisonType, ListRequest,
     ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView, SecondaryIndex, Status,
@@ -27,17 +27,17 @@ use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
 use crate::controller::lead::leader_controller::tests::{Env, Lc, NAMESPACE, SHARD};
-use crate::controller::lead::tests::session_of;
 use crate::controller::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
 use crate::controller::statemachine::apply_log_entry;
-use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use crate::db::split_deferred_filter::tests::control;
-use crate::db::tests::text;
-use crate::db::{Db, DeferredSplitFilter as Filter};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
+use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
+use oxia_db::split_deferred_filter::tests::control;
+use oxia_db::tests::session_of;
+use oxia_db::tests::text;
+use oxia_db::{Db, DeferredSplitFilter as Filter};
 use oxia_proto::replication::{LogEntryView, SnapshotResponse};
 
 pub(super) fn child_range() -> HashRange {

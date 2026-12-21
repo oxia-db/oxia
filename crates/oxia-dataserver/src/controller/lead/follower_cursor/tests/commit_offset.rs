@@ -13,20 +13,20 @@
 // limitations under the License.
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::wal::INVALID_OFFSET;
-use oxia_common::metric::KeyValue;
-use oxia_common::metric::Unit;
-use oxia_common::rpc::grpc::Code;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Code;
+use oxia_error::Status;
+use oxia_metrics::KeyValue;
+use oxia_metrics::Unit;
+use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use std::time::Duration;
 
-use oxia_common::metric::new_sync_gauge;
+use oxia_metrics::new_sync_gauge;
 
 use super::fixtures::*;
-use crate::db::kvstore::tests::metric;
+use oxia_db::kvstore::tests::metric;
 
 #[test]
 fn test_follower_cursor_retries_when_the_commit_advertisement_fails() {

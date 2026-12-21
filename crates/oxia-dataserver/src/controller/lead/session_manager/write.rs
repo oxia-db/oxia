@@ -15,18 +15,19 @@
 //! What the writes do to the sessions: the shadow keys of the ephemeral records, and the
 //! end of a session when its key is deleted.
 
-use oxia_common::feature::Features;
-use oxia_common::url::path_unescape;
+use oxia_db::feature::Features;
+use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::db::kvstore::WriteBatch;
-use crate::db::{self, Notifications, decode_record};
+use oxia_db::kvstore::WriteBatch;
+use oxia_db::session_keys::delete_shadow_key;
+use oxia_db::{self as db, Notifications, decode_record};
 
-use super::keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
-use crate::controller::lead::secondary_indexes::delete_entries;
+use oxia_db::index_keys::delete_entries;
+use oxia_db::session_keys::{as_session_key, session_key, shadow_key, shadow_keys_range};
 
 /// Writes to `batch` what the put of `key` does to the sessions: an ephemeral
 /// put fails with SESSION_DOES_NOT_EXIST unless its session exists, and
@@ -99,21 +100,6 @@ pub(in crate::controller::lead) async fn on_delete<F: Fs>(
             delete_ephemeral_record(batch, notifications, record, features, buf).await?;
         }
         it.next().await?;
-    }
-    Ok(())
-}
-
-/// Deletes the shadow key of the record at `key`, whose entry is `entry`, if
-/// it is ephemeral.
-pub(crate) fn delete_shadow_key<F: Fs>(
-    batch: &mut WriteBatch<'_, F>,
-    key: &[u8],
-    entry: Option<&StorageEntryView<'_>>,
-    buf: &mut Vec<u8>,
-) -> Result<(), db::DbError> {
-    if let Some(session_id) = entry.and_then(|entry| entry.session_id) {
-        shadow_key(session_id, key, buf);
-        batch.delete(buf)?;
     }
     Ok(())
 }

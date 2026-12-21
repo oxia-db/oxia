@@ -1854,6 +1854,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-auth"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "futures-io",
+ "http",
+ "jsonwebtoken",
+ "oxia-error",
+ "oxia-http",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "pem 3.0.6",
+ "rcgen",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-backoff"
+version = "0.0.0-dev"
+dependencies = [
+ "backon",
+ "oxia-rt",
+]
+
+[[package]]
+name = "oxia-checksum"
+version = "0.0.0-dev"
+dependencies = [
+ "crc-fast",
+ "oxia-rt",
+]
+
+[[package]]
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
@@ -1862,10 +1906,16 @@ dependencies = [
  "clap",
  "clap_complete",
  "http",
- "oxia-common",
+ "oxia-config",
  "oxia-dataserver",
+ "oxia-error",
+ "oxia-logging",
+ "oxia-metrics",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
  "rcgen",
  "roble",
  "rustix",
@@ -1878,51 +1928,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-common"
+name = "oxia-compat"
+version = "0.0.0-dev"
+
+[[package]]
+name = "oxia-config"
 version = "0.0.0-dev"
 dependencies = [
- "backon",
- "base64 0.22.1",
- "buffa",
- "buffa-types",
- "bytes",
- "compio",
- "compio-dst",
- "compio-dst-io",
- "compio-dst-tls",
- "compio-io",
- "compio-sim",
- "compio-sim-buggify",
- "compio-tls",
- "crc-fast",
- "futures-io",
- "grpc-compio",
- "grpc-compio-fault",
- "http",
- "httparse",
- "jsonwebtoken",
- "libc",
- "nanometer",
- "opentelemetry",
- "opentelemetry-prometheus",
- "opentelemetry_sdk",
- "oxia-proto",
- "oxia-runtime",
- "pem 3.0.6",
- "prometheus",
- "rcgen",
- "ring",
- "rustix",
- "rustls-native-certs",
+ "oxia-tls",
+ "oxia-yaml",
  "serde",
  "serde-saphyr",
- "serde_json",
- "socket2",
  "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "twox-hash",
 ]
 
 [[package]]
@@ -1947,9 +1964,22 @@ dependencies = [
  "num_cpus",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-common",
+ "oxia-auth",
+ "oxia-backoff",
+ "oxia-checksum",
+ "oxia-config",
+ "oxia-db",
+ "oxia-error",
+ "oxia-http",
+ "oxia-key",
+ "oxia-logging",
+ "oxia-metrics",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-wal",
+ "oxia-yaml",
  "protox",
  "rcgen",
  "roble",
@@ -1964,18 +1994,202 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-db"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-sim-buggify",
+ "nanometer",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "oxia-checksum",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "roble",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-error"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "buffa",
+ "buffa-types",
+ "bytes",
+ "grpc-compio",
+ "oxia-proto",
+ "thiserror",
+]
+
+[[package]]
+name = "oxia-http"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "compio-dst-io",
+ "compio-dst-tls",
+ "compio-io",
+ "compio-tls",
+ "futures-io",
+ "grpc-compio",
+ "http",
+ "httparse",
+ "libc",
+ "oxia-rt",
+ "oxia-tls",
+ "socket2",
+ "thiserror",
+]
+
+[[package]]
+name = "oxia-integration"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio-sim",
+ "http",
+ "oxia-backoff",
+ "oxia-config",
+ "oxia-dataserver",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "roble",
+ "tokio",
+]
+
+[[package]]
+name = "oxia-key"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-rt",
+ "thiserror",
+ "twox-hash",
+]
+
+[[package]]
+name = "oxia-logging"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-config",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-maelstrom"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "buffa-build",
+ "buffa-types",
+ "bytes",
+ "http",
+ "oxia-config",
+ "oxia-dataserver",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "protox",
+ "roble",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-metrics"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "futures-io",
+ "http",
+ "libc",
+ "nanometer",
+ "opentelemetry",
+ "opentelemetry-prometheus",
+ "opentelemetry_sdk",
+ "oxia-backoff",
+ "oxia-http",
+ "oxia-rt",
+ "oxia-tls",
+ "prometheus",
+ "rustix",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-proto"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "buffa-build",
  "buffa-types",
- "oxia-runtime",
+ "oxia-rt",
  "protox",
 ]
 
 [[package]]
-name = "oxia-runtime"
+name = "oxia-rpc"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-sim",
+ "compio-sim-buggify",
+ "compio-tls",
+ "grpc-compio",
+ "grpc-compio-fault",
+ "http",
+ "libc",
+ "oxia-auth",
+ "oxia-error",
+ "oxia-http",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-tls",
+ "rcgen",
+ "rustix",
+ "socket2",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-rt"
 version = "0.0.0-dev"
 dependencies = [
  "compio",
@@ -1990,27 +2204,52 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-testing"
+name = "oxia-tls"
+version = "0.0.0-dev"
+dependencies = [
+ "compio-dst-tls",
+ "compio-tls",
+ "oxia-yaml",
+ "pem 3.0.6",
+ "rcgen",
+ "ring",
+ "rustls-native-certs",
+ "serde",
+ "serde-saphyr",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-wal"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
- "buffa-build",
- "buffa-types",
- "bytes",
+ "compio",
+ "compio-dst",
  "compio-sim",
- "http",
- "oxia-common",
- "oxia-dataserver",
+ "compio-sim-buggify",
+ "oxia-checksum",
+ "oxia-db",
+ "oxia-key",
+ "oxia-metrics",
  "oxia-proto",
- "oxia-runtime",
- "protox",
+ "oxia-rt",
  "roble",
- "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-yaml"
+version = "0.0.0-dev"
+dependencies = [
+ "serde",
+ "serde-saphyr",
+ "thiserror",
 ]
 
 [[package]]

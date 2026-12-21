@@ -25,39 +25,39 @@ use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
     NewTermRequest, SnapshotChunk, TruncateRequest,
 };
-use oxia_runtime::JoinHandle;
+use oxia_rt::JoinHandle;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, EntryId, GetStatusRequestView, GetStatusResponse,
     KeySortingType, NewTermRequestView, NewTermResponse, SnapshotResponse, TruncateRequestView,
     TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::NoOpCallback;
-use crate::db::kvstore::tests::{FaultFs, TempDir};
-use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
-use crate::db::tests::{put, puts};
-use crate::db::{Db, TermOptions};
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::ShardEnd;
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
-use crate::tests::CapturedLogs;
-pub(super) use crate::tests::dst_test;
-use crate::wal::{self, INVALID_OFFSET};
+use oxia_db::NoOpCallback;
+use oxia_db::kvstore::tests::{FaultFs, TempDir};
+use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
+use oxia_db::tests::CapturedLogs;
+pub(super) use oxia_db::tests::dst_test;
+use oxia_db::tests::{put, puts};
+use oxia_db::{Db, TermOptions};
+use oxia_wal::{self as wal, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -418,7 +418,7 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
 
 pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
     let dir = TempDir::new(name);
-    crate::tests::logged(|| {
+    oxia_db::tests::logged(|| {
         Runtime::block_on_compio(async |runtime| {
             test(Env::new(FaultFs::default(), runtime, &dir.0)).await
         })

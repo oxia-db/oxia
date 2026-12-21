@@ -19,14 +19,14 @@ use std::task::Poll;
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
-use oxia_common::constant::ProtocolError;
-use oxia_common::feature;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, Requests};
+use oxia_db::feature;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::{
     Feature, GetInfoRequest, GetInfoResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
 };
+use oxia_rpc::grpc_server::{Call, Requests};
 use roble::Fs;
 use tokio::sync::oneshot;
 

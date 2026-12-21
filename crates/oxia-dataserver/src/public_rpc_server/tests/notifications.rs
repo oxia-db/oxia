@@ -16,8 +16,8 @@ use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
@@ -25,10 +25,10 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message};
 use crate::controller::shards_director::tests::simulate;
-use crate::db::tests::{poll_now, put, puts};
 use crate::public_rpc_server::serve;
 use crate::router::shards::Shard;
 use crate::router::stream::ToCaller;
+use oxia_db::tests::{poll_now, put, puts};
 
 #[test]
 fn test_public_rpc_server_get_notifications() {

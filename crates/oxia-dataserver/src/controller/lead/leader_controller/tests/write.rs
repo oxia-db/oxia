@@ -14,16 +14,16 @@
 
 //! The tests of the writes.
 
+use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
 use buffa::Message;
-use oxia_common::constant::MIN_SESSION_TIMEOUT;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::Rejection;
-use crate::db::tests::{get_value, put, puts};
+use oxia_db::Rejection;
+use oxia_db::tests::{get_value, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{
@@ -33,11 +33,11 @@ use super::requests::{
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::controller::lead::session_manager::SessionError;
-use crate::db::DbError;
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
+use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_wal::INVALID_OFFSET;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::oneshot;

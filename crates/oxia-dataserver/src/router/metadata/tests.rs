@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use http::HeaderValue;
-use oxia_common::constant::METADATA_SHARD_ID;
+use oxia_rpc::grpc::METADATA_SHARD_ID;
 
 use super::*;
 

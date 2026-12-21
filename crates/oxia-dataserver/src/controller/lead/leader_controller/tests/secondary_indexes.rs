@@ -14,7 +14,7 @@
 
 //! The tests of the lists and range scans through the secondary indexes.
 
-use oxia_common::url::path_escape;
+use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetResponse, KeyComparisonType, PutRequest, Status,
 };
@@ -23,11 +23,11 @@ use crate::controller::lead::secondary_indexes::tests::{
     found, get_request, got, scanned, scanned_record,
 };
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
-use crate::db::tests::{index, put, puts};
+use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::{Lc, simulate};
 use super::requests::{delete, indexed_puts, list_with, range_scan_with, read_one, scanned_keys};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, WriteRequest};
 use oxia_proto::replication::Feature;
 

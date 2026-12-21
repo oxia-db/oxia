@@ -19,16 +19,15 @@ use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_common::constant::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM, ProtocolError,
-};
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
     TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
 use crate::rpc::rpc_provider::rpc_provider::*;
@@ -167,7 +166,7 @@ pub(super) fn append(offset: i64) -> Append {
 
 /// Runs `test` on a runtime of compio's.
 pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    oxia_runtime::dst::run(test);
+    oxia_rt::dst::run(test);
 }
 
 type OpenHook = Box<dyn FnMut(&str) -> Result<(), Status>>;

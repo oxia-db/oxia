@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use oxia_proto::replication::{KeySortingType, NewTermOptions};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::FileFs;
 
 use crate::controller::shards_director::ShardDirector;

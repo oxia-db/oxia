@@ -22,7 +22,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};

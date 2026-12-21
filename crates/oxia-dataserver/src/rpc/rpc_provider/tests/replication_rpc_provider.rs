@@ -14,8 +14,9 @@
 
 use std::time::Duration;
 
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::rpc::grpc::Code;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{Append, EntryId, SnapshotChunk, TruncateRequest};
 
 use super::fixtures::*;

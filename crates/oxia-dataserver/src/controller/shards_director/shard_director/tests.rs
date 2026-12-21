@@ -16,17 +16,17 @@ use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::db::kvstore;
-use crate::wal;
-use oxia_common::constant::ProtocolError;
+use oxia_db::kvstore;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
+use oxia_wal as wal;
 use std::path::Path;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_proto::replication::{
     Append, BecomeLeaderRequest, BecomeLeaderRequestView, EntryId, KeySortingType, NewTermOptions,
@@ -39,9 +39,6 @@ use std::future::pending;
 use super::*;
 use crate::controller::shards_director::{director_error::*, shards_director::*};
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::{FactoryOptions, StoreEnv};
-use crate::db::read_checkpoint;
-use crate::db::tests::{Logs, put, puts};
 use crate::router::inbox::{Inbox, inbox};
 use crate::router::method::{Port, find};
 use crate::router::shards::{Shard, Shards};
@@ -49,7 +46,10 @@ use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use crate::router::table::ToControl;
 use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::kvstore::{FactoryOptions, StoreEnv};
+use oxia_db::read_checkpoint;
+use oxia_db::tests::{Logs, put, puts};
+use oxia_wal::INVALID_OFFSET;
 
 const NAMESPACE: &str = "default";
 
@@ -546,7 +546,7 @@ fn test_director_error_status() {
         Some(ProtocolError::InvalidTerm)
     );
     let status = Status::from(DirectorError::ShardNotMember { shard: 1 });
-    assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Unknown);
+    assert_eq!(status.code(), oxia_error::Code::Unknown);
     let status = Status::from(DirectorError::Leader(LeaderError::Closed));
     assert_eq!(
         ProtocolError::from_status(&status),
@@ -594,7 +594,7 @@ fn test_shard_director_open_routes_each_port_to_its_server() {
         let ToCaller::Close(status) = caller.next().await else {
             panic!("the call got a second response")
         };
-        assert_eq!(status.code(), oxia_common::rpc::grpc::Code::Ok, "{status}");
+        assert_eq!(status.code(), oxia_error::Code::Ok, "{status}");
 
         let caller = call(
             "/io.oxia.proto.v1.OxiaClient/Write",
@@ -741,18 +741,18 @@ impl Env {
     }
 }
 
-/// Runs `test` through [`dst::test`](oxia_runtime::dst::test), on the director
+/// Runs `test` through [`dst::test`](oxia_rt::dst::test), on the director
 /// of a core.
 pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    crate::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
+    oxia_db::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
-/// Runs `test` once, as [`dst::run`](oxia_runtime::dst::run) does, for a test
+/// Runs `test` once, as [`dst::run`](oxia_rt::dst::run) does, for a test
 /// that keeps what it finds across runs.
 pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
-    crate::tests::logged(|| {
-        oxia_runtime::dst::run(async move |runtime| test(Env::new(runtime)).await)
+    oxia_db::tests::logged(|| {
+        oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await)
     });
 }
 

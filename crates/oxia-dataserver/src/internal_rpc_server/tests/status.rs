@@ -15,8 +15,8 @@
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};

@@ -15,11 +15,11 @@
 use std::pin::pin;
 use std::task::{Context, Poll};
 
-use oxia_common::metric::{KeyValue, Unit, gather, new_sync_gauge};
+use oxia_metrics::{KeyValue, Unit, gather, new_sync_gauge};
 
 use super::fixtures::counting_waker;
 use crate::controller::lead::quorum_ack_tracker::quorum_ack_tracker::*;
-use crate::db::INVALID_OFFSET;
+use oxia_db::INVALID_OFFSET;
 
 #[test]
 fn test_quorum_ack_tracker_no_follower() {

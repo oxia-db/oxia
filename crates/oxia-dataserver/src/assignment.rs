@@ -29,15 +29,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
-use oxia_common::rpc::authority;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::sharding::generate_shards;
+use crate::sharding::generate_shards;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
+use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
 use oxia_proto::replication::KeySortingType;
+use oxia_rpc::authority;
 use tokio::sync::Notify;
 
 /// A version of the assignments: the message that the coordinator sent, and

@@ -25,10 +25,10 @@ use std::time::Duration;
 use compio_sim_buggify::buggify;
 
 use buffa::Message;
-use oxia_common::time::backoff::new_back_off;
+use oxia_backoff::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::{Instant, Runtime};
+use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, oneshot};
 
@@ -38,8 +38,8 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
-use crate::db::{Db, DbError};
-use crate::wal::Wal;
+use oxia_db::{Db, DbError};
+use oxia_wal::Wal;
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 

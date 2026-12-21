@@ -20,7 +20,7 @@ use oxia_proto::replication::BecomeLeaderRequest;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::create_session;
-use crate::db::tests::{put, puts};
+use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, simulate};
 use super::requests::{
@@ -29,11 +29,11 @@ use super::requests::{
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::log::write_entry_value;
-use crate::db::INVALID_TERM;
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
+use oxia_db::INVALID_TERM;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::Feature;
+use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 use tokio::sync::oneshot;
 

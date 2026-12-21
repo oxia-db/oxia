@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use http::HeaderMap;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::replication::Append;
 use roble::sim::SimFs;
 
@@ -23,8 +23,8 @@ use super::*;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
-use crate::tests::{CapturedLogs, dst_test};
-use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, WalError};
+use oxia_db::tests::{CapturedLogs, dst_test};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
 fn test_log_synchronizer_duplicate_ack_only_synced() {
@@ -311,7 +311,7 @@ impl Env {
             state_applier_cond: Rc::clone(&self.state_applier_cond),
             stream: self.end.borrow_mut().take().unwrap(),
             on_append: Box::new(|| {}),
-            write_latency: Rc::new(oxia_common::metric::new_latency_histogram(
+            write_latency: Rc::new(oxia_metrics::new_latency_histogram(
                 "oxia_test_log_synchronizer",
                 "test",
                 &[],

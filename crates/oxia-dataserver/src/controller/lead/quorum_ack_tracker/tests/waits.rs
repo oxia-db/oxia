@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{cold_leader, counting_waker};
 use crate::controller::lead::leader_controller::tests::simulate as leader_simulate;
 use crate::controller::lead::quorum_ack_tracker::quorum_ack_tracker::*;
-use crate::db::INVALID_OFFSET;
-use crate::db::tests::{WakeCounter, poll_now, put, puts};
+use oxia_db::INVALID_OFFSET;
+use oxia_db::tests::{WakeCounter, poll_now, put, puts};
 
 #[test]
 fn test_quorum_ack_tracker_wait_for_head_offset() {

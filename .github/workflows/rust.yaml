@@ -64,7 +64,7 @@ jobs:
         id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD)
-          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|tests/compat/|common/proto/|justfile$|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|common/proto/|justfile$|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "The Rust workspace didn't change: skipping its jobs"

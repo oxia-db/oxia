@@ -16,15 +16,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::time::backoff::new_back_off;
+use oxia_backoff::backoff::new_back_off;
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SplitFilterRequest};
 use oxia_proto::replication::{Feature, ServingStatus};
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::db::{DeferredSplitFilter, PrefixIter};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_db::{DeferredSplitFilter, PrefixIter};
 
 pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -195,7 +195,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
 async fn wait_for_split_filter_quorum<F: Fs + 'static, R: ReplicationRpc + 'static>(
     lc: &std::rc::Weak<LeaderController<F, R>>,
-    runtime: &oxia_runtime::Runtime,
+    runtime: &oxia_rt::Runtime,
     term: i64,
     offset: i64,
 ) -> Option<Rc<LeaderController<F, R>>> {

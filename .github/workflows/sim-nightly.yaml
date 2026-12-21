@@ -32,7 +32,7 @@ env:
   JUST_VERSION: "1.51.0"
   CARGO_TERM_COLOR: always
   # The gRPC faults of the simulated cluster at three times the rates of the
-  # pull requests and of main (`oxia_common::rpc::sim_faults::GrpcFaults`)
+  # pull requests and of main (`oxia_rpc::sim_faults::GrpcFaults`)
   OXIA_SIM_GRPC_FAULT_SCALE: "3"
 
 jobs:

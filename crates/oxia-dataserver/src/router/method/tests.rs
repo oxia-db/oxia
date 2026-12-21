@@ -15,7 +15,7 @@
 use std::path::Path;
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 
 use super::*;

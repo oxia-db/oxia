@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
+use oxia_db as db;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::StorageEntry;
 
@@ -24,11 +24,9 @@ use super::*;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::session_manager::manager::*;
 use crate::controller::lead::session_manager::tests::*;
-use crate::controller::lead::tests::{session_of, shadow_of};
-use crate::db::Db;
-use crate::db::tests::{
-    NAMESPACE, compute, put, put_raw, put_statuses, puts, simulate, write_with,
-};
+use oxia_db::Db;
+use oxia_db::tests::{NAMESPACE, compute, put, put_raw, put_statuses, puts, simulate, write_with};
+use oxia_db::tests::{session_of, shadow_of};
 
 /// A new leader restores the sessions whatever the key sorting of the shard,
 /// with their own timeout and client: with the natural sorting, the shadow

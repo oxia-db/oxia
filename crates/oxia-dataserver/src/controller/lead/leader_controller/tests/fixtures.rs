@@ -18,18 +18,18 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::path::Path;
 use std::time::Duration;
 
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::NoOpCallback;
-use crate::db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
-use crate::db::tests::{put, puts};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::wal::codec::Codec;
+use oxia_db::NoOpCallback;
+use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
+use oxia_db::tests::{put, puts};
+use oxia_wal::codec::Codec;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
@@ -37,14 +37,14 @@ use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::LeaderController;
 use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
-use crate::db::{Db, TermOptions};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET};
 use buffa::MessageView;
-use oxia_common::compare::Encoder;
+use oxia_db::{Db, TermOptions};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntry, LogEntryView};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET};
 use roble::Fs;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -266,7 +266,7 @@ impl CommitOffsetProvider for NoProvider {
 }
 
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    crate::tests::logged(|| {
+    oxia_db::tests::logged(|| {
         dst::run(async move |runtime| {
             let fs = SimFs::new();
             let kv = Factory::new(

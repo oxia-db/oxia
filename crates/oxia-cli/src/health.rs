@@ -18,13 +18,13 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use clap::{ArgAction, Args};
 use http::HeaderMap;
-use oxia_common::constant::DEFAULT_INTERNAL_PORT;
-use oxia_common::option::Duration;
-use oxia_common::rpc::client_pool::ClientPool;
-use oxia_common::security::TlsOptions;
+use oxia_config::DEFAULT_INTERNAL_PORT;
+use oxia_config::Duration;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_runtime::Runtime;
+use oxia_rpc::client_pool::ClientPool;
+use oxia_rt::Runtime;
+use oxia_tls::TlsOptions;
 
 use crate::common::tls_version::parse_tls_version;
 

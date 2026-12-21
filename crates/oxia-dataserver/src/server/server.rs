@@ -20,10 +20,10 @@ use std::sync::mpsc;
 use std::task::Poll;
 use std::{io, iter, thread};
 
-use oxia_common::logging::reconfigure_logger;
-use oxia_common::metric::PrometheusMetrics;
-use oxia_common::option::MetricOptions;
-use oxia_runtime::Runtime;
+use oxia_config::MetricOptions;
+use oxia_logging::reconfigure_logger;
+use oxia_metrics::PrometheusMetrics;
+use oxia_rt::Runtime;
 use roble::FileFs;
 use tokio::sync::{oneshot, watch};
 

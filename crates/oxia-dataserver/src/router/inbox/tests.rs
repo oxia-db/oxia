@@ -20,7 +20,7 @@ use std::task::{Context, Wake, Waker};
 use std::thread;
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 

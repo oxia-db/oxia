@@ -14,11 +14,10 @@
 
 use std::io;
 
-use oxia_common::metric;
-use oxia_common::rpc::auth::ProviderError;
-use oxia_common::rpc::grpc::Status;
-use oxia_common::rpc::grpc_server;
-use oxia_common::security::TlsError;
+use oxia_auth::ProviderError;
+use oxia_error::Status;
+use oxia_metrics as metric;
+use oxia_tls::TlsError;
 
 use crate::manifest::ManifestError;
 use crate::option::OptionsError;
@@ -40,7 +39,7 @@ pub enum StartError {
     Manifest(#[from] ManifestError),
     /// A port couldn't be bound.
     #[error(transparent)]
-    Bind(#[from] grpc_server::StartError),
+    Bind(#[from] oxia_http::StartError),
     /// The port of the metrics couldn't be bound.
     #[error(transparent)]
     Metrics(#[from] metric::StartError),

@@ -60,7 +60,7 @@ point a test at a server that is already running.
   case, beside the Rust code that replaces its source file.
 - **The same assertions.** What a test sets up changes with the code under it. What it
   asserts doesn't: the same inputs, the same expected values, the same error codes.
-- **A ledger.** A file, `tests/compat/ledger.toml`, lists every Go test function of
+- **A ledger.** A file, `crates/oxia-compat/ledger.toml`, lists every Go test function of
   the baseline commit with one of two states: ported, with the name of the Rust
   test, or not applicable, with the reason. CI fails when a Go test of the baseline has no entry. It is the test half of
   following `main` ([compatibility](4-compatibility.md) §6): a Go change that adds a
@@ -207,7 +207,7 @@ other. The simulated build has its own target directory, `target/sim`, and compi
 Linux only.
 
 `compio_sim` appears in the code of the other crates only where it puts the real server
-on the simulation: the runtime's clock and random numbers (`oxia-runtime`), the choice
+on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
 of compio or compio-dst in their dependencies, the gRPC faults of the connections and
 the servers, and the failpoints (§4). It appears in no test of theirs.
 
@@ -282,20 +282,20 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
   the build and every shard passed.
 
 **Until the move ends**, the simulated build still runs the unit tests: a test whose
-body runs through `oxia_runtime::dst::test` runs once on compio and once per seed under
+body runs through `oxia_rt::dst::test` runs once on compio and once per seed under
 the cfg (`dst::run` runs a body once, in the first seed; `dst::test_allowing` and
 `dst::run_allowing` allow the calls of the real machine they name, such as `stat`). A
 test that can't run there is ignored with its reason,
 `#[cfg_attr(compio_sim, ignore = "sim: ..")]`, listed in
 `.github/scripts/rust/sim-ignore-allowlist.txt` (`just rust-sim-ignores`), and a test
 that needs virtual time is skipped by the normal build (`sim_only`, `justfile`). The
-simulated cluster is `oxia-testing`'s `sim` module. These go in that order: the
-cluster moves to `oxia-integration`; the failpoints (§4) and the tests that need
-virtual time become plain; CI simulates `oxia-integration` alone and counts the
-coverage of the normal build alone (§6); then each crate's unit tests drop `dst`, and
-`dst`, the allowlist and `sim_only` are deleted.
+simulated cluster is already in `oxia-integration`. The rest goes in that order:
+the failpoints (§4) and the tests that need virtual time become plain; CI simulates
+`oxia-integration` alone and counts the coverage of the normal build alone (§6); then
+each crate's unit tests drop `dst`, and `dst`, the allowlist and `sim_only` are
+deleted.
 
-**The gRPC faults** are interposed in `oxia-common` under the cfg (`rpc::sim_faults`):
+**The gRPC faults** are interposed in `oxia-rpc` under the cfg (`sim_faults`):
 every channel of a `Connection` delays a call or aborts it before it opens (with
 grpc-compio-fault), and resets a stream between two responses. Every gRPC server
 delays a call, stalls it until its deadline, and loses a response after its handler

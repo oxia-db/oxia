@@ -14,7 +14,7 @@
 
 //! The errors of the calls to the slot of a shard.
 
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
 
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
@@ -51,16 +51,15 @@ pub enum DirectorError {
     Follower(#[from] FollowerError),
 }
 
-impl From<DirectorError> for oxia_common::rpc::grpc::Status {
+impl From<DirectorError> for oxia_error::Status {
     fn from(error: DirectorError) -> Self {
         match error {
             DirectorError::Closed => ProtocolError::ResourceUnavailable.into(),
             DirectorError::InvalidTerm { .. } => ProtocolError::InvalidTerm.into(),
             DirectorError::NotMember => ProtocolError::NodeIsNotMember.into(),
-            DirectorError::ShardNotMember { .. } => oxia_common::rpc::grpc::Status::new(
-                oxia_common::rpc::grpc::Code::Unknown,
-                error.to_string(),
-            ),
+            DirectorError::ShardNotMember { .. } => {
+                oxia_error::Status::new(oxia_error::Code::Unknown, error.to_string())
+            }
             DirectorError::Leader(error) => error.into(),
             DirectorError::Follower(error) => error.into(),
         }

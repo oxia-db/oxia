@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
 
 use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};

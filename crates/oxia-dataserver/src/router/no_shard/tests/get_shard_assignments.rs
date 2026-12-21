@@ -15,7 +15,8 @@
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use roble::sim::SimFs;
 

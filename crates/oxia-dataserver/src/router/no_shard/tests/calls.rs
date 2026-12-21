@@ -15,7 +15,7 @@
 use std::path::Path;
 
 use buffa::Message;
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;

@@ -19,8 +19,8 @@ use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::db::kvstore::BATCH_GET_NEW_ITER;
-use crate::wal::{self, INVALID_OFFSET, READ_NEXT};
+use oxia_db::kvstore::BATCH_GET_NEW_ITER;
+use oxia_wal::{self as wal, INVALID_OFFSET, READ_NEXT};
 
 use super::fixtures::{Env, Lc, simulate};
 use super::requests::{capture_logs, read_value, write};

@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use compio::fs::{File, OpenOptions};
 use compio::io::{AsyncReadAtExt, AsyncWriteAtExt};
-use oxia_dataserver::wal::ReadWriteSegment;
+use oxia_wal::ReadWriteSegment;
 use roble::{Access, DirEntry, Disk, DiskUsage, FileFs, Fs, ReadBuf, WriteBuf};
 
 const SEGMENT_SIZE: u32 = 64 * 1024 * 1024;

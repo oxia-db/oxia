@@ -1,0 +1,155 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The keys that an issuer publishes: its discovery document, from
+//! `/.well-known/openid-configuration` (OpenID Connect Discovery 1.0), names
+//! its JWK set, which is fetched when a token needs a key that isn't known.
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use jsonwebtoken::jwk::{Jwk, JwkSet};
+use oxia_rt::{Instant, Runtime};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::Mutex;
+
+use super::super::AuthError;
+use super::http::HttpClient;
+use super::verifier::{IdToken, IdTokenVerifier};
+
+#[cfg(test)]
+mod tests;
+
+/// The least time between two fetches of an issuer's keys, so that tokens
+/// with unknown key ids don't make the server fetch them over and over.
+pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// What the provider reads of an issuer's discovery document.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProviderMetadata {
+    /// The issuer, which must be the one that was asked for.
+    pub issuer: String,
+    /// The URL of the issuer's JWK set.
+    pub jwks_uri: String,
+}
+
+impl ProviderMetadata {
+    /// Fetches the discovery document of `issuer` with `client`.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as text, when the document can't be fetched or decoded,
+    /// or names another issuer.
+    pub async fn discover(
+        runtime: &Runtime,
+        client: &HttpClient,
+        issuer: &str,
+    ) -> Result<ProviderMetadata, String> {
+        let url = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        let metadata: ProviderMetadata = client.get_json(runtime, &url).await?;
+        if metadata.issuer != issuer {
+            return Err(format!(
+                "the discovery document is of the issuer {:?}",
+                metadata.issuer
+            ));
+        }
+        Ok(metadata)
+    }
+}
+
+/// The verifier of an issuer's tokens with the keys that it publishes.
+///
+/// The keys are fetched on the first token, and again when a token names a
+/// key id that they don't have, at most once per [`MIN_REFRESH_INTERVAL`].
+/// One fetch runs at a time: the tokens that need one meanwhile wait for it.
+/// It belongs to one core, which alone verifies with it.
+#[derive(Debug)]
+pub struct RemoteKeySet {
+    client: HttpClient,
+    issuer: String,
+    audiences: Vec<String>,
+    jwks_uri: String,
+    verifier: RefCell<IdTokenVerifier>,
+    last_fetch: Mutex<Option<Instant>>,
+}
+
+impl RemoteKeySet {
+    /// The verifier of the tokens of `metadata`'s issuer for one of
+    /// `audiences`, which fetches the keys with `client`.
+    #[must_use]
+    pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
+        let verifier = IdTokenVerifier::from_jwk_set(
+            &metadata.issuer,
+            audiences,
+            &JwkSet { keys: Vec::new() },
+        );
+        RemoteKeySet {
+            client,
+            issuer: metadata.issuer,
+            audiences: audiences.to_vec(),
+            jwks_uri: metadata.jwks_uri,
+            verifier: RefCell::new(verifier),
+            last_fetch: Mutex::new(None),
+        }
+    }
+
+    /// Verifies `raw` as [`IdTokenVerifier::verify`] does, after fetching
+    /// the keys if none has its key id.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
+    /// the keys can't be fetched.
+    pub async fn verify(&self, runtime: &Runtime, raw: &str) -> Result<IdToken, AuthError> {
+        if let Ok(header) = jsonwebtoken::decode_header(raw) {
+            let key_id = header.kid.as_deref();
+            if !self.verifier.borrow().has_key(key_id) {
+                self.refresh(runtime, key_id).await?;
+            }
+        }
+        self.verifier.borrow().verify(raw)
+    }
+
+    async fn refresh(&self, runtime: &Runtime, key_id: Option<&str>) -> Result<(), AuthError> {
+        let mut last_fetch = self.last_fetch.lock().await;
+        let now = runtime.now();
+        let recent = last_fetch.is_some_and(|last| now < last + MIN_REFRESH_INTERVAL);
+        if recent || self.verifier.borrow().has_key(key_id) {
+            return Ok(());
+        }
+        *last_fetch = Some(now);
+        let jwk_set: RawJwkSet = self
+            .client
+            .get_json(runtime, &self.jwks_uri)
+            .await
+            .map_err(|error| AuthError::Verify(format!("oidc: fetching keys: {error}")))?;
+        let keys = jwk_set.keys.into_iter();
+        let keys: Vec<Jwk> = keys
+            .filter_map(|key| serde_json::from_value(key).ok())
+            .collect();
+        let jwk_set = JwkSet { keys };
+        let verifier = IdTokenVerifier::from_jwk_set(&self.issuer, &self.audiences, &jwk_set);
+        *self.verifier.borrow_mut() = verifier;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct RawJwkSet {
+    keys: Vec<Value>,
+}

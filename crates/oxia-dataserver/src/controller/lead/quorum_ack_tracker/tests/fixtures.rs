@@ -19,7 +19,7 @@ use std::task::Waker;
 use crate::controller::lead::leader_controller::tests::{
     Env as LeaderEnv, Lc, become_leader, new_term,
 };
-use crate::db::tests::{WakeCounter, put, puts};
+use oxia_db::tests::{WakeCounter, put, puts};
 
 /// A waker that counts its wakes, and its count.
 pub(super) fn counting_waker() -> (Arc<WakeCounter>, Waker) {

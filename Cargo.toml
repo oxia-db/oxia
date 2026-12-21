@@ -15,12 +15,27 @@
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
 members = [
+    "crates/oxia-auth",
+    "crates/oxia-backoff",
+    "crates/oxia-checksum",
     "crates/oxia-cli",
-    "crates/oxia-common",
+    "crates/oxia-compat",
+    "crates/oxia-config",
     "crates/oxia-dataserver",
+    "crates/oxia-db",
+    "crates/oxia-error",
+    "crates/oxia-http",
+    "crates/oxia-integration",
+    "crates/oxia-key",
+    "crates/oxia-logging",
+    "crates/oxia-maelstrom",
+    "crates/oxia-metrics",
     "crates/oxia-proto",
-    "crates/oxia-runtime",
-    "crates/oxia-testing",
+    "crates/oxia-rpc",
+    "crates/oxia-rt",
+    "crates/oxia-tls",
+    "crates/oxia-wal",
+    "crates/oxia-yaml",
 ]
 resolver = "3"
 
@@ -122,10 +137,23 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_custom_reader",
     "experimental_metrics_producer",
 ] }
-oxia-common = { path = "crates/oxia-common" }
+oxia-auth = { path = "crates/oxia-auth" }
+oxia-backoff = { path = "crates/oxia-backoff" }
+oxia-checksum = { path = "crates/oxia-checksum" }
+oxia-config = { path = "crates/oxia-config" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
+oxia-db = { path = "crates/oxia-db" }
+oxia-error = { path = "crates/oxia-error" }
+oxia-http = { path = "crates/oxia-http" }
+oxia-key = { path = "crates/oxia-key" }
+oxia-logging = { path = "crates/oxia-logging" }
+oxia-metrics = { path = "crates/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-proto" }
-oxia-runtime = { path = "crates/oxia-runtime" }
+oxia-rpc = { path = "crates/oxia-rpc" }
+oxia-rt = { path = "crates/oxia-rt" }
+oxia-tls = { path = "crates/oxia-tls" }
+oxia-wal = { path = "crates/oxia-wal" }
+oxia-yaml = { path = "crates/oxia-yaml" }
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.
 prometheus = { version = "0.14", default-features = false }

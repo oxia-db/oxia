@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_common::feature;
+use oxia_db::feature;
 use oxia_proto::replication::{
     AddFollowerRequestView, EntryId, Feature, ServingStatus, TruncateRequest,
 };
@@ -28,9 +28,9 @@ use super::leader_controller::LeaderController;
 use super::log::{entry_id_of, get_highest_entry_of_term, invalid_entry_id};
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::db::INVALID_TERM;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::INVALID_OFFSET;
+use oxia_db::INVALID_TERM;
+use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Attaches a follower to the shard that leads its term, as Go's

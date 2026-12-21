@@ -23,12 +23,12 @@
 //! octal, so `010` is 8.
 
 use http::HeaderMap;
-use oxia_common::constant::{
+use oxia_error::{Code, Status};
+use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_rpc::grpc::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_proto::io::oxia::proto::v1::HashRange;
 
 /// The value of the header `key`, which `metadata` must have once, as Go's
 /// `readHeader`.

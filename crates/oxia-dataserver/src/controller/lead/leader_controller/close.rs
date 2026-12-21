@@ -32,8 +32,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Those of [`Wal::close`] and of [`Db::close`]. The database is closed
     /// even when the log fails to.
     ///
-    /// [`Wal::close`]: crate::wal::Wal::close
-    /// [`Db::close`]: crate::db::Db::close
+    /// [`Wal::close`]: oxia_wal::Wal::close
+    /// [`Db::close`]: oxia_db::Db::close
     pub async fn close(&self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
         self.shut_down(false).await
@@ -49,8 +49,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   closes it.
     /// - Those of [`Wal::delete`] and of [`Db::delete`].
     ///
-    /// [`Wal::delete`]: crate::wal::Wal::delete
-    /// [`Db::delete`]: crate::db::Db::delete
+    /// [`Wal::delete`]: oxia_wal::Wal::delete
+    /// [`Db::delete`]: oxia_db::Db::delete
     pub async fn delete_shard(
         &self,
         request: &DeleteShardRequestView<'_>,

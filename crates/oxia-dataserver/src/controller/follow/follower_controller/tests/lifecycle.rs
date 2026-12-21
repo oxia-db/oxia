@@ -23,10 +23,10 @@ use roble::Disk;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use oxia_common::compare::Encoder;
-use oxia_common::constant::ProtocolError;
-use oxia_common::crc::Checksum;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_checksum::Checksum;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{
     Feature, GetStatusResponse, KeySortingType, NewTermOptionsView, ServingStatus,
 };
@@ -37,11 +37,11 @@ use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
-use crate::db::kvstore::tests::kv_metric;
-use crate::db::read_checkpoint;
-use crate::db::tests::{put, puts};
-use crate::db::{DbError, INVALID_TERM, TermOptions};
-use crate::wal::{CommitOffsetProvider, INVALID_OFFSET};
+use oxia_db::kvstore::tests::kv_metric;
+use oxia_db::read_checkpoint;
+use oxia_db::tests::{put, puts};
+use oxia_db::{DbError, INVALID_TERM, TermOptions};
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
 #[test]
 fn test_follower_restore_commit_offset() {

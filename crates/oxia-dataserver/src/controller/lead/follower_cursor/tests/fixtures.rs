@@ -15,27 +15,27 @@
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::db::Db;
-use crate::wal::INVALID_OFFSET;
-use crate::wal::Wal;
-use crate::wal::{self, CommitOffsetProvider};
+use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
+use oxia_wal::INVALID_OFFSET;
+use oxia_wal::Wal;
+use oxia_wal::{self as wal, CommitOffsetProvider};
 use std::rc::Rc;
 
 use std::time::Duration;
 
 use std::path::Path;
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::db::kvstore::{self, StoreEnv};
 use crate::rpc::rpc_provider::tests::{FakeReplicationRpc, SnapshotEvent};
+use oxia_db::kvstore::{self, StoreEnv};
 
 pub(super) const NAMESPACE: &str = "default";
 
@@ -196,7 +196,7 @@ impl CommitOffsetProvider for NoProvider {
 
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    crate::tests::dst_test(|runtime| async move {
+    oxia_db::tests::dst_test(|runtime| async move {
         let fs = SimFs::new();
         let factory = Rc::new(wal::Factory::new(
             fs.clone(),

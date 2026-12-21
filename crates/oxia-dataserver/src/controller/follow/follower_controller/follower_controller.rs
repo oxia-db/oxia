@@ -19,8 +19,8 @@ use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use oxia_common::crc::Checksum;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
 use oxia_proto::io::oxia::proto::v1::HashRange;
@@ -28,7 +28,7 @@ use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, Feature, GetStatusRequestView, GetStatusResponse,
     NewTermOptionsView, ServingStatus,
 };
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
 
@@ -36,8 +36,8 @@ use super::apply::state_applier;
 use super::database::{DbProvider, close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
-use crate::db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
-use crate::wal::{self, INVALID_OFFSET, Wal};
+use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
+use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 
 /// The failpoint, compio-sim's `buggify!`, that holds the response of an
 /// installed snapshot, for the [`Duration`] that a test forces, before the

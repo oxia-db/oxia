@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 
 use super::inbox::Sender;

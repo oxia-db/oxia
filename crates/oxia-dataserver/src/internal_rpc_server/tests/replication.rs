@@ -14,12 +14,13 @@
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_common::constant::{
-    METADATA_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, ProtocolError,
-};
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
+use oxia_rpc::grpc::{
+    METADATA_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 
 use super::fixtures::{
     Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, simulate,

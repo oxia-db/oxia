@@ -1,0 +1,73 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-db"
+description = "The database of a shard of the Oxia data server: its records, notifications, sequences and splits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+buffa.workspace = true
+bytes.workspace = true
+compio-sim-buggify.workspace = true
+opentelemetry.workspace = true
+oxia-checksum.workspace = true
+oxia-key.workspace = true
+oxia-metrics.workspace = true
+oxia-proto.workspace = true
+oxia-rt.workspace = true
+roble.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+nanometer = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+nanometer.workspace = true
+opentelemetry_sdk.workspace = true
+oxia-rt = { workspace = true, features = ["test-util"] }
+roble = { workspace = true, features = ["sim"] }
+rustix.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["net"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["net"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { optional = true, workspace = true, features = ["net"] }
+
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { optional = true, workspace = true, features = ["net"] }
+
+[features]
+# The fixtures of the tests, for the tests of the crates that build on this one.
+# Only dev-dependencies turn it on.
+test-util = ["dep:compio", "dep:compio-dst", "dep:nanometer", "dep:opentelemetry_sdk", "dep:rustix", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim"]

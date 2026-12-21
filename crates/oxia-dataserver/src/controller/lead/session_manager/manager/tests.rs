@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc;
+use oxia_error::ProtocolError;
 
-use oxia_common::metric::labels_for_shard;
+use oxia_metrics::labels_for_shard;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::session_manager::tests::*;
-use crate::db::kvstore::tests::kv_metric;
+use oxia_db::kvstore::tests::kv_metric;
 
 /// The timeout of a new session is from 2 s to 5 min, as Go's `createSession`
 /// checks it.
@@ -111,7 +110,7 @@ fn test_error_status() {
             ProtocolError::NodeIsNotLeader,
         ),
     ] {
-        let status = grpc::Status::from(error);
+        let status = oxia_error::Status::from(error);
         assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
         assert_eq!(ProtocolError::from_status(&status), Some(protocol));
     }

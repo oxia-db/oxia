@@ -32,7 +32,7 @@ protox.workspace = true
 
 [dev-dependencies]
 # The counter of the bytes that the tests of the data path allocate (D39)
-oxia-runtime = { workspace = true, features = ["test-util"] }
+oxia-rt = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

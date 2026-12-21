@@ -290,7 +290,7 @@ rust-check-coverage fail_under="99":
 # networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
 # release with the hooks compio-sim needs, so the build has a target directory
 # of its own. A test runs simulated when its body runs through
-# `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
+# `oxia_rt::dst::test`. compio-dst starts no runtime outside a simulation,
 # so a test that starts real compio fails in this build: it is ignored there,
 # with its reason.
 sim_flags := "--cfg compio_sim"
@@ -300,7 +300,7 @@ sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO
 # wait out keep-alive pings, and those of the router, the WAL and the
 # checksums, that ran on Oxia's own simulator and assert exact times or wait
 # out minutes. The simulated runs run them.
-sim_only := "rpc::grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim db::notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone db::notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes wal::factory::tests::test_factory_new_wal_trims_until_closed wal::trimmer::tests:: router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
+sim_only := "grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes factory::tests::test_factory_new_wal_trims_until_closed trimmer::tests::test_trimm router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
 # The tests that the simulated build skips only get fewer: each is listed,
@@ -352,6 +352,6 @@ sim-replay seed *args:
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
-    cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs
+    cargo build --release --locked -p oxia-maelstrom --bin oxia-maelstrom-rs
     mkdir -p bin
     cp target/release/oxia-maelstrom-rs bin/

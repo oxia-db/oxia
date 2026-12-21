@@ -14,15 +14,15 @@
 
 //! A get through an index: the record of the entry that a comparison finds from a secondary key.
 
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, KeyComparisonType};
 use roble::Fs;
 
-use crate::db::{Db, DbError, PrefixIter, set_not_found};
+use oxia_db::{Db, DbError, PrefixIter, set_not_found};
 
 use super::find_entry::find_entry;
-use super::keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
 use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
+use oxia_db::index_keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
 
 /// Writes to `response` the record whose entry in the index of `request` the
 /// comparison of the request finds from its key, as Go's `secondaryIndexGet`:

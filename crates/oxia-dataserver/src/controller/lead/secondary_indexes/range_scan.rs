@@ -17,7 +17,7 @@
 use oxia_proto::io::oxia::proto::v1::{GetResponse, RangeScanRequestView, Status};
 use roble::{FileFs, Fs};
 
-use crate::db::{Db, DbError};
+use oxia_db::{Db, DbError};
 
 use super::list::IndexListIter;
 

@@ -20,8 +20,8 @@ use std::task::Poll;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
 use super::fixtures::{
@@ -33,7 +33,7 @@ use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
 use crate::router::stream::Open;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::wal;
+use oxia_wal as wal;
 
 #[test]
 fn test_internal_new_term_follower_error() {

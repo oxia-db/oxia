@@ -97,6 +97,18 @@ The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
 On top of the guide, the module files and the names of the API follow the conventions of grpc-compio
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
+### Crates
+
+The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
+each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
+- foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
+- infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
+- storage: `oxia-wal`, `oxia-db`; the server: `oxia-dataserver`; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
+
+New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
+under the crate's `test-util` feature, which only dev-dependencies turn on.
+
 ### Module files
 
 `lib.rs` and every `mod.rs` hold declarations only:
@@ -149,10 +161,10 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
   `pub(crate)`, and never `pub` for a split.
-- **Test paths**: a move that changes the path of a ported test updates `tests/compat/ledger.toml`.
+- **Test paths**: a move that changes the path of a ported test updates `crates/oxia-compat/ledger.toml`.
 - **Unit tests and the simulation**: a unit test is a plain test on compio, run once, on the real clock. The
   simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of `crates/oxia-integration`
-  ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_runtime::dst` or a
+  ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_rt::dst` or a
   `cfg_attr(compio_sim, ignore)` to a unit test: both are on their way out. A unit test doesn't assert an exact time
   or a timer race; logic that depends on time takes the time as an argument.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in

@@ -20,14 +20,14 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
+use oxia_metrics::{
     KeyValue, LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
 };
 use oxia_proto::replication::{EntryId, Feature, ServingStatus};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
@@ -38,9 +38,9 @@ use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
-use crate::db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{self, Wal};
+use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
+use oxia_wal::{self as wal, Wal};
 
 /// The failpoint, compio-sim's `buggify!`, that holds the apply of a committed
 /// entry, for the [`Duration`] that a test forces: a test closes the leader

@@ -20,8 +20,9 @@ use std::sync::Arc;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::rpc::grpc::Code;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, NamespaceShardsAssignment, RangeScanRequest, ReadRequest,
@@ -30,12 +31,12 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_on};
 use crate::controller::shards_director::tests::{simulate, simulate_once};
-use crate::db::tests::{poll_now, put, puts};
 use crate::public_rpc_server::serve;
 use crate::router::inbox::inbox;
 use crate::router::method::{Port, find};
 use crate::router::shards::Shard;
 use crate::router::stream::{CoreId, Open, Streams, ToCaller};
+use oxia_db::tests::{poll_now, put, puts};
 
 #[test]
 fn test_leader_hint_without_client() {

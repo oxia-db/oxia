@@ -15,8 +15,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use oxia_common::security::TlsOptions;
 use oxia_dataserver::manifest::Manifest;
+use oxia_tls::TlsOptions;
 
 use super::*;
 
@@ -71,7 +71,7 @@ fn test_pprof_field_shows_disabled() {
 #[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_instance_id_field_shows_instance_id() {
     let dir = TempDir::new("instance-id");
-    oxia_runtime::dst::run(|_| async {
+    oxia_rt::dst::run(|_| async {
         let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("instance-1").await.unwrap();
     });

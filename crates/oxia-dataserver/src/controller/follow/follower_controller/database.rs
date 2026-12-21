@@ -16,14 +16,14 @@ use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
 
 use buffa::EnumValue;
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{KeySortingType, NewTermOptionsView};
 use roble::Fs;
 
 use super::error::FollowerError;
 use super::follower_controller::FollowerController;
-use crate::db::{Db, DbError, TermOptions, kvstore};
-use crate::wal::CommitOffsetProvider;
+use oxia_db::{Db, DbError, TermOptions, kvstore};
+use oxia_wal::CommitOffsetProvider;
 
 pub(super) async fn init_database<F: Fs>(
     kv_factory: &kvstore::Factory<F>,

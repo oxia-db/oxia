@@ -246,7 +246,7 @@ jobs:
           path: maelstrom/store
 
   # The workload and the faults of Maelstrom, with the data servers of the
-  # Rust node (crates/oxia-testing): its n1 runs Go's node, the coordinator,
+  # Rust node (crates/oxia-maelstrom): its n1 runs Go's node, the coordinator,
   # which it finds beside its binary. Not a required check.
   maelstrom-rust:
     name: Maelstrom (rust)

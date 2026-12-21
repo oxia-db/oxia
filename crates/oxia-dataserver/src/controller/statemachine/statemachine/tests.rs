@@ -18,7 +18,7 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use buffa::{EnumValue, Message};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };
@@ -27,17 +27,17 @@ use oxia_proto::proto::{
 };
 use oxia_proto::replication::{Feature, LogEntry};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::super::proposal;
 use super::*;
-use crate::db::tests::{
+use oxia_db::tests::{
     FAILURE_KEY, FakeCallback, NAMESPACE, delete, feature_enable, get, get_value, poll_now, put,
     puts, read_notifications, simulate, status_of, write_with,
 };
-use crate::db::{INVALID_OFFSET, NoOpCallback, Rejection};
-use crate::wal;
+use oxia_db::{INVALID_OFFSET, NoOpCallback, Rejection};
+use oxia_wal as wal;
 
 /// A write applies as the follower receives it from the leader.
 #[test]

@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::thread;
 
 use clap::Parser;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_error::{Code, Status};
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -257,7 +257,7 @@ impl HealthServer {
         let (started, port) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
-            oxia_runtime::dst::run(|runtime| async move {
+            oxia_rt::dst::run(|runtime| async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
                 let server =

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Status;
+use oxia_error::ProtocolError;
+use oxia_error::Status;
 
 use super::fixtures::{
     Core, FREEZE_SHARD, GET_INFO, REPLICATE, answer, connect, drop_call, expected, simulate, start,

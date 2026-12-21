@@ -16,13 +16,14 @@ use std::sync::Arc;
 
 use buffa::Message;
 use http::HeaderValue;
-use oxia_common::constant::{DEFAULT_NAMESPACE, METADATA_INSTANCE_ID, METADATA_TERM};
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ShardAssignments, ShardAssignmentsRequest, WriteRequest,
 };
 use oxia_proto::replication::{GetStatusRequest, NewTermRequest};
+use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_TERM};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::router::method::{Port, find};

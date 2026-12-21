@@ -14,7 +14,7 @@
 
 //! What a split child seeded with all the data of its parent does until it
 //! deletes the records outside its hash range, from `split_deferred_filter.go`
-//! (see [`DeferredSplitFilter`](crate::db::DeferredSplitFilter)). None of it
+//! (see [`DeferredSplitFilter`](oxia_db::DeferredSplitFilter)). None of it
 //! runs on a shard that doesn't hold such records.
 
 mod split_deferred_filter;

@@ -16,7 +16,7 @@ use std::fmt::Debug;
 
 use buffa::{Message, MessageField, MessageName, MessageView, ViewEncode};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use crate::io::oxia::proto::v1::__buffa::view::NotificationBatchView;
 use crate::io::oxia::proto::v1::{

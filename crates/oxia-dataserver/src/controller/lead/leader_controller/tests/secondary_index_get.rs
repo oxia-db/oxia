@@ -18,11 +18,11 @@ use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, KeyComparisonType
 
 use crate::controller::lead::secondary_indexes::tests::{found, get_request, got};
 use crate::controller::lead::session_manager::tests::create_session;
-use crate::db::tests::{index, put, puts};
+use oxia_db::tests::{index, put, puts};
 
 use super::fixtures::simulate;
 use super::requests::{indexed_puts, read_all, read_one};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 #[test]
 fn test_secondary_indices_get() {

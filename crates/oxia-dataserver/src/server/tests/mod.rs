@@ -32,16 +32,16 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use http::HeaderMap;
-use oxia_common::compare::Encoder;
-use oxia_common::constant::{DEFAULT_NAMESPACE, ProtocolError};
-use oxia_common::hash::xxh332;
-use oxia_common::rpc::auth::{
+use oxia_auth::{
     AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, ProviderError, TOKEN_PREFIX,
 };
-use oxia_common::rpc::client_pool::ClientPool;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_error::ProtocolError;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
+use oxia_rpc::client_pool::ClientPool;
 
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::security::{TlsError, TlsOptions};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
@@ -56,7 +56,8 @@ use oxia_proto::replication::{
     HandshakeResponse, HandshakeStatus, LogEntryView, NewTermOptions, NewTermRequest,
     NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
+use oxia_tls::{TlsError, TlsOptions};
 use roble::FileFs;
 use roble::sim::SimFs;
 use rustix::io::Errno;
@@ -69,9 +70,6 @@ use super::server::start_cores;
 use super::*;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
-use crate::db::kvstore::{self, GetBuf, StoreEnv};
-use crate::db::tests::{put, puts};
-use crate::db::{Db, NoOpCallback};
 use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::router::no_shard::tests::ok;
@@ -82,8 +80,11 @@ use crate::router::service::tests::{
 use crate::router::shards::Entry;
 use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::tests::{OnDisk, output};
-use crate::wal::{self, CommitOffsetProvider, INVALID_OFFSET, Wal};
+use oxia_db::kvstore::{self, GetBuf, StoreEnv};
+use oxia_db::tests::{OnDisk, output};
+use oxia_db::tests::{put, puts};
+use oxia_db::{Db, NoOpCallback};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 mod close;
 mod fixtures;

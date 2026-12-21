@@ -25,10 +25,10 @@ use std::time::Duration;
 use backon::ExponentialBackoff;
 use buffa::Message;
 use compio_sim_buggify::buggify;
-use oxia_common::rpc::grpc::Code;
-use oxia_common::time::backoff::new_back_off;
+use oxia_backoff::backoff::new_back_off;
+use oxia_error::Code;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::follower_cursor::{
@@ -37,10 +37,10 @@ use super::follower_cursor::{
 use crate::controller::lead::quorum_ack_tracker::{
     CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker,
 };
-use crate::db::Db;
-use crate::db::kvstore::Snapshot;
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, Reader, Wal};
+use oxia_db::Db;
+use oxia_db::kvstore::Snapshot;
+use oxia_wal::{INVALID_OFFSET, Reader, Wal};
 
 pub(super) struct Cursor<F: Fs, R> {
     pub(super) runtime: Runtime,

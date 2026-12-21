@@ -16,7 +16,7 @@ use std::iter;
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use super::fixtures::{

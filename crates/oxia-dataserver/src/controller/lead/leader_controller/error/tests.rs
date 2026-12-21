@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_common::rpc::grpc::Status as GrpcStatus;
+use oxia_error::Status as GrpcStatus;
 
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::session_manager::SessionError;
 use buffa::EnumValue;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::Code;
+use oxia_error::Code;
+use oxia_error::ProtocolError;
 use oxia_proto::replication::ServingStatus;
 
 #[test]

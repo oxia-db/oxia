@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
-use oxia_common::feature::Features;
+use oxia_db as db;
+use oxia_db::feature::Features;
 use oxia_proto::replication::Feature;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
-use oxia_common::hash::xxh332;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };
@@ -28,18 +28,18 @@ use oxia_proto::replication::LogEntryView;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::session_manager::tests::*;
 use crate::controller::lead::tests::{
-    Write, assert_writes, count_read_failures, index_key_of, keys, new_kv, put_records, session_of,
-    shadow_of,
+    Write, assert_writes, count_read_failures, keys, new_kv, put_records,
 };
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
-use oxia_runtime::dst;
+use oxia_db::tests::{index_key_of, session_of, shadow_of};
+use oxia_rt::dst;
 
-use crate::db::tests::{
+use oxia_db::tests::{
     NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,
     put_statuses, puts, simulate, stored_value, text, write_with,
 };
-use crate::db::{Db, filter_db_for_split};
+use oxia_db::{Db, filter_db_for_split};
 
 #[test]
 fn test_split_child_session_created_during_catch_up() {

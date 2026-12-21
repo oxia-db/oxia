@@ -12,24 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db;
+use oxia_db as db;
 
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::lead::session_manager::sessions::Sessions;
 use crate::controller::lead::session_manager::write::on_delete;
 use crate::controller::lead::session_manager::write::on_put;
-use crate::db::Notifications;
-use crate::db::kvstore::WriteBatch;
-use oxia_common::feature::Features;
+use oxia_db::Notifications;
+use oxia_db::feature::Features;
+use oxia_db::kvstore::WriteBatch;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
-use oxia_common::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
     PutRequest, Status,
@@ -40,23 +40,14 @@ use roble::sim::SimFs;
 use crate::controller::lead::leader_controller::tests::{
     Env as LeaderEnv, Lc, become_leader, new_term,
 };
-use crate::controller::lead::tests::session_of;
-use crate::db::tests::{Logs, put, puts};
+use oxia_db::tests::session_of;
+use oxia_db::tests::{Logs, put, puts};
 
 /// The session of the tests.
 pub(in crate::controller::lead::session_manager) const SESSION_ID: i64 = 12345;
 
 /// The key of the records of the tests.
 pub(in crate::controller::lead::session_manager) const KEY: &[u8] = b"a/b/c";
-
-/// Ephemeral keys whose escaped form starts with a byte below '/', and above
-/// it. With the natural key sorting, the legacy range of the shadow keys of a
-/// session only holds the shadow keys of the former.
-pub(in crate::controller::lead::session_manager) const EPHEMERAL_KEYS_BELOW_SLASH: [&str; 6] =
-    ["!bang", "$dollar", "-dash", ".dot", "/x/y", "é"];
-
-pub(in crate::controller::lead::session_manager) const EPHEMERAL_KEYS_ABOVE_SLASH: [&str; 8] =
-    ["0eph", "9", ":colon", "@at", "A", "_under", "a", "~tilde"];
 
 /// The leader of the term 1 of the shard, of key sorting `key_sorting`, with
 /// the `features`.
