@@ -203,8 +203,11 @@ itself: its scheduler, its clock, its random numbers, and machines, processes wi
 cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is the
 compio-dst crates, the same release with compio-sim's hooks and the same library names,
 so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
-other. The simulated build has its own target directory, `target/sim`, and compiles on
-Linux only.
+other. roble, from crates.io, takes compio itself: the simulated builds load
+`sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
+own, `sim/Cargo.lock` ([sim/README.md](../../sim/README.md)), so roble's files are on
+the simulated disk too. The simulated build has its own target directory, `target/sim`,
+and compiles on Linux only.
 
 `compio_sim` appears in the code of the other crates only where it puts the real server
 on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
@@ -214,10 +217,11 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
 ### 5.2 `oxia-integration`
 
 - **The cluster.** Each data server runs as a process of compio-sim on a machine of its
-  own, through `Server::start_on`, with a disk of its own that keeps what the server
-  synced across a crash. A crash kills the process, which ends every task of the server
-  and closes its sockets at once, and loses what the disk hadn't synced, as a power loss
-  does.
+  own, through `Server::start_on`, on roble's real filesystem over its machine's disk
+  of compio-sim, which keeps what the server synced across a crash (`Cluster::disk`). A
+  crash kills the process, which ends every task of the server and closes its sockets at
+  once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
+  decides.
 - **The coordinator** is a driver that makes the coordinator's calls: elections with
   Go's retries, fencing a quorum, ensemble changes, shard assignments, and later splits.
   When the Rust coordinator exists ([the coordinator and the rest](6-coordinator.md)),

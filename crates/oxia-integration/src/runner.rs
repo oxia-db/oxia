@@ -38,7 +38,7 @@ where
     oxia_rt::dst::test_allowing(REAL_CALLS, body);
 }
 
-/// Runs the scenario `body`, a black-box test of a cluster, as [`test`] does:
+/// Runs the scenario `body`, a black-box test of a cluster, as [`test()`] does:
 /// once per seed of the environment, each in a simulation of its own. The body
 /// returns what its checks found wrong, one failure per item, and nothing when
 /// the cluster kept its contract.

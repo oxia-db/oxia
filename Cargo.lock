@@ -2090,9 +2090,11 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio-dst",
  "compio-sim",
  "grpc-compio",
  "http",
+ "libc",
  "oxia-backoff",
  "oxia-config",
  "oxia-dataserver",
