@@ -256,7 +256,11 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
   sequences, secondary indexes), leaders that crash or are partitioned away, the power
   loss of every server, snapshots installed while servers crash, disk faults, keep-alives
   and dials that time out, and splits. Each scenario is a `#[test]` of the crate, which
-  runs it once per seed. A nightly run also draws the shape of the cluster from the seed.
+  runs it once per seed through `oxia_integration::scenario`: its body returns what its
+  checks found wrong, and a seed with any failure fails with them. Until the checkers
+  above are built, the scenarios check each key with the `History` of their puts
+  (acknowledged, refused or unknown) once the followers have caught up
+  (`wait_caught_up`, `check_history`). A nightly run also draws the shape of the cluster from the seed.
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact

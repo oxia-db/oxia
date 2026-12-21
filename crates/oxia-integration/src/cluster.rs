@@ -35,30 +35,10 @@ const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
 
-/// The calls of the real machine that a server makes as it starts, which a
-/// simulated test of a cluster lets it make ([`oxia_rt::dst::test_allowing`]):
-/// the validation of its options stats its directories, as Go's does, through
-/// std, which compio-sim doesn't simulate.
-pub const REAL_CALLS: &[&str] = &["stat"];
-
-/// Runs the simulated test `body` of a cluster, as
-/// [`oxia_rt::dst::test_allowing`] with [`REAL_CALLS`], once the state
-/// that the process keeps for all its runs has started: the meter of Oxia's
-/// metrics, which the first run of a seed would otherwise start, and which the
-/// check of its replay would not (compio-sim#19).
-pub fn test<F, Fut>(body: F)
-where
-    F: Fn(Runtime) -> Fut + Sync,
-    Fut: Future<Output = ()>,
-{
-    let _ = oxia_metrics::meter();
-    oxia_rt::dst::test_allowing(REAL_CALLS, body);
-}
-
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
 /// network, and what the servers draw. It is made, and used, in the body of a
-/// simulated test ([`oxia_rt::dst::test`]).
+/// simulated test ([`scenario`](crate::scenario) or [`test`](crate::test)).
 ///
 /// Server `i` runs as a process of compio-sim on a machine of its own, with a
 /// disk of its own, which keeps what the server wrote across its crashes: a

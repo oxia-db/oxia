@@ -238,6 +238,26 @@ impl<'c> Coordinator<'c> {
         }
     }
 
+    /// Elects a leader with [`elect_with_retries`](Self::elect_with_retries),
+    /// then adds every other server as its follower with
+    /// [`add_follower_with_retries`](Self::add_follower_with_retries), as Go's
+    /// election does for the followers it couldn't fence, and returns the
+    /// leader.
+    ///
+    /// # Panics
+    ///
+    /// If a new term starts while a follower is added, which only another
+    /// election of this coordinator does.
+    pub async fn elect_and_add_followers(&self) -> usize {
+        let leader = self.elect_with_retries().await;
+        for i in (0..self.cluster.len()).filter(|i| *i != leader) {
+            self.add_follower_with_retries(i)
+                .await
+                .expect("no other election runs");
+        }
+        leader
+    }
+
     /// Whether the leader still leads in the current term.
     pub async fn leader_serves(&self) -> bool {
         let Some(leader) = self.leader.get() else {
