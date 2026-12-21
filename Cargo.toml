@@ -82,6 +82,10 @@ futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
 grpc-compio = { version = "0.8.3", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+# gRPC-level faults of the simulated cluster (`--cfg compio_sim` only): delays
+# and aborts of the calls a channel makes (gRFC A33). It takes grpc-compio with
+# its default features, as it has no features of its own.
+grpc-compio-fault = "0.8.3"
 # The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
 # metrics to Prometheus, as Go's net/http does, and the client that fetches
 # the discovery document and the keys of an OIDC issuer. No dependencies.

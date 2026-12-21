@@ -1344,6 +1344,7 @@ dependencies = [
  "http",
  "libc",
  "percent-encoding",
+ "prost",
  "rustls",
  "rustls-native-certs",
  "serde_json",
@@ -1354,6 +1355,15 @@ dependencies = [
  "tracing",
  "x509-parser",
  "xxhash-rust",
+]
+
+[[package]]
+name = "grpc-compio-fault"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f29b9cf63044910d84cf8c3ca10bf6cb01feb6a0765dc361179029e1bd72c7d"
+dependencies = [
+ "grpc-compio",
 ]
 
 [[package]]
@@ -1882,10 +1892,12 @@ dependencies = [
  "compio-dst-tls",
  "compio-io",
  "compio-sim",
+ "compio-sim-buggify",
  "compio-tls",
  "crc-fast",
  "futures-io",
  "grpc-compio",
+ "grpc-compio-fault",
  "http",
  "httparse",
  "jsonwebtoken",

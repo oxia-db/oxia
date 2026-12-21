@@ -26,6 +26,8 @@ use oxia_common::constant::{DEFAULT_NAMESPACE, METADATA_INSTANCE_ID};
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::{Code, Status};
 use oxia_common::rpc::grpcmetrics::RpcType;
+use oxia_common::rpc::sim_faults::NO_FAULTS;
+use oxia_common::time::backoff::{new_back_off, new_back_off_with_initial_interval};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
@@ -47,6 +49,10 @@ const INSTANCE: &str = "simulation";
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUORUM_FENCING_GRACE_PERIOD: Duration = Duration::from_millis(100);
+
+/// The wait before a new election after one that failed, and the first wait
+/// before a follower is fenced again, as Go's coordinator waits.
+const ELECTION_RETRY: Duration = Duration::from_secs(1);
 
 /// What Go's coordinator does to the data servers of a [`Cluster`] for one
 /// shard, whose ensemble is every server: it elects a leader as
@@ -96,7 +102,8 @@ impl<'c> Coordinator<'c> {
     /// Elects a leader in a new term, as Go's `election.Start`: fences every
     /// server with `NewTerm`, and once a majority is fenced, makes the one
     /// with the highest head entry the leader, with the others fenced as its
-    /// followers, and tells every server.
+    /// followers, and tells every server that runs, until each has the
+    /// assignments.
     ///
     /// # Errors
     ///
@@ -148,8 +155,8 @@ impl<'c> Coordinator<'c> {
         self.call(leader, "BecomeLeader", &request).await?;
         self.leader.set(Some(leader));
         self.elected.borrow_mut().push((term, leader));
-        for i in 0..self.cluster.len() {
-            let _ = self.push_assignments(i, leader).await;
+        for i in (0..self.cluster.len()).filter(|i| self.cluster.is_running(*i)) {
+            self.push_assignments_with_retries(i, leader).await;
         }
         Ok(leader)
     }
@@ -188,12 +195,53 @@ impl<'c> Coordinator<'c> {
         Ok(())
     }
 
+    /// Elects a leader as Go's shard controller does: a failed election is
+    /// followed by a new one, in a new term, a second later (`electLeader`),
+    /// until one elects.
+    pub async fn elect_with_retries(&self) -> usize {
+        loop {
+            match self.elect().await {
+                Ok(leader) => return leader,
+                Err(_) => self.cluster.runtime().sleep(ELECTION_RETRY).await,
+            }
+        }
+    }
+
+    /// Adds server `i` to the leader's followers as Go's election does for a
+    /// follower that it couldn't fence (`fencingFailedFollowers`): it retries
+    /// with the backoff of `NewBackOffWithInitialInterval(1s)` until the
+    /// follower is added, or a new election makes the term stale.
+    ///
+    /// # Errors
+    ///
+    /// `FailedPrecondition` when no leader is elected, and `Aborted` once the
+    /// term of the leader isn't the current one, as Go stops on
+    /// `ErrInvalidTerm`.
+    pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
+        let term = self.term.get();
+        let mut back_off =
+            new_back_off_with_initial_interval(self.cluster.runtime(), ELECTION_RETRY);
+        loop {
+            if self.term.get() != term {
+                return Err(Status::new(Code::Aborted, "a new term started"));
+            }
+            match self.add_follower(i).await {
+                Ok(()) => return Ok(()),
+                Err(status) if status.code() == Code::FailedPrecondition => return Err(status),
+                Err(_) => {
+                    let wait = back_off.next().expect("the backoff never ends");
+                    self.cluster.runtime().sleep(wait).await;
+                }
+            }
+        }
+    }
+
     /// Whether the leader still leads in the current term.
     pub async fn leader_serves(&self) -> bool {
         let Some(leader) = self.leader.get() else {
             return false;
         };
-        let status = self.status(leader).await;
+        let status = self.check_status(leader).await;
         status.is_ok_and(|status| {
             status.term == self.term.get() && status.status == ServingStatus::LEADER
         })
@@ -210,6 +258,23 @@ impl<'c> Coordinator<'c> {
             ..GetStatusRequest::default()
         };
         let response = self.call(i, "GetStatus", &request).await?;
+        decode(&response)
+    }
+
+    /// The status of server `i` for the shard, for the checks of a test: the
+    /// gRPC faults leave the call alone ([`NO_FAULTS`]).
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with.
+    pub async fn check_status(&self, i: usize) -> Result<GetStatusResponse, Status> {
+        let request = GetStatusRequest {
+            shard: SHARD,
+            ..GetStatusRequest::default()
+        };
+        let mut metadata = HeaderMap::new();
+        metadata.insert(NO_FAULTS, http::HeaderValue::from_static("1"));
+        let response = self.call_with(i, "GetStatus", &request, metadata).await?;
         decode(&response)
     }
 
@@ -246,11 +311,7 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn fence(&self, i: usize, term: i64) -> Result<NewTermResponse, Status> {
-        let handshake = HandshakeRequest {
-            instance_id: INSTANCE.into(),
-            ..HandshakeRequest::default()
-        };
-        self.call(i, "Handshake", &handshake).await?;
+        self.handshake(i).await?;
         let request = NewTermRequest {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: SHARD,
@@ -258,6 +319,30 @@ impl<'c> Coordinator<'c> {
             ..NewTermRequest::default()
         };
         decode(&self.call(i, "NewTerm", &request).await?)
+    }
+
+    /// Binds server `i` to this coordinator, which its internal port needs
+    /// before any other call of the coordinator's.
+    async fn handshake(&self, i: usize) -> Result<(), Status> {
+        let handshake = HandshakeRequest {
+            instance_id: INSTANCE.into(),
+            ..HandshakeRequest::default()
+        };
+        self.call(i, "Handshake", &handshake).await.map(drop)
+    }
+
+    /// Pushes the assignments of `leader` to server `i` until one push goes
+    /// through, as Go's `sendAssignmentsDispatchWithRetries` does, with the
+    /// backoff of `NewBackOff`: a server refuses every client until it has its
+    /// assignments. Each attempt binds the server first, as Go pushes only to
+    /// a server that its health checks, which bind it, find available
+    /// (`openAssignmentsStream`).
+    async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
+        let mut back_off = new_back_off(self.cluster.runtime());
+        while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
+            let wait = back_off.next().expect("the backoff never ends");
+            self.cluster.runtime().sleep(wait).await;
+        }
     }
 
     async fn push_assignments(&self, i: usize, leader: usize) -> Result<(), Status> {
@@ -298,15 +383,23 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
+        self.call_with(i, method, request, HeaderMap::new()).await
+    }
+
+    async fn call_with(
+        &self,
+        i: usize,
+        method: &str,
+        request: &impl Message,
+        metadata: HeaderMap,
+    ) -> Result<Bytes, Status> {
         let connection = self
             .pool
             .replication_rpc(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         let timeout = Some(RPC_TIMEOUT);
-        connection
-            .invoke(&method, request, HeaderMap::new(), timeout)
-            .await
+        connection.invoke(&method, request, metadata, timeout).await
     }
 }
 

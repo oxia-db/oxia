@@ -228,8 +228,12 @@ pub(crate) fn logging<T>(run: impl FnOnce() -> T) -> T {
 
 /// Starts a server of `fake` on a port of 127.0.0.1.
 pub(crate) async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
-    let started =
-        GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake), None, None).await;
+    start_service(runtime, Rc::clone(fake)).await
+}
+
+/// Starts a server of `service` on a port of 127.0.0.1.
+pub(crate) async fn start_service<S: Service>(runtime: &Runtime, service: Rc<S>) -> GrpcServer {
+    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None).await;
     started.unwrap()
 }
 

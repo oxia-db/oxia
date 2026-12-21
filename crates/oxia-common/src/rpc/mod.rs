@@ -32,4 +32,6 @@ pub(crate) mod http1;
 pub mod instance_id;
 pub mod metadata;
 mod proxy;
+#[cfg(compio_sim)]
+pub mod sim_faults;
 pub(crate) mod tcp;

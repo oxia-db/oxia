@@ -141,6 +141,9 @@ impl GrpcServer {
             // shards of the call may be half-updated
             .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
             .observer(crate::rpc::grpc_server::on_grpc_compio::GoMetrics);
+        // The faults of the calls of a simulated cluster (`rpc::sim_faults`)
+        #[cfg(compio_sim)]
+        let server = server.layer(crate::rpc::sim_faults::ServerFaults);
         let mut server = crate::rpc::tcp::accept_with_go_keepalive(server);
         if let Some(tls) = tls {
             let tls = grpc_compio::transport::ServerTlsConfig::from_rustls(tls);

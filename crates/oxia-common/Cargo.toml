@@ -67,6 +67,10 @@ compio-tls.workspace = true
 compio-dst = { workspace = true, features = ["net"] }
 compio-dst-io = { workspace = true, features = ["compat"] }
 compio-dst-tls.workspace = true
+# The per-simulation switch of the gRPC faults (`rpc::sim_faults`), and the
+# faults of the calls of the clients
+compio-sim-buggify.workspace = true
+grpc-compio-fault.workspace = true
 
 [dev-dependencies]
 # The counter of the bytes that the tests of the data path allocate (D39)

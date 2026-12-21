@@ -24,7 +24,9 @@
 mod client;
 mod cluster;
 mod coordinator;
+mod history;
 
 pub use client::Client;
 pub use cluster::{Cluster, REAL_CALLS, test};
 pub use coordinator::{Coordinator, SHARD};
+pub use history::History;
