@@ -189,7 +189,7 @@ impl<F: Fs> PrefixIter<F> {
     ) -> Result<bool, DbError> {
         let mut primary_key = Vec::new();
         let Ok(Some(_)) =
-            crate::controller::lead::parse_secondary_index_key(index_key, &mut primary_key)
+            crate::db::index_keys::parse_secondary_index_key(index_key, &mut primary_key)
         else {
             return Ok(true);
         };

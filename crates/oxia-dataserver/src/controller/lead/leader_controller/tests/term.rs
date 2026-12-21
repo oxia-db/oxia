@@ -20,8 +20,8 @@ use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 use std::future::ready;
 
-use crate::controller::lead::tests::shadow_of;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::db::tests::shadow_of;
 use crate::db::tests::{feature_enable, get_value, put, put_raw, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD, for_each_failing_op, simulate};

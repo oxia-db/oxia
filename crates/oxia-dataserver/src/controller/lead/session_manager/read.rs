@@ -25,7 +25,7 @@ use roble::Fs;
 use crate::db::kvstore::GetBuf;
 use crate::db::{self, Db, decode_entry};
 
-use super::keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
+use crate::db::session_keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
 
 /// What a new leader reads of the sessions, with [`read_sessions`].
 #[derive(Debug, Default)]

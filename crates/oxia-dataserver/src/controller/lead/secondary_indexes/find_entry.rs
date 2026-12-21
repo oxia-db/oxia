@@ -24,7 +24,7 @@ use roble::Fs;
 use crate::db::{DbError, PrefixIter};
 
 use super::get::IndexGetBuf;
-use super::keys::{ENTRIES_END, NUL, SEPARATOR, parse_secondary_index_key};
+use crate::db::index_keys::{ENTRIES_END, NUL, SEPARATOR, parse_secondary_index_key};
 
 /// Walks `it` from where the seek left it to the entry that the get of
 /// `request` finds, as Go's `doSecondaryGet` does, and reads the keys of the

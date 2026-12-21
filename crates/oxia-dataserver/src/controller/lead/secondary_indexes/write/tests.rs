@@ -40,14 +40,13 @@ use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::controller::lead::secondary_indexes::keys::*;
 use crate::controller::lead::secondary_indexes::tests::*;
-use crate::controller::lead::tests::{
-    Write, assert_writes, index_key_of, keys, new_kv, put_records, session_of, shadow_of,
-};
+use crate::controller::lead::tests::{Write, assert_writes, keys, new_kv, put_records};
 use crate::controller::statemachine::apply_log_entry;
 use crate::db::Db;
+use crate::db::index_keys::*;
 use crate::db::kvstore::{IteratorOpts, Kv};
+use crate::db::tests::{index_key_of, session_of, shadow_of};
 use oxia_runtime::dst;
 
 use crate::db::tests::{

@@ -37,8 +37,8 @@ use crate::controller::lead::leader_controller::tests::{
     add_follower, become_leader, capture_logs, freeze, get as get_record, new_term,
     new_term_with_features, read_all, simulate,
 };
-use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::db::DbError;
+use crate::db::tests::{index_key_of, session_of, shadow_of};
 use crate::db::tests::{notification_batch, read_notifications, text};
 
 #[test]

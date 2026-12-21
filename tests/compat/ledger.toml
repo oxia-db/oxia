@@ -876,14 +876,14 @@ TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::c
 TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
 TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_higher_skips_shared_secondary_key" }
 TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_higher_returns_longer_key_with_separator" }
-TestSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::keys::tests::test_session_key" }
+TestSessionKey = { ported = "oxia_dataserver::db::session_keys::tests::test_session_key" }
 TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
 TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
 TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry" }
 TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the release of the read of the session, and the deletions of the shadow keys: a get of roble's batch has nothing to release, and the batch fails a deletion only past the 4 GiB of a memtable. A read of the session that fails fails the put, as test_session_update_operation_callback_on_put_fails_when_read_fails checks." }
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
 TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
-TestShadowKeysRange = { ported = "oxia_dataserver::controller::lead::session_manager::keys::tests::test_shadow_keys_range" }
+TestShadowKeysRange = { ported = "oxia_dataserver::db::session_keys::tests::test_shadow_keys_range" }
 TestSessionManager = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_through_the_leader" }
 TestSessionManagerCreateSessionFailsWhenRegistrationIsRejected = { not_applicable = "Go replaces the callback of the writes to reject the put of the key of the session. The Rust callback can't be replaced, and rejects no put without a session: the check of the status is kept, as Go's." }
 TestSessionManagerCreateSessionFailsWhenMetadataFailsToMarshal = { not_applicable = "Go fails the encoding of the metadata through a hook of the manager. Encoding a message can't fail in Rust." }
@@ -905,7 +905,7 @@ TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller
 TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
 TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
 TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
-TestIsSessionKey = { ported = "oxia_dataserver::controller::lead::session_manager::keys::tests::test_is_session_key" }
+TestIsSessionKey = { ported = "oxia_dataserver::db::session_keys::tests::test_is_session_key" }
 TestSessionManager_ActiveSessionsMetric = { ported = "oxia_dataserver::controller::lead::session_manager::manager::tests::test_session_manager_active_sessions_metric" }
 TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_shadow_skip_same_session_checksum" }
 TestSession_HeartbeatExtendsDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_heartbeat_extends_deadline" }
@@ -1260,8 +1260,8 @@ TestNotificationsTrimmerGetFirstLastWhenBatchesVanish = { not_applicable = "Go's
 TestNotificationsTrimmerTrimNotificationsSkipsVanishedFirstBatch = { not_applicable = "As TestNotificationsTrimmerGetFirstLastWhenBatchesVanish, for the first batch, whose time a pass reads from the scan that finds it." }
 TestNotificationsTrimmerTrimNotificationsWithSparseOffsets = { ported = "oxia_dataserver::db::notifications::trimmer::tests::test_notifications_trimmer_trim_notifications_with_sparse_offsets" }
 TestNotificationsTrimmerReadFromPastLastBatch = { not_applicable = "Go's readFrom finds no batch from an offset once the batches after it were deleted, as in TestNotificationsTrimmerGetFirstLastWhenBatchesVanish: a pass reads from an offset at or before the last batch, which isn't deleted while it runs. test_notifications_trimmer_get_first_last_fails_on_invalid_key checks a read of the binary search that finds a key that holds no offset." }
-TestParseSecondaryIndexKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::keys::tests::test_parse_secondary_index_key" }
-TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
+TestParseSecondaryIndexKey = { ported = "oxia_dataserver::db::index_keys::tests::test_parse_secondary_index_key" }
+TestParseSecondaryIndexKeyRejectsMalformedKey = { ported = "oxia_dataserver::db::index_keys::tests::test_parse_secondary_index_key_rejects_malformed_key" }
 
 ["oxiad/dataserver/database/kvstore"]
 TestOpenSnapshotReaderFailsOnUnknownKeyEncoding = { ported = "oxia_dataserver::db::kvstore::snapshot_reader::tests::test_open_snapshot_reader_fails_on_unknown_key_encoding" }

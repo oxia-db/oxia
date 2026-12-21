@@ -20,10 +20,10 @@ use roble::{FileFs, Fs};
 
 use crate::db::{Db, DbError, ListPrefixIter};
 
-use super::keys::{
+use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
+use crate::db::index_keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
-use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
 
 /// Lists the keys of the records whose entry in the index of `request` has a
 /// secondary key in the range of the request, positioned on the first, as

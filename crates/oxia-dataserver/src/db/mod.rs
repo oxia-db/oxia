@@ -36,9 +36,11 @@
 
 mod checkpoint;
 mod db;
+pub mod index_keys;
 pub mod kvstore;
 mod notifications;
 mod sequences;
+pub mod session_keys;
 pub(crate) mod split_deferred_filter;
 mod split_filter;
 pub mod split_notifications;

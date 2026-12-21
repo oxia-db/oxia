@@ -195,13 +195,8 @@ fn test_prefix_iterator_keeps_index_entry() {
             }],
             ..WriteRequest::default()
         };
-        write_with_callback(
-            &db,
-            &request,
-            0,
-            &mut crate::controller::lead::WrapperUpdateCallback::default(),
-        )
-        .await;
+        write_with_callback(&db, &request, 0, &mut crate::db::NoOpCallback).await;
+        put_raw(&db, &index_entry_key("idx", b"x", "a"), &[]).await;
         let filter = DeferredSplitFilter {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
@@ -307,13 +302,8 @@ fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
             }],
             ..WriteRequest::default()
         };
-        write_with_callback(
-            &db,
-            &request,
-            0,
-            &mut crate::controller::lead::WrapperUpdateCallback::default(),
-        )
-        .await;
+        write_with_callback(&db, &request, 0, &mut crate::db::NoOpCallback).await;
+        put_raw(&db, &index_entry_key("idx", b"x", "k-150a"), &[]).await;
         db.close().await.unwrap();
 
         let filter = DeferredSplitFilter {

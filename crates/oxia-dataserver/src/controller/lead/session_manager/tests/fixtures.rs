@@ -40,7 +40,7 @@ use roble::sim::SimFs;
 use crate::controller::lead::leader_controller::tests::{
     Env as LeaderEnv, Lc, become_leader, new_term,
 };
-use crate::controller::lead::tests::session_of;
+use crate::db::tests::session_of;
 use crate::db::tests::{Logs, put, puts};
 
 /// The session of the tests.
@@ -48,15 +48,6 @@ pub(in crate::controller::lead::session_manager) const SESSION_ID: i64 = 12345;
 
 /// The key of the records of the tests.
 pub(in crate::controller::lead::session_manager) const KEY: &[u8] = b"a/b/c";
-
-/// Ephemeral keys whose escaped form starts with a byte below '/', and above
-/// it. With the natural key sorting, the legacy range of the shadow keys of a
-/// session only holds the shadow keys of the former.
-pub(in crate::controller::lead::session_manager) const EPHEMERAL_KEYS_BELOW_SLASH: [&str; 6] =
-    ["!bang", "$dollar", "-dash", ".dot", "/x/y", "é"];
-
-pub(in crate::controller::lead::session_manager) const EPHEMERAL_KEYS_ABOVE_SLASH: [&str; 8] =
-    ["0eph", "9", ":colon", "@at", "A", "_under", "a", "~tilde"];
 
 /// The leader of the term 1 of the shard, of key sorting `key_sorting`, with
 /// the `features`.

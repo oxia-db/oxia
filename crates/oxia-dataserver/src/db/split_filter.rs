@@ -28,8 +28,8 @@ use super::kvstore::{IteratorOpts, Kv, WriteBatch};
 use super::notifications::NOTIFICATIONS_PREFIX;
 use super::term::{TERM_KEY, TERM_OPTIONS_KEY};
 use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
-use crate::controller::lead::delete_entries;
-use crate::controller::lead::session_manager::delete_shadow_key;
+use crate::db::index_keys::delete_entries;
+use crate::db::session_keys::delete_shadow_key;
 
 /// The key of the record of the [`SplitFilter`] of a split child.
 pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";

@@ -25,7 +25,7 @@ use oxia_proto::proto::{SplitFilterRequestView, StorageEntryView};
 use roble::Fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::controller::lead::index_key;
+use crate::db::index_keys::index_key;
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
 use crate::db::notifications::Notifications;
 use crate::db::split_filter::SPLIT_FILTER_KEY;

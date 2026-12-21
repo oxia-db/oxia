@@ -16,30 +16,32 @@
 
 use oxia_common::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::SecondaryIndexView;
+use roble::Fs;
 
 use crate::db::DbError;
+use crate::db::kvstore::WriteBatch;
 
 /// The start of the keys of the entries of the secondary indexes.
-pub(super) const INDEX_KEY_PREFIX: &[u8] = b"__oxia/idx/";
+pub const INDEX_KEY_PREFIX: &[u8] = b"__oxia/idx/";
 
 /// The byte between the secondary key and the key of the record, in the key of
 /// an entry.
-pub(super) const SEPARATOR: u8 = 0x01;
+pub const SEPARATOR: u8 = 0x01;
 
 /// The byte after [`SEPARATOR`]. The entries of a secondary key, which start
 /// with the key and the separator, sort before the key followed by this byte,
 /// in either key sorting.
-pub(super) const ENTRIES_END: u8 = 0x02;
+pub const ENTRIES_END: u8 = 0x02;
 
 /// The byte before [`SEPARATOR`]. A secondary key that extends another one
 /// with it sorts after the other one, but its entries sort before the other
 /// one's, which start with the separator where they have this byte.
-pub(super) const NUL: u8 = 0x00;
+pub const NUL: u8 = 0x00;
 
 /// Writes into `out` the key of the entry that `index` gives the record at
 /// `key`: the start of the keys of the entries, the name of the index, a '/',
 /// the secondary key, then the separator and the key of the record, escaped.
-pub(crate) fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
+pub fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Vec<u8>) {
     out.clear();
     out.extend_from_slice(INDEX_KEY_PREFIX);
     out.extend_from_slice(index.index_name);
@@ -59,7 +61,7 @@ pub(crate) fn index_key(key: &[u8], index: &SecondaryIndexView<'_>, out: &mut Ve
 /// so both can be empty, and the secondary key can hold the separator. Only
 /// the key of the record is escaped, which never gives a separator: the last
 /// one ends the secondary key.
-pub(crate) fn parse_secondary_index_key<'a>(
+pub fn parse_secondary_index_key<'a>(
     key: &'a [u8],
     primary_key: &mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>, DbError> {
@@ -92,7 +94,8 @@ pub(crate) fn parse_secondary_index_key<'a>(
 /// in the separator and the escaped key of the record, so the hierarchical
 /// sorting puts them one level after the key, and a range can miss them or
 /// return them out of order.
-pub(super) fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
+#[must_use]
+pub fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
     let mut bound = [prefix, key].concat();
     if key == b"/" {
         // The prefix ends in '/', so the bound would end in "//", unlike the
@@ -107,3 +110,17 @@ pub(super) fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests;
+
+/// Deletes the entries that the `indexes` of the record at `key` give it.
+pub fn delete_entries<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    key: &[u8],
+    indexes: &[SecondaryIndexView<'_>],
+    buf: &mut Vec<u8>,
+) -> Result<(), DbError> {
+    for index in indexes {
+        index_key(key, index, buf);
+        batch.delete(buf)?;
+    }
+    Ok(())
+}

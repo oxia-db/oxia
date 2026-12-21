@@ -31,9 +31,9 @@ use crate::controller::lead::leader_controller::tests::{
 };
 use crate::controller::lead::session_manager::manager::*;
 use crate::controller::lead::session_manager::tests::*;
-use crate::controller::lead::tests::{index_key_of, session_of, shadow_of};
 use crate::db::kvstore::tests::kv_metric;
 use crate::db::tests::{index, put, puts};
+use crate::db::tests::{index_key_of, session_of, shadow_of};
 
 #[test]
 fn test_session_manager_through_the_leader() {

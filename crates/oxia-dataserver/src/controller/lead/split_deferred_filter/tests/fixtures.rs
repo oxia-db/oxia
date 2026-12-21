@@ -27,7 +27,6 @@ use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
 use crate::controller::lead::leader_controller::tests::{Env, Lc, NAMESPACE, SHARD};
-use crate::controller::lead::tests::session_of;
 use crate::controller::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
@@ -35,6 +34,7 @@ use crate::controller::lead::{
 use crate::controller::statemachine::apply_log_entry;
 use crate::db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use crate::db::split_deferred_filter::tests::control;
+use crate::db::tests::session_of;
 use crate::db::tests::text;
 use crate::db::{Db, DeferredSplitFilter as Filter};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;

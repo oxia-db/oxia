@@ -31,7 +31,8 @@ use oxia_runtime::allocation::allocated_bytes;
 use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
-use crate::controller::lead::tests::{new_kv, put_records, session_of};
+use crate::controller::lead::tests::{new_kv, put_records};
+use crate::db::tests::session_of;
 use crate::db::tests::{get, index, poll_now, put, put_statuses, puts, simulate, write_with};
 
 #[test]

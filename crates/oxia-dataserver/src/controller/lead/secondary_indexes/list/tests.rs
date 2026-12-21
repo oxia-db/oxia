@@ -25,7 +25,8 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRangeRequest, PutRequest, WriteReque
 
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
-use crate::controller::lead::tests::{new_kv, put_records, session_of};
+use crate::controller::lead::tests::{new_kv, put_records};
+use crate::db::tests::session_of;
 use oxia_runtime::dst;
 
 use crate::db::tests::{

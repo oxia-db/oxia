@@ -19,8 +19,8 @@ use oxia_proto::replication::Feature;
 use oxia_common::compare::Encoder;
 
 use super::*;
-use crate::controller::lead::session_manager::tests::*;
-use crate::controller::lead::tests::{session_of, shadow_of};
+use crate::db::tests::{EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH};
+use crate::db::tests::{session_of, shadow_of};
 
 /// The key of a session is the prefix of the sessions, a '/' and the id in 16
 /// hexadecimal digits, with a sign if it is negative, as Go's `%016x` formats

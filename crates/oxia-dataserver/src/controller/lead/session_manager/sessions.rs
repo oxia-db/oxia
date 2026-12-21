@@ -29,10 +29,10 @@ use tokio::sync::Notify;
 
 use crate::rpc::rpc_provider::ReplicationRpc;
 
-use super::keys::session_key;
 use super::manager::{SessionError, SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::db::session_keys::session_key;
 
 /// The session manager of a term, as Go's `sessionManager` is to its leader:
 /// the [`SessionManager`], with the clock of its deadlines and the nudge of

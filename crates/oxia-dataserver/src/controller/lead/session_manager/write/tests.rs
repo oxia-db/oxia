@@ -28,11 +28,11 @@ use oxia_proto::replication::LogEntryView;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::session_manager::tests::*;
 use crate::controller::lead::tests::{
-    Write, assert_writes, count_read_failures, index_key_of, keys, new_kv, put_records, session_of,
-    shadow_of,
+    Write, assert_writes, count_read_failures, keys, new_kv, put_records,
 };
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
+use crate::db::tests::{index_key_of, session_of, shadow_of};
 use oxia_runtime::dst;
 
 use crate::db::tests::{

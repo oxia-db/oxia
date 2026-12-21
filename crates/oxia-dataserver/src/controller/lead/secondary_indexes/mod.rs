@@ -29,17 +29,14 @@
 
 mod find_entry;
 mod get;
-mod keys;
 mod list;
 mod range_scan;
 mod write;
 
 pub use self::get::{IndexGetBuf, secondary_index_get};
-pub(crate) use self::keys::{index_key, parse_secondary_index_key};
 pub use self::list::{IndexListIter, secondary_index_list};
 pub use self::range_scan::{IndexRangeScanIter, secondary_index_range_scan};
 pub use self::write::WrapperUpdateCallback;
-pub(crate) use self::write::delete_entries;
 
 #[cfg(test)]
 pub(crate) mod tests;

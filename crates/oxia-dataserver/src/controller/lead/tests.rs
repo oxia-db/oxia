@@ -16,7 +16,6 @@
 
 use oxia_common::compare::Encoder;
 use oxia_common::crc::Checksum;
-use oxia_common::url::path_escape;
 use roble::sim::SimFs;
 
 use crate::db::kvstore::{Kv, WriteBatch};
@@ -102,33 +101,6 @@ pub(super) async fn count_read_failures(
             return failures;
         }
     }
-}
-
-/// The key of the session `id`.
-pub(super) fn session_of(id: i64) -> Vec<u8> {
-    let mut key = b"__oxia/session/".to_vec();
-    if id < 0 {
-        key.extend_from_slice(format!("-{:015x}", id.unsigned_abs()).as_bytes());
-    } else {
-        key.extend_from_slice(format!("{id:016x}").as_bytes());
-    }
-    key
-}
-
-/// The shadow key of the ephemeral record at `key`, of the session `id`.
-pub(super) fn shadow_of(id: i64, key: &[u8]) -> Vec<u8> {
-    let mut shadow = session_of(id);
-    shadow.push(b'/');
-    path_escape(key, &mut shadow);
-    shadow
-}
-
-/// The key of the entry that the index `name`, with the secondary key
-/// `secondary_key`, gives the record at `key`.
-pub(super) fn index_key_of(key: &[u8], name: &str, secondary_key: &str) -> Vec<u8> {
-    let mut entry = format!("__oxia/idx/{name}/{secondary_key}\x01").into_bytes();
-    path_escape(key, &mut entry);
-    entry
 }
 
 /// The keys of the records of `db`, as text, sorted: the regular ones, and

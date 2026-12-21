@@ -21,11 +21,12 @@ use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::db::index_keys::delete_entries;
 use crate::db::kvstore::WriteBatch;
 use crate::db::{DbError, Notifications, UpdateCallback};
 
-use super::keys::index_key;
 use crate::controller::lead::session_manager;
+use crate::db::index_keys::index_key;
 
 /// The callback of the writes of the leader and of the followers, as Go's
 /// `WrapperUpdateOperationCallback`: a write keeps the shadow keys of the
@@ -210,20 +211,6 @@ fn write_entries<F: Fs>(
     for index in indexes {
         index_key(key, index, buf);
         batch.put(buf, &[])?;
-    }
-    Ok(())
-}
-
-/// Deletes the entries that the `indexes` of the record at `key` give it.
-pub(crate) fn delete_entries<F: Fs>(
-    batch: &mut WriteBatch<'_, F>,
-    key: &[u8],
-    indexes: &[SecondaryIndexView<'_>],
-    buf: &mut Vec<u8>,
-) -> Result<(), DbError> {
-    for index in indexes {
-        index_key(key, index, buf);
-        batch.delete(buf)?;
     }
     Ok(())
 }

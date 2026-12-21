@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_common::url::path_escape;
+
 use super::*;
 
 pub(crate) const NAMESPACE: &str = "default";
@@ -749,3 +751,39 @@ pub(crate) fn compute<T: 'static>(
 ) -> T {
     dst::run(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
 }
+
+/// The key of the session `id`.
+pub(crate) fn session_of(id: i64) -> Vec<u8> {
+    let mut key = b"__oxia/session/".to_vec();
+    if id < 0 {
+        key.extend_from_slice(format!("-{:015x}", id.unsigned_abs()).as_bytes());
+    } else {
+        key.extend_from_slice(format!("{id:016x}").as_bytes());
+    }
+    key
+}
+
+/// The shadow key of the ephemeral record at `key`, of the session `id`.
+pub(crate) fn shadow_of(id: i64, key: &[u8]) -> Vec<u8> {
+    let mut shadow = session_of(id);
+    shadow.push(b'/');
+    path_escape(key, &mut shadow);
+    shadow
+}
+
+/// The key of the entry that the index `name`, with the secondary key
+/// `secondary_key`, gives the record at `key`.
+pub(crate) fn index_key_of(key: &[u8], name: &str, secondary_key: &str) -> Vec<u8> {
+    let mut entry = format!("__oxia/idx/{name}/{secondary_key}\x01").into_bytes();
+    path_escape(key, &mut entry);
+    entry
+}
+
+/// Ephemeral keys whose escaped form starts with a byte below '/', and above
+/// it. With the natural key sorting, the legacy range of the shadow keys of a
+/// session only holds the shadow keys of the former.
+pub(crate) const EPHEMERAL_KEYS_BELOW_SLASH: [&str; 6] =
+    ["!bang", "$dollar", "-dash", ".dot", "/x/y", "é"];
+
+pub(crate) const EPHEMERAL_KEYS_ABOVE_SLASH: [&str; 8] =
+    ["0eph", "9", ":colon", "@at", "A", "_under", "a", "~tilde"];

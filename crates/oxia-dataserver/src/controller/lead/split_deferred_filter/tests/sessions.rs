@@ -19,7 +19,7 @@ use super::fixtures::{
     stored,
 };
 use crate::controller::lead::leader_controller::tests::simulate;
-use crate::controller::lead::tests::session_of;
+use crate::db::tests::session_of;
 use crate::db::tests::{notification_batch, text};
 
 #[test]
