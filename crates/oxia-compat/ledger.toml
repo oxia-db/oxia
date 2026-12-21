@@ -505,8 +505,8 @@ TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "
 TestOptionsIsEnabled = { ported = "oxia_auth::auth::tests::test_auth_options_is_enabled" }
 TestNewAuthenticationProviderRejectsUnsupportedProvider = { ported = "oxia_auth::auth::tests::test_new_authentication_provider_rejects_unsupported_provider" }
 TestTokenCache = { ported = "oxia_auth::token_cache::tests::test_token_cache" }
-TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_auth::interceptor::tests::test_grpc_authentication_delegator_intercept_calls_handler_with_valid_token" }
-TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_auth::interceptor::tests::test_grpc_authentication_delegator_intercept_rejects_missing_token" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_rpc::grpc_server::listener::tests::serve::test_grpc_authentication_delegator_get_unary_interceptor_calls_handler_with_valid_token" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_rpc::grpc_server::listener::tests::serve::test_grpc_authentication_delegator_get_unary_interceptor_rejects_missing_token" }
 TestValidateTokenWithContext = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context" }
 TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
 TestRedactToken = { ported = "oxia_auth::interceptor::tests::test_redact_token" }

@@ -19,9 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
+use grpc_compio::service::Intercept;
 use oxia_rt::{JoinHandle, Runtime};
 
-use super::accept::Authenticated;
 use super::closing::Closing;
 use crate::grpc::MAX_HEADER_LIST_SIZE;
 use crate::grpc_server::{HANDSHAKE_TIMEOUT, Service};
@@ -103,28 +103,6 @@ impl GrpcServer {
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> GrpcServer {
         let address = socket.local_addr().expect("a bound socket has an address");
-        let auth = authentication
-            .map(|provider| GrpcAuthenticationDelegator::new(runtime.clone(), provider));
-        match auth {
-            None => GrpcServer::on_grpc_compio(runtime, name, socket, address, service, tls),
-            Some(delegator) => {
-                let service = Rc::new(Authenticated { delegator, service });
-                GrpcServer::on_grpc_compio(runtime, name, socket, address, service, tls)
-            }
-        }
-    }
-
-    /// Serves `service` on `socket` with grpc-compio, which accepts its
-    /// connections, as grpc-go's server does, with h2's windows of 65,535
-    /// bytes, and stops as [`close`](Self::close) says.
-    fn on_grpc_compio<S: Service>(
-        runtime: &Runtime,
-        name: &str,
-        socket: std::net::TcpListener,
-        address: SocketAddr,
-        service: Rc<S>,
-        tls: Option<Arc<ServerConfig>>,
-    ) -> GrpcServer {
         let listener =
             grpc_compio::server::Listener::from_std(socket).expect("a socket that listens");
         let server = grpc_compio::transport::Server::builder()
@@ -143,6 +121,15 @@ impl GrpcServer {
         // The faults of the calls of a simulated cluster (`rpc::sim_faults`)
         #[cfg(compio_sim)]
         let server = server.layer(crate::sim_faults::ServerFaults);
+        // The check of the token of each call, as Go's interceptors, inside the
+        // simulated faults, which stand for the network
+        let server = match authentication {
+            Some(provider) => {
+                let delegator = GrpcAuthenticationDelegator::new(runtime.clone(), provider);
+                server.layer(Intercept(delegator))
+            }
+            None => server,
+        };
         let mut server = oxia_http::tcp::accept_with_go_keepalive(server);
         if let Some(tls) = tls {
             let tls = grpc_compio::transport::ServerTlsConfig::from_rustls(tls);

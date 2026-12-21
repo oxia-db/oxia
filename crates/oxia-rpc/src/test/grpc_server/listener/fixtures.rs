@@ -25,13 +25,15 @@ use bytes::Bytes;
 use compio_tls::rustls::ServerConfig;
 use compio_tls::rustls::pki_types::PrivateKeyDer;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use oxia_rt::{Runtime, dst};
 use rcgen::{CertificateParams, KeyPair};
 
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
 use crate::grpc_server::{Call, GrpcServer, Service};
-use oxia_auth::{AuthError, Authenticated, AuthenticationProvider};
+use oxia_auth::{
+    AuthError, Authenticated, AuthenticationProvider, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX,
+};
 use oxia_error::{Code, Status};
 
 /// A service of the tests, whose methods answer as their names say.
@@ -380,4 +382,31 @@ impl AuthenticationProvider for TokenProvider {
             }
         })
     }
+}
+
+/// Starts a server of `service` whose calls the provider [`TokenProvider`]
+/// checks, and a client of it.
+pub(super) async fn start_authenticated(
+    runtime: &Runtime,
+    service: Rc<Echo>,
+) -> (GrpcServer, Channel) {
+    let provider: Rc<dyn AuthenticationProvider> = Rc::new(TokenProvider);
+    let started = GrpcServer::start(
+        runtime,
+        "test",
+        "127.0.0.1:0",
+        service,
+        None,
+        Some(provider),
+    );
+    let server = started.await.unwrap();
+    let channel = client(server.port());
+    (server, channel)
+}
+
+pub(super) fn with_token(token: &str) -> HeaderMap {
+    let mut metadata = HeaderMap::new();
+    let token = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
+    metadata.insert(METADATA_AUTHORIZATION_KEY, token);
+    metadata
 }
