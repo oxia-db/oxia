@@ -206,3 +206,18 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         Shard::close(director).await;
     });
 }
+
+/// A shard whose leader can't open, as its disk fails, refuses NewTerm.
+#[test]
+fn test_internal_new_term_leader_open_error() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        env.fs.fail_at(1);
+        let (response, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        env.fs.stop_failing();
+        assert!(response.is_none());
+        assert_ne!(status.code(), Code::Ok, "{status}");
+        assert!(director.leader().is_err());
+        Shard::close(director).await;
+    });
+}

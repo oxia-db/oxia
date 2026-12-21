@@ -22,13 +22,14 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::Feature;
 
-use super::fixtures::{Calls, expected_keys, lead, many_keys};
+use super::fixtures::{Calls, expected_keys, lead, many_keys, message};
 use crate::controller::shards_director::tests::simulate;
 use crate::db::tests::{get_value, put, puts};
 use crate::public_rpc_server::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 use crate::router::shards::Shard;
+use crate::router::stream::ToCaller;
 
 #[test]
 fn test_public_rpc_server_read() {
@@ -447,6 +448,82 @@ fn test_public_rpc_server_list_messages() {
             assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
+        Shard::close(led).await;
+    });
+}
+
+/// A client that goes away once it has a response, while the shard waits for
+/// the credit of the next one, ends the call: both when a response fills up
+/// during the read and with the last one.
+#[test]
+fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
+        // Keys that take two full List responses, and more
+        let keys: Vec<Vec<u8>> = many_keys()
+            .into_iter()
+            .chain(
+                many_keys()
+                    .into_iter()
+                    .map(|key| [b"b".as_slice(), &key].concat()),
+            )
+            .collect();
+        for chunk in keys.chunks(1000) {
+            let writes = chunk.iter().map(|key| put(key, "v")).collect();
+            calls.call(&led, "Write", &puts(writes)).await;
+        }
+        for key in ["x", "y"] {
+            calls
+                .call(&led, "Write", &puts(vec![put(key, &large)]))
+                .await;
+        }
+
+        let read = |keys: &[&[u8]]| PbReadRequest {
+            gets: keys
+                .iter()
+                .map(|key| GetRequest {
+                    key: key.to_vec(),
+                    include_value: true,
+                    ..GetRequest::default()
+                })
+                .collect(),
+            ..PbReadRequest::default()
+        };
+        let list = |end: &[u8]| PbListRequest {
+            start_inclusive: b"a".to_vec(),
+            end_exclusive: end.to_vec(),
+            ..PbListRequest::default()
+        };
+        let range_scan = |end: &[u8]| PbRangeScanRequest {
+            start_inclusive: b"a".to_vec(),
+            end_exclusive: end.to_vec(),
+            ..PbRangeScanRequest::default()
+        };
+        // The second response of each fills up during the read, or is the
+        // last one
+        let requests = [
+            ("Read", message(&read(&[b"x", b"y", b"a"]))),
+            ("Read", message(&read(&[b"x", b"a"]))),
+            ("List", message(&list(b"c"))),
+            ("List", message(&list(b"b"))),
+            ("RangeScan", message(&range_scan(b"b"))),
+            ("RangeScan", message(&range_scan(&keys[1500]))),
+        ];
+        for (method, request) in requests {
+            let (caller, served) = calls.stream(&led, method, Some(request));
+            let ToCaller::Message(_) = caller.next().await else {
+                panic!("{method}: no response")
+            };
+            drop(caller);
+            served.await;
+        }
+
+        // The shard still answers the next client
+        let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
+        assert_eq!(status.code(), Code::Ok, "{}", status.message());
+        assert_eq!(responses.len(), 1);
         Shard::close(led).await;
     });
 }

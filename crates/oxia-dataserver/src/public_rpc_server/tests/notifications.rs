@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
@@ -24,7 +25,8 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message};
 use crate::controller::shards_director::tests::simulate;
-use crate::db::tests::{put, puts};
+use crate::db::tests::{poll_now, put, puts};
+use crate::public_rpc_server::serve;
 use crate::router::shards::Shard;
 use crate::router::stream::ToCaller;
 
@@ -162,6 +164,36 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
+        Shard::close(led).await;
+    });
+}
+
+/// A client that goes away while the shard waits for the next update ends the
+/// call once the update comes.
+#[test]
+fn test_public_rpc_server_get_sequence_updates_client_gone() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new();
+        let request = GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"a".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        };
+        let (caller, end) = calls.open(&led, "GetSequenceUpdates", Some(message(&request)));
+        {
+            let mut served = pin!(serve(&led, end));
+            assert!(poll_now(served.as_mut()).is_pending());
+
+            let sequential = PutRequest {
+                sequence_key_delta: vec![1],
+                partition_key: Some("x".into()),
+                ..put("a", "v")
+            };
+            calls.call(&led, "Write", &puts(vec![sequential])).await;
+            drop(caller);
+            served.await;
+        }
         Shard::close(led).await;
     });
 }

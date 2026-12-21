@@ -19,7 +19,7 @@ use oxia_common::constant::ProtocolError;
 use oxia_common::rpc::grpc::Code;
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 
-use super::fixtures::{GET_STATUS, NEW_TERM, new_term, simulate};
+use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 use crate::router::shards::Shard;
 
 #[test]
@@ -91,6 +91,29 @@ fn test_internal_get_status_of_the_leader() {
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
+        Shard::close(director).await;
+    });
+}
+
+#[test]
+fn test_internal_get_status_of_a_closed_follower() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        director
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        director.follower().unwrap().close().await.unwrap();
+        let request = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let (response, status) = env.call(&director, GET_STATUS, &request).await;
+        assert!(response.is_none());
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceConflict)
+        );
         Shard::close(director).await;
     });
 }
