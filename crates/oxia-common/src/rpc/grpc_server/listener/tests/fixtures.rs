@@ -87,7 +87,11 @@ impl Echo {
                 self.events.borrow_mut().push(format!("{peer:?}"));
                 let metadata = call.take_metadata();
                 let left = call.metadata().len();
-                let seen = format!("taken {:?}, {left} left", metadata.get("x-test"));
+                let seen = format!(
+                    "taken {:?}, {left} left, {:?}",
+                    metadata.get("x-test"),
+                    call.authority()
+                );
                 self.events.borrow_mut().push(seen);
                 Ok(())
             }
