@@ -2335,6 +2335,67 @@ func TestDB_OverrideVersionId(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+// A put can store -1 as the version id of a record, with
+// override_version_id, and -1 is also the version id that a put or a delete
+// expects to assert that the record does not exist. The assertion still fails
+// on the record, so a client can't be told that it created a key it only
+// overwrote.
+func TestDBCheckExpectedVersionIdRejectsNotExistsOnExistingRecord(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	require.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 0, time.SystemClock)
+	require.NoError(t, err)
+
+	res, err := db.ProcessWrite(&proto.WriteRequest{
+		Puts: []*proto.PutRequest{
+			{Key: "a", Value: []byte("v0"), OverrideVersionId: pb.Int64(-1)},
+			{Key: "b", Value: []byte("v0"), OverrideVersionId: pb.Int64(-1)},
+		},
+	}, 0, 0, NoOpCallback)
+	require.NoError(t, err)
+	require.Equal(t, proto.Status_OK, res.Puts[0].Status)
+	require.EqualValues(t, -1, res.Puts[0].Version.VersionId)
+
+	// The put keeps the record, and its value
+	res, err = db.ProcessWrite(&proto.WriteRequest{
+		Puts: []*proto.PutRequest{
+			{Key: "a", Value: []byte("v1"), ExpectedVersionId: pb.Int64(-1)},
+		},
+	}, 1, 0, NoOpCallback)
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_UNEXPECTED_VERSION_ID, res.Puts[0].Status)
+
+	getRes, err := db.Get(&proto.GetRequest{Key: "a", IncludeValue: true})
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_OK, getRes.Status)
+	assert.Equal(t, "v0", string(getRes.Value))
+
+	// The delete keeps it too
+	res, err = db.ProcessWrite(&proto.WriteRequest{
+		Deletes: []*proto.DeleteRequest{
+			{Key: "b", ExpectedVersionId: pb.Int64(-1)},
+		},
+	}, 2, 0, NoOpCallback)
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_UNEXPECTED_VERSION_ID, res.Deletes[0].Status)
+
+	getRes, err = db.Get(&proto.GetRequest{Key: "b", IncludeValue: false})
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_OK, getRes.Status)
+
+	// A record that doesn't exist still passes the assertion
+	res, err = db.ProcessWrite(&proto.WriteRequest{
+		Puts: []*proto.PutRequest{
+			{Key: "c", Value: []byte("v0"), ExpectedVersionId: pb.Int64(-1)},
+		},
+	}, 3, 0, NoOpCallback)
+	assert.NoError(t, err)
+	assert.Equal(t, proto.Status_OK, res.Puts[0].Status)
+
+	assert.NoError(t, db.Close())
+	assert.NoError(t, factory.Close())
+}
+
 func TestDB_ChecksumPersistence(t *testing.T) {
 	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
 	assert.NoError(t, err)

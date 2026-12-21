@@ -58,6 +58,12 @@ const (
 	deferredSplitFilterKey = constant.InternalKeyPrefix + "split-deferred-filter"
 )
 
+// versionIdNotExists is the expected version id of a put or a delete that
+// asserts that the record does not exist. The server never assigns it, but a
+// put can store it with override_version_id, so the check has to treat it as
+// an assertion and not as a version id to compare.
+const versionIdNotExists int64 = -1
+
 type UpdateOperationCallback interface {
 	// ValidatePut must not mutate the request or database state.
 	ValidatePut(req *proto.PutRequest, features featurepkg.Checker) proto.Status
@@ -1554,7 +1560,7 @@ func (d *db) checkExpectedVersionId(batch kvstore.WriteBatch, key string, expect
 	}
 	if err != nil {
 		if errors.Is(err, errs.ErrDBKeyNotFound) {
-			if expectedVersionId == nil || *expectedVersionId == -1 {
+			if expectedVersionId == nil || *expectedVersionId == versionIdNotExists {
 				// OK, we were checking that the key was not there, and it's indeed not there
 				return nil, nil //nolint:nilnil
 			}
@@ -1564,7 +1570,10 @@ func (d *db) checkExpectedVersionId(batch kvstore.WriteBatch, key string, expect
 		return nil, err
 	}
 
-	if expectedVersionId != nil && se.VersionId != *expectedVersionId {
+	// A record that exists never satisfies versionIdNotExists, not even one
+	// that holds it as its version id
+	if expectedVersionId != nil &&
+		(*expectedVersionId == versionIdNotExists || se.VersionId != *expectedVersionId) {
 		se.ReturnToVTPool()
 		return nil, errs.ErrDBBadVersion
 	}
