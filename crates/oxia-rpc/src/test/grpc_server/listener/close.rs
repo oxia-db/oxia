@@ -166,7 +166,6 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
 /// The call goes once the client has seen the GOAWAY: its channel leaves
 /// READY then.
 #[test]
-#[ignore = "grpc-compio#205: the channel stays Ready after a GOAWAY (https://github.com/mattisonchao/grpc-compio/issues/205)"]
 fn test_grpc_server_close_waits_for_the_calls_while_the_client_calls_again() {
     simulate(|runtime| async move {
         let service = Echo::new(&runtime);
