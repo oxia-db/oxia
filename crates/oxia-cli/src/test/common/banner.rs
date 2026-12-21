@@ -68,13 +68,13 @@ fn test_pprof_field_shows_disabled() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_instance_id_field_shows_instance_id() {
     let dir = TempDir::new("instance-id");
-    oxia_rt::dst::run(|_| async {
+    oxia_rt::Runtime::block_on_compio(|_| async {
         let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("instance-1").await.unwrap();
-    });
+    })
+    .expect("compio starts");
 
     assert_eq!(
         instance_id_field(&dir.0),
@@ -83,7 +83,6 @@ fn test_instance_id_field_shows_instance_id() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_instance_id_field_shows_unassigned() {
     let dir = TempDir::new("unassigned");
     assert_eq!(
