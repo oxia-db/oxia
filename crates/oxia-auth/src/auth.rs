@@ -70,6 +70,7 @@ pub enum ProviderError {
 }
 
 #[cfg(test)]
+#[path = "test/auth.rs"]
 pub(crate) mod tests;
 
 /// The authentication of a port, as Go's `auth.Options`, with the keys of its

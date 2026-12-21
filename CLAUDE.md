@@ -22,7 +22,7 @@ just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
 just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files and rust-source-files
-just rust-module-files # Check that lib.rs and mod.rs hold declarations only
+just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
@@ -119,9 +119,8 @@ under the crate's `test-util` feature, which only dev-dependencies turn on.
 They contain no implementation: no `impl` blocks, no functions, no structs or enums, no statics or constants. A
 module with submodules is `foo/mod.rs`, not `foo.rs` beside `foo/`, and its code lives in `foo/foo.rs`, named after
 the module (as `db.go` in the Go package `database`), or in a file named after a type; `foo/mod.rs` re-exports
-it. A module without submodules stays `foo.rs`, with its tests in `foo/tests.rs` or in a `foo/tests/` directory
-(see "Files and tests"): a `foo/` beside `foo.rs` holds nothing else, and `foo/tests/mod.rs`, like every `mod.rs`,
-holds declarations only. So the tests of `foo/foo.rs` are in `foo/foo/tests.rs` or `foo/foo/tests/`. Anyone opening
+it. A module without submodules stays `foo.rs`, with no `foo/` beside it: the tests are under `src/test/` (see
+"Files and tests"), where a split's `mod.rs`, like every `mod.rs`, holds declarations only. Anyone opening
 a module file sees its API at a glance, and a change of the implementation never touches the files that define the
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 
@@ -148,15 +147,25 @@ API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 Each file stays small enough to read whole, and the tests stay apart from the code:
 
 - **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
-  license header and docs included. A test file is a `tests.rs`, or a file under a `tests/` directory.
+  license header and docs included. A test file is a file under `src/test/`, or a Cargo integration test under
+  `crates/<crate>/tests/`.
 - **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
   `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
   module, and the tests keep their Go names.
-- **Tests follow their code**: the tests of `bar.rs` are in `bar/tests.rs` (`#[cfg(test)] mod tests;`), so each
-  submodule of a split brings its own. Tests that outgrow 800 lines, e.g. those of a whole module through its API,
-  become `bar/tests/mod.rs`, which holds declarations only, with a file per behavior (`bar/tests/<behavior>.rs`)
-  and the shared fixtures in `bar/tests/fixtures.rs`; `bar.rs` stays `bar.rs`. For Rust, these replace the rule
-  against test files per feature in "Test Structure".
+- **Tests in a mirror tree**: the code directories hold code only, and the unit tests of a crate are under its
+  `src/test/`, in the path of their module: the tests of `src/a/bar.rs` are `src/test/a/bar.rs`, those of
+  `src/a/mod.rs` (the module `a`, through its API) `src/test/a.rs`, and those of `lib.rs` or `main.rs`
+  `src/test/lib.rs` or `src/test/main.rs`. The tests stay a child module of their code, so they keep its private
+  items: the code file declares them with a `#[path]`, relative to its own directory, on the line above:
+  `#[cfg(test)] #[path = "../test/a/bar.rs"] mod tests;` in `src/a/bar.rs`. So each submodule of a split brings
+  its own. Tests that outgrow 800 lines, e.g. those of a whole module through its API, become
+  `src/test/a/bar/mod.rs` (`#[path = "../test/a/bar/mod.rs"]`), which holds declarations only, with a file per
+  behavior (`src/test/a/bar/<behavior>.rs`) and the shared fixtures in `src/test/a/bar/fixtures.rs`. A file of a
+  split is never named after a submodule that has tests of its own, as both would be the same file. For Rust,
+  these replace the rule against test files per feature in "Test Structure". `scripts/test-layout/move.sh`
+  moves tests from the old layout (`bar/tests.rs`, `bar/tests/`), as `scripts/rust-migrate-branch.sh` does.
+- **Tests without code**: a test that checks Go's formats or behavior through the public API of the crates, and
+  tests no module of its own, is in `crates/oxia-compat`, under its `src/test/`.
 - **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
@@ -172,7 +181,9 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
   tests share byte for byte stays in the Go tree, its single source, loaded with
   `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
-- **Checked in CI**: `just rust-source-files` checks the size, the inline tests and the test data, and
+- **Checked in CI**: `just rust-module-files` checks where the tests are and their `#[path]`, and that every file
+  under `src/test/` is declared (rustc skips a file that nothing declares, so its tests would never run);
+  `just rust-source-files` checks the size, the inline tests and the test data, and
   `just rust-lint` and CI run it. The files that predate the rules are listed, one per line and sorted by path,
   in `.github/scripts/rust/file-size-allowlist.txt` and `.github/scripts/rust/inline-tests-allowlist.txt`: a
   listed file may shrink, never grow, and leaves the list once it fits (`just rust-source-files --update` lowers

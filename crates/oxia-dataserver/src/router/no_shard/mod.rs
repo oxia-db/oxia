@@ -29,4 +29,5 @@ pub use self::no_shard::{CoordinatorRequest, serve_coordinator};
 pub(super) use self::no_shard::{serve_internal, serve_public};
 
 #[cfg(test)]
+#[path = "../../test/router/no_shard/mod.rs"]
 pub(crate) mod tests;

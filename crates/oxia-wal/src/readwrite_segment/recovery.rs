@@ -146,4 +146,5 @@ impl<F: Fs> ReadWriteSegment<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/readwrite_segment/recovery.rs"]
 pub mod tests;

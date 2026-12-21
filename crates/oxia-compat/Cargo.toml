@@ -21,5 +21,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dev-dependencies]
+buffa.workspace = true
+oxia-proto.workspace = true
+# The counter of the bytes that the tests of the stored messages allocate (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

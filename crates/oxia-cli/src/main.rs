@@ -139,4 +139,5 @@ fn print<W: Write>(
 }
 
 #[cfg(test)]
+#[path = "test/main.rs"]
 mod tests;

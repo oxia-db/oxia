@@ -324,4 +324,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "test/dst.rs"]
 mod tests;

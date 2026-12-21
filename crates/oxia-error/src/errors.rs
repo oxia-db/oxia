@@ -28,6 +28,7 @@ use oxia_proto::google::rpc::ErrorInfo;
 use crate::{Code, Status};
 
 #[cfg(test)]
+#[path = "test/errors.rs"]
 mod tests;
 
 /// The domain of the `ErrorInfo` of Oxia's errors.

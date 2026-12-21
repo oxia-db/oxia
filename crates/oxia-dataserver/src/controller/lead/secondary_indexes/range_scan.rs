@@ -109,4 +109,5 @@ impl<F: Fs> IndexRangeScanIter<F> {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/range_scan.rs"]
 mod tests;

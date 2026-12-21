@@ -89,4 +89,5 @@ pub fn check(
 }
 
 #[cfg(test)]
+#[path = "test/instance_id.rs"]
 mod tests;

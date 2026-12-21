@@ -73,4 +73,5 @@ impl fmt::Display for Info {
 }
 
 #[cfg(test)]
+#[path = "../test/common/version.rs"]
 mod tests;

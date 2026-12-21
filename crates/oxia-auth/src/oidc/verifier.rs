@@ -26,6 +26,7 @@ use serde_json::{Map, Value};
 use super::super::AuthError;
 
 #[cfg(test)]
+#[path = "../test/oidc/verifier.rs"]
 mod tests;
 
 /// The algorithms of the tokens that a verifier takes: the asymmetric ones

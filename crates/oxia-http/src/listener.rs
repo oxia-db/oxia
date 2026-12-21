@@ -234,4 +234,5 @@ pub fn is_temporary(error: &io::Error) -> bool {
 }
 
 #[cfg(test)]
+#[path = "test/listener.rs"]
 mod tests;

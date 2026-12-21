@@ -161,4 +161,5 @@ impl Problem {
 }
 
 #[cfg(test)]
+#[path = "test/authority.rs"]
 mod tests;

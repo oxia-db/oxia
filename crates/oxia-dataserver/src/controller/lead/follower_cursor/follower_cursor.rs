@@ -438,4 +438,5 @@ impl CursorError {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/follower_cursor/follower_cursor.rs"]
 mod tests;

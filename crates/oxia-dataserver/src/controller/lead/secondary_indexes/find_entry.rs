@@ -240,4 +240,5 @@ async fn seek_last_entry_of<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/find_entry.rs"]
 mod tests;

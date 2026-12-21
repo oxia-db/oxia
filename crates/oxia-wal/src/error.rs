@@ -173,4 +173,5 @@ impl WalError {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/error.rs"]
 pub mod tests;

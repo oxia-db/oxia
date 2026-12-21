@@ -77,4 +77,5 @@ async fn write_and_close<D: Disk>(disk: D, tail: Vec<u8>, position: u32) -> robl
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/readwrite_segment/close.rs"]
 pub mod tests;

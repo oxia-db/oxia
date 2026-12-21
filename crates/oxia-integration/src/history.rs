@@ -165,4 +165,5 @@ impl History {
 }
 
 #[cfg(test)]
+#[path = "test/history.rs"]
 mod tests;

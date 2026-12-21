@@ -227,10 +227,12 @@ rust-fmt-check:
     cargo fmt --all --check
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
-# foo/mod.rs (CLAUDE.md, "Module files"): no build needed. It tests the
-# check first, on scratch repositories.
+# foo/mod.rs (CLAUDE.md, "Module files"), and the unit tests are in the
+# src/test/ mirror of their module, each declared with its #[path] (CLAUDE.md,
+# "Files and tests"): no build needed. It tests the check first, on scratch
+# repositories.
 
-# Check that the Rust module files hold declarations only
+# Check that the Rust module files hold declarations only, and where the tests are
 rust-module-files:
     .github/scripts/rust/module-files-test.sh
     .github/scripts/rust/module-files.sh
@@ -262,10 +264,13 @@ rust-doc:
 rust-test:
     cargo test --workspace --locked -- {{ sim_only_skips }}
 
-# A module's unit tests are in its tests.rs, or in the files of its tests/
-# directory, which are test code and aren't counted.
+# The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
+# tests"): test code, which isn't counted. llvm-cov names a test file by the
+# #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
+# pattern allows any directories between src/ and test/.
 
-coverage_ignore := '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/'
+coverage_ignore := '/crates/[^/]+/src/(.*/)?test/'
+
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
 # every test again under `--cfg compio_sim`, writing

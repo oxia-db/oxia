@@ -29,3 +29,7 @@ impl replication::KeySortingType {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test/metadata_ext.rs"]
+mod tests;

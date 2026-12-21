@@ -123,4 +123,5 @@ pub(crate) fn print(out: &mut impl Write, version: &str, mut fields: Vec<Field>)
 }
 
 #[cfg(test)]
+#[path = "../test/common/banner.rs"]
 mod tests;

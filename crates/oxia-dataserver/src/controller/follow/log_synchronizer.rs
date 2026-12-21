@@ -339,4 +339,5 @@ pub(super) async fn unless_canceled<T>(
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/follow/log_synchronizer.rs"]
 mod tests;

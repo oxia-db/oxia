@@ -286,4 +286,5 @@ pub(super) async fn list_segments<F: Fs>(fs: &F, base_path: &Path) -> Result<Vec
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/readonly_segments.rs"]
 pub mod tests;

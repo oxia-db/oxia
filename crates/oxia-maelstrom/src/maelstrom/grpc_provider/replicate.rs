@@ -36,6 +36,7 @@ use crate::maelstrom::messages::{
 use crate::proto::replication::{Ack, Append};
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/grpc_provider/replicate.rs"]
 mod tests;
 
 /// The appends that a replicate stream holds for the data server, beyond

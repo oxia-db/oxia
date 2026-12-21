@@ -23,6 +23,7 @@ use serde_json::Value;
 use super::{BaseMessageBody, ErrorResponse, Message, MessageError, MsgType, OxiaStreamMessage};
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/messages/output.rs"]
 mod tests;
 
 /// Where a node writes its messages, one per line, which Maelstrom reads from

@@ -178,4 +178,5 @@ impl<F: Fs> Db<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/term.rs"]
 pub mod tests;

@@ -22,6 +22,7 @@ mod msg_type;
 mod output;
 mod parse;
 #[cfg(test)]
+#[path = "../../test/maelstrom/messages/mod.rs"]
 pub(crate) mod tests;
 
 pub use self::messages::{

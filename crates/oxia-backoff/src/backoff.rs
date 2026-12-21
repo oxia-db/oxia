@@ -79,4 +79,5 @@ pub fn new_accept_back_off() -> ExponentialBackoff {
 }
 
 #[cfg(test)]
+#[path = "test/backoff.rs"]
 mod tests;

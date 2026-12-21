@@ -413,4 +413,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R>
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/shards_director/shard_director.rs"]
 pub(crate) mod tests;

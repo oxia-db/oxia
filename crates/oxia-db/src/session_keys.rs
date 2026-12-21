@@ -105,6 +105,7 @@ pub fn shadow_keys_range(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/session_keys.rs"]
 pub mod tests;
 
 /// Deletes the shadow key of the record at `key`, whose entry is `entry`, if

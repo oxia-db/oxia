@@ -132,4 +132,5 @@ fn wal_path(base_dir: &Path, namespace: &str, shard: i64) -> PathBuf {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/factory.rs"]
 pub mod tests;

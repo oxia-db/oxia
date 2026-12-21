@@ -17,6 +17,7 @@ use std::fmt::Display;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/messages/msg_type.rs"]
 mod tests;
 
 /// The type of a message, its body's `type`.

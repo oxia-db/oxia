@@ -60,4 +60,5 @@ fn read(counter: ThreadLocal<u64>) -> u64 {
 }
 
 #[cfg(test)]
+#[path = "test/allocation.rs"]
 mod tests;

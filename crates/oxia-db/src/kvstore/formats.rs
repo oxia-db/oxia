@@ -400,4 +400,5 @@ pub(super) async fn create_marker<F: Fs>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/kvstore/formats.rs"]
 pub mod tests;

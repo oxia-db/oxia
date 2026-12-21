@@ -62,4 +62,5 @@ fn hex_value(digit: Option<&u8>) -> Option<u8> {
 }
 
 #[cfg(test)]
+#[path = "test/url.rs"]
 mod tests;

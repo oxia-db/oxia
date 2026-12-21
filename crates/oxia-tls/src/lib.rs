@@ -33,6 +33,7 @@ mod skip_server_verification;
     clippy::must_use_candidate,
     clippy::wildcard_imports
 )]
+#[path = "test/lib/mod.rs"]
 pub mod tests;
 mod tls_options;
 

@@ -56,4 +56,5 @@ impl Checksum {
 }
 
 #[cfg(test)]
+#[path = "test/crc.rs"]
 mod tests;

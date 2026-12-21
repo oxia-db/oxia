@@ -190,4 +190,5 @@ impl<F: Fs> IndexListIter<F> {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/list.rs"]
 mod tests;

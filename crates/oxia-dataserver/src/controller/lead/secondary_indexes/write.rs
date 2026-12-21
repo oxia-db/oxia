@@ -216,4 +216,5 @@ fn write_entries<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/write.rs"]
 mod tests;

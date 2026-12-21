@@ -242,4 +242,5 @@ async fn skip_longer_secondary_keys<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/get.rs"]
 mod tests;

@@ -228,4 +228,5 @@ fn split_method_name(full_method: &str) -> (&str, &str) {
 }
 
 #[cfg(test)]
+#[path = "test/grpcmetrics.rs"]
 mod tests;

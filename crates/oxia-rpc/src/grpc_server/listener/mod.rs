@@ -30,6 +30,7 @@ mod accept;
 mod closing;
 mod server;
 #[cfg(test)]
+#[path = "../../test/grpc_server/listener/mod.rs"]
 mod tests;
 
 pub use self::server::GrpcServer;

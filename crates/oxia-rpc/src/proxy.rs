@@ -48,4 +48,5 @@ fn can_use_proxy(host: &str, var: impl Fn(&str) -> Option<OsString>) -> bool {
 }
 
 #[cfg(test)]
+#[path = "test/proxy.rs"]
 mod tests;

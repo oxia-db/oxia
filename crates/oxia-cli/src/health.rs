@@ -138,4 +138,5 @@ impl Cmd {
 }
 
 #[cfg(test)]
+#[path = "test/health.rs"]
 mod tests;

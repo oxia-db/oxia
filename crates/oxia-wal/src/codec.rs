@@ -349,4 +349,5 @@ fn read_u32(buf: &[u8], offset: usize) -> u32 {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/codec.rs"]
 pub mod tests;

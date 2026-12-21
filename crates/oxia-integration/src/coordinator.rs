@@ -40,6 +40,7 @@ use oxia_rpc::sim_faults::NO_FAULTS;
 use super::cluster::Cluster;
 
 #[cfg(test)]
+#[path = "test/coordinator.rs"]
 mod tests;
 
 /// The shard of the default namespace that the coordinator drives.

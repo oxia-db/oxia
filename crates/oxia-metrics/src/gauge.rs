@@ -80,4 +80,5 @@ fn gauge_def(name: &'static str, description: &'static str, unit: Unit) -> Gauge
 }
 
 #[cfg(test)]
+#[path = "test/gauge.rs"]
 mod tests;

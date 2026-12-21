@@ -354,4 +354,5 @@ fn handle(path: &str) -> Response {
 }
 
 #[cfg(test)]
+#[path = "../test/metrics/metrics.rs"]
 mod tests;

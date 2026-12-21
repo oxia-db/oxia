@@ -295,4 +295,5 @@ impl<T> fmt::Debug for JoinHandle<T> {
 }
 
 #[cfg(test)]
+#[path = "test/runtime/mod.rs"]
 mod tests;

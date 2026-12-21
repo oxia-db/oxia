@@ -300,4 +300,5 @@ fn retained(cutoff: SystemTime, timestamp: u64) -> bool {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/notifications/trimmer.rs"]
 pub mod tests;

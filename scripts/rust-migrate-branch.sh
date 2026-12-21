@@ -12,7 +12,12 @@
 #    oxia_rt, oxia_dataserver::{wal,db} to oxia_wal/oxia_db, oxia_testing to
 #    oxia_maelstrom (scripts/restructure/maps/*.map, by the path rewriter).
 # 3. Each crate's manifest gets the oxia-* crates its sources name.
-# 4. cargo fmt and cargo check; whatever is still named after an old crate is
+# 4. The unit tests move to the src/test/ tree of their crate
+#    (scripts/test-layout/move.sh): the tests that the branch adds or keeps
+#    beside their code, in tests.rs or tests/, and their entries in the sim
+#    allowlist. Its edits to tests that main already moved follow them when
+#    git rebases the branch (rename detection).
+# 5. cargo fmt and cargo check; whatever is still named after an old crate is
 #    listed, for a hand fix.
 set -euo pipefail
 test -f Cargo.toml && test -d crates/oxia-rt || { echo "run from the root of a restructured checkout" >&2; exit 1; }
@@ -101,7 +106,10 @@ for c in $(ls crates); do
   done
 done
 
-# 4. Check
+# 4. Tests to src/test/
+scripts/test-layout/move.sh
+
+# 5. Check
 cargo fmt --all
 cargo check --workspace --all-targets || true
 left=$(git grep -nE 'oxia[-_](common|runtime|testing)\b' -- crates .github docs CLAUDE.md justfile Cargo.toml || true)

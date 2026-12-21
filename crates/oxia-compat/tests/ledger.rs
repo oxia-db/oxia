@@ -79,43 +79,66 @@ fn names_a_test(crates: &Path, roots: &HashMap<String, PathBuf>, path: &str) -> 
     else {
         return false;
     };
-    let module: PathBuf = modules.iter().collect();
-    let files = if modules.is_empty() {
-        vec![root.join("lib.rs"), root.join("main.rs")]
-    } else {
-        vec![
-            root.join(&module).with_extension("rs"),
-            root.join(&module).join("mod.rs"),
-        ]
-    };
-    files.iter().any(|file| defines(file, test)) || defined_under(root, modules, test)
+    [root.join("lib.rs"), root.join("main.rs")]
+        .iter()
+        .filter_map(|file| module_file(file, modules))
+        .any(|file| defines(&file, test))
 }
 
-/// Whether a file of `root` whose path ends with the last modules of `modules`
-/// defines `test`: a module declared with `#[path]` lives elsewhere than its
-/// module path says, but its own submodules follow it.
-fn defined_under(root: &Path, modules: &[&str], test: &str) -> bool {
-    let mut files = Vec::new();
-    collect(root, &mut files);
-    (2..=modules.len()).rev().any(|last| {
-        let tail: PathBuf = modules[modules.len() - last..].iter().collect();
-        files.iter().any(|file| {
-            (file.ends_with(tail.with_extension("rs")) || file.ends_with(tail.join("mod.rs")))
-                && defines(file, test)
-        })
-    })
-}
-
-/// The `.rs` files under `dir`.
-fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(&path, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
-        }
+/// The file of the module `modules` under the crate root `root_file`, found by
+/// following the `mod` declarations, as rustc does: a `#[path]` on the line
+/// above one is relative to the directory of the declaring file, and a module
+/// in a mod-rs file (lib.rs, main.rs, mod.rs, or a file loaded by `#[path]`)
+/// is beside it, in a directory named after a non-mod-rs file otherwise. The
+/// unit tests are reached this way, through the `#[path]` that puts them under
+/// src/test/ (CLAUDE.md, "Files and tests").
+fn module_file(root_file: &Path, modules: &[&str]) -> Option<PathBuf> {
+    let mut file = root_file.to_path_buf();
+    let mut mod_rs = true;
+    for module in modules {
+        let text = fs::read_to_string(&file).ok()?;
+        let dir = file.parent()?.to_path_buf();
+        let lines: Vec<&str> = text.lines().collect();
+        let declaration = lines.iter().position(|line| declares(line, module))?;
+        let path = declaration
+            .checked_sub(1)
+            .and_then(|above| path_attribute(lines[above]));
+        file = if let Some(path) = path {
+            mod_rs = true;
+            dir.join(path)
+        } else {
+            let base = if mod_rs {
+                dir
+            } else {
+                dir.join(file.file_stem()?)
+            };
+            let flat = base.join(module).with_extension("rs");
+            mod_rs = !flat.exists();
+            if mod_rs {
+                base.join(module).join("mod.rs")
+            } else {
+                flat
+            }
+        };
     }
+    Some(file)
+}
+
+/// Whether `line` declares the module `name` in a file of its own: `mod name;`,
+/// with any visibility.
+fn declares(line: &str, name: &str) -> bool {
+    let line = line.trim_start();
+    let line = match line.strip_prefix("pub") {
+        Some(rest) if rest.starts_with('(') => rest.split_once(')').map_or(rest, |(_, r)| r),
+        Some(rest) => rest,
+        None => line,
+    };
+    line.trim_start() == format!("mod {name};")
+}
+
+/// The value of a `#[path = ".."]` attribute on `line`.
+fn path_attribute(line: &str) -> Option<&str> {
+    line.trim().strip_prefix("#[path = \"")?.strip_suffix("\"]")
 }
 
 /// Whether `file` defines the function `name`.

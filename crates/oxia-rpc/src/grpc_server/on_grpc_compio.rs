@@ -116,4 +116,5 @@ fn rpc_type(call_type: CallType) -> RpcType {
 }
 
 #[cfg(test)]
+#[path = "../test/grpc_server/on_grpc_compio.rs"]
 mod tests;

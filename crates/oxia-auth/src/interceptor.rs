@@ -27,6 +27,7 @@ use super::{AuthError, AuthenticationProvider};
 use oxia_error::{Code, Status};
 
 #[cfg(test)]
+#[path = "test/interceptor.rs"]
 mod tests;
 
 /// The header of a call that carries its token: Go's

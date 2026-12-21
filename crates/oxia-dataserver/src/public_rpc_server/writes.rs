@@ -173,4 +173,5 @@ fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
 }
 
 #[cfg(test)]
+#[path = "../test/public_rpc_server/writes.rs"]
 mod tests;

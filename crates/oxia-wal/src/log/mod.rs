@@ -31,6 +31,7 @@ mod sync;
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/log/mod.rs"]
 pub mod tests;
 mod trim;
 mod truncate;

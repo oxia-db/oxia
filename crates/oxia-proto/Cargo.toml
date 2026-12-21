@@ -30,9 +30,5 @@ buffa-types.workspace = true
 buffa-build.workspace = true
 protox.workspace = true
 
-[dev-dependencies]
-# The counter of the bytes that the tests of the data path allocate (D39)
-oxia-rt = { workspace = true, features = ["test-util"] }
-
 [lints]
 workspace = true

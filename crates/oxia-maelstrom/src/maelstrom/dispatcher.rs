@@ -34,6 +34,7 @@ use crate::maelstrom::messages::{
 use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
 
 #[cfg(test)]
+#[path = "../test/maelstrom/dispatcher.rs"]
 mod tests;
 
 /// Why the node can't go on with the messages.

@@ -264,4 +264,5 @@ async fn open_or_create<F: Fs>(fs: &F, path: &Path) -> roble::Result<F::Disk> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/readwrite_segment/readwrite_segment.rs"]
 pub mod tests;

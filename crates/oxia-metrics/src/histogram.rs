@@ -121,4 +121,5 @@ pub fn new_latency_histogram(
 }
 
 #[cfg(test)]
+#[path = "test/histogram.rs"]
 mod tests;

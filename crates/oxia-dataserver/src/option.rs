@@ -31,6 +31,7 @@ use oxia_yaml::{self as codec, CodecError, null_as_default};
 use serde::Deserialize;
 
 #[cfg(test)]
+#[path = "test/option.rs"]
 mod tests;
 
 /// The options of a data server, as Go's `Options`.

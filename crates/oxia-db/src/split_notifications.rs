@@ -217,4 +217,5 @@ pub(super) fn put_inherited_notifications<F: Fs>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/split_notifications.rs"]
 pub mod tests;

@@ -344,4 +344,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/leader_controller/leader_controller.rs"]
 mod tests;

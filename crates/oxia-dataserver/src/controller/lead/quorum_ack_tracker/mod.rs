@@ -35,4 +35,5 @@ pub use self::quorum_ack_tracker::{
 };
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/quorum_ack_tracker/mod.rs"]
 mod tests;

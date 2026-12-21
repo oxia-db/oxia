@@ -149,4 +149,5 @@ async fn read_orphaned_records<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/read.rs"]
 mod tests;

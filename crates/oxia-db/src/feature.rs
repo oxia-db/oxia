@@ -137,4 +137,5 @@ fn bit(feature: Feature) -> u64 {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/feature.rs"]
 pub mod tests;

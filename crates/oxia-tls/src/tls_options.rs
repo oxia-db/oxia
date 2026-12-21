@@ -30,6 +30,7 @@ use super::skip_server_verification::SkipServerVerification;
 use oxia_yaml::null_as_default;
 
 #[cfg(test)]
+#[path = "test/tls_options.rs"]
 mod tests;
 
 /// TLS 1.2, as Go's `tls.VersionTLS12`.

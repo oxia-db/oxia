@@ -28,6 +28,7 @@ use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
 #[cfg(test)]
+#[path = "test/cluster.rs"]
 mod tests;
 
 const PUBLIC_PORT: u16 = 6648;

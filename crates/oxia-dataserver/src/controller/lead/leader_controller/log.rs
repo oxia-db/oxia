@@ -190,4 +190,5 @@ impl<F: Fs> CommitOffsetProvider for DbProvider<F> {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/leader_controller/log.rs"]
 mod tests;

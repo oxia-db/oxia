@@ -167,4 +167,5 @@ fn head(response: &Response, connection: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+#[path = "../test/http1/server.rs"]
 mod tests;

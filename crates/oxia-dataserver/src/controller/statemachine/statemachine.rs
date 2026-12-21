@@ -141,4 +141,5 @@ pub enum StateMachineError {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/statemachine/statemachine.rs"]
 pub(crate) mod tests;
