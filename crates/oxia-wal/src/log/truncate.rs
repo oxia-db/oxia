@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cmp::Reverse;
 use std::mem;
+use std::path::Path;
 use std::rc::Rc;
 
-use roble::Fs;
+use roble::{DirEntry, Fs};
 
 use super::Wal;
 use super::log::{release, unique};
@@ -88,7 +90,8 @@ impl<F: Fs> Wal<F> {
     }
 
     /// Removes all the entries, and their files: the next append starts the
-    /// log again, at any offset.
+    /// log again, at any offset. If it stops, as when the process is killed,
+    /// the log opens again with its first entries, without a gap.
     ///
     /// # Errors
     ///
@@ -154,10 +157,13 @@ impl<F: Fs> Wal<F> {
     }
 
     pub(super) async fn remove_files(&self) -> Result<(), WalError> {
-        let files = self.fs.list(&self.path).await.map_err(io_error(
+        let mut files = self.fs.list(&self.path).await.map_err(io_error(
             "failed to list files in wal directory",
             &self.path,
         ))?;
+        // From the last segment to the first, as a truncation: those left by a
+        // process that is killed have no gap
+        files.sort_by_key(|file| Reverse(base_offset(file)));
         for file in files {
             let path = self.path.join(&file.name);
             self.fs
@@ -170,6 +176,11 @@ impl<F: Fs> Wal<F> {
             .await
             .map_err(io_error("failed to sync the wal directory", &self.path))
     }
+}
+
+/// The base offset of the segment of `file`, which names it.
+fn base_offset(file: &DirEntry) -> Option<i64> {
+    Path::new(&file.name).file_stem()?.to_str()?.parse().ok()
 }
 
 #[cfg(any(test, feature = "test-util"))]

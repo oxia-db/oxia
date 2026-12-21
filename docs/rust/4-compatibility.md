@@ -396,7 +396,11 @@ them with the entries. Older entries are read from the segments, as in Go.
 
 **Clearing and deleting** remove the log's files and leave its directory, empty, where
 the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go.
+database. A clear then creates `0.txnx` in it, as in Go. It removes the last segment
+first, as a truncation does, so a process killed halfway leaves the first entries of the
+log (D22). The Go log removes them in the order of the directory, which can leave the
+last ones alone: the entries between the database and the log are then missing, and the
+follower acknowledges new entries that it never applies.
 
 ### 2.3 Snapshots
 
