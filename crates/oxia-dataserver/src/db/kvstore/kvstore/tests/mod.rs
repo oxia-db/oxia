@@ -22,6 +22,7 @@ mod fixtures;
 mod iterators;
 mod kv;
 mod range_scan;
+mod read_errors;
 mod snapshots;
 mod write_batch;
 
