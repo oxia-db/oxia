@@ -151,6 +151,16 @@ fn test_server_start_authenticates_public_requests() {
 #[test]
 #[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_rejects_invalid_auth_options() {
+    // In a process of its own: the control thread logs the failures, which a
+    // process-wide subscriber collects
+    if run_alone(
+        module_path!(),
+        "test_server_start_rejects_invalid_auth_options",
+    ) {
+        return;
+    }
+    let logs = Logs::default();
+    logs.install();
     let _ports = ports();
     let dir = DataDir::new("auth-options");
     /// What a case sets in the options.
@@ -185,6 +195,16 @@ fn test_server_start_rejects_invalid_auth_options() {
         "{error}"
     );
     assert_eq!(error.to_string(), "empty issuer URL: invalid argument");
+    // The control thread logs each failure with the options of the port
+    let logs = logs.text();
+    let failures: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("Failed to init authentication provider"))
+        .collect();
+    for options in [r#"provider: "ldap""#, r#"provider_params: "{}""#] {
+        let logged = failures.iter().any(|line| line.contains(options));
+        assert!(logged, "{options}: {logs}");
+    }
 
     let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
     server.close().unwrap();

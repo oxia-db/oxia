@@ -375,3 +375,61 @@ pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
         matches.then(|| value.parse().unwrap())
     })
 }
+
+/// Runs the test `test` of the module `module` (its `module_path!()`) again, in
+/// a process of its own, and returns whether it did: false in that process,
+/// which then runs the test.
+/// A test that installs a process-wide subscriber, to read what the server's
+/// own threads log, runs alone, so that no other test logs to it.
+pub(super) fn run_alone(module: &str, test: &str) -> bool {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return false;
+    }
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    true
+}
+
+/// The logs of the process, which [`Logs::install`] collects from every
+/// thread.
+#[derive(Clone, Default)]
+pub(super) struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// Installs the process-wide subscriber that writes into these logs.
+    pub(super) fn install(&self) {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer({
+                let logs = self.clone();
+                move || logs.clone()
+            })
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    }
+
+    pub(super) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
