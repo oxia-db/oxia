@@ -39,6 +39,7 @@ fn test_server_start_fills_the_defaults() {
         options.server.cores = 1;
         options.server.public.bind_address = "127.0.0.1:0".to_owned();
         options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+        options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
         let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
         server.close().unwrap();
         assert!(Path::new("data/db/MANIFEST").exists());
