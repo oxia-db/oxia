@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
+use std::io;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use bytes::Bytes;
 use http::HeaderMap;
 
 use super::fixtures::*;
@@ -87,6 +90,39 @@ fn test_connection_close_stops_health_ping_in_flight() {
     });
 }
 
+/// A server that answers that it isn't serving breaks the connection at the
+/// first check, which tells its callback once and stops the checks.
+#[test]
+fn test_connection_health_check_disconnects_from_a_server_not_serving() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        fake.health.set(Health::NotServing);
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let failures = Rc::new(RefCell::new(Vec::new()));
+        let on_failure: ConnectionFailureCallback = {
+            let failures = Rc::clone(&failures);
+            Rc::new(move |target| failures.borrow_mut().push(target.to_owned()))
+        };
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            None,
+            on_failure,
+            Duration::from_millis(1),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+
+        until(&runtime, || !failures.borrow().is_empty()).await;
+
+        assert_eq!(*failures.borrow(), [target]);
+        connection.close();
+        server.close().await;
+    });
+}
+
 #[test]
 fn test_connection_close_fails_the_calls() {
     run(|runtime| async move {
@@ -120,7 +156,82 @@ fn test_connection_close_while_dialing_fails_the_call() {
     });
 }
 
+/// A server without the health service stops the checks, and keeps the
+/// connection: the test waits for the log of the stop, which is the only
+/// trace that the check leaves.
+#[test]
+fn test_connection_health_check_stops_when_the_server_does_not_implement_it() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        fake.health.set(Health::Unimplemented);
+        let server = start(&runtime, &fake).await;
+        let target = format!("127.0.0.1:{}", server.port());
+        let logs = Logs::default();
+        let _logs = logs.capture();
+        let failed = Rc::new(Cell::new(false));
+        let on_failure: ConnectionFailureCallback = {
+            let failed = Rc::clone(&failed);
+            Rc::new(move |_| failed.set(true))
+        };
+        let connection = Connection::with_health_config(
+            &runtime,
+            &target,
+            None,
+            None,
+            on_failure,
+            Duration::from_millis(1),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+
+        until(&runtime, || {
+            logs.text()
+                .contains("Connection health ping is unsupported")
+        })
+        .await;
+
+        assert!(!failed.get());
+        assert_eq!(invoke(&connection, UNARY).await, Ok(Bytes::new()));
+        connection.close();
+        server.close().await;
+    });
+}
+
 /// Polls `future` once.
 async fn poll_once<F: Future + Unpin>(mut future: F) -> Poll<F::Output> {
     poll_fn(|cx| Poll::Ready(Pin::new(&mut future).poll(cx))).await
+}
+
+/// The logs of this thread, from the debug level, while the guard of
+/// [`Logs::capture`] lives.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let logs = self.clone();
+                move || logs.clone()
+            })
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
