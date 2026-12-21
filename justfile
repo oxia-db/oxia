@@ -277,12 +277,24 @@ coverage_ignore := '/crates/[^/]+/src/(.*/)?test/'
 # `--cfg compio_sim`, writing target/sim/coverage.json: only they reach the
 # failpoints, which a test forces in a simulation, and the simulated cluster.
 # The summary counts a line that either runs. Needs cargo-nextest.
-rust-coverage:
+rust-coverage: && sim-coverage
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/coverage.json
-    {{ sim_env }} OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
-        cargo llvm-cov nextest --profile sim --workspace --locked \
-        --ignore-filename-regex "{{ coverage_ignore }}" --json --output-path target/sim/coverage.json
+
+# The simulated half of rust-coverage, target/sim/coverage.json. cargo-llvm-cov
+# passes no config to the cargo it runs (sim/README.md), so nextest runs the
+# simulated tests itself, in the environment of cargo-llvm-cov, with the config
+# of the simulated builds.
+sim-coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export {{ sim_env }}
+    source <(cargo llvm-cov show-env --sh)
+    cargo llvm-cov clean --workspace
+    OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked
+    cargo llvm-cov report --ignore-filename-regex "{{ coverage_ignore }}" \
+        --json --output-path target/sim/coverage.json
 
 # Fail when the lines that the two reports of rust-coverage cover are below
 # fail_under %
@@ -302,6 +314,12 @@ rust-check-coverage fail_under="99":
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
+# The config of every simulated build (sim/README.md): roble on compio-dst, and
+# the lockfile of the simulated builds, sim/Cargo.lock. cargo-nextest takes it
+# as an option of its own: `cargo --config` before the subcommand of a plugin
+# reaches no cargo that the plugin runs.
+sim_config := "--config sim/config.toml"
+
 # No test is ignored under the simulated build: the unit tests that don't need
 # it run plain only, and .github/scripts/rust/sim-ignore-allowlist.txt stays
 # empty. No build needed.
@@ -310,7 +328,7 @@ rust-sim-ignores *args:
 
 # Check the Rust workspace under compio-sim, and that it ignores no test
 sim-check: rust-sim-ignores
-    {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
+    {{ sim_env }} cargo {{ sim_config }} clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
 # pull request's CI does: 8, the first twice to check that it replays
@@ -320,13 +338,13 @@ sim-check: rust-sim-ignores
 sim-test seeds="8" *args:
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS=${OXIA_SIM_CHECK_DETERMINISM_SEEDS:-1} \
-        cargo nextest run --profile sim --workspace --locked {{ args }}
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
 # Build the simulated tests into target/sim/sim-tests.tar.zst, which CI builds
 # once and its shards run (`sim-nextest` with `--archive-file`); needs
 # cargo-nextest
 sim-archive:
-    {{ sim_env }} cargo nextest archive --workspace --locked --archive-file target/sim/sim-tests.tar.zst
+    {{ sim_env }} cargo nextest archive {{ sim_config }} --workspace --locked --archive-file target/sim/sim-tests.tar.zst
 
 # Run the simulated tests on cargo-nextest, a process per test, as CI does:
 # `seeds` seeds per test, the first `checked` of them twice to check that they
@@ -336,18 +354,29 @@ sim-archive:
 sim-nextest seeds="8" checked="1" *args="--workspace --locked":
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
-        cargo nextest run --profile sim {{ args }}
+        cargo nextest run --profile sim {{ sim_config }} {{ args }}
+
+# Regenerate sim/Cargo.lock, the lockfile of the simulated builds, from the
+# repository's Cargo.lock: the same versions, with roble on compio-dst
+# (sim/README.md). CI fails when it isn't current.
+sim-lock:
+    cp Cargo.lock sim/Cargo.lock
+    {{ sim_env }} cargo {{ sim_config }} metadata --format-version 1 > /dev/null
+
+# Check that sim/Cargo.lock is what `just sim-lock` makes
+sim-lock-check: sim-lock
+    git diff --exit-code -- sim/Cargo.lock
 
 # Run `seeds` seeds per test from seed `first`, as the nightly run shards a deep
 # run, e.g. `just sim-shard 4096 1024`
 sim-shard first seeds *args:
     {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
         OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
-        cargo nextest run --profile sim --workspace --locked {{ args }}
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
 # Replay one seed of compio-sim, e.g. `just sim-replay 10 test_internal_handshake_from_two_coordinators`
 sim-replay seed *args:
-    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo nextest run --profile sim --workspace --locked {{ args }}
+    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:

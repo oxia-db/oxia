@@ -1,0 +1,91 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# compio for roble in the simulated builds only (README.md): `sim/config.toml`
+# patches crates.io's `compio` with this crate, which is compio-dst under
+# compio's name and version. Not a member of the workspace, and never built
+# without that config.
+[package]
+name = "compio"
+version = "0.19.2"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# A workspace of its own: it isn't one of the crates of Oxia
+[workspace]
+
+[dependencies]
+# The same compio-dst as the root Cargo.toml's `compio-dst`, so that roble and
+# Oxia share one compio, the one that compio-sim simulates
+dst = { package = "compio-dst", version = "=0.19.2-dst.3", default-features = false }
+
+# Every feature of compio, passed on to compio-dst: cargo resolves the
+# features that any crate asks of compio, whatever the cfg of its dependency
+[features]
+all = ["dst/all"]
+allocator_api = ["dst/allocator_api"]
+arrayvec = ["dst/arrayvec"]
+async-fd = ["dst/async-fd"]
+bumpalo = ["dst/bumpalo"]
+bytemuck = ["dst/bytemuck"]
+bytes = ["dst/bytes"]
+console = ["dst/console"]
+criterion = ["dst/criterion"]
+current_thread_id = ["dst/current_thread_id"]
+default = ["dst/default"]
+enable_log = ["dst/enable_log"]
+fs = ["dst/fs"]
+fs-dir = ["dst/fs-dir"]
+h3 = ["dst/h3"]
+io = ["dst/io"]
+io-ancillary = ["dst/io-ancillary"]
+io-codec-serde-json = ["dst/io-codec-serde-json"]
+io-compat = ["dst/io-compat"]
+io-uring = ["dst/io-uring"]
+io-uring-cqe32 = ["dst/io-uring-cqe32"]
+io-uring-sqe128 = ["dst/io-uring-sqe128"]
+iocp-global = ["dst/iocp-global"]
+iocp-wait-packet = ["dst/iocp-wait-packet"]
+linux_pidfd = ["dst/linux_pidfd"]
+macros = ["dst/macros"]
+memmap2 = ["dst/memmap2"]
+native-tls = ["dst/native-tls"]
+native-tls-vendored = ["dst/native-tls-vendored"]
+net = ["dst/net"]
+nightly = ["dst/nightly"]
+once_cell_try = ["dst/once_cell_try"]
+polling = ["dst/polling"]
+proc_macro_diagnostic = ["dst/proc_macro_diagnostic"]
+py-dynamic-openssl = ["dst/py-dynamic-openssl"]
+qlog = ["dst/qlog"]
+quic = ["dst/quic"]
+read_buf = ["dst/read_buf"]
+real_blackbox = ["dst/real_blackbox"]
+ring = ["dst/ring"]
+runtime = ["dst/runtime"]
+rustls = ["dst/rustls"]
+rustls-native-certs = ["dst/rustls-native-certs"]
+rustls-platform-verifier = ["dst/rustls-platform-verifier"]
+signal = ["dst/signal"]
+smallvec = ["dst/smallvec"]
+sync = ["dst/sync"]
+time = ["dst/time"]
+tls = ["dst/tls"]
+try_trait_v2 = ["dst/try_trait_v2"]
+webpki-roots = ["dst/webpki-roots"]
+windows-gro = ["dst/windows-gro"]
+windows_by_handle = ["dst/windows_by_handle"]
+ws = ["dst/ws"]
+ws-connect = ["dst/ws-connect"]

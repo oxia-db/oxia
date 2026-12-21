@@ -58,13 +58,13 @@ jobs:
           fetch-depth: 2
       # What the workspace builds or tests from: the tests read the golden
       # files and the test data of the Go code, the tests' ledger and the
-      # protos; cargo's, nextest's and the tools' configuration; and the
-      # recipes that the jobs run.
+      # protos; cargo's, nextest's and the tools' configuration, and the
+      # simulated builds' (sim/); and the recipes that the jobs run.
       - name: Check for changes of the Rust workspace
         id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD)
-          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|common/proto/|justfile$|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|common/proto/|justfile$|sim/|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "The Rust workspace didn't change: skipping its jobs"
@@ -154,6 +154,9 @@ jobs:
       # the failure
       - run: just rust-sim-ignores
       - run: just sim-check
+      # sim/Cargo.lock, the simulated builds' lockfile, is what `just sim-lock`
+      # makes from Cargo.lock (sim/README.md)
+      - run: just sim-lock-check
 
   sim-build:
     name: Simulation build (compio-sim)
