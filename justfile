@@ -269,9 +269,8 @@ coverage_ignore := '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/'
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
 # every test again under `--cfg compio_sim`, writing
-# target/sim/coverage.json: only they reach the failpoints, which a test
-# forces in a simulation, and the simulated cluster. The summary counts a line
-# that either runs.
+# target/sim/coverage.json: only they run the sim-only tests and the
+# simulated cluster. The summary counts a line that either runs.
 rust-coverage:
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/coverage.json -- {{ sim_only_skips }}

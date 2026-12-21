@@ -44,14 +44,13 @@ use crate::rpc::rpc_provider::ReplicateStreamProvider;
 use oxia_db::{Db, DbError};
 use oxia_wal::{Wal, WalError};
 
-/// The failpoint, compio-sim's `buggify!`, that holds back, for the [`Duration`]
-/// that a test forces, the advertisement of a
-/// commit offset to a follower at the head of the log, as Go's
-/// `followerCursor.holdBackCommitAdvertisement`: a new entry ends the wait
+/// The failpoint (a [`Hold`]) that holds back the advertisement of a commit
+/// offset to a follower at the head of the log, until the test releases it, as
+/// Go's `followerCursor.holdBackCommitAdvertisement`: a new entry ends the wait
 /// and carries the commit offset. A test sets it to see a follower behind on
 /// the commit offset.
 ///
-/// [`Duration`]: std::time::Duration
+/// [`Hold`]: oxia_failpoint::Hold
 pub const HOLD_BACK_COMMIT_ADVERTISEMENT: &str = "followerCursor.holdBackCommitAdvertisement";
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it

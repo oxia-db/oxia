@@ -14,6 +14,5 @@
 
 mod acks;
 mod fixtures;
-#[cfg(compio_sim)]
 mod holds;
 mod waits;

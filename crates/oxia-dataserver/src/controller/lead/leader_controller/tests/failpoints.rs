@@ -12,22 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the apply that compio-sim's failpoints fail: simulated only, as
-//! a test forces a failpoint in a simulation.
+//! The tests of the apply that the failpoints fail.
 
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_db::kvstore::BATCH_GET_NEW_ITER;
+use oxia_failpoint as failpoint;
 use oxia_wal::{self as wal, INVALID_OFFSET, READ_NEXT};
 
+use oxia_db::tests::CapturedLogs;
+
 use super::fixtures::{Env, Lc, simulate};
-use super::requests::{capture_logs, read_value, write};
+use super::requests::{read_value, write};
 
 #[test]
 fn test_leader_controller_retries_failed_apply_past_wal_retention() {
     simulate(async |env| {
+        // Every entry is past the retention a millisecond after its write
         let options = wal::FactoryOptions {
             base_dir: "wal".into(),
             log: wal::Options {
@@ -35,7 +38,7 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
                 sync_data: true,
             },
             trimmer: wal::TrimmerOptions {
-                retention: Duration::from_secs(3600),
+                retention: Duration::from_millis(1),
                 check_interval: Duration::from_millis(10),
             },
         };
@@ -47,6 +50,8 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
         write(&lc, "a").await.unwrap();
         write(&lc, "b").await.unwrap();
 
+        // The put of c, at offset 2, keeps failing to apply, and holds back the
+        // put of d, committed after it
         let failing = Failing::enable(BATCH_GET_NEW_ITER);
         let c = env.runtime.spawn({
             let lc = Rc::clone(&lc);
@@ -58,11 +63,12 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
         });
         env.eventually(|| quorum_commit_offset(&lc) == 3).await;
 
-        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
+        // The trimming stops at the last entry applied, b, and keeps c
         env.eventually(|| lc.wal.first_offset() > 0).await;
         assert_eq!(lc.wal.first_offset(), 1);
         assert_eq!(lc.commit_offset(), 1);
 
+        // The storage recovers: the retries read c and d from the log
         drop(failing);
         c.await.unwrap();
         d.await.unwrap();
@@ -76,33 +82,34 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
 
 #[test]
 fn test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let unreadable = Failing::enable(READ_NEXT);
-            let failing = Failing::enable(BATCH_GET_NEW_ITER);
-            let written = env.runtime.spawn({
-                let lc = Rc::clone(&lc);
-                async move { write(&lc, "a").await }
-            });
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            drop(failing);
-            env.runtime.sleep(Duration::from_secs(1)).await;
-            assert_eq!(lc.commit_offset(), INVALID_OFFSET);
-
-            drop(unreadable);
-            written.await.unwrap();
-            assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
-            lc.close().await.unwrap();
+    simulate(async |env| {
+        let logs = CapturedLogs::new(tracing::Level::INFO);
+        let retries = || {
+            logs.lines("Failed to apply a committed entry, retrying")
+                .iter()
+                .filter(|line| line.contains("failed to read wal entry"))
+                .count()
+        };
+        let lc = env.leader(1).await;
+        let unreadable = Failing::enable(READ_NEXT);
+        let failing = Failing::enable(BATCH_GET_NEW_ITER);
+        let written = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { write(&lc, "a").await }
         });
+        env.eventually(|| retries() > 0).await;
+
+        // The database recovers, but the retry still can't read the entry
+        drop(failing);
+        let failed = retries();
+        env.eventually(|| retries() > failed).await;
+        assert_eq!(lc.commit_offset(), INVALID_OFFSET);
+
+        drop(unreadable);
+        written.await.unwrap();
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+        lc.close().await.unwrap();
     });
-    assert!(
-        logs.iter().any(
-            |line| line.contains("Failed to apply a committed entry, retrying")
-                && line.contains("failed to read wal entry")
-        ),
-        "{logs:#?}"
-    );
 }
 
 fn quorum_commit_offset(lc: &Lc) -> i64 {
@@ -116,19 +123,18 @@ fn quorum_commit_offset(lc: &Lc) -> i64 {
 }
 
 /// Fails the named failpoint with `UnexpectedEof` each time the code reaches it,
-/// while it lives: a simulated test only, as compio-sim forces its failpoints.
-pub(super) struct Failing(&'static str);
+/// while it lives.
+struct Failing(&'static str);
 
 impl Failing {
-    pub(super) fn enable(name: &'static str) -> Self {
-        compio_sim::buggify::force_value(name, io::ErrorKind::UnexpectedEof);
-        compio_sim::buggify::force(name);
+    fn enable(name: &'static str) -> Self {
+        failpoint::enable(name, io::ErrorKind::UnexpectedEof);
         Failing(name)
     }
 }
 
 impl Drop for Failing {
     fn drop(&mut self) {
-        compio_sim::buggify::disable(self.0);
+        failpoint::disable(self.0);
     }
 }

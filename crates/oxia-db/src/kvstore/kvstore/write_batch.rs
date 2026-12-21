@@ -15,7 +15,6 @@
 use std::io;
 use std::ops::Bound;
 
-use compio_sim_buggify::buggify;
 use oxia_checksum::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
@@ -86,9 +85,8 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// it has none.
     pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        let found = if buggify!(name = BATCH_GET_NEW_ITER, p = 0.0) {
-            let kind =
-                compio_sim_buggify::value(BATCH_GET_NEW_ITER).unwrap_or(io::ErrorKind::Other);
+        let failed: Option<io::ErrorKind> = oxia_failpoint::failpoint!(BATCH_GET_NEW_ITER);
+        let found = if let Some(kind) = failed {
             Err(io::Error::from(kind).into())
         } else {
             self.batch.get(key, Comparison::Equal).await

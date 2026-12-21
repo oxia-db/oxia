@@ -20,9 +20,8 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
-use std::time::Duration;
 
-use compio_sim_buggify::buggify;
+use oxia_failpoint::Hold;
 
 use buffa::Message;
 use oxia_backoff::backoff::new_back_off;
@@ -147,9 +146,9 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
-            if buggify!(name = HOLD_APPLY, p = 0.0) {
-                let hold = compio_sim_buggify::value::<Duration>(HOLD_APPLY);
-                applying.runtime.sleep(hold.unwrap_or_default()).await;
+            let hold: Option<Hold> = oxia_failpoint::failpoint!(HOLD_APPLY);
+            if let Some(hold) = hold {
+                hold.wait().await;
             }
             let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
             if !is_applied(&result) {

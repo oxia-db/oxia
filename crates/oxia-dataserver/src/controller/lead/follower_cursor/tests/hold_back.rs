@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the commit offset that the cursor holds back, as compio-sim's
-//! failpoint makes it: simulated only, as a test forces a failpoint in a
-//! simulation.
+//! The tests of the commit offset that the cursor holds back, as the failpoint
+//! makes it.
 
 use std::rc::Rc;
 use std::time::Duration;
+
+use oxia_failpoint::{self as failpoint, Hold};
 
 use super::fixtures::*;
 use crate::controller::lead::follower_cursor::follower_cursor::HOLD_BACK_COMMIT_ADVERTISEMENT;
@@ -25,9 +26,8 @@ use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 
 #[test]
 fn test_follower_cursor_holds_back_the_commit_advertisement() {
-    let delay = Duration::from_millis(500);
     simulate(async |mut env| {
-        let _hold_back = HoldBack::enable(delay);
+        let hold_back = HoldBack::enable();
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
         let mut regular = tracker.new_cursor_acker(0).unwrap();
@@ -35,13 +35,15 @@ fn test_follower_cursor_holds_back_the_commit_advertisement() {
         let fc = env.cursor(&tracker, 0, true);
         assert_eq!(env.next_append().await.entry.offset, 1);
 
-        let advanced = env.runtime.now();
         tracker.advance_head_offset(1);
         regular.ack(1);
+        // At the head, with a commit offset to advertise, and held back
+        hold_back.0.reached(1).await;
+        assert_eq!(env.provider.appends("f1").len(), 1);
+        hold_back.0.release();
         let req = env.next_append().await;
         assert!(req.entry.as_option().is_none());
         assert_eq!(req.commit_offset, 1);
-        assert!(env.runtime.now() - advanced >= delay);
         fc.close().await;
     });
 }
@@ -49,7 +51,7 @@ fn test_follower_cursor_holds_back_the_commit_advertisement() {
 #[test]
 fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
     simulate(async |mut env| {
-        let _hold_back = HoldBack::enable(Duration::from_secs(3600));
+        let hold_back = HoldBack::enable();
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
         let mut regular = tracker.new_cursor_acker(0).unwrap();
@@ -59,15 +61,18 @@ fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
 
         tracker.advance_head_offset(1);
         regular.ack(1);
+        hold_back.0.reached(1).await;
         env.append_entries(3).await;
         tracker.advance_head_offset(2);
         let req = env.next_append().await;
         assert_eq!(req.entry.offset, 2);
         assert_eq!(req.commit_offset, 1);
 
+        // Held back again, with no new entry to end the wait
         regular.ack(2);
         assert_eq!(tracker.commit_offset(), 2);
-        env.no_append().await;
+        hold_back.0.reached(2).await;
+        assert_eq!(env.provider.appends("f1").len(), 2);
         env.runtime
             .timeout(Duration::from_secs(10), fc.close())
             .await
@@ -78,7 +83,7 @@ fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
 #[test]
 fn test_follower_cursor_ends_when_the_tracker_closes_while_holding_back() {
     simulate(async |mut env| {
-        let _hold_back = HoldBack::enable(Duration::from_secs(3600));
+        let hold_back = HoldBack::enable();
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
         let mut regular = tracker.new_cursor_acker(0).unwrap();
@@ -87,30 +92,30 @@ fn test_follower_cursor_ends_when_the_tracker_closes_while_holding_back() {
         assert_eq!(env.next_append().await.entry.offset, 1);
         tracker.advance_head_offset(1);
         regular.ack(1);
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        hold_back.0.reached(1).await;
 
         tracker.close();
         env.eventually(|| env.provider.open.get() == 0).await;
-        env.no_append().await;
+        assert_eq!(env.provider.appends("f1").len(), 1);
         assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
     });
 }
 
-/// Holds back the advertisement of the commit offset for `delay` while it lives:
-/// a simulated test only, as compio-sim forces its failpoints.
-pub(super) struct HoldBack;
+/// Holds back the advertisement of the commit offset while it lives, until its
+/// hold is released.
+struct HoldBack(Hold);
 
 impl HoldBack {
-    pub(super) fn enable(delay: Duration) -> Self {
-        compio_sim::buggify::force_value(HOLD_BACK_COMMIT_ADVERTISEMENT, delay);
-        compio_sim::buggify::force(HOLD_BACK_COMMIT_ADVERTISEMENT);
-        HoldBack
+    fn enable() -> Self {
+        let hold = Hold::new();
+        failpoint::enable(HOLD_BACK_COMMIT_ADVERTISEMENT, hold.clone());
+        HoldBack(hold)
     }
 }
 
 impl Drop for HoldBack {
     fn drop(&mut self) {
-        compio_sim::buggify::disable(HOLD_BACK_COMMIT_ADVERTISEMENT);
+        failpoint::disable(HOLD_BACK_COMMIT_ADVERTISEMENT);
     }
 }

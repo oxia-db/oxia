@@ -24,6 +24,7 @@ members = [
     "crates/oxia-dataserver",
     "crates/oxia-db",
     "crates/oxia-error",
+    "crates/oxia-failpoint",
     "crates/oxia-http",
     "crates/oxia-integration",
     "crates/oxia-key",
@@ -144,6 +145,7 @@ oxia-config = { path = "crates/oxia-config" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-db = { path = "crates/oxia-db" }
 oxia-error = { path = "crates/oxia-error" }
+oxia-failpoint = { path = "crates/oxia-failpoint" }
 oxia-http = { path = "crates/oxia-http" }
 oxia-key = { path = "crates/oxia-key" }
 oxia-logging = { path = "crates/oxia-logging" }

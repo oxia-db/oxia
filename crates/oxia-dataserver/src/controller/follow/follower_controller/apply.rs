@@ -15,7 +15,7 @@
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use compio_sim_buggify::buggify;
+use oxia_failpoint::Hold;
 
 use buffa::MessageView;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
@@ -154,9 +154,9 @@ impl<F: Fs + 'static> FollowerController<F> {
                 offset = entry.offset,
                 "Reading entry"
             );
-            if buggify!(name = HOLD_APPLY_AFTER_READ, p = 0.0) {
-                let hold = compio_sim_buggify::value::<Duration>(HOLD_APPLY_AFTER_READ);
-                self.runtime.sleep(hold.unwrap_or_default()).await;
+            let hold: Option<Hold> = oxia_failpoint::failpoint!(HOLD_APPLY_AFTER_READ);
+            if let Some(hold) = hold {
+                hold.wait().await;
             }
             let _lock = self.rw_mutex.read().await;
             if self.snapshot_generation.get() != snapshot_generation {

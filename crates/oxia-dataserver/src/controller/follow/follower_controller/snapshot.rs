@@ -13,12 +13,11 @@
 // limitations under the License.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use compio_sim_buggify::buggify;
 use oxia_error::{Code, Status};
+use oxia_failpoint::Hold;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Feature, ServingStatus, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
@@ -168,9 +167,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             .map_err(|e| unavailable("failed to filter snapshot for split", e))?;
         }
 
-        if buggify!(name = HOLD_SNAPSHOT_RESPONSE, p = 0.0) {
-            let hold = compio_sim_buggify::value::<Duration>(HOLD_SNAPSHOT_RESPONSE);
-            self.runtime.sleep(hold.unwrap_or_default()).await;
+        let hold: Option<Hold> = oxia_failpoint::failpoint!(HOLD_SNAPSHOT_RESPONSE);
+        if let Some(hold) = hold {
+            hold.wait().await;
         }
         let response = SnapshotResponse {
             ack_offset: raw_commit_offset,

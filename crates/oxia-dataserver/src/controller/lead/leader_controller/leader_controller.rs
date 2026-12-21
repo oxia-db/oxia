@@ -42,11 +42,10 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use oxia_wal::{self as wal, Wal};
 
-/// The failpoint, compio-sim's `buggify!`, that holds the apply of a committed
-/// entry, for the [`Duration`] that a test forces: a test closes the leader
-/// while the apply is in flight.
+/// The failpoint (a [`Hold`]) that holds the apply of a committed entry until
+/// the test releases it: a test closes the leader while the apply is in flight.
 ///
-/// [`Duration`]: std::time::Duration
+/// [`Hold`]: oxia_failpoint::Hold
 pub const HOLD_APPLY: &str = "leaderController.holdApply";
 
 /// The value of a log entry with no operation: a write request without any,

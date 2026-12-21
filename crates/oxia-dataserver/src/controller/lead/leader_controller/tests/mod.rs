@@ -17,7 +17,6 @@
 
 mod apply;
 mod close;
-#[cfg(compio_sim)]
 mod failpoints;
 mod fixtures;
 mod followers;

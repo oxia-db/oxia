@@ -151,17 +151,16 @@ that a ported test reads like its original:
 - **Hooks of a component**: a map from a name to a function, given to the database, the
   log or the leader when it is built, and triggered at the named point.
 - **A registry for the process**: a name set to a value, read at the named point, which
-  fails a call that can't otherwise fail or holds it until the test releases it, so that
-  a race runs in one order. Unit tests reach these points in the normal build (D48), as
-  Go's tests reach `common/failpoint` in a build without `disable_trap`: in a test build
-  of the crate that names the point, a per-thread registry that the test sets; in a
-  release build, nothing. Under `--cfg compio_sim` the same point is compio-sim's
-  `buggify!(name = .., p = 0.0)`, which a scenario of `oxia-integration` may force
-  (§5); its probability is 0, so it fires only when forced.
-
-  Today the six points are compio-sim's `buggify!` only, `false` in the normal build, so
-  the tests that force them run in the simulated build only (§5.3, "Until the move
-  ends"). They move to the form above first, before the unit tests leave the simulation.
+  fails a call that can't otherwise fail, or holds it until the test releases it (a
+  `Hold`), so that a race runs in one order. The point is `oxia_failpoint::failpoint!(NAME)`.
+  Unit tests reach these points in the normal build (D48), as Go's tests reach
+  `common/failpoint` in a build without `disable_trap`: with `oxia-failpoint`'s
+  `test-util` feature, which only dev-dependencies turn on (a crate that names points
+  forwards its own `test-util` to it), it reads a per-thread registry that the test
+  sets with `oxia_failpoint::enable`; in a release build, it is `None`. Under
+  `--cfg compio_sim` without the feature, the same point is compio-sim's
+  `buggify!(name = .., p = 0.0)`, which a scenario of `oxia-integration` may force (§5);
+  its probability is 0, so it fires only when forced.
 
 Not every name survives. About a dozen fail the creation of a Pebble iterator or a
 batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the

@@ -26,7 +26,7 @@ publish.workspace = true
 base64.workspace = true
 buffa.workspace = true
 bytes.workspace = true
-compio-sim-buggify.workspace = true
+oxia-failpoint.workspace = true
 opentelemetry.workspace = true
 oxia-checksum.workspace = true
 oxia-key.workspace = true
@@ -70,4 +70,4 @@ compio = { optional = true, workspace = true, features = ["net"] }
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:compio", "dep:compio-dst", "dep:nanometer", "dep:opentelemetry_sdk", "dep:rustix", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:compio", "dep:compio-dst", "dep:nanometer", "dep:opentelemetry_sdk", "dep:rustix", "dep:tracing-subscriber", "oxia-rt/test-util", "oxia-failpoint/test-util", "roble/sim"]

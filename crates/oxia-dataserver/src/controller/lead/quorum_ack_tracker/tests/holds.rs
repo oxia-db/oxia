@@ -13,11 +13,12 @@
 // limitations under the License.
 
 //! The close of a leader while the apply of a committed entry is in flight,
-//! which compio-sim's failpoint holds: simulated only, as a test forces a
-//! failpoint in a simulation.
+//! which a failpoint holds.
 
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+
+use oxia_failpoint::{self as failpoint, Hold};
 
 use super::fixtures::cold_leader;
 use crate::controller::lead::leader_controller::HOLD_APPLY;
@@ -30,18 +31,32 @@ use oxia_db::tests::{get, get_value, put, puts};
 fn test_quorum_ack_tracker_close_waits_for_in_flight_callback() {
     leader_simulate(async |env| {
         let lc = cold_leader(&env).await;
-        compio_sim::buggify::force_value(HOLD_APPLY, Duration::from_secs(1));
-        compio_sim::buggify::force(HOLD_APPLY);
+        let hold = Hold::new();
+        failpoint::enable(HOLD_APPLY, hold.clone());
         let written = env.runtime.spawn({
             let lc = Rc::clone(&lc);
             async move { lc.write(puts(vec![put("k", "1")])).await }
         });
         // The write is committed, and its apply held
-        env.runtime.sleep(Duration::from_millis(500)).await;
-        let closing = env.runtime.now();
-        lc.close().await.unwrap();
-        assert!(env.runtime.now() - closing >= Duration::from_millis(400));
-        compio_sim::buggify::disable(HOLD_APPLY);
+        hold.reached(1).await;
+        failpoint::disable(HOLD_APPLY);
+        let closed = Rc::new(Cell::new(false));
+        let closing = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            let closed = Rc::clone(&closed);
+            async move {
+                lc.close().await.unwrap();
+                closed.set(true);
+            }
+        });
+        // The store is in memory: whatever the close does but wait for the
+        // apply ends within these turns
+        for _ in 0..1000 {
+            yield_now().await;
+        }
+        assert!(!closed.get());
+        hold.release();
+        closing.await;
         let written = written.await;
         assert!(written.is_ok(), "{written:?}");
         let db = env.open_db().await;
@@ -49,4 +64,17 @@ fn test_quorum_ack_tracker_close_waits_for_in_flight_callback() {
         db.close().await.unwrap();
         assert_eq!(stored.as_deref(), Some(&b"1"[..]));
     });
+}
+
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
 }

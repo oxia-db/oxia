@@ -14,15 +14,14 @@
 
 use std::io;
 
-use compio_sim_buggify::buggify;
 use roble::Fs;
 
 use super::codec::Record;
 use super::{INVALID_OFFSET, Wal, WalError};
 
-/// The failpoint, compio-sim's `buggify!`, that fails [`Reader::read_next`] with
-/// an I/O error of the [`io::ErrorKind`] that a test forces, before it reads, as the hooks of `ReadNext` do in Go's
-/// tests of the leader.
+/// The failpoint that fails [`Reader::read_next`] with an I/O error of the
+/// [`io::ErrorKind`] that a test sets, before it reads, as the hooks of
+/// `ReadNext` do in Go's tests of the leader.
 pub const READ_NEXT: &str = "reader.readNext";
 
 /// Reads the entries of a [`Wal`] one after the other, as the readers of
@@ -116,8 +115,8 @@ impl<F: Fs> Reader<'_, F> {
         if self.closed {
             return Err(WalError::ReaderClosed);
         }
-        if buggify!(name = READ_NEXT, p = 0.0) {
-            let kind = compio_sim_buggify::value(READ_NEXT).unwrap_or(io::ErrorKind::Other);
+        let failed: Option<io::ErrorKind> = oxia_failpoint::failpoint!(READ_NEXT);
+        if let Some(kind) = failed {
             return Err(WalError::io(
                 "failed to read wal entry",
                 self.wal.path(),

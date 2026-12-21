@@ -39,18 +39,18 @@ use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 
-/// The failpoint, compio-sim's `buggify!`, that holds the response of an
-/// installed snapshot, for the [`Duration`] that a test forces, before the
-/// follower sends it: a test closes the leader's stream in between.
+/// The failpoint (a [`Hold`]) that holds the response of an installed snapshot,
+/// before the follower sends it, until the test releases it: a test closes the
+/// leader's stream in between.
 ///
-/// [`Duration`]: std::time::Duration
+/// [`Hold`]: oxia_failpoint::Hold
 pub const HOLD_SNAPSHOT_RESPONSE: &str = "followerController.holdSnapshotResponse";
 
-/// The failpoint, compio-sim's `buggify!`, that holds the applier of the
-/// committed entries, for the [`Duration`] that a test forces, between the read
-/// of an entry and its apply: a test installs a snapshot in between.
+/// The failpoint (a [`Hold`]) that holds the applier of the committed entries,
+/// between the read of an entry and its apply, until the test releases it: a
+/// test installs a snapshot in between.
 ///
-/// [`Duration`]: std::time::Duration
+/// [`Hold`]: oxia_failpoint::Hold
 pub const HOLD_APPLY_AFTER_READ: &str = "followerController.holdApplyAfterRead";
 
 /// The follower of a shard, as Go's `followerController`: it appends to its

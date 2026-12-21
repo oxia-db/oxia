@@ -12,36 +12,36 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The races of the follower that compio-sim's failpoints force, which a
-//! schedule reaches only at times: simulated only, as a test forces a failpoint
-//! in a simulation.
+//! The races of the follower that the failpoints hold in one order, which a
+//! schedule reaches only at times.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
+use oxia_failpoint::{self as failpoint, Hold};
 use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;
 use super::super::{HOLD_APPLY_AFTER_READ, HOLD_SNAPSHOT_RESPONSE};
 use super::fixtures::*;
 
-/// Holds the failpoint `name` for `hold` each time the code reaches it, while
-/// it lives.
-struct Holding(&'static str);
+/// Holds the code at the failpoint `name` while it lives, until its hold is
+/// released.
+struct Holding(&'static str, Hold);
 
 impl Holding {
-    fn new(name: &'static str, hold: Duration) -> Self {
-        compio_sim::buggify::force_value(name, hold);
-        compio_sim::buggify::force(name);
-        Holding(name)
+    fn new(name: &'static str) -> Self {
+        let hold = Hold::new();
+        failpoint::enable(name, hold.clone());
+        Holding(name, hold)
     }
 }
 
 impl Drop for Holding {
     fn drop(&mut self) {
-        compio_sim::buggify::disable(self.0);
+        failpoint::disable(self.0);
+        self.1.release();
     }
 }
 
@@ -56,7 +56,7 @@ fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
-        let _holding = Holding::new(HOLD_SNAPSHOT_RESPONSE, Duration::from_secs(1));
+        let holding = Holding::new(HOLD_SNAPSHOT_RESPONSE);
         let handler = {
             let fc = Rc::clone(&fc);
             env.runtime
@@ -69,8 +69,10 @@ fn test_follower_controller_install_snapshot_fails_when_the_leader_is_gone() {
         caller.credit().await;
         caller.half_close();
         // Installed, and the answer held
-        env.eventually(|| fc.commit_offset() == 99).await;
+        holding.1.reached(1).await;
+        assert_eq!(fc.commit_offset(), 99);
         drop(caller);
+        drop(holding);
         let result = handler.await;
         assert!(
             matches!(
@@ -101,6 +103,10 @@ fn test_follower_install_snapshot_below_applied_entries() {
 fn install_snapshot_while_applying_entries(last: i64) {
     dst_test(move |runtime| async move {
         let logs = capture_logs();
+        let discarded = || {
+            logs.lines("Discarded the committed entries read before the snapshot install")
+                .len()
+        };
         for restarted in [true, false] {
             let env = Env::sim(runtime.clone());
             let mut fc = env.replicating_follower().await;
@@ -112,7 +118,7 @@ fn install_snapshot_while_applying_entries(last: i64) {
             }
             let chunks = env.snapshot_chunks_up_to(1, last).await;
             let stream = env.append_entries(&fc, 1);
-            let holding = Holding::new(HOLD_APPLY_AFTER_READ, Duration::from_secs(1));
+            let holding = Holding::new(HOLD_APPLY_AFTER_READ);
             stream
                 .add_request(add_request(1, 20, &[("b", "20")], 19))
                 .await;
@@ -122,9 +128,11 @@ fn install_snapshot_while_applying_entries(last: i64) {
                 Err(FollowerError::Canceled)
             ));
             // The applier read an entry and holds it, while the snapshot installs
+            holding.1.reached(1).await;
             env.install_snapshot(&fc, &chunks).await.unwrap();
+            let before = discarded();
             drop(holding);
-            env.runtime.sleep(Duration::from_secs(2)).await;
+            env.eventually(|| discarded() > before).await;
             assert_eq!(fc.commit_offset(), last);
             let db_commit_offset = fc.db().unwrap().read_commit_offset().await;
             assert_eq!(db_commit_offset.unwrap(), last);
@@ -134,12 +142,12 @@ fn install_snapshot_while_applying_entries(last: i64) {
             let value = format!("value-{last}");
             assert_eq!(read_value(&fc, &key).await, Some(value));
 
+            // The entry after the snapshot waits for its commit offset
             let stream = env.append_entries(&fc, 1);
             let mut append = add_request(1, last + 1, &[("b", "next")], last);
             append.cumulative_acks_supported = true;
             stream.add_request(append).await;
             assert_eq!(stream.get_response().await, last + 1);
-            env.runtime.sleep(Duration::from_secs(1)).await;
             assert_eq!(fc.commit_offset(), last);
             stream.add_request(advertisement(last + 1)).await;
             env.eventually(|| fc.commit_offset() == last + 1).await;
@@ -147,9 +155,6 @@ fn install_snapshot_while_applying_entries(last: i64) {
             fc.close().await.unwrap();
             stream.join().await.unwrap_err();
         }
-        let discarded = "Discarded the committed entries read before the snapshot install";
-        let logs = logs.lines("follower_controller");
-        let found = logs.iter().filter(|line| line.contains(discarded)).count();
-        assert!(found >= 2, "{logs:#?}");
+        assert_eq!(discarded(), 2);
     });
 }

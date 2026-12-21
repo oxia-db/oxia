@@ -188,12 +188,12 @@ TestOptBooleanViperHookRejectsNonBool = { not_applicable = "As TestOptBooleanVip
 TestOptBooleanViperHookPassesOtherTypes = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
 
 ["common/failpoint"]
-TestEnableSetsTheValue = { not_applicable = "The Rust code has no failpoint registry: its failpoints are compio-sim's named `buggify!` sites, which a simulated test forces with `compio_sim::buggify::force` and hands a value with `force_value` (the WAL reader's READ_NEXT, the kvstore batch's BATCH_GET_NEW_ITER, the follower cursor's HOLD_BACK_COMMIT_ADVERTISEMENT), and compio-sim tests the forcing itself." }
-TestDisableRemovesTheValue = { not_applicable = "As TestEnableSetsTheValue." }
-TestEvalWithoutValue = { not_applicable = "As TestEnableSetsTheValue." }
-TestEvalWithValueOfAnotherType = { not_applicable = "As TestEnableSetsTheValue." }
-TestEvalWhileEnabling = { not_applicable = "As TestEnableSetsTheValue." }
-TestFailpointsTriggerDisabled = { not_applicable = "Go's Failpoints, the hooks that a component gets from its test, which Trigger and Fail run at a named point. The Rust failure injection has no hooks: a named buggify! site of compio-sim reads the value that a test forces, and the storage fails through roble's SimFs, whose faults the tests of the WAL, the kvstore and the manifests inject." }
+TestEnableSetsTheValue = { ported = "oxia_failpoint::failpoint::tests::test_enable_sets_the_value" }
+TestDisableRemovesTheValue = { ported = "oxia_failpoint::failpoint::tests::test_disable_removes_the_value" }
+TestEvalWithoutValue = { ported = "oxia_failpoint::failpoint::tests::test_eval_without_value" }
+TestEvalWithValueOfAnotherType = { ported = "oxia_failpoint::failpoint::tests::test_eval_with_value_of_another_type" }
+TestEvalWhileEnabling = { not_applicable = "The Rust registry is per thread, so a test's points are never read while another thread enables them: test_points_of_another_thread checks that two threads keep their own values." }
+TestFailpointsTriggerDisabled = { not_applicable = "Go's Failpoints, the hooks that a component gets from its test, which Trigger and Fail run at a named point. The Rust failure injection has no hooks: a named point reads the value that a test sets in the registry (oxia_failpoint), and the storage fails through roble's SimFs, whose faults the tests of the WAL, the kvstore and the manifests inject." }
 TestFailpointsFailDisabled = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks to compile out." }
 TestFailpointsTriggerRunsHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks." }
 TestFailpointsTriggerWithoutHook = { not_applicable = "As TestFailpointsTriggerDisabled: no hooks." }
@@ -201,7 +201,7 @@ TestFailpointsTriggerNil = { not_applicable = "As TestFailpointsTriggerDisabled:
 TestFailpointsFailReplacesResult = { not_applicable = "As TestFailpointsTriggerDisabled: a call fails through roble's SimFs, not a hook that replaces its result." }
 TestFailpointsFailKeepsResult = { not_applicable = "As TestFailpointsFailReplacesResult." }
 TestFailpointsFailNil = { not_applicable = "As TestFailpointsTriggerNil." }
-TestEvalDisabled = { not_applicable = "As TestEnableSetsTheValue." }
+TestEvalDisabled = { not_applicable = "Without the test-util feature of oxia-failpoint, which only dev-dependencies turn on, the registry is compiled out: a point is None, or compio-sim's buggify! under --cfg compio_sim. Its doctest, built without the feature, runs that form." }
 
 ["common/hash"]
 TestXxh332 = { ported = "oxia_key::hash::tests::test_xxh332" }

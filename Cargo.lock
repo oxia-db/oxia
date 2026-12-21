@@ -1955,7 +1955,6 @@ dependencies = [
  "compio-dst-io",
  "compio-io",
  "compio-sim",
- "compio-sim-buggify",
  "futures-io",
  "grpc-compio",
  "http",
@@ -1970,6 +1969,7 @@ dependencies = [
  "oxia-config",
  "oxia-db",
  "oxia-error",
+ "oxia-failpoint",
  "oxia-http",
  "oxia-key",
  "oxia-logging",
@@ -2002,11 +2002,11 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
- "compio-sim-buggify",
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
  "oxia-checksum",
+ "oxia-failpoint",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
@@ -2032,6 +2032,15 @@ dependencies = [
  "grpc-compio",
  "oxia-proto",
  "thiserror",
+]
+
+[[package]]
+name = "oxia-failpoint"
+version = "0.0.0-dev"
+dependencies = [
+ "compio-sim-buggify",
+ "oxia-rt",
+ "tokio",
 ]
 
 [[package]]
@@ -2229,9 +2238,9 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
- "compio-sim-buggify",
  "oxia-checksum",
  "oxia-db",
+ "oxia-failpoint",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
