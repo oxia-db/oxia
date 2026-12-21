@@ -36,6 +36,10 @@ fn test_key_pair_files_load_errors() {
     let cases = [
         (files(&missing, &pair.key_file), "No such file or directory"),
         (
+            files(&pair.cert_file, &missing),
+            "No such file or directory",
+        ),
+        (
             files(&not_pem, &pair.key_file),
             "failed to find any PEM data in certificate input",
         ),
