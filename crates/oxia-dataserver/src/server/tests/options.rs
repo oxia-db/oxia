@@ -79,6 +79,28 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     assert!(!dir.0.exists());
 }
 
+/// Each way to start a server refuses the options that don't validate, before it
+/// writes anything.
+#[test]
+fn test_server_new_rejects_invalid_options() {
+    let dir = DataDir::new("invalid-options");
+    let mut options = options(1, &dir);
+    options.storage.wal.dir.clone_from(&dir.0);
+    let check = |started: Result<Server, StartError>| {
+        let error = started.unwrap_err();
+        assert!(matches!(error, StartError::Options(_)), "{error:?}");
+    };
+
+    check(Server::try_new(options.clone()));
+    check(Server::try_new_with_replication_rpc(
+        options.clone(),
+        |_, _| -> Rc<FakeReplicationRpc> { unreachable!("the options don't validate") },
+    ));
+    let (_options, watched) = tokio::sync::watch::channel(options);
+    check(Server::try_new_with_options_watch(watched));
+    assert!(!dir.0.exists());
+}
+
 /// As Go's, but from the level `error`, and back to it: the logger is the
 /// process's, which the other tests log to.
 #[test]
