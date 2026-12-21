@@ -14,17 +14,20 @@
 
 //! The check of the token of each call, as Go's `interceptor.go`: the call
 //! carries it in its `authorization` header, as a bearer token, which the
-//! provider verifies before the service sees the call.
+//! provider verifies before the service sees the call. The check is a
+//! grpc-compio [`Interceptor`], which a server runs on every call with
+//! [`Intercept`](grpc_compio::service::Intercept) as a layer.
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
-use http::HeaderMap;
+use grpc_compio::metadata::MetadataMap;
+use grpc_compio::service::Interceptor;
+use grpc_compio::{Request, Status};
 use oxia_rt::Runtime;
 
 use super::{AuthError, AuthenticationProvider};
-use oxia_error::{Code, Status};
 
 #[cfg(test)]
 #[path = "test/interceptor.rs"]
@@ -38,7 +41,9 @@ pub const METADATA_AUTHORIZATION_KEY: &str = "authorization";
 pub const TOKEN_PREFIX: &str = "Bearer ";
 
 /// The check of the calls of a port, with its provider, as Go's
-/// `GrpcAuthenticationDelegator`. A server has one on each core.
+/// `GrpcAuthenticationDelegator`. As an [`Interceptor`], it stands for both
+/// of Go's unary and stream interceptors: grpc-compio runs it before the
+/// handler of every call, whatever its type. A server has one on each core.
 pub struct GrpcAuthenticationDelegator {
     runtime: Runtime,
     provider: Rc<dyn AuthenticationProvider>,
@@ -57,29 +62,27 @@ impl GrpcAuthenticationDelegator {
     pub fn new(runtime: Runtime, provider: Rc<dyn AuthenticationProvider>) -> Self {
         GrpcAuthenticationDelegator { runtime, provider }
     }
+}
 
-    /// Checks the token of a call with `metadata`, from `peer`, as Go's
-    /// unary and stream interceptors do before the handler.
-    ///
-    /// # Errors
-    ///
-    /// `Unauthenticated`, with the reason, when the call has no token, or the
-    /// provider refuses it.
-    pub async fn intercept(
-        &self,
-        metadata: &HeaderMap,
-        peer: Option<SocketAddr>,
-    ) -> Result<(), Status> {
-        validate_token_with_context(&self.runtime, metadata, peer, &*self.provider)
+impl Interceptor for GrpcAuthenticationDelegator {
+    /// Checks the token of `request`, from the peer of its connection, and
+    /// passes the call on unchanged. A refusal ends it with
+    /// `Unauthenticated` and the reason: the call has no peer or no token,
+    /// or the provider refuses the token.
+    async fn call(&self, request: Request<()>) -> Result<Request<()>, Status> {
+        let peer = request.remote_addr();
+        let validated =
+            validate_token_with_context(&self.runtime, request.metadata(), peer, &*self.provider);
+        validated
             .await
-            .map(drop)
-            .map_err(|error| Status::new(Code::Unauthenticated, error.to_string()))
+            .map(|_| request)
+            .map_err(|error| Status::unauthenticated(error.to_string()))
     }
 }
 
 async fn validate_token_with_context(
     runtime: &Runtime,
-    metadata: &HeaderMap,
+    metadata: &MetadataMap,
     peer: Option<SocketAddr>,
     provider: &dyn AuthenticationProvider,
 ) -> Result<String, AuthError> {
@@ -94,7 +97,7 @@ async fn validate_token_with_context(
             "unauthenticated: empty token".to_owned(),
         ));
     };
-    let value = String::from_utf8_lossy(value.as_bytes());
+    let value = String::from_utf8_lossy(value.as_encoded_bytes());
     let token = value.strip_prefix(TOKEN_PREFIX).unwrap_or(&value);
     match provider.authenticate(runtime, token).await {
         Ok(user_name) => Ok(user_name),

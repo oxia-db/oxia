@@ -17,24 +17,12 @@ use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use http::HeaderValue;
+use grpc_compio::Code;
+use http::{HeaderMap, HeaderValue};
 use oxia_rt::dst;
 
 use super::*;
 use crate::Authenticated;
-
-#[test]
-fn test_grpc_authentication_delegator_intercept_calls_handler_with_valid_token() {
-    dst::test(|runtime| async move {
-        let provider = Rc::new(RecordingProvider::default());
-        let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
-
-        let checked = delegator.intercept(&bearer("token"), Some(peer())).await;
-
-        checked.unwrap();
-        assert_eq!(*provider.token.borrow(), "token");
-    });
-}
 
 #[test]
 fn test_grpc_authentication_delegator_debug() {
@@ -49,16 +37,17 @@ fn test_grpc_authentication_delegator_debug() {
 }
 
 #[test]
-fn test_grpc_authentication_delegator_intercept_rejects_missing_token() {
+fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
     dst::test(|runtime| async move {
         let provider = Rc::new(RecordingProvider::default());
         let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
+        let mut request = Request::new(());
+        *request.metadata_mut() = bearer("token");
 
-        let intercepted = delegator.intercept(&HeaderMap::new(), Some(peer())).await;
-        let status = intercepted.unwrap_err();
+        let status = delegator.call(request).await.unwrap_err();
 
         assert_eq!(status.code(), Code::Unauthenticated);
-        assert!(status.message().contains("unauthenticated"), "{status:?}");
+        assert_eq!(status.message(), "unauthenticated: metadata fetch failed");
         assert_eq!(*provider.token.borrow(), "");
     });
 }
@@ -67,19 +56,21 @@ fn test_grpc_authentication_delegator_intercept_rejects_missing_token() {
 fn test_validate_token_with_context() {
     dst::test(|runtime| async move {
         let provider = RecordingProvider::default();
-        let mut metadata = bearer("token");
+        let mut metadata = bearer_headers("token");
         metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+        let metadata = MetadataMap::from_headers(metadata);
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         assert_eq!(validated.await.unwrap(), "user", "token");
         assert_eq!(*provider.token.borrow(), "token", "token");
 
         let mut metadata = HeaderMap::new();
         metadata.insert("host", HeaderValue::from_static("localhost:6648"));
+        let metadata = MetadataMap::from_headers(metadata);
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
         assert!(error.is_unauthenticated(), "missing header: {error}");
 
-        let metadata = HeaderMap::new();
+        let metadata = MetadataMap::new();
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
         assert!(error.is_unauthenticated(), "no metadata: {error}");
@@ -110,6 +101,7 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
             METADATA_AUTHORIZATION_KEY,
             HeaderValue::from_static("token"),
         );
+        let metadata = MetadataMap::from_headers(metadata);
 
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         validated.await.unwrap();
@@ -119,7 +111,7 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
 }
 
 #[test]
-fn test_grpc_authentication_delegator_intercept_rejects_refused_token() {
+fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     dst::test(|runtime| async move {
         // The subscriber of the thread that runs the body: a simulation runs
@@ -134,14 +126,25 @@ fn test_grpc_authentication_delegator_intercept_rejects_refused_token() {
             })
             .finish();
         let _logging = tracing::subscriber::set_default(subscriber);
-        let delegator = GrpcAuthenticationDelegator::new(runtime, Rc::new(RefusingProvider));
         let token = bearer("secret-token-12345678");
-        let status = delegator.intercept(&token, Some(peer())).await.unwrap_err();
+        let validated =
+            validate_token_with_context(&runtime, &token, Some(peer()), &RefusingProvider);
+        let error = validated.await.unwrap_err();
 
-        assert_eq!(status.code(), Code::Unauthenticated);
-        assert_eq!(status.message(), "refused: unauthenticated");
+        assert!(error.is_unauthenticated(), "{error}");
+        assert_eq!(error.to_string(), "refused: unauthenticated");
+        let no_token = MetadataMap::new();
+        let validated =
+            validate_token_with_context(&runtime, &no_token, Some(peer()), &RefusingProvider);
+        let error = validated.await.unwrap_err();
+        assert_eq!(error.to_string(), "unauthenticated: empty token");
         let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("Receive empty token from the client"),
+            "{logs}"
+        );
         assert!(logs.contains("Failed to authenticate token"), "{logs}");
+        assert!(logs.contains("127.0.0.1:1234"), "the peer: {logs}");
         assert!(logs.contains("[REDACTED]12345678"), "{logs}");
         assert!(!logs.contains("secret-token"), "{logs}");
     });
@@ -188,7 +191,11 @@ impl AuthenticationProvider for RecordingProvider {
     }
 }
 
-fn bearer(token: &str) -> HeaderMap {
+fn bearer(token: &str) -> MetadataMap {
+    MetadataMap::from_headers(bearer_headers(token))
+}
+
+fn bearer_headers(token: &str) -> HeaderMap {
     let mut metadata = HeaderMap::new();
     let value = HeaderValue::try_from(format!("{TOKEN_PREFIX}{token}")).unwrap();
     metadata.insert(METADATA_AUTHORIZATION_KEY, value);

@@ -26,7 +26,6 @@
 //! of its own, with `SO_REUSEPORT` (routing §2): Linux deals the connections
 //! out among the sockets, where macOS gives them all to one.
 
-mod accept;
 mod closing;
 mod server;
 #[cfg(test)]
