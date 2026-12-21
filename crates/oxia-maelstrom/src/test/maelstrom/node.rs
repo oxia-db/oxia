@@ -21,7 +21,6 @@ use super::*;
 use crate::maelstrom::messages::tests::Buffer;
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_handle_init_skips_messages_before_init() {
     let dir = DataDir::new("skips");
     let output = Buffer::default();
@@ -53,7 +52,6 @@ fn test_run_fails_without_init() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_run_serves_data_server_until_input_ends() {
     let dir = DataDir::new("serves");
     let output = Buffer::default();
@@ -121,7 +119,6 @@ fn test_run_fails_when_coordinator_fails() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_run_fails_when_data_server_cant_start() {
     let dir = DataDir::new("file");
     fs::write(&dir.0, b"").unwrap();
@@ -143,7 +140,6 @@ fn test_run_fails_when_data_server_cant_start() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_run_fails_when_data_server_wal_dir_is_data_dir() {
     let dir = DataDir::new("wal-is-db");
     let node = dir.0.join("n2");
@@ -165,7 +161,6 @@ fn test_run_fails_when_data_server_wal_dir_is_data_dir() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_run_fails_on_malformed_message() {
     for (name, lines) in [
         ("before init", ["not json".to_owned(), init_message("n2")]),
@@ -209,7 +204,6 @@ fn test_run_fails_on_unreadable_input() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_run_fails_on_invalid_response_id() {
     let dir = DataDir::new("invalid-response");
     let response =

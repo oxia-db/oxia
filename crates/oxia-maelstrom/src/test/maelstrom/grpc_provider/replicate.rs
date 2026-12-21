@@ -153,7 +153,6 @@ fn test_maelstrom_replicate_server_stream_closes_when_acks_cant_be_sent() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: a database on the real disk")]
 fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let dir = std::env::temp_dir().join(format!(
         "oxia-maelstrom-stale-leader-{}",
@@ -161,10 +160,11 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
-    oxia_rt::dst::run(|_| async {
+    oxia_rt::Runtime::block_on_compio(|_| async {
         let mut manifest = Manifest::open(FileFs, &db).await.unwrap();
         manifest.set_instance_id("maelstrom").await.unwrap();
-    });
+    })
+    .expect("compio starts");
     let mut options = Options::default();
     options.server.cores = 1;
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -175,7 +175,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let server = Server::try_new(options).unwrap();
     let (internal, public) = (server.internal_port(), server.public_port());
 
-    oxia_rt::dst::run(|runtime| async move {
+    oxia_rt::Runtime::block_on_compio(|runtime| async move {
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));
         let internal = format!("127.0.0.1:{internal}");
@@ -231,7 +231,8 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
             (1, ServingStatus::LEADER.into())
         );
         provider.pool.close();
-    });
+    })
+    .expect("compio starts");
     server.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
