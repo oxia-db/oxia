@@ -367,7 +367,11 @@ The Go log writes them into its mapping, which only a crash of the machine loses
 Go recovery then opens the last segment, and counts the missing entries as the log's. The
 Rust recovery deletes the last segment, as when the one before it has no entry, and
 goes on from that one (D22): the syncs close the segments rolled over in order before
-they acknowledge, so none of the deleted entries was acknowledged.
+they acknowledge, so none of the deleted entries was acknowledged. When the index file
+of that segment says it is short, the recovery rebuilds the index from the records
+before it deletes anything: an index file older than the records, as a Go server before
+0.17 leaves beside a segment it reopens for writes, would make a whole segment look
+short.
 
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with

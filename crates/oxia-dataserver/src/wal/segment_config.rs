@@ -289,6 +289,19 @@ impl SegmentConfig {
             .map_err(io_error("failed to write index file", &self.idx_path))
     }
 
+    /// Removes the segment's index file, if it is there, as stale: the next
+    /// open of the segment rebuilds the index from the records.
+    pub(super) async fn remove_index<F: Fs>(&self, fs: &F) -> Result<(), WalError> {
+        match fs.remove(&self.idx_path).await {
+            Ok(()) => Ok(()),
+            Err(e) if is_not_found(&e) => Ok(()),
+            Err(e) => Err(io_error(
+                "failed to remove stale segment index file",
+                &self.idx_path,
+            )(e)),
+        }
+    }
+
     /// Removes the segment's files, index first, those that are there, and
     /// syncs their directory (D22).
     pub(super) async fn remove_files<F: Fs>(&self, fs: &F) -> Result<(), WalError> {

@@ -152,6 +152,35 @@ fn test_wal_recover_after_rolled_over_segment_cut_short() {
     });
 }
 
+/// An index file older than the records of its segment, as a crash can keep
+/// from before the segment was reopened for writes, makes a whole segment
+/// look short: the recovery rebuilds the index from the records before it
+/// deletes anything. Not in the Go tests.
+#[test]
+fn test_wal_recover_rebuilds_an_index_older_than_its_segment() {
+    simulate(async |fs, runtime| {
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        append_entries(&wal, 0..5, PAYLOAD).await;
+        wal.close().await.unwrap();
+        let older = file_bytes(&fs, &idx_path(0)).await;
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        let next = fill_segment(&wal).await;
+        append_entries(&wal, next..next + 5, PAYLOAD).await;
+        wal.close().await.unwrap();
+        create_file(&fs, &idx_path(0), &older).await;
+
+        let wal = open(&fs, &runtime, OPTIONS).await;
+        assert_eq!(wal.last_offset(), next + 4);
+        assert_eq!(list_segments(&fs, Path::new(DIR)).await.unwrap(), [0, next]);
+        forget_recent(&wal);
+        let mut values_before = expected_entries(0..next);
+        values_before[..5].clone_from_slice(&expected(0..5, PAYLOAD));
+        values_before.extend(expected(next..next + 5, PAYLOAD));
+        assert_eq!(values(&wal, 0..next + 5).await, values_before);
+    });
+}
+
 #[test]
 fn test_wal_recover_logs_discarded_segment() {
     let (mut lost, mut discarded) = (0, 0);
