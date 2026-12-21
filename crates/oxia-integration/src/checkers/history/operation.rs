@@ -180,7 +180,7 @@ pub struct Scan {
     pub partition_key: Option<String>,
 }
 
-/// What the client learned of a call. As in `oxia_testing::sim::History`
+/// What the client learned of a call. As in this crate's simulated `History`
 /// (#2215), for every kind of operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {

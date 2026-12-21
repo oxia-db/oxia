@@ -16,7 +16,7 @@
 //! (`common/compare/encode.go`), in which a shard lists its keys and bounds
 //! its ranges.
 //!
-//! Written from the Go encoder's rules, apart from `oxia_common::compare`, so
+//! Written from the Go encoder's rules, apart from `oxia_key::compare`, so
 //! that a bug of the server's encoder shows up as a violation instead of
 //! being shared by the checker.
 
