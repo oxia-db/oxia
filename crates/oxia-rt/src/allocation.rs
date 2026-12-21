@@ -17,7 +17,8 @@
 //! `testing.AllocsPerRun`.
 //!
 //! A test binary that calls [`allocated_bytes`] has [`Jemalloc`] as its global
-//! allocator, which its crate's root sets for its tests, so that the tests
+//! allocator, which its crate's root sets for its tests with
+//! [`test_global_allocator!`](crate::test_global_allocator), so that the tests
 //! measure the allocator that `oxia-rs` runs with. Only on the targets that
 //! jemalloc supports, all but MSVC's: elsewhere the binaries keep the system's
 //! allocator, which counts nothing, so this module, and the tests that call it,

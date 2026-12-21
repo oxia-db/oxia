@@ -38,5 +38,6 @@ mod metadata_ext;
 mod tests;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+// oxia-rt is a dev-dependency of this crate only.
+#[cfg(test)]
+oxia_rt::test_global_allocator!();
