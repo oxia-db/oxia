@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
     NewTermRequestView,
 };
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use std::future::pending;
 
@@ -78,7 +78,6 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 /// A tick that the scheduler misses is dropped, as Go's ticker drops it:
 /// the next comes an interval after the late one.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real compio, h2 fixtures or a sleep")]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
         let (director, shards) = director(&runtime);
@@ -117,10 +116,11 @@ fn simulate(
     + Sync,
 ) {
     let test = &test;
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let (director, shards) = director(&runtime);
         test(runtime, director, shards).await;
-    });
+    })
+    .expect("compio starts");
 }
 
 fn director(

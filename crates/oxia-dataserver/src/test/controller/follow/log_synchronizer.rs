@@ -23,7 +23,7 @@ use super::*;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
 use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
-use oxia_db::tests::{CapturedLogs, dst_test};
+use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
@@ -403,7 +403,7 @@ impl CommitOffsetProvider for NoProvider {
 }
 
 fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
-    dst_test(move |runtime| {
+    logged_test(move |runtime| {
         let test = test.clone();
         async move {
             let factory = wal::Factory::new(

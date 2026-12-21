@@ -26,7 +26,7 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
 };
 use oxia_rpc::grpc::METADATA_NAMESPACE;
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -271,24 +271,27 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     }
 }
 
-/// Runs `test` through [`dst::test`](oxia_rt::dst::test) on the shards
+/// Runs `test` on compio, on the shards
 /// of a core whose followers are reached over TCP.
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    oxia_db::tests::dst_test(|runtime| async move {
+    oxia_db::tests::logged_test(|runtime| async move {
         let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
         test(Env::new(runtime, rpc)).await;
     });
 }
 
-/// Runs `test` once, as [`dst::run`] does, on the shards of a core whose
+/// Runs `test` once on compio, on the shards of a core whose
 /// followers `rpc` reaches.
 pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
     rpc: impl FnOnce(Runtime) -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
 ) {
     oxia_db::tests::logged(|| {
-        dst::run(async move |runtime| test(Env::new(runtime.clone(), rpc(runtime))).await);
+        Runtime::block_on_compio(async move |runtime| {
+            test(Env::new(runtime.clone(), rpc(runtime))).await
+        })
+        .expect("compio starts");
     });
 }
 

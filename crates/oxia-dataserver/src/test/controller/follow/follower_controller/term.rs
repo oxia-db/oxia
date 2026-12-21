@@ -180,7 +180,6 @@ fn test_follower_new_term_rejects_unsupported_feature() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
     on_disk("follower-converts", async |env| {
         let fc = env.open().await;
@@ -205,7 +204,6 @@ fn test_follower_controller_new_term_converts_database_to_term_key_sorting() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_follower_controller_new_term_converts_database_with_records() {
     on_disk("follower-converts-records", async |env| {
         let fc = env.follower_with_records().await;
@@ -222,7 +220,6 @@ fn test_follower_controller_new_term_converts_database_with_records() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_follower_controller_new_term_recovers_from_failed_conversion() {
     for case in ["flush", "open"] {
         on_disk("follower-failed-conversion", async |env| {
@@ -259,7 +256,6 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_follower_controller_new_term_fails_to_recover_database() {
     for delete_shard in [false, true] {
         on_disk("follower-no-recovery", async |env| {
@@ -282,7 +278,6 @@ fn test_follower_controller_new_term_fails_to_recover_database() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
     on_disk("follower-interrupted-conversion", async |env| {
         let fc = env.follower_with_records().await;
@@ -308,7 +303,7 @@ fn test_follower_controller_new_term_converts_after_interrupted_conversion() {
 
 #[test]
 fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let mut contexts = Vec::new();
         let cases = [false, true].map(|reopened| (1..=40).map(move |n| (reopened, n)));
         for (reopened, n) in cases.into_iter().flatten() {
@@ -390,7 +385,7 @@ fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_l
 
 #[test]
 fn test_follower_controller_truncate_fails_when_wal_truncate_fails() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let mut failures = Vec::new();
         for n in 1.. {
             let failed = {

@@ -23,9 +23,9 @@ use std::{iter, thread};
 
 use bytes::Bytes;
 use oxia_error::{Code, Status};
+use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use oxia_rt::{Runtime, dst};
 use tokio::sync::Semaphore;
 
 use super::fixtures::{
@@ -151,7 +151,7 @@ fn test_streams_take_drops_a_call_that_comes_back_late() {
 /// the call, and no half is left.
 #[test]
 fn test_streams_between_cores_in_any_order() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let cancelled = Rc::new(Cell::new(0));
         let mut cores = Vec::new();
         for (streams, inbox) in connect(3) {
@@ -188,13 +188,13 @@ fn test_streams_between_cores_in_any_order() {
         for core in &cores {
             assert_no_halves(&core.streams);
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Two threads call each other's shards, each from its own runtime of
 /// compio's, where a lost wake would leave a call waiting.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_streams_between_threads() {
     const CALLS: usize = 200;
     let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(2).unzip();

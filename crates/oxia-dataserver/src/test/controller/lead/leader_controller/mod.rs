@@ -34,6 +34,8 @@ mod term;
 mod write;
 
 pub(super) use self::fixtures::for_each_failing_op;
+#[cfg(compio_sim)]
+pub(crate) use self::fixtures::simulated;
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, NoProvider, SHARD, simulate};
 pub(super) use self::requests::write;
 pub(crate) use self::requests::{

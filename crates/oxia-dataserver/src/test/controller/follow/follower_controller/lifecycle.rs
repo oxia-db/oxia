@@ -351,7 +351,7 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
 
 #[test]
 fn test_follower_controller_delete_and_close_fail_when_the_files_fail() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         for delete_shard in [true, false] {
             let mut failures = 0;
             for n in 1.. {
@@ -386,7 +386,6 @@ fn test_follower_controller_delete_and_close_fail_when_the_files_fail() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_follower_reports_its_checksums() {
     simulate(async |env| {
         let namespace = "follower-checksums";

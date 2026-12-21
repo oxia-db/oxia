@@ -384,7 +384,6 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_follower_cursor_logs_the_entries_at_debug_level() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();

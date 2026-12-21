@@ -621,7 +621,6 @@ fn test_apply_proposal_then_apply_log_entry() {
 
 #[test]
 #[cfg(not(target_env = "msvc"))]
-#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_apply_log_entry_allocations() {
     simulate(async move |stores| {
         let mut dbs = Vec::new();

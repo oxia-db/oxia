@@ -16,7 +16,7 @@ use std::iter;
 use std::path::Path;
 
 use oxia_error::{Code, Status};
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tracing::Level;
 
@@ -119,7 +119,7 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
 /// none refuses them, though each reads its inbox at times of its own.
 #[test]
 fn test_internal_handshake_binds_every_core_before_it_answers() {
-    dst::test(|runtime| async move {
+    oxia_rt::dst::test(|runtime| async move {
         let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
         spawn_late(&runtime, tasks);
         let mut clients = Vec::new();
@@ -139,7 +139,7 @@ fn test_internal_handshake_binds_every_core_before_it_answers() {
 /// and the other finds it bound.
 #[test]
 fn test_internal_handshake_from_two_coordinators() {
-    dst::test(|runtime| async move {
+    oxia_rt::dst::test(|runtime| async move {
         for (other, found) in [("cluster-a", ALREADY_BOUND), ("cluster-b", MISMATCH)] {
             let (cores, tasks) = server_on(SimFs::new(), 3, serving(drop_call));
             spawn_late(&runtime, tasks);

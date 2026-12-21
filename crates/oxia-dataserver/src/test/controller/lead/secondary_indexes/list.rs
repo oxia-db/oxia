@@ -27,7 +27,7 @@ use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
 use crate::controller::lead::tests::{new_kv, put_records};
 use oxia_db::tests::session_of;
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use oxia_db::tests::{
     Stores, index, list, put, put_statuses, puts, range_scan, simulate, text, write_with,
@@ -254,7 +254,7 @@ fn test_secondary_indices_list_follows_key_sorting() {
 /// without the manager.
 #[test]
 fn test_secondary_index_list_and_range_scan_end_inclusive() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let secondary_keys = [
             "k-1", "k-12", "k-1:a", "k-1_b", "k-1~", "k-1\x00", "k-1\x01", "k-1\x01x", "k-0",
             "k-2", "", "/", "//", "a/b", "a/b/c", "a//", "/a", "/a//", "z",
@@ -414,7 +414,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
                 db.close().await.unwrap();
             }
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// With the hierarchical sorting, the entries of a key ending in "//" are one
