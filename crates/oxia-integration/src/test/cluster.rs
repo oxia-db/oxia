@@ -23,6 +23,7 @@ use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::sim_faults::MethodClass;
 
 use super::*;
 
@@ -124,3 +125,18 @@ async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
 }
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+#[test]
+fn test_cluster_set_grpc_faults_lasts_as_long_as_the_cluster() {
+    crate::test(|_| async {
+        let faults = GrpcFaults::none().with_rate(MethodClass::Write, 10);
+        {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.set_grpc_faults(faults);
+            let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
+            assert_eq!(forced, Some(faults));
+        }
+        let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
+        assert_eq!(forced, Some(GrpcFaults::none()));
+    });
+}
