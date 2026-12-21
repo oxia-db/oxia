@@ -194,8 +194,11 @@ pub(super) async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, DbError
     let mut it = kv
         .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorOpts::SHOW_INTERNAL_KEYS)
         .await?;
-    while it.is_valid() && it.key().starts_with(FEATURE_FLAG_PREFIX) {
-        let feature = feature_of_flag(it.key()).ok_or_else(|| DbError::InvalidFeatureFlagKey {
+    while it.is_valid() {
+        let Some(digits) = it.key().strip_prefix(FEATURE_FLAG_PREFIX) else {
+            break;
+        };
+        let feature = feature_of_flag(digits).ok_or_else(|| DbError::InvalidFeatureFlagKey {
             key: it.key().to_vec(),
         })?;
         let Some(supported) = feature::supported(feature) else {
@@ -231,15 +234,17 @@ pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
     written.expect("a Vec takes every write");
 }
 
-/// The feature whose flag has the key `key`, which ends with its number in 10
-/// digits, as [`feature_flag_key`] writes it, or `None` if it ends otherwise.
-fn feature_of_flag(key: &[u8]) -> Option<EnumValue<Feature>> {
-    let digits = key.strip_prefix(FEATURE_FLAG_PREFIX)?;
+/// The feature whose flag key ends with `digits`, its number in 10 digits as
+/// [`feature_flag_key`] writes it, or `None` if it ends otherwise.
+fn feature_of_flag(digits: &[u8]) -> Option<EnumValue<Feature>> {
     if digits.len() != 10 || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let number: i32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    Some(EnumValue::from(number))
+    // Ten digits fit in an i64, and not always in an i32
+    let number = digits
+        .iter()
+        .fold(0_i64, |number, digit| number * 10 + i64::from(digit - b'0'));
+    i32::try_from(number).ok().map(EnumValue::from)
 }
 
 /// The entry of the record at `key`, which `value` holds.

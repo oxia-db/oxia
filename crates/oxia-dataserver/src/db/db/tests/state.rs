@@ -33,7 +33,7 @@ fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
     let deferred_split_filter: &[u8] = b"__oxia/split-deferred-filter";
     let inherited_notifications: &[u8] = b"__oxia/split-notifications";
-    let cases: [(&str, &[u8], Vec<u8>, &str); 12] = [
+    let cases: [(&str, &[u8], Vec<u8>, &str); 13] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -51,6 +51,12 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             "unpadded-feature",
             b"__oxia/features/1",
             entry_of("1"),
+            "invalid feature flag key",
+        ),
+        (
+            "feature-beyond-i32",
+            b"__oxia/features/2147483648",
+            entry_of("2147483648"),
             "invalid feature flag key",
         ),
         (
