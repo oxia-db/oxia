@@ -103,10 +103,12 @@ impl<F: Fs> Wal<F> {
     /// and recovers its entries, as the Go log does: the last segment becomes
     /// the one that appends go to, and the others are read-only.
     ///
-    /// A segment that the recovery finds with no entry, before the last one,
-    /// lost its entries in a crash before they were synced: the entries of the
-    /// last segment were never acknowledged either, and the recovery removes
-    /// that segment, and goes on from the one before it.
+    /// A segment before the last one that doesn't end with the entry before
+    /// the last one's first, as one with no entry, lost its last entries in a
+    /// crash before they were synced: the syncs close the segments rolled over
+    /// in order before they acknowledge, so the entries of the last segment
+    /// were never acknowledged either, and the recovery removes that segment,
+    /// and goes on from the one before it.
     ///
     /// # Errors
     ///

@@ -25,13 +25,15 @@ impl<F: Fs> Wal<F> {
     pub(super) async fn recover(&self) -> Result<(), WalError> {
         let mut segments = list_segments(&self.fs, &self.path).await?;
         let mut last_crc = 0;
-        while let [.., previous, last] = segments[..] {
-            match self.read_only().last_crc(previous).await {
+        while let [.., _, last] = segments[..] {
+            // The entry before the last segment's first, whose CRC that
+            // segment's first record chains after
+            match self.read_only().last_crc(last - 1).await {
                 Ok(crc) => {
                     last_crc = crc;
                     break;
                 }
-                Err(WalError::EmptySegment { .. }) => {}
+                Err(WalError::EmptySegment { .. } | WalError::SegmentNotFound { .. }) => {}
                 Err(e) => return Err(e),
             }
             self.discard_trailing_segment(last).await?;
@@ -59,7 +61,7 @@ impl<F: Fs> Wal<F> {
         tracing::warn!(
             wal_path = %self.path.display(),
             base_offset,
-            "Discarding trailing wal segment that follows a segment with no entries."
+            "Discarding trailing wal segment that follows a segment with missing entries."
         );
         SegmentConfig::try_new(&self.fs, &self.path, base_offset)
             .await?
