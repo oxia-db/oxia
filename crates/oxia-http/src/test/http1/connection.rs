@@ -19,13 +19,13 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use futures_io::{AsyncRead, AsyncWrite};
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 
 #[test]
 fn test_connection_fill_reads_until_the_end() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"abcde", 2);
         let mut connection = Connection::new(peer.clone());
 
@@ -37,12 +37,13 @@ fn test_connection_fill_reads_until_the_end() {
         assert!(!connection.fill().await.unwrap());
 
         assert_eq!(connection.buffered(), b"bcde");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_connection_fill_returns_the_error_of_a_read() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"ab", 8);
         peer.end_with(End::Error);
         let mut connection = Connection::new(peer);
@@ -52,12 +53,13 @@ fn test_connection_fill_returns_the_error_of_a_read() {
 
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
         assert_eq!(connection.buffered(), b"ab");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_connection_write_all_writes_in_parts_and_closes() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"", 3);
         let mut connection = Connection::new(peer.clone());
 
@@ -66,19 +68,21 @@ fn test_connection_write_all_writes_in_parts_and_closes() {
 
         assert_eq!(peer.written(), b"abcdefgh");
         assert!(peer.is_closed());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_connection_write_all_fails_when_nothing_is_written() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"", 0);
         let mut connection = Connection::new(peer);
 
         let error = connection.write_all(b"a").await.unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// How a [`Peer`]'s reads end once its input is read.
