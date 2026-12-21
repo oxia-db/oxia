@@ -205,6 +205,8 @@ pub(crate) struct FakeReplicationRpc {
     pub(crate) manual_acks: Cell<bool>,
     pub(crate) block_snapshot: Rc<Cell<bool>>,
     pub(crate) streams: RefCell<Vec<Opened>>,
+    /// The followers whose replicate streams ended, in that order.
+    pub(crate) ended: Rc<RefCell<Vec<String>>>,
     pub(crate) snapshots: RefCell<Vec<Opened>>,
     pub(crate) truncates: RefCell<Vec<(String, TruncateRequest)>>,
     /// The streams and snapshots that are open.
@@ -235,6 +237,7 @@ impl Default for FakeReplicationRpc {
             manual_acks: Cell::default(),
             block_snapshot: Rc::default(),
             streams: RefCell::default(),
+            ended: Rc::default(),
             snapshots: RefCell::default(),
             truncates: RefCell::default(),
             open: Rc::default(),
@@ -363,6 +366,7 @@ impl ReplicateStreamProvider for FakeReplicationRpc {
             auto_acks: (!self.manual_acks.get()).then(Queue::default),
             send: Rc::clone(&self.send),
             open: Rc::clone(&self.open),
+            ended: Rc::clone(&self.ended),
             changed: Rc::clone(&self.changed),
         })
     }
@@ -416,6 +420,7 @@ pub(crate) struct FakeReplicateClient {
     auto_acks: Option<Acks>,
     send: Rc<SendHook>,
     open: Rc<Cell<u32>>,
+    ended: Rc<RefCell<Vec<String>>>,
     changed: Rc<Notify>,
 }
 
@@ -451,6 +456,7 @@ impl ReplicateClient for FakeReplicateClient {
 impl Drop for FakeReplicateClient {
     fn drop(&mut self) {
         self.open.set(self.open.get() - 1);
+        self.ended.borrow_mut().push(self.follower.clone());
     }
 }
 

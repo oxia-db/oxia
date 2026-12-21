@@ -92,6 +92,11 @@ fn main() {
         // An owned oneof holds its message inline rather than in a box, which
         // is one allocation fewer to build or decode it. Views keep the box.
         .unbox_oneof()
+        // A map field is a BTreeMap, not buffa's default HashMap, whose hasher
+        // is seeded at random for each map: it encodes, and iterates, in the
+        // order of its keys on every run, so that a seed of the simulation
+        // replays
+        .map_type(buffa_build::MapRepr::BTreeMap)
         .include_file("protos.rs")
         .compile()
         .expect("buffa generates the messages");
