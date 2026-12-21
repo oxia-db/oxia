@@ -34,4 +34,5 @@ pub fn jitter(runtime: &Runtime, interval: Duration, max_deviation: Duration) ->
 }
 
 #[cfg(test)]
+#[path = "test/jitter.rs"]
 mod tests;

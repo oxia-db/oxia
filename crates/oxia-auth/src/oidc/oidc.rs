@@ -23,6 +23,7 @@ use super::super::token_cache::TokenCache;
 use super::super::{AuthError, Authenticated, AuthenticationProvider};
 
 #[cfg(test)]
+#[path = "../test/oidc/oidc.rs"]
 mod tests;
 
 use super::http::HttpClient;

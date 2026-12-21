@@ -37,6 +37,7 @@ use crate::proto::replication::{
 };
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/grpc_provider/grpc_provider.rs"]
 mod tests;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";

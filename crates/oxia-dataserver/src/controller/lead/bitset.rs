@@ -40,4 +40,5 @@ impl BitSet {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/lead/bitset.rs"]
 mod tests;

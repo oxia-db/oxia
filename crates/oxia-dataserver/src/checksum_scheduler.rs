@@ -27,6 +27,7 @@ use crate::controller::shards_director::ShardsDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 #[cfg(test)]
+#[path = "test/checksum_scheduler.rs"]
 mod tests;
 
 pub(crate) struct ChecksumScheduler<F: Fs, R> {

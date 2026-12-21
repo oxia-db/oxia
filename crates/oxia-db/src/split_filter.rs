@@ -316,4 +316,5 @@ pub fn filter_write_request_for_split<'a>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/split_filter.rs"]
 pub mod tests;

@@ -220,4 +220,5 @@ fn sanitize_label(name: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "test/collector.rs"]
 mod tests;

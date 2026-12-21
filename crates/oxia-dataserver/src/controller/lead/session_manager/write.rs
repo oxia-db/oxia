@@ -133,4 +133,5 @@ async fn delete_ephemeral_record<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/write.rs"]
 mod tests;

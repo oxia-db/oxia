@@ -23,6 +23,7 @@ use compio_tls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use compio_tls::rustls::{DigitallySignedStruct, SignatureScheme};
 
 #[cfg(test)]
+#[path = "test/skip_server_verification.rs"]
 mod tests;
 
 #[derive(Debug)]

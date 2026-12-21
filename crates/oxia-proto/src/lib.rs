@@ -35,6 +35,7 @@ pub use generated::*;
 mod metadata_ext;
 
 #[cfg(test)]
+#[path = "test/lib.rs"]
 mod tests;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

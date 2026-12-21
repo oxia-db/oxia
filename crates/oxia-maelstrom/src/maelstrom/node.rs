@@ -38,6 +38,7 @@ use crate::maelstrom::messages::{
 use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
 
 #[cfg(test)]
+#[path = "../test/maelstrom/node.rs"]
 mod tests;
 
 /// The node that runs the coordinator.

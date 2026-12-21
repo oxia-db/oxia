@@ -198,4 +198,5 @@ fn shard_field(mut message: &[u8], number: u32) -> Result<Option<i64>, DecodeErr
 }
 
 #[cfg(test)]
+#[path = "../test/router/router.rs"]
 mod tests;

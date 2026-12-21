@@ -40,6 +40,7 @@ use crate::maelstrom::messages::{
 use crate::proto::replication::{Ack, Append, TruncateRequest};
 
 #[cfg(test)]
+#[path = "../test/maelstrom/replication_rpc_provider.rs"]
 mod tests;
 
 /// How long a call waits for its answer, as Go's `rpcRequestTimeout`.

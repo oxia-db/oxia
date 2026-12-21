@@ -23,6 +23,7 @@ mod sessions;
 mod writes;
 
 #[cfg(test)]
+#[path = "../test/public_rpc_server/mod.rs"]
 mod tests;
 
 pub(crate) use public_rpc_server::{decode_error, ok, request, respond, serve};

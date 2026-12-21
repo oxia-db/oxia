@@ -33,6 +33,7 @@ use super::method::{Method, decode_status};
 use crate::assignment::ShardAssignmentsDispatcher;
 
 #[cfg(test)]
+#[path = "../test/router/health.rs"]
 mod tests;
 
 /// The full name of the health service.

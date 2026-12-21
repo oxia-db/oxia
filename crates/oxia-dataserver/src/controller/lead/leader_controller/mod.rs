@@ -40,4 +40,5 @@ pub use self::leader_controller::{HOLD_APPLY, LeaderController};
 pub(crate) use self::log::log_state;
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/leader_controller/mod.rs"]
 pub(crate) mod tests;

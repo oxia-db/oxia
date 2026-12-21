@@ -122,4 +122,5 @@ impl<F: Fs> SnapshotReader<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/kvstore/snapshot_reader.rs"]
 pub mod tests;

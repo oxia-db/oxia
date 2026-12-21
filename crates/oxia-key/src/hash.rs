@@ -24,4 +24,5 @@ pub fn xxh332(key: &[u8]) -> u32 {
 }
 
 #[cfg(test)]
+#[path = "test/hash.rs"]
 mod tests;

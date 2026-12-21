@@ -26,6 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
 #[cfg(test)]
+#[path = "test/codec.rs"]
 mod tests;
 
 /// Why a configuration file couldn't be read.

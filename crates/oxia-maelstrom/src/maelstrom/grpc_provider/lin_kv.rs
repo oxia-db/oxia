@@ -30,6 +30,7 @@ use crate::proto::io::oxia::proto::v1::{
 };
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/grpc_provider/lin_kv.rs"]
 mod tests;
 
 impl<W: io::Write + 'static> GrpcProvider<W> {

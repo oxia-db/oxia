@@ -27,6 +27,7 @@ use compio_tls::rustls::sign::CertifiedKey;
 use super::TlsError;
 
 #[cfg(test)]
+#[path = "test/key_pair_files.rs"]
 mod tests;
 
 pub(super) struct KeyPairFiles {

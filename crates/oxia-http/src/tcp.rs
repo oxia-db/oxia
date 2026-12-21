@@ -162,4 +162,5 @@ impl AsyncWrite for TlsIo {
 }
 
 #[cfg(test)]
+#[path = "test/tcp.rs"]
 mod tests;

@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 #[cfg(test)]
+#[path = "test/token_cache.rs"]
 mod tests;
 
 /// How long a verified token is taken without being verified again, even when

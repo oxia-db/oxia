@@ -38,6 +38,7 @@ use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
 
 #[cfg(test)]
+#[path = "test/standalone.rs"]
 mod tests;
 
 /// The features that a standalone server enables on its shards, as Go's: those

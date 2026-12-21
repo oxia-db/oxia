@@ -89,4 +89,5 @@ pub(crate) fn start_date() -> std::time::SystemTime {
 }
 
 #[cfg(test)]
+#[path = "test/time.rs"]
 mod tests;

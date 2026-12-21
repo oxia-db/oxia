@@ -105,4 +105,5 @@ pub fn is_sequence_value(part: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "test/validation.rs"]
 mod tests;

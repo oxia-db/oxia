@@ -358,4 +358,5 @@ static HEALTH: [Method; 3] = [
 ];
 
 #[cfg(test)]
+#[path = "../test/router/method.rs"]
 mod tests;

@@ -39,4 +39,5 @@ pub use self::timeouts::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 pub(super) use self::write::{on_delete, on_put};
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/mod.rs"]
 pub(crate) mod tests;

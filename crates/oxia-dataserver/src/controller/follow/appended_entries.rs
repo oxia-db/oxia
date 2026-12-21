@@ -111,4 +111,5 @@ impl AppendedEntries {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/follow/appended_entries.rs"]
 mod tests;

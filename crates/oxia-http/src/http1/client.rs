@@ -189,4 +189,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "../test/http1/client.rs"]
 mod tests;

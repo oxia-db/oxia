@@ -25,4 +25,5 @@ pub const fn majority(n: u32) -> u32 {
 }
 
 #[cfg(test)]
+#[path = "test/quorum.rs"]
 mod tests;

@@ -196,4 +196,5 @@ fn is_go_space(c: char) -> bool {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/sequences/sequences.rs"]
 pub mod tests;

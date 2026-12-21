@@ -18,6 +18,7 @@ use oxia_tls::TlsOptions;
 use oxia_yaml::null_as_default;
 
 #[cfg(test)]
+#[path = "test/option.rs"]
 mod tests;
 
 /// The port of the metrics by default.

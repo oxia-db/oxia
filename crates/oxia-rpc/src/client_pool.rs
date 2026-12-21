@@ -34,6 +34,7 @@ use oxia_error::Status;
 use oxia_tls::ClientTlsConfig;
 
 #[cfg(test)]
+#[path = "test/client_pool.rs"]
 mod tests;
 
 /// The deadline of a call that has no other: Go's `DefaultRpcTimeout`.

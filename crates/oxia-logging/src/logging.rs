@@ -30,6 +30,7 @@ use tracing_subscriber::{Registry, fmt, reload};
 use oxia_config::LogOptions;
 
 #[cfg(test)]
+#[path = "test/logging.rs"]
 mod tests;
 
 /// The level of the logs when the options don't say, as Go's

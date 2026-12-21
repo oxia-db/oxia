@@ -39,4 +39,5 @@ pub use self::range_scan::{IndexRangeScanIter, secondary_index_range_scan};
 pub use self::write::WrapperUpdateCallback;
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/secondary_indexes/mod.rs"]
 pub(crate) mod tests;

@@ -196,4 +196,5 @@ impl Drop for FlushTurn<'_> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/readwrite_segment/flush.rs"]
 pub mod tests;

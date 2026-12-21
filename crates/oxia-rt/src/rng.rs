@@ -75,4 +75,5 @@ impl Rng {
 }
 
 #[cfg(test)]
+#[path = "test/rng.rs"]
 mod tests;

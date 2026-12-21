@@ -23,6 +23,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
 
 #[cfg(test)]
+#[path = "test/metadata.rs"]
 mod tests;
 
 /// Gives the metadata that a pool adds to each of its calls, as Go's

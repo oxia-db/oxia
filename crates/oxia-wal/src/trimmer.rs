@@ -232,4 +232,5 @@ impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/trimmer.rs"]
 pub mod tests;

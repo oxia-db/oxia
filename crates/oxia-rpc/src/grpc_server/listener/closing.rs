@@ -118,4 +118,5 @@ impl Drop for Waiter {
 }
 
 #[cfg(test)]
+#[path = "../../test/grpc_server/listener/closing.rs"]
 mod tests;

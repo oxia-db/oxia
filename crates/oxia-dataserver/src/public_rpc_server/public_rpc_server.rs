@@ -140,4 +140,5 @@ pub(crate) fn ok() -> Status {
 }
 
 #[cfg(test)]
+#[path = "../test/public_rpc_server/public_rpc_server.rs"]
 mod tests;

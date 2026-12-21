@@ -199,4 +199,5 @@ impl From<LeaderError> for Status {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/leader_controller/error.rs"]
 mod tests;

@@ -122,6 +122,7 @@ pub fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/index_keys.rs"]
 pub mod tests;
 
 /// Deletes the entries that the `indexes` of the record at `key` give it.

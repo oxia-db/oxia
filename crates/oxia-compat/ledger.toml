@@ -570,23 +570,23 @@ TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::t
 TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::shards::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::refusals::test_public_rpc_server_get_notifications_not_leader" }
 TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dataserver::public_rpc_server::tests::sessions::test_public_rpc_server_sessions_not_leader" }
-TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_client_close" }
-TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamLeaderControllerClosed = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_leader_controller_closed" }
-TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_slow_client_does_not_block_write_callbacks" }
-TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_sends_no_response_after_a_failed_write" }
-TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_ends_at_once_when_a_write_fails" }
+TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_client_close" }
+TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamLeaderControllerClosed = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_leader_controller_closed" }
+TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_slow_client_does_not_block_write_callbacks" }
+TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_sends_no_response_after_a_failed_write" }
+TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_at_once_when_a_write_fails" }
 TestLogFailure = { ported = "oxia_dataserver::public_rpc_server::public_rpc_server::tests::test_log_failure" }
 TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_dataserver::public_rpc_server::tests::calls::test_public_rpc_server_call_cancelled_before_its_request" }
 TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a nil request with no error, which ends the stream with an error. A Rust shard reads frames, where a request is always a message, and the end of the client's requests is a HalfClose, which ends the stream as Go's io.EOF does: test_write_client_close checks it." }
-TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
+TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
-TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_write_stream_ends_while_waiting_for_a_response" }
+TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
 TestCompatPublicRpcServer = { ported = "oxia_dataserver::standalone::tests::test_compat_public_rpc_server" }
 TestNewInternalRpcServerDefaultAuth = { ported = "oxia_dataserver::server::tests::security::test_server_start_does_not_authenticate_internal_requests_by_default" }
 TestNewInternalRpcServerBindError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_startup_error" }
-TestPublicRpcServerWrite = { ported = "oxia_dataserver::public_rpc_server::tests::writes::test_public_rpc_server_write" }
+TestPublicRpcServerWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_public_rpc_server_write" }
 TestPublicRpcServerRead = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_read" }
 TestPublicRpcServerList = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_list" }
 TestPublicRpcServerRangeScan = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_range_scan" }

@@ -31,6 +31,7 @@ use oxia_http::tcp::{self, TcpIo, TlsIo};
 use oxia_tls::ClientTlsConfig;
 
 #[cfg(test)]
+#[path = "../test/oidc/http.rs"]
 mod tests;
 
 /// How long a fetch may take, as Go's provider gives its HTTP client.

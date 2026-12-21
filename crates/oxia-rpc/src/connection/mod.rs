@@ -33,6 +33,7 @@
 mod client_stream;
 mod connection;
 #[cfg(test)]
+#[path = "../test/connection/mod.rs"]
 pub(crate) mod tests;
 
 pub use self::client_stream::{ClientStream, GenericClientStream};

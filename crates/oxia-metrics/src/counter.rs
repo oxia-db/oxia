@@ -102,4 +102,5 @@ pub fn new_up_down_counter(
 }
 
 #[cfg(test)]
+#[path = "test/counter.rs"]
 mod tests;

@@ -40,4 +40,5 @@ pub(crate) use self::split_deferred_filter::{
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/split_deferred_filter/mod.rs"]
 pub mod tests;

@@ -50,4 +50,5 @@ pub(in crate::kvstore) use self::factory::remove_all;
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../../test/kvstore/kvstore/mod.rs"]
 pub mod tests;

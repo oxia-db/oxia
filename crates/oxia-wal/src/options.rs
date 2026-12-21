@@ -49,4 +49,5 @@ impl Default for Options {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/options.rs"]
 pub mod tests;

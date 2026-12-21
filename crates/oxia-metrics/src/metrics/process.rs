@@ -213,4 +213,5 @@ fn soft_limit(resource: Resource) -> f64 {
 }
 
 #[cfg(test)]
+#[path = "../test/metrics/process.rs"]
 mod tests;

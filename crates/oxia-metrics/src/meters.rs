@@ -41,4 +41,5 @@ pub fn labels_for_shard(namespace: &str, shard: i64) -> [KeyValue; 2] {
 }
 
 #[cfg(test)]
+#[path = "test/meters.rs"]
 mod tests;

@@ -350,4 +350,5 @@ fn position_at(index: &[u8], i: usize) -> u32 {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/segment_config.rs"]
 pub mod tests;

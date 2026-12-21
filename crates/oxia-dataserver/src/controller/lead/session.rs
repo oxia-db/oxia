@@ -251,4 +251,5 @@ impl Sessions {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/lead/session.rs"]
 mod tests;

@@ -30,6 +30,7 @@ use super::http::HttpClient;
 use super::verifier::{IdToken, IdTokenVerifier};
 
 #[cfg(test)]
+#[path = "../test/oidc/key_set.rs"]
 mod tests;
 
 /// The least time between two fetches of an issuer's keys, so that tokens

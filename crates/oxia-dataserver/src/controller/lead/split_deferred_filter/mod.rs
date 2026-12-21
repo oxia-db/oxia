@@ -22,4 +22,5 @@ mod split_deferred_filter;
 pub(crate) use self::split_deferred_filter::kept_index_entries;
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/split_deferred_filter/mod.rs"]
 pub(crate) mod tests;

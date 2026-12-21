@@ -28,4 +28,5 @@ pub use self::follower_controller::{
 };
 
 #[cfg(test)]
+#[path = "../../../test/controller/follow/follower_controller/mod.rs"]
 mod tests;

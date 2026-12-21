@@ -30,6 +30,7 @@ use crate::proto::replication::{
 };
 
 #[cfg(test)]
+#[path = "../../test/maelstrom/messages/parse.rs"]
 mod tests;
 
 /// A message read by [`parse_request`], with the body of its type.

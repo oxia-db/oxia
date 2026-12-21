@@ -86,4 +86,5 @@ impl<I: AsyncRead + AsyncWrite + Unpin> Connection<I> {
 }
 
 #[cfg(test)]
+#[path = "../test/http1/connection.rs"]
 pub(in crate::http1) mod tests;

@@ -462,4 +462,5 @@ impl From<AssignmentError> for Status {
 }
 
 #[cfg(test)]
+#[path = "test/assignment.rs"]
 mod tests;

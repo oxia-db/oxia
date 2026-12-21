@@ -21,6 +21,7 @@ mod grpc_provider;
 mod lin_kv;
 mod replicate;
 #[cfg(test)]
+#[path = "../../test/maelstrom/grpc_provider/mod.rs"]
 pub(crate) mod tests;
 
 pub use self::grpc_provider::GrpcProvider;

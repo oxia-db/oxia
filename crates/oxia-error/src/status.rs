@@ -19,6 +19,7 @@ use buffa_types::google::protobuf::Any;
 use bytes::Bytes;
 
 #[cfg(test)]
+#[path = "test/status.rs"]
 mod tests;
 
 /// The code that a call ends with, as `grpc-status` carries it.

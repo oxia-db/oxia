@@ -236,4 +236,5 @@ impl<F: Fs> Snapshot<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/kvstore/snapshot.rs"]
 pub mod tests;

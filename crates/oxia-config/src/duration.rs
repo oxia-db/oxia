@@ -18,6 +18,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, de};
 
 #[cfg(test)]
+#[path = "test/duration.rs"]
 mod tests;
 
 const NANOSECOND: u64 = 1;

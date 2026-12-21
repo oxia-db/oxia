@@ -27,4 +27,5 @@ pub(crate) fn parse_tls_version(value: &str) -> Result<u16, ParseIntError> {
 }
 
 #[cfg(test)]
+#[path = "../test/common/tls_version.rs"]
 mod tests;

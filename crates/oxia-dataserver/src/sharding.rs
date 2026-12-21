@@ -61,4 +61,5 @@ pub fn generate_shards(base_id: i64, num_shards: u32) -> Vec<Shard> {
 }
 
 #[cfg(test)]
+#[path = "test/sharding.rs"]
 mod tests;

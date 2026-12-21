@@ -49,4 +49,5 @@ pub(super) use self::records::{put_internal, put_number, read_number, set_found}
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../test/db/mod.rs"]
 pub mod tests;

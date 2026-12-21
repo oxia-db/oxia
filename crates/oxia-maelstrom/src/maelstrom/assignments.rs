@@ -19,6 +19,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use crate::proto::io::oxia::proto::v1::ShardAssignments;
 
 #[cfg(test)]
+#[path = "../test/maelstrom/assignments.rs"]
 mod tests;
 
 /// The leader of the first shard of the default namespace in `assignments`,

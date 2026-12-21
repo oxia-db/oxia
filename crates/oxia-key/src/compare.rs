@@ -377,4 +377,5 @@ impl PrefixRanges {
 }
 
 #[cfg(test)]
+#[path = "test/compare.rs"]
 mod tests;

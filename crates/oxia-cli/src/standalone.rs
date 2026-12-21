@@ -184,4 +184,5 @@ fn parse_key_sorting(value: &str) -> Option<KeySortingType> {
 }
 
 #[cfg(test)]
+#[path = "test/standalone.rs"]
 mod tests;

@@ -122,4 +122,5 @@ impl RecentEntries {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/recent_entries.rs"]
 pub mod tests;

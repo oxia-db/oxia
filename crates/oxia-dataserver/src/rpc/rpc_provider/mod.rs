@@ -28,4 +28,5 @@ pub use rpc_provider::{
 };
 
 #[cfg(test)]
+#[path = "../../test/rpc/rpc_provider/mod.rs"]
 pub(crate) mod tests;

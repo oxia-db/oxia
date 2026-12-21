@@ -182,4 +182,5 @@ impl From<FollowerError> for Status {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/follow/follower_controller/error.rs"]
 mod tests;

@@ -89,4 +89,5 @@ pub async fn read_checkpoint<F: Fs>(env: &StoreEnv<F>, path: &Path) -> Result<(i
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/checkpoint.rs"]
 pub mod tests;

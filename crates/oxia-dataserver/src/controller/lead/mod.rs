@@ -40,4 +40,5 @@ pub use self::secondary_indexes::{
 };
 
 #[cfg(test)]
+#[path = "../../test/controller/lead.rs"]
 mod tests;

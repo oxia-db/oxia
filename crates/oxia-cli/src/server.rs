@@ -375,4 +375,5 @@ pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
 }
 
 #[cfg(test)]
+#[path = "test/server.rs"]
 mod tests;

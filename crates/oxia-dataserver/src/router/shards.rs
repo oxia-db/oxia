@@ -47,6 +47,7 @@ use super::stream::{CoreId, ShardEnd};
 use super::table::{ToControl, Update};
 
 #[cfg(test)]
+#[path = "../test/router/shards.rs"]
 mod tests;
 
 /// A shard, as the router sees it: what serves the calls to it.

@@ -30,4 +30,5 @@ mod follower_cursor;
 pub use self::follower_cursor::{CursorError, FollowerCursor, HOLD_BACK_COMMIT_ADVERTISEMENT};
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/follower_cursor/mod.rs"]
 mod tests;

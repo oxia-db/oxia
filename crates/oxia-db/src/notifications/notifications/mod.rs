@@ -45,4 +45,5 @@ pub(crate) use self::tracker::Tracker;
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "../../test/notifications/notifications.rs"]
 pub mod tests;

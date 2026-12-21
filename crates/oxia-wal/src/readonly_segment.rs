@@ -212,4 +212,5 @@ impl<F: Fs> ReadOnlySegment<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
+#[path = "test/readonly_segment.rs"]
 pub mod tests;
