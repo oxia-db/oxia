@@ -237,6 +237,26 @@ fn test_tls_options_try_into_client_tls_conf_invalid_version() {
     assert!(error.to_string().contains("below TLS 1.2"), "{error}");
 }
 
+/// Only TLS 1.2, with cipher suites that keep none of TLS 1.2's: rustls
+/// refuses the configuration, where Go fails each handshake.
+#[test]
+fn test_tls_options_try_into_tls_conf_refuses_tls12_without_its_cipher_suites() {
+    const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
+    let dir = TempDir::new("tls12-without-suites");
+    let options = TlsOptions {
+        min_version: VERSION_TLS12,
+        max_version: VERSION_TLS12,
+        cipher_suites: vec![TLS_AES_128_GCM_SHA256],
+        ..dir.key_pair("server")
+    };
+
+    let client = options.try_into_client_tls_conf().unwrap_err();
+    let server = options.try_into_server_tls_conf().unwrap_err();
+
+    assert!(matches!(client, TlsError::Rustls(_)), "{client}");
+    assert!(matches!(server, TlsError::Rustls(_)), "{server}");
+}
+
 #[test]
 fn test_tls_options_try_into_client_tls_conf_missing_trusted_ca_file() {
     let dir = TempDir::new("client-missing-ca");
