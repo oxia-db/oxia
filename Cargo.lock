@@ -1930,6 +1930,11 @@ dependencies = [
 [[package]]
 name = "oxia-compat"
 version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "oxia-proto",
+ "oxia-rt",
+]
 
 [[package]]
 name = "oxia-config"
@@ -2153,7 +2158,6 @@ dependencies = [
  "buffa",
  "buffa-build",
  "buffa-types",
- "oxia-rt",
  "protox",
 ]
 

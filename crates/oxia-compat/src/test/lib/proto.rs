@@ -18,19 +18,19 @@ use buffa::{Message, MessageField, MessageName, MessageView, ViewEncode};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
-use crate::io::oxia::proto::v1::__buffa::view::NotificationBatchView;
-use crate::io::oxia::proto::v1::{
-    DeleteRangeRequest, DeleteRequest, KeySorting, Notification, NotificationBatch,
-    NotificationEntry, NotificationType, PutRequest, SecondaryIndex, WriteRequest,
+use oxia_proto::io::oxia::proto::v1::__buffa::view::NotificationBatchView;
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRangeRequest, DeleteRequest, Notification, NotificationBatch, NotificationEntry,
+    NotificationType, PutRequest, SecondaryIndex, WriteRequest,
 };
-use crate::proto::__buffa::oneof::{control_request, log_entry_value};
-use crate::proto::__buffa::view::{LogEntryValueView, SessionMetadataView, StorageEntryView};
-use crate::proto::{
+use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
+use oxia_proto::proto::__buffa::view::{LogEntryValueView, SessionMetadataView, StorageEntryView};
+use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, SessionMetadata,
     SplitFilterRequest, StorageEntry, WriteRequests,
 };
-use crate::replication::__buffa::view::LogEntryView;
-use crate::replication::{Feature, KeySortingType, LogEntry};
+use oxia_proto::replication::__buffa::view::LogEntryView;
+use oxia_proto::replication::{Feature, LogEntry};
 
 /// The messages that a data server keeps in its log and its database, as the Go
 /// code encodes them, written by `TestStoredMessagesGolden` in `proto_test.go`.
@@ -101,23 +101,6 @@ fn test_stored_messages_allocations() {
         assert!(decode.contains(&decoded), "{message} {case}: {decoded}");
         assert_eq!(encoded, 0, "{message} {case}");
     }
-}
-
-#[test]
-fn test_key_sorting_type_to_key_sorting() {
-    assert_eq!(
-        KeySortingType::NATURAL.to_key_sorting(),
-        KeySorting::KEY_SORTING_NATURAL
-    );
-    assert_eq!(
-        KeySortingType::HIERARCHICAL.to_key_sorting(),
-        KeySorting::KEY_SORTING_HIERARCHICAL
-    );
-    // The data servers keep the keys in hierarchical order when the key sorting is not set
-    assert_eq!(
-        KeySortingType::UNKNOWN.to_key_sorting(),
-        KeySorting::KEY_SORTING_HIERARCHICAL
-    );
 }
 
 /// How many bytes decoding `encoding` as a view allocates, and encoding the

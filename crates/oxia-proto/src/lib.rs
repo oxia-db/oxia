@@ -33,12 +33,3 @@ mod generated {
 pub use generated::*;
 
 mod metadata_ext;
-
-#[cfg(test)]
-#[path = "test/lib.rs"]
-mod tests;
-
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-// oxia-rt is a dev-dependency of this crate only.
-#[cfg(test)]
-oxia_rt::test_global_allocator!();

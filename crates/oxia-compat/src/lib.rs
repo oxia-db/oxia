@@ -19,3 +19,12 @@
 //! parity with Go, such as a codec against Go's golden files, stay beside the
 //! module, as its unit tests. Plain tests, without the simulation, which runs
 //! the black-box scenarios of oxia-integration.
+
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+mod tests;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+// oxia-rt is a dev-dependency of this crate only.
+#[cfg(test)]
+oxia_rt::test_global_allocator!();
