@@ -114,3 +114,6 @@ fn rpc_type(call_type: CallType) -> RpcType {
         _ => RpcType::Unary,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -14,7 +14,9 @@
 
 use std::ffi::OsString;
 
-use super::can_use_proxy;
+use grpc_compio::client::Endpoint;
+
+use super::{can_use_proxy, connect_as_go};
 
 #[test]
 fn test_can_use_proxy_as_go() {
@@ -48,4 +50,34 @@ fn test_can_use_proxy_as_go() {
     // Go takes a variable without a value for one that isn't set
     let empty = |name: &str| (name == "HTTPS_PROXY").then(OsString::new);
     assert!(!can_use_proxy("oxia-0.oxia-svc", empty));
+}
+
+/// With `HTTPS_PROXY` set, an endpoint of a remote host keeps the proxy of
+/// the environment, and one of a local host connects directly. The test runs
+/// in a process of its own, with the proxy in its environment.
+#[test]
+fn test_connect_as_go_turns_the_proxy_off_where_go_does() {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let proxy = |uri: &'static str| {
+            let endpoint = connect_as_go(Endpoint::from_static(uri));
+            format!("{endpoint:?}")
+        };
+
+        assert!(proxy("http://oxia-0.oxia-svc:6648").contains("proxy: Env"));
+        assert!(proxy("http://127.0.0.1:6648").contains("proxy: Off"));
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::test_connect_as_go_turns_the_proxy_off_where_go_does");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact"])
+        .env(CHILD, "1")
+        .env("HTTPS_PROXY", "http://proxy.example:3128")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
 }

@@ -84,7 +84,8 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
 /// A call over TCP has the `:authority` that the client sent, as it sent it:
 /// a short name, an IP or another port isn't rewritten, so the public port
 /// checks the authority that the client dialed, as grpc-go does. A request
-/// without one, as a proxy of HTTP/1.1 forwards it, has its `host`.
+/// without one, as a proxy of HTTP/1.1 forwards it, has its `host`, and none
+/// once the headers are taken.
 #[test]
 fn test_grpc_server_start_gives_the_authority_as_the_client_sent_it() {
     simulate(|runtime| async move {
@@ -119,7 +120,7 @@ fn test_grpc_server_start_gives_the_authority_as_the_client_sent_it() {
             seen.extend([
                 format!(r#"Some("{authority}") Some("v") Some(true)"#),
                 "Some(127.0.0.1)".to_owned(),
-                r#"taken Some("v"), 0 left"#.to_owned(),
+                format!(r#"taken Some("v"), 0 left, Some("{authority}")"#),
             ]);
         }
         for host in [&b"h:1"[..], b"h\xff:1"] {
@@ -134,7 +135,7 @@ fn test_grpc_server_start_gives_the_authority_as_the_client_sent_it() {
         seen.extend(
             [r#"Some("h:1") None None"#, "None None None"]
                 .into_iter()
-                .flat_map(|head| [head, "Some(127.0.0.1)", "taken None, 0 left"])
+                .flat_map(|head| [head, "Some(127.0.0.1)", "taken None, 0 left, None"])
                 .map(str::to_owned),
         );
         assert_eq!(service.events(), seen);
