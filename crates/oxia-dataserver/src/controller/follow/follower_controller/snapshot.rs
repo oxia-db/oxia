@@ -18,7 +18,7 @@ use std::time::Duration;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio_sim_buggify::buggify;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Feature, ServingStatus, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
@@ -26,11 +26,11 @@ use roble::Fs;
 use super::database::{close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use super::follower_controller::{FollowerController, HOLD_SNAPSHOT_RESPONSE};
-use crate::db::{
+use crate::router::stream::{ShardEnd, ToShard};
+use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };
-use crate::router::stream::{ShardEnd, ToShard};
-use crate::wal::INVALID_OFFSET;
+use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static> FollowerController<F> {
     /// Installs the snapshot that a leader sends on `stream`, as Go's

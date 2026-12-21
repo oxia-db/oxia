@@ -21,17 +21,17 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_common::metric::LatencyHistogram;
+use oxia_metrics::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
 use super::follower_controller::FollowerError;
-use crate::db::INVALID_TERM;
 use crate::router::stream::{ShardEnd, ToShard};
-use crate::wal::Wal;
+use oxia_db::INVALID_TERM;
+use oxia_wal::Wal;
 
 /// The request messages that a replication stream has in flight, which the
 /// router reads ahead of the appends.
@@ -339,4 +339,5 @@ pub(super) async fn unless_canceled<T>(
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/follow/log_synchronizer.rs"]
 mod tests;

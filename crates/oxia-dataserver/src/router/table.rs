@@ -41,6 +41,7 @@ use super::inbox::{Sender, ToCore};
 use super::stream::CoreId;
 
 #[cfg(test)]
+#[path = "../test/router/table.rs"]
 mod tests;
 
 /// What a core sends to the control thread.

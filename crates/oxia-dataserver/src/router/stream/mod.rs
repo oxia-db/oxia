@@ -52,4 +52,5 @@ pub use self::stream::{
 };
 
 #[cfg(test)]
+#[path = "../../test/router/stream/mod.rs"]
 mod tests;

@@ -12,13 +12,13 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-common`, `rpc` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
 | Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver` |
 | Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3). | `oxia-dataserver` |
-| Log | The shard's write-ahead log (§4). | `oxia-dataserver`, `wal` |
-| Database | The shard's records, on roble (§5). | `oxia-dataserver`, `db` |
-| Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-runtime`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
+| Log | The shard's write-ahead log (§4). | `oxia-wal` |
+| Database | The shard's records, on roble (§5). | `oxia-db` |
+| Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The crates are in the [implementation plan](implementation-plan.md) §2.
 
@@ -374,7 +374,7 @@ user of it (D3).
   metrics. nanometer, which Oxia and roble record their metrics with, keeps one
   registry for the process, and exports a metric through the first provider in the
   process that it was created with, so the metrics are the process's, as Go's global
-  meter provider has them: `oxia_common::metric` records them through one provider,
+  meter provider has them: `oxia_metrics` records them through one provider,
   whose text format gives the series of every server together. A registry per
   provider is nanometer's to add. The Go tests that start three data servers in one
   process become Rust tests the same way, and so does the simulation.
@@ -388,7 +388,7 @@ user of it (D3).
   page size: on arm64 Linux, `.cargo/config.toml` sets 64 KiB pages, which also
   runs on 4 and 16 KiB kernels. The tests of the data path's crates run on jemalloc
   too, and check that the data path allocates nothing (D39) with jemalloc's counter
-  of the bytes that each thread allocates (`oxia_runtime::allocation`); on the
+  of the bytes that each thread allocates (`oxia_rt::allocation`); on the
   other targets, they are left out.
 - **The network is optional.** A server can be started with no listener, for a host
   that only calls it directly.

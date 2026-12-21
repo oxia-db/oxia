@@ -14,18 +14,19 @@
 
 //! Write and WriteStream.
 
+use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public_rpc_server::{cancelled, decode_error, request, respond};
+use super::public_rpc_server::{cancelled, complain, decode_error, request, respond};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -41,7 +42,10 @@ pub(super) async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
     validate_keys(&request)?;
-    let response = leader.write(request).await?;
+    let response = leader
+        .write(request)
+        .await
+        .map_err(|error| complain("Failed to perform write operation", error))?;
     respond(stream, response.encode_to_vec()).await
 }
 
@@ -62,13 +66,18 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
             };
             let message = match frame {
                 ToShard::Message(message) => message,
-                ToShard::HalfClose => return Ok(()),
+                ToShard::HalfClose => break,
                 ToShard::Cancel => return Err(cancelled()),
             };
             let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
             validate_keys(&request)?;
             slot.send(leader.propose_write(request).await?);
         }
+        // The stream ends with the last response, unless its client cancels it
+        // first
+        drop(pending);
+        while stream.next().await != ToShard::Cancel {}
+        Err::<Infallible, Status>(cancelled())
     };
     let sending = async {
         while let Some(written) = responses.recv().await {
@@ -81,11 +90,9 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok::<(), Status>(())
     };
     let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
-    let mut received = false;
     let streaming = poll_fn(|cx| {
-        if !received && let Poll::Ready(result) = receiving.as_mut().poll(cx) {
-            result?;
-            received = true;
+        if let Poll::Ready(Err(status)) = receiving.as_mut().poll(cx) {
+            return Poll::Ready(Err(status));
         }
         sending.as_mut().poll(cx)
     });
@@ -95,6 +102,7 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .until_closed(streaming)
         .await
         .map_err(|_| Status::from(LeaderError::NotLeader))?
+        .map_err(|error| complain("Failed to perform write operation", error))
 }
 
 /// A slot of `pending` for the next write of `stream`, taken before the
@@ -165,4 +173,5 @@ fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
 }
 
 #[cfg(test)]
+#[path = "../test/public_rpc_server/writes.rs"]
 mod tests;

@@ -483,6 +483,84 @@ func TestDB_NotificationsDeleteRange(t *testing.T) {
 	assert.NoError(t, factory.Close())
 }
 
+// A batch notifies each key once, with its last operation. A put is notified
+// with the type of the version that it wrote: KEY_CREATED for a record that has
+// never been modified, KEY_MODIFIED otherwise, whatever the key held before the
+// batch. A range delete is notified under its start key.
+func TestDB_NotificationsTypeOfTheNotifiedVersion(t *testing.T) {
+	factory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
+	assert.NoError(t, err)
+	db, err := NewDB(constant.DefaultNamespace, 1, factory, proto.KeySortingType_NATURAL, 1*time.Hour, time2.SystemClock)
+	assert.NoError(t, err)
+	db.EnableFeature(proto.Feature_FEATURE_ORDERED_WRITES)
+
+	write := func(offset int64, request *proto.WriteRequest) (*proto.WriteResponse, []*proto.NotificationEntry) {
+		res, err := db.ProcessWrite(request, offset, now(), NoOpCallback)
+		require.NoError(t, err)
+		notifications, err := readNotifications(context.Background(), db, offset)
+		require.NoError(t, err)
+		require.Len(t, notifications, 1)
+		return res, notifications[0].Notifications
+	}
+	assertNotification := func(entry *proto.NotificationEntry, key string, nType proto.NotificationType,
+		versionId *int64) {
+		t.Helper()
+		assert.Equal(t, key, entry.GetKey())
+		assert.Equal(t, nType, entry.Value.Type)
+		assert.Equal(t, versionId, entry.Value.VersionId)
+	}
+
+	// Two puts of a new key: the last one modified the record that the first
+	// one created
+	res, entries := write(0, &proto.WriteRequest{Puts: []*proto.PutRequest{
+		{Key: "k", Value: []byte("0")},
+		{Key: "k", Value: []byte("1")},
+	}})
+	require.Len(t, entries, 1)
+	assertNotification(entries[0], "k", proto.NotificationType_KEY_MODIFIED, &res.Puts[1].Version.VersionId)
+
+	// A delete, then a put of the key: the put created a new record
+	res, entries = write(1, &proto.WriteRequest{
+		Deletes: []*proto.DeleteRequest{{Key: "k", OpIndex: 0}},
+		Puts:    []*proto.PutRequest{{Key: "k", Value: []byte("2"), OpIndex: 1}},
+	})
+	require.Len(t, entries, 1)
+	assertNotification(entries[0], "k", proto.NotificationType_KEY_CREATED, &res.Puts[0].Version.VersionId)
+
+	// A put of a new key, then its delete
+	_, entries = write(2, &proto.WriteRequest{
+		Puts:    []*proto.PutRequest{{Key: "n", Value: []byte("0"), OpIndex: 0}},
+		Deletes: []*proto.DeleteRequest{{Key: "n", OpIndex: 1}},
+	})
+	require.Len(t, entries, 1)
+	assertNotification(entries[0], "n", proto.NotificationType_KEY_DELETED, nil)
+
+	// A put of a key, then a range delete from it, and a put of another key
+	// that the range covered
+	res, entries = write(3, &proto.WriteRequest{
+		Puts: []*proto.PutRequest{
+			{Key: "r", Value: []byte("0"), OpIndex: 0},
+			{Key: "r/1", Value: []byte("0"), OpIndex: 2},
+		},
+		DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "r", EndExclusive: "s", OpIndex: 1}},
+	})
+	require.Len(t, entries, 2)
+	assertNotification(entries[0], "r", proto.NotificationType_KEY_RANGE_DELETED, nil)
+	assert.Equal(t, "s", entries[0].Value.GetKeyRangeLast())
+	assertNotification(entries[1], "r/1", proto.NotificationType_KEY_CREATED, &res.Puts[1].Version.VersionId)
+
+	// A range delete, then a put of its start key
+	res, entries = write(4, &proto.WriteRequest{
+		DeleteRanges: []*proto.DeleteRangeRequest{{StartInclusive: "r", EndExclusive: "s", OpIndex: 0}},
+		Puts:         []*proto.PutRequest{{Key: "r", Value: []byte("1"), OpIndex: 1}},
+	})
+	require.Len(t, entries, 1)
+	assertNotification(entries[0], "r", proto.NotificationType_KEY_CREATED, &res.Puts[0].Version.VersionId)
+
+	assert.NoError(t, db.Close())
+	assert.NoError(t, factory.Close())
+}
+
 // The notification records are not storage entries. Without the feature, a
 // delete range that covers them rejects the whole write request, where some
 // are left. With it, a range over the internal keys deletes them.

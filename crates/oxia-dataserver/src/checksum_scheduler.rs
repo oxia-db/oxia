@@ -20,13 +20,14 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use oxia_proto::replication::Feature;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::controller::shards_director::ShardsDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 #[cfg(test)]
+#[path = "test/checksum_scheduler.rs"]
 mod tests;
 
 pub(crate) struct ChecksumScheduler<F: Fs, R> {

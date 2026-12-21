@@ -17,7 +17,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::{io, thread};
 
-use oxia_runtime::panic_message;
+use oxia_rt::panic_message;
 
 use super::error::ThreadError;
 

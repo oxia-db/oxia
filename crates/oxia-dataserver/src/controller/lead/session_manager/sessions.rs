@@ -17,22 +17,22 @@
 use std::cell::RefCell;
 
 use buffa::Message;
-use oxia_common::metric::KeyValue;
+use oxia_metrics::KeyValue;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
     DeleteRequest, PutRequest, WriteRequest,
 };
 use oxia_proto::proto::SessionMetadata;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Notify;
 
 use crate::rpc::rpc_provider::ReplicationRpc;
 
-use super::keys::session_key;
 use super::manager::{SessionError, SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use oxia_db::session_keys::session_key;
 
 /// The session manager of a term, as Go's `sessionManager` is to its leader:
 /// the [`SessionManager`], with the clock of its deadlines and the nudge of
@@ -178,4 +178,5 @@ impl Sessions {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/sessions.rs"]
 mod tests;

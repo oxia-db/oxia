@@ -17,7 +17,7 @@
 //! ([routing](../../../../../docs/rust/3-routing.md) §3).
 
 use buffa::{DecodeError, Message, MessageName};
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthListRequest};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, GetSequenceUpdatesRequest, ListRequest,
@@ -358,4 +358,5 @@ static HEALTH: [Method; 3] = [
 ];
 
 #[cfg(test)]
+#[path = "../test/router/method.rs"]
 mod tests;

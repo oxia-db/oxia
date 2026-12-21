@@ -21,16 +21,12 @@ use std::sync::mpsc;
 use std::task::Poll;
 use std::{io, iter, thread};
 
-use oxia_common::rpc::auth::oidc::http::HttpClient;
-use oxia_common::rpc::auth::{
-    AuthOptions, ProviderError, SendProvider, new_authentication_provider,
-};
-use oxia_common::rpc::grpc_server;
-use oxia_runtime::Runtime;
+use oxia_auth::oidc::http::HttpClient;
+use oxia_auth::{AuthOptions, ProviderError, SendProvider, new_authentication_provider};
+use oxia_rt::Runtime;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use crate::db::kvstore;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
@@ -38,6 +34,7 @@ use crate::router::no_shard::serve_coordinator;
 use crate::router::shards::Shard;
 use crate::router::stream::CoreId;
 use crate::router::table::{ShardTable, ToControl};
+use oxia_db::kvstore;
 
 use super::core_parts::{Factory, NewShards};
 use super::core_task::{Core, Ports, TcpPorts, spawn_core};
@@ -156,13 +153,13 @@ impl Running {
             None => {
                 let tls = internal.tls.try_into_server_tls_conf()?;
                 let auth = providers(runtime, &internal.auth, count.get()).await?;
-                let sockets = grpc_server::bind("internal", &internal.bind_address, count).await?;
+                let sockets = oxia_http::bind("internal", &internal.bind_address, count).await?;
                 (tls, auth, sockets.into_iter().map(Some).collect::<Vec<_>>())
             }
         };
         let public_tls = public.tls.try_into_server_tls_conf()?;
         let public_auth = providers(runtime, &public.auth, count.get()).await?;
-        let public = grpc_server::bind("public", &public.bind_address, count).await?;
+        let public = oxia_http::bind("public", &public.bind_address, count).await?;
         let public_port = port(&public);
         let internal_port = internal[0].as_ref().map_or(0, |socket| {
             let address = socket.local_addr();
@@ -436,7 +433,7 @@ async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>, 
     questions.run(|letter| table.take(letter)).await;
 }
 
-/// The port that `sockets` listen on, which [`grpc_server::bind`] bound for
+/// The port that `sockets` listen on, which [`oxia_http::bind`] bound for
 /// one address.
 fn port(sockets: &[TcpListener]) -> u16 {
     let address = sockets[0].local_addr();

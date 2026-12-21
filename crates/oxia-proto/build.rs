@@ -23,11 +23,12 @@ use protox::prost::Message;
 use protox::prost_reflect::prost_types::DescriptorProto;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 
-/// The files of `common/proto`.
-const FILES: [&str; 6] = [
+/// The files of `common/proto` that declare messages. `compat/client_grpc_sn.proto`
+/// declares only a service, on the messages of `client.proto`, which the router
+/// serves by its name.
+const FILES: [&str; 5] = [
     "admin.proto",
     "client.proto",
-    "compat/client_grpc_sn.proto",
     "metadata.proto",
     "replication.proto",
     "storage.proto",
@@ -49,12 +50,7 @@ const GRPC_PROTO: [&str; 1] = ["grpc/health/v1/health.proto"];
 /// either, so that a key can be any bytes. The coordinator's files keep their
 /// strings: `metadata.proto`, whose documents are stored with protobuf's JSON
 /// mapping, in which bytes are base64, and `admin.proto`, its service.
-const STRINGS_AS_BYTES: [&str; 4] = [
-    "client.proto",
-    "compat/client_grpc_sn.proto",
-    "replication.proto",
-    "storage.proto",
-];
+const STRINGS_AS_BYTES: [&str; 3] = ["client.proto", "replication.proto", "storage.proto"];
 
 fn main() {
     let manifest_dir =
@@ -92,6 +88,11 @@ fn main() {
         // An owned oneof holds its message inline rather than in a box, which
         // is one allocation fewer to build or decode it. Views keep the box.
         .unbox_oneof()
+        // A map field is a BTreeMap, not buffa's default HashMap, whose hasher
+        // is seeded at random for each map: it encodes, and iterates, in the
+        // order of its keys on every run, so that a seed of the simulation
+        // replays
+        .map_type(buffa_build::MapRepr::BTreeMap)
         .include_file("protos.rs")
         .compile()
         .expect("buffa generates the messages");

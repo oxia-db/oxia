@@ -18,12 +18,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_common::constant::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT, ProtocolError};
-use oxia_common::metric::{
-    Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter,
-};
-use oxia_common::rpc::grpc;
-use oxia_runtime::Instant;
+use crate::controller::lead::session_manager::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
+use oxia_error::ProtocolError;
+use oxia_metrics::{Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter};
+use oxia_rt::Instant;
 
 use super::read::StoredSessions;
 use crate::controller::lead::session::Session;
@@ -50,7 +48,7 @@ pub enum SessionError {
 
 /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
 /// and the reason of its protocol error, with its own text.
-impl From<SessionError> for grpc::Status {
+impl From<SessionError> for oxia_error::Status {
     fn from(error: SessionError) -> Self {
         let protocol = match error {
             SessionError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
@@ -208,4 +206,5 @@ impl SessionManager {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/manager.rs"]
 mod tests;

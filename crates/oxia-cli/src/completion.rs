@@ -34,4 +34,5 @@ impl Cmd {
 }
 
 #[cfg(test)]
+#[path = "test/completion.rs"]
 mod tests;

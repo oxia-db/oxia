@@ -17,16 +17,14 @@ use std::iter;
 use std::net::TcpListener;
 use std::rc::Rc;
 
-use oxia_common::rpc::connection::Dialer;
-use oxia_common::rpc::grpc_server;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use crate::db::kvstore;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_db::kvstore;
 
 use super::control::Running;
 use super::core_parts::{Assignments, CoreParts, InstanceId, director_parts};
@@ -49,9 +47,6 @@ pub trait Host {
 
     /// The server's disk.
     fn fs(&self) -> Self::Fs;
-
-    /// What the leaders of the server's shards reach their followers through.
-    fn dialer(&self) -> Rc<dyn Dialer>;
 
     /// The runtime of one more thread of the server: the control thread's,
     /// then each core's.
@@ -96,8 +91,7 @@ impl Server {
     /// Starts a data server with `options` on `host`, as [`try_new`](Self::try_new)
     /// does on threads of its own, and returns once every core serves: its
     /// control thread and its cores run as tasks of the host's runtimes, on
-    /// the host's disk, its ports on the host's listeners, and its leaders
-    /// reach their followers through the host's dialer. It serves no metrics:
+    /// the host's disk, and its ports on the host's listeners. It serves no metrics:
     /// they are the process's, which the host gathers.
     ///
     /// # Errors
@@ -132,8 +126,8 @@ impl Server {
             .map_err(StartError::Snapshots)?;
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
-        let internal = grpc_server::bind("internal", &internal.bind_address, count).await?;
-        let public = grpc_server::bind("public", &public.bind_address, count).await?;
+        let internal = oxia_http::bind("internal", &internal.bind_address, count).await?;
+        let public = oxia_http::bind("public", &public.bind_address, count).await?;
         let port = |sockets: &[TcpListener]| {
             let address = sockets[0].local_addr();
             address.expect("a bound socket has an address").port()
@@ -141,36 +135,29 @@ impl Server {
         let (public_port, internal_port) = (port(&public), port(&internal));
         let storage = options.storage.clone();
         let checksum_interval = options.scheduler.checksum.interval.to_duration();
-        let dialer = host.dialer();
         let parts = iter::zip(public, internal).map(move |(public, internal)| {
-            let (fs, storage, tls, dialer) = (
-                fs.clone(),
-                storage.clone(),
-                replication_tls.clone(),
-                Rc::clone(&dialer),
-            );
-            let factory = move |runtime: &Runtime,
-                                instance_id: &InstanceId,
-                                assignments: &Assignments| {
-                let instance_id = Rc::clone(instance_id);
-                let instance_id = move || instance_id.get().cloned().unwrap_or_default();
-                let rpc = ReplicationRpcProvider::new(runtime.clone(), tls, dialer, instance_id);
-                let cores = count.get();
-                let (new_shard, close) = director_parts(
-                    runtime,
-                    &fs,
-                    &storage,
-                    cores,
-                    checksum_interval,
-                    rpc,
-                    assignments,
-                );
-                CoreParts {
-                    new_shard,
-                    close,
-                    lead: None,
-                }
-            };
+            let (fs, storage, tls) = (fs.clone(), storage.clone(), replication_tls.clone());
+            let factory =
+                move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
+                    let instance_id = Rc::clone(instance_id);
+                    let instance_id = move || instance_id.get().cloned().unwrap_or_default();
+                    let rpc = ReplicationRpcProvider::new(runtime.clone(), tls, instance_id);
+                    let cores = count.get();
+                    let (new_shard, close) = director_parts(
+                        runtime,
+                        &fs,
+                        &storage,
+                        cores,
+                        checksum_interval,
+                        rpc,
+                        assignments,
+                    );
+                    CoreParts {
+                        new_shard,
+                        close,
+                        lead: None,
+                    }
+                };
             let ports = TcpPorts {
                 public,
                 public_tls: None,

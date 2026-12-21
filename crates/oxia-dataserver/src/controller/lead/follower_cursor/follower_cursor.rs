@@ -21,17 +21,18 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
-use oxia_common::constant::{
-    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, ProtocolError,
-};
-use oxia_common::metric::{
+use oxia_backoff::backoff::new_back_off;
+use oxia_error::ProtocolError;
+use oxia_error::Status;
+use oxia_metrics::{
     Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
-use oxia_common::rpc::grpc::Status;
-use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rpc::grpc::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -39,9 +40,9 @@ use super::cursor::Cursor;
 use crate::controller::lead::quorum_ack_tracker::{
     CursorAcker, QuorumAckError, QuorumAckTracker, new_no_op_cursor_acker,
 };
-use crate::db::{Db, DbError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
-use crate::wal::{Wal, WalError};
+use oxia_db::{Db, DbError};
+use oxia_wal::{Wal, WalError};
 
 /// The failpoint, compio-sim's `buggify!`, that holds back, for the [`Duration`]
 /// that a test forces, the advertisement of a
@@ -437,4 +438,5 @@ impl CursorError {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/follower_cursor/follower_cursor.rs"]
 mod tests;

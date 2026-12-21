@@ -19,8 +19,8 @@ use std::iter;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use oxia_common::metric::SyncGauge;
-use oxia_common::quorum::majority;
+use crate::quorum::majority;
+use oxia_metrics::SyncGauge;
 
 use crate::controller::lead::bitset::BitSet;
 

@@ -18,18 +18,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
-use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
-use oxia_runtime::Runtime;
+use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
 use super::shard_director::{Controller, ShardDirector};
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::db::kvstore;
 use crate::router::shards::Entry;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal;
+use oxia_db::kvstore;
+use oxia_wal as wal;
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their

@@ -39,6 +39,7 @@ use super::table::Update;
 use crate::assignment::Assignments;
 
 #[cfg(test)]
+#[path = "../test/router/inbox.rs"]
 mod tests;
 
 /// What comes into the inbox of a core.

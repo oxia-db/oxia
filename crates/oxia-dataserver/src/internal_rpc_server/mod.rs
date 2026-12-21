@@ -19,6 +19,7 @@
 mod internal_rpc_server;
 
 #[cfg(test)]
+#[path = "../test/internal_rpc_server/mod.rs"]
 mod tests;
 
 pub(crate) use internal_rpc_server::serve;

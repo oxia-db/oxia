@@ -20,8 +20,8 @@ use std::pin::pin;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use roble::Fs;
 
 use super::notifications::{get_notifications, get_sequence_updates};
@@ -67,11 +67,10 @@ pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The status of `error`, which is logged, as Go's `complain`: not at all
 /// for a call that its client cancelled, and at debug level for the
 /// failures that redirect the client to another node.
-pub(super) fn complain(message: &str, error: LeaderError) -> Status {
-    let cancelled = matches!(error, LeaderError::Cancelled);
-    let status = Status::from(error);
+pub(super) fn complain(message: &str, error: impl Into<Status>) -> Status {
+    let status = error.into();
     match ProtocolError::from_status(&status) {
-        _ if cancelled => {}
+        _ if status.code() == Code::Canceled => {}
         Some(ProtocolError::NodeIsNotLeader | ProtocolError::ResourceUnavailable) => {
             tracing::debug!(error = %status.message(), "{message}");
         }
@@ -141,4 +140,5 @@ pub(crate) fn ok() -> Status {
 }
 
 #[cfg(test)]
+#[path = "../test/public_rpc_server/public_rpc_server.rs"]
 mod tests;

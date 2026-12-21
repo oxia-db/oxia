@@ -22,17 +22,18 @@
 //! tells them from its copy of the assignments, which both come to.
 
 use buffa::Message;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, Responses};
+use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
+use oxia_rpc::grpc_server::{Call, Responses};
 
 use super::method::{Method, decode_status};
 use crate::assignment::ShardAssignmentsDispatcher;
 
 #[cfg(test)]
+#[path = "../test/router/health.rs"]
 mod tests;
 
 /// The full name of the health service.
@@ -48,7 +49,7 @@ pub(super) async fn serve(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    mut call: Call<'_>,
+    mut call: Call,
 ) -> Result<(), Status> {
     let response = match method.name {
         "Watch" => return watch(message, assignments, &mut call.responses).await,
@@ -98,7 +99,7 @@ fn list(
 async fn watch(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    responses: &mut Responses<'_>,
+    responses: &mut Responses,
 ) -> Result<(), Status> {
     let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
     let mut sent = None;

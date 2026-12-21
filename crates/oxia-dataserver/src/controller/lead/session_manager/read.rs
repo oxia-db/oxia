@@ -17,15 +17,15 @@
 use std::collections::{HashMap, HashSet};
 
 use buffa::MessageView;
-use oxia_common::url::path_unescape;
+use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, ListRequestView};
 use oxia_proto::proto::SessionMetadataView;
 use roble::Fs;
 
-use crate::db::kvstore::GetBuf;
-use crate::db::{self, Db, decode_entry};
+use oxia_db::kvstore::GetBuf;
+use oxia_db::{self as db, Db, decode_entry};
 
-use super::keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
+use oxia_db::session_keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
 
 /// What a new leader reads of the sessions, with [`read_sessions`].
 #[derive(Debug, Default)]
@@ -149,4 +149,5 @@ async fn read_orphaned_records<F: Fs>(
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/read.rs"]
 mod tests;

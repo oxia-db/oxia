@@ -45,7 +45,7 @@ import re
 import subprocess
 import sys
 
-LEDGER = "tests/compat/ledger.toml"
+LEDGER = "crates/oxia-compat/ledger.toml"
 
 TABLE = re.compile(r'\["([^"]+)"\]')
 ENTRY = re.compile(r'(\w+) = \{ (ported|not_applicable) = "([^"\\]+)" \}')

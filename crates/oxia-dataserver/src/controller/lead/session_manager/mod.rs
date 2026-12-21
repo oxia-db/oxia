@@ -26,17 +26,18 @@
 //! The manager records Go's metrics of the sessions: those created, closed
 //! and expired, and those live.
 
-mod keys;
 mod manager;
 mod read;
 mod sessions;
+mod timeouts;
 mod write;
 
 pub use self::manager::{SessionError, SessionManager, validate_session_timeout};
 pub use self::read::{StoredSessions, read_sessions};
 pub(super) use self::sessions::Sessions;
-pub(crate) use self::write::delete_shadow_key;
+pub use self::timeouts::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 pub(super) use self::write::{on_delete, on_put};
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/session_manager/mod.rs"]
 pub(crate) mod tests;

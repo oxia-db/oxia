@@ -27,7 +27,7 @@ use std::future::pending;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
-use oxia_common::constant::DEFAULT_NAMESPACE;
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, Feature, KeySortingType, NewTermOptions,
     NewTermOptionsView, NewTermRequest, NewTermRequestView,
@@ -38,6 +38,7 @@ use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
 
 #[cfg(test)]
+#[path = "test/standalone.rs"]
 mod tests;
 
 /// The features that a standalone server enables on its shards, as Go's: those

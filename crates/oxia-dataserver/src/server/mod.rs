@@ -52,4 +52,5 @@ pub use self::server::Server;
 pub(crate) use self::standalone_shards::{StandaloneShard, StandaloneShards};
 
 #[cfg(test)]
+#[path = "../test/server/mod.rs"]
 mod tests;

@@ -19,14 +19,14 @@ use std::task::Poll;
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
-use oxia_common::constant::ProtocolError;
-use oxia_common::feature;
-use oxia_common::rpc::grpc::{Code, Status};
-use oxia_common::rpc::grpc_server::{Call, Requests};
+use oxia_db::feature;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::{
     Feature, GetInfoRequest, GetInfoResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
 };
+use oxia_rpc::grpc_server::{Call, Requests};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -134,7 +134,7 @@ pub(in crate::router) async fn serve_public(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    call: Call<'_>,
+    call: Call,
 ) -> Result<(), Status> {
     if method.service == health::SERVICE {
         return health::serve(method, message, assignments, call).await;
@@ -149,7 +149,7 @@ pub(in crate::router) async fn serve_public(
 async fn get_shard_assignments(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    mut call: Call<'_>,
+    mut call: Call,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_status)?;
     tracing::debug!(
@@ -178,7 +178,7 @@ pub(in crate::router) async fn serve_internal(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
     coordinator: &Sender<CoordinatorRequest>,
-    mut call: Call<'_>,
+    mut call: Call,
 ) -> Result<(), Status> {
     if method.service == health::SERVICE {
         return health::serve(method, message, assignments, call).await;
@@ -204,7 +204,7 @@ pub(in crate::router) async fn serve_internal(
 async fn push_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
     coordinator: &Sender<CoordinatorRequest>,
-    requests: &mut Requests<'_>,
+    requests: &mut Requests,
 ) -> Result<(), Status> {
     tracing::info!("Received shard assignment request from coordinator");
     let mut closed = pin!(assignments.closed());

@@ -13,14 +13,14 @@
 // limitations under the License.
 
 use buffa::{DecodeError, MessageView};
-use oxia_common::crc::Checksum;
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use crate::db::{self, Db, UpdateCallback, filter_write_request_for_split};
+use oxia_db::{self as db, Db, UpdateCallback, filter_write_request_for_split};
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database
@@ -141,4 +141,5 @@ pub enum StateMachineError {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/statemachine/statemachine.rs"]
 pub(crate) mod tests;

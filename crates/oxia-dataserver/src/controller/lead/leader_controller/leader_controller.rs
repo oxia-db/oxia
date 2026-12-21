@@ -15,19 +15,19 @@
 //! The leader controller's state, and how it opens.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
-use oxia_common::compare::Encoder;
-use oxia_common::crc::Checksum;
-use oxia_common::metric::{
+use oxia_checksum::Checksum;
+use oxia_key::compare::Encoder;
+use oxia_metrics::{
     KeyValue, LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
 };
 use oxia_proto::replication::{EntryId, Feature, ServingStatus};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
@@ -38,9 +38,9 @@ use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
-use crate::db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{self, Wal};
+use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
+use oxia_wal::{self as wal, Wal};
 
 /// The failpoint, compio-sim's `buggify!`, that holds the apply of a committed
 /// entry, for the [`Duration`] that a test forces: a test closes the leader
@@ -157,12 +157,13 @@ pub(super) struct State {
     /// The head of the log when the shard started to lead the term, which the
     /// truncation of the followers compares theirs with.
     pub(super) leader_election_head_entry_id: EntryId,
-    /// The cursors of the followers of the term, by name.
-    pub(super) followers: HashMap<String, FollowerCursor>,
+    /// The cursors of the followers of the term, by name: the leader closes
+    /// them in this order.
+    pub(super) followers: BTreeMap<String, FollowerCursor>,
     /// The cursors of the observers of the term, such as the members of a
     /// split child, by the name of the observer and its shard, as Go's
-    /// `observers`.
-    pub(super) observers: HashMap<String, FollowerCursor>,
+    /// `observers`, closed in this order.
+    pub(super) observers: BTreeMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     pub(super) leading: Option<Leading>,
     /// Whether the leader refuses the new proposals, for a split, until a
@@ -246,8 +247,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 term_options,
                 replication_factor: 0,
                 leader_election_head_entry_id: invalid_entry_id(),
-                followers: HashMap::new(),
-                observers: HashMap::new(),
+                followers: BTreeMap::new(),
+                observers: BTreeMap::new(),
                 leading: None,
                 frozen: false,
             }),
@@ -343,4 +344,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/lead/leader_controller/leader_controller.rs"]
 mod tests;

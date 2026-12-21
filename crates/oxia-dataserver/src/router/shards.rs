@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use oxia_common::constant::ProtocolError;
+use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 
 use super::inbox::Sender;
@@ -47,6 +47,7 @@ use super::stream::{CoreId, ShardEnd};
 use super::table::{ToControl, Update};
 
 #[cfg(test)]
+#[path = "../test/router/shards.rs"]
 mod tests;
 
 /// A shard, as the router sees it: what serves the calls to it.

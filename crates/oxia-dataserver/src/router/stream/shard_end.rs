@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::{Code, Status};
 
 use super::stream::{
     Cancelled, CoreId, Open, Passed, ShardHalf, StreamId, Streams, ToCaller, ToShard, credit_of,
@@ -119,4 +119,5 @@ impl Drop for ShardEnd {
 }
 
 #[cfg(test)]
+#[path = "../../test/router/stream/shard_end.rs"]
 mod tests;

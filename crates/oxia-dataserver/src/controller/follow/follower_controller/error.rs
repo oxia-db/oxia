@@ -13,13 +13,13 @@
 // limitations under the License.
 
 use buffa::{DecodeError, EnumValue};
-use oxia_common::constant::ProtocolError;
-use oxia_common::rpc::grpc::{Code, Status};
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_proto::replication::{Feature, ServingStatus};
 
 use crate::controller::statemachine::StateMachineError;
-use crate::db::DbError;
-use crate::wal::WalError;
+use oxia_db::DbError;
+use oxia_wal::WalError;
 
 pub(super) fn unavailable(
     context: impl Into<String>,
@@ -182,4 +182,5 @@ impl From<FollowerError> for Status {
 }
 
 #[cfg(test)]
+#[path = "../../../test/controller/follow/follower_controller/error.rs"]
 mod tests;

@@ -15,7 +15,7 @@
 //! CreateSession, KeepAlive and CloseSession.
 
 use buffa::{Message, MessageView};
-use oxia_common::rpc::grpc::Status;
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, KeepAliveResponse, SessionHeartbeatView,
 };

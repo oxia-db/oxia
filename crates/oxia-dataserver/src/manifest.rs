@@ -334,4 +334,5 @@ pub enum ManifestError {
 }
 
 #[cfg(test)]
+#[path = "test/manifest.rs"]
 mod tests;

@@ -32,11 +32,4 @@ mod generated {
 
 pub use generated::*;
 
-mod key_sorting;
-
-#[cfg(test)]
-mod tests;
-
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-#[cfg(all(test, not(target_env = "msvc")))]
-mod allocator;
+mod metadata_ext;

@@ -27,7 +27,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 use roble::Fs;
 
 use super::leader_controller::LeaderController;
@@ -251,4 +251,5 @@ impl Sessions {
 }
 
 #[cfg(test)]
+#[path = "../../test/controller/lead/session.rs"]
 mod tests;
