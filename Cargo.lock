@@ -2197,7 +2197,6 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-dst-tls",
- "compio-sim",
  "compio-sim-buggify",
  "compio-tls",
  "grpc-compio",

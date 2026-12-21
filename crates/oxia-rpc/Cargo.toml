@@ -58,8 +58,6 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["net"] }
-# The machines, processes and network faults of the simulated tests
-compio-sim.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix.workspace = true

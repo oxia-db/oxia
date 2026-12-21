@@ -231,7 +231,7 @@ pub(crate) async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
 }
 
 /// Starts a server of `service` on a port of 127.0.0.1.
-pub(crate) async fn start_service<S: Service>(runtime: &Runtime, service: Rc<S>) -> GrpcServer {
+async fn start_service<S: Service>(runtime: &Runtime, service: Rc<S>) -> GrpcServer {
     let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None).await;
     started.unwrap()
 }

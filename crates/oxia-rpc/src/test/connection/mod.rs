@@ -25,6 +25,3 @@ mod tls;
 mod wire;
 
 pub(crate) use self::fixtures::{Fake, Health, UNARY, logging, run, start, until};
-// The servers of the tests of the gRPC faults (`rpc::sim_faults`)
-#[cfg(compio_sim)]
-pub(crate) use self::fixtures::start_service;
