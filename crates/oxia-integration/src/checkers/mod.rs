@@ -84,7 +84,7 @@ pub mod notifications;
 // pub mod sequences;
 pub mod sessions;
 pub mod timeline;
-// pub mod versioning;
+pub mod versioning;
 mod violation;
 
 #[cfg(test)]
