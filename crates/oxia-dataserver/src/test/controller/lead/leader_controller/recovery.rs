@@ -47,7 +47,7 @@ fn test_leader_controller_crash_after_wal_trim() {
                 .await
                 .unwrap();
         }
-        env.runtime.sleep(Duration::from_secs(2 * 3600)).await;
+        // Every entry is past the retention a millisecond after its write
         env.eventually(|| lc.wal.first_offset() == 19).await;
 
         env.fs.crash();
@@ -322,8 +322,8 @@ fn trimmed_wal_options() -> wal::FactoryOptions {
             sync_data: true,
         },
         trimmer: wal::TrimmerOptions {
-            retention: Duration::from_secs(3600),
-            check_interval: Duration::from_secs(60),
+            retention: Duration::from_millis(1),
+            check_interval: Duration::from_millis(10),
         },
     }
 }

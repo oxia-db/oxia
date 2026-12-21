@@ -18,7 +18,6 @@
 
 use std::collections::BTreeMap;
 use std::iter;
-use std::time::Duration;
 
 use roble::sim::SimFs;
 
@@ -224,7 +223,6 @@ fn test_watch_busy_client_gets_latest_status() {
         push.send(&leading("server1")).await;
         cores[0].state.assignments.close();
         settle(&runtime).await;
-        runtime.sleep(Duration::from_secs(60)).await;
 
         let sent = statuses(&[SERVICE_UNKNOWN, SERVING, NOT_SERVING]);
         assert_eq!(answer(watching).await, sent);

@@ -199,10 +199,11 @@ fn retries_temporary_errors() {
             let _stream = TcpStream::connect(address).await.unwrap();
             retries(&runtime, logs, before + 8).await;
 
-            // Close while the server waits to retry: it doesn't wait
-            let closing = std::time::Instant::now();
+            // Close while the server waits to retry: it ends the wait, rather than
+            // accept again, which would fail and retry once more
+            let waiting = logs.retries().len();
             server.close().await;
-            assert!(closing.elapsed() < Duration::from_millis(320));
+            assert_eq!(logs.retries().len(), waiting);
             drop(files);
             assert!(StdListener::bind(address).is_ok());
         });

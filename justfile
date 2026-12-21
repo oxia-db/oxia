@@ -301,11 +301,10 @@ rust-check-coverage fail_under="99":
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
-# The tests that need virtual time, which the normal build skips: those that
-# wait out keep-alive pings, and those of the router, the WAL and the
-# checksums, that ran on Oxia's own simulator and assert exact times or wait
-# out minutes. The simulated runs run them.
-sim_only := "grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes factory::tests::test_factory_new_wal_trims_until_closed trimmer::tests::test_trimm router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
+# The tests that need virtual time, which the normal build skips: the one
+# that waits out keep-alive pings, and those of the router that need machines
+# of their own, which move to oxia-integration. The simulated runs run them.
+sim_only := "grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
 # The tests that the simulated build skips only get fewer: each is listed,

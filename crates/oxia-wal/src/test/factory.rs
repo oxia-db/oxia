@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
-
 use roble::FileFs;
 use roble::sim::SimFs;
 
@@ -21,7 +19,9 @@ use super::*;
 use crate::log::tests::{append_entries, expected, simulate};
 use crate::readonly_segments::list_segments;
 use crate::readonly_segments::tests::TempDir;
-use crate::trimmer::tests::{Provider, RETENTION, append, set_clock};
+use crate::trimmer::tests::{
+    CHECK_INTERVAL, Provider, RETENTION, append, append_around, eventually,
+};
 use crate::{DEFAULT_CHECK_INTERVAL, DEFAULT_RETENTION, INVALID_OFFSET};
 
 const BASE_DIR: &str = "wal";
@@ -60,7 +60,7 @@ fn test_factory_new_wal_in_shard_directory() {
             .new_wal("ns", 7, provider.clone())
             .await
             .unwrap();
-        append(&wal, &runtime, 0..=2).await;
+        append(&wal, 0..=2, runtime.system_time()).await;
         wal.close().await.unwrap();
         let dir = Path::new(BASE_DIR).join("ns").join("shard-7");
         assert_eq!(list_segments(&fs, &dir).await.unwrap(), [0]);
@@ -89,15 +89,16 @@ fn test_factory_new_wal_trims_until_closed() {
             .new_wal("default", 1, provider.clone())
             .await
             .unwrap();
-        append(&wal, &runtime, 0..=99).await;
+        append_around(&wal, runtime.system_time()).await;
 
-        set_clock(&runtime, 50).await;
-        assert_eq!(wal.first_offset(), 48);
+        eventually(&runtime, || wal.first_offset() == 49).await;
         assert!(provider.flushes.get() > 0);
 
+        // The close stops the trimmer: ten passes go by without one
         wal.close().await.unwrap();
-        set_clock(&runtime, 90).await;
-        assert_eq!(wal.first_offset(), 48);
+        let calls = provider.commit_offset_calls.get();
+        runtime.sleep(CHECK_INTERVAL * 10).await;
+        assert_eq!(provider.commit_offset_calls.get(), calls);
     });
 }
 
@@ -180,7 +181,7 @@ fn options() -> FactoryOptions {
         },
         trimmer: TrimmerOptions {
             retention: RETENTION,
-            check_interval: Duration::from_millis(10),
+            check_interval: CHECK_INTERVAL,
         },
     }
 }
