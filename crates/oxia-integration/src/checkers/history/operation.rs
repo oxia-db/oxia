@@ -180,8 +180,8 @@ pub struct Scan {
     pub partition_key: Option<String>,
 }
 
-/// What the client learned of a call. As in this crate's simulated `History`
-/// (#2215), for every kind of operation.
+/// What the client learned of a call. As the put-only `History` of the
+/// gRPC-fault scenarios (#2215), for every kind of operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The server answered with success.
