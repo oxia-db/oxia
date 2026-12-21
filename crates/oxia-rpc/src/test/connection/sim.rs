@@ -38,7 +38,7 @@ const PORT: u16 = 6649;
 /// server that restarted on another machine once the name moved there.
 #[test]
 fn test_connection_reconnects_to_new_address_of_restarted_server() {
-    run(|runtime| async move {
+    simulated(|runtime| async move {
         let old = machine::add("old", machine::add_datacenter());
         let new = machine::add("new", machine::add_datacenter());
         net::add_host("oxia.test", old.ip());
@@ -59,7 +59,7 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
 /// no answer comes within 3 s, as grpc-go's keep-alive with Oxia's settings.
 #[test]
 fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
-    run(|runtime| async move {
+    simulated(|runtime| async move {
         let server = machine::add("server", machine::add_datacenter());
         let _process = serve_on(server);
         let connection = connect(&runtime, &target_of(server));
@@ -85,7 +85,7 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
 /// up, and its call open as long as it waits.
 #[test]
 fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
-    run(|runtime| async move {
+    simulated(|runtime| async move {
         let server = machine::add("server", machine::add_datacenter());
         let _process = serve_on(server);
         let connection = connect(&runtime, &target_of(server));
@@ -106,7 +106,7 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
 /// grpc-go's 20 s.
 #[test]
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
-    run(|runtime| async move {
+    simulated(|runtime| async move {
         let server = machine::add("server", machine::add_datacenter());
         let _process = serve_on(server);
         net::partition(Group::outside(), server);

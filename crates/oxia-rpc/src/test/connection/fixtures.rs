@@ -24,7 +24,7 @@ use http::HeaderMap;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::GetRequest;
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 
 use crate::connection::Connection;
 use crate::connection::client_stream::decode;
@@ -203,14 +203,24 @@ impl Drop for Ends<'_> {
     }
 }
 
-/// Runs `test` as [`dst::test`] does: once on compio, or once per seed on
-/// compio-sim, with the logs written.
+/// Runs `test` on compio, with the logs written.
 pub(crate) fn run<F, Fut>(test: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    logging(|| dst::test(test));
+    logging(|| Runtime::block_on_compio(test).expect("compio starts"));
+}
+
+/// Runs `test` through [`dst::test`](oxia_rt::dst::test), once per seed on
+/// compio-sim, with the logs written.
+#[cfg(compio_sim)]
+pub(crate) fn simulated<F, Fut>(test: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    logging(|| oxia_rt::dst::test(test));
 }
 
 /// Runs `run` with the logs, from the debug level, going nowhere: so that

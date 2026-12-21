@@ -14,7 +14,7 @@
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::connection::tests::{Fake, Health, UNARY, run, start, until};
@@ -55,17 +55,18 @@ fn test_client_pool_keeps_connection_when_health_check_is_unsupported() {
 
 #[test]
 fn test_client_pool_get_rpc_returns_connection_error() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let status = pool.health_rpc("localhost").unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument);
         assert!(pool.connections.borrow().is_empty());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_client_pool_get_rpc_reuses_connection() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let health = pool.health_rpc("localhost:1").unwrap();
         let replication = pool.replication_rpc("localhost:1").unwrap();
@@ -73,7 +74,8 @@ fn test_client_pool_get_rpc_reuses_connection() {
         assert_eq!(pool.connections.borrow().len(), 1);
         assert_eq!(format!("{pool:?}"), "ClientPool { connections: 1, .. }");
         pool.close();
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -94,7 +96,7 @@ fn test_client_pool_close_closes_the_connections() {
 
 #[test]
 fn test_client_pool_remove_connection_ignores_connection_close_error() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.replication_rpc("localhost:1").unwrap();
         connection.close();
@@ -103,12 +105,13 @@ fn test_client_pool_remove_connection_ignores_connection_close_error() {
         let next = pool.replication_rpc("localhost:1").unwrap();
         assert!(!Rc::ptr_eq(&connection, &next));
         assert_eq!(pool.connections.borrow().len(), 1);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_client_pool_remove_connection_keeps_other_targets() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let pool = ClientPool::new(&runtime, None, None);
         let connection = pool.replication_rpc("localhost:1").unwrap();
         remove_connection(&Rc::downgrade(&pool.connections), "localhost:2");
@@ -117,7 +120,8 @@ fn test_client_pool_remove_connection_keeps_other_targets() {
         let connections = Rc::downgrade(&pool.connections);
         drop(pool);
         remove_connection(&connections, "localhost:1");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A pool closes its connections in the order of their targets, which two runs
@@ -126,9 +130,12 @@ fn test_client_pool_remove_connection_keeps_other_targets() {
 /// another order, and a seed of the simulation wouldn't replay.
 #[test]
 fn test_client_pool_close_closes_the_connections_in_target_order() {
-    let first = dst::run(failures_on_close);
+    let first = Runtime::block_on_compio(failures_on_close).expect("compio starts");
     assert_eq!(first.len(), 8);
-    assert_eq!(dst::run(failures_on_close), first);
+    assert_eq!(
+        Runtime::block_on_compio(failures_on_close).expect("compio starts"),
+        first
+    );
 }
 
 /// A pool with a connection to each of 8 servers that never answer, and a call
