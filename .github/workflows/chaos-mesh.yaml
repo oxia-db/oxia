@@ -1,0 +1,116 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The chaos test of the image on kind, nightly on main rather than per pull
+# request. A failure shows on the run, as for the other nightly workflows.
+name: Chaos Mesh (nightly)
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # The data servers of the go leg are Go's, those of the rust leg oxia-rs,
+  # under the Go coordinator. The mixed leg runs both: Go's in the pods of even
+  # ordinal, oxia-rs in the others, so that leaders and followers of each kind
+  # replicate to the other.
+  chaos-mesh:
+    name: Chaos Mesh (${{ matrix.impl }})
+    runs-on: cncf-ubuntu-16-64-x86
+    strategy:
+      fail-fast: false
+      matrix:
+        impl: [go, rust, mixed]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      # With Docker's own builder, which puts the image in Docker for kind to
+      # load. A layer cache in GitHub's cache didn't pay: COPY . . changes with
+      # every commit, so it saved only the apk layers, and writing it took
+      # longer than they do. trivy.yaml scans the image of main. The base images
+      # come from mirror.gcr.io (see the Dockerfile), and a transient registry
+      # error retries the build.
+      - name: Build docker
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: .github/scripts/retry-registry.sh docker build --build-arg REGISTRY=mirror.gcr.io -t oxia:latest .
+      - name: Build docker of the Rust data server
+        if: matrix.impl != 'go'
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -t oxia:latest --build-arg DATA_SERVERS=${{ matrix.impl }} deploy/chaos-mesh/rust
+
+      # kind's default node image, from mirror.gcr.io rather than Docker Hub
+      - uses: helm/kind-action@v1.14.0
+        with:
+          cluster_name: kind
+          node_image: mirror.gcr.io/kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
+          kubectl_version: v1.25.5
+      - name: Clone oxia helm charts
+        run: |
+          git clone https://github.com/oxia-db/helm-charts.git
+      - name: Deploy oxia
+        run: |
+          kubectl create namespace oxia
+          kind load docker-image oxia:latest
+          helm -n oxia install oxia \
+            -f deploy/chaos-mesh/oxia-cluster.yaml \
+            ./helm-charts/charts/oxia-cluster
+          sleep 30
+          kubectl -n oxia run perf \
+            --image=oxia:latest --image-pull-policy=Never \
+            --command -- oxia perf -a oxia:6648
+      - name: Check which data servers are oxia-rs
+        if: matrix.impl != 'go'
+        run: |
+          kubectl -n oxia wait pod -l app.kubernetes.io/component=server --for=condition=Ready --timeout=5m
+          rust=0
+          go=0
+          for pod in $(kubectl -n oxia get pods -l app.kubernetes.io/component=server -o name); do
+            logs=$(kubectl -n oxia logs "$pod" -c server)
+            if [ "${{ matrix.impl }}" = rust ] || [ $(( ${pod##*-} % 2 )) -eq 1 ]; then
+              grep "oxia_rs::server: Started the data server" <<< "$logs"
+              rust=$((rust + 1))
+            else
+              grep "Chaos test: the data server is go's" <<< "$logs"
+              if grep "oxia_rs" <<< "$logs"; then exit 1; fi
+              go=$((go + 1))
+            fi
+          done
+          echo "$rust data servers are oxia-rs, $go Go's"
+          if [ "${{ matrix.impl }}" = mixed ] && { [ $rust -eq 0 ] || [ $go -eq 0 ]; }; then
+            echo "The mixed leg needs data servers of both kinds"
+            exit 1
+          fi
+      - name: Encode chaos-mesh config
+        run: echo "CFG_BASE64=$(base64 -w0 deploy/chaos-mesh/chaos-mesh.yaml)" >> "$GITHUB_ENV"
+      - name: Run chaos-mesh
+        uses: chaos-mesh/chaos-mesh-action@master # v0.5 is broken
+        env:
+          CHAOS_MESH_VERSION: v2.5.1
+          # CFG_BASE64: set by previous step
+      - name: Wait for workflow completion
+        run: sleep 120
+      - name: Print pods
+        run: kubectl -n oxia get pods
+      - name: Print coordinator logs
+        run: kubectl -n oxia logs -l app.kubernetes.io/component=coordinator
+      - name: Print perf logs
+        run: kubectl -n oxia logs perf
