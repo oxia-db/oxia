@@ -36,7 +36,7 @@ import sys
 LEDGER = "crates/oxia-compat/ledger.toml"
 
 TABLE = re.compile(r'\["([^"]+)"\]')
-ENTRY = re.compile(r'(\w+) = \{ (?:ported|not_applicable) = "[^"\\]+" \}')
+ENTRY = re.compile(r'(\w+) = \{ (?:ported|not_applicable) = "(?:[^"\\]|\\.)+" \}')
 OWED = re.compile(r"# Owed: (Test\w*)")
 # As `go test` finds them: Test, then anything but a lowercase letter
 GO_TEST = re.compile(r"func (Test(?![a-z])\w*)\(\w+ \*testing\.T\)")
