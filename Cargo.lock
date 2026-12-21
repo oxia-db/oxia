@@ -1326,9 +1326,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ab061658f043b4120b4727246a612e21830f2b4f5624d1941bc7f06a6a95c42"
+checksum = "da983e144d4ac0dae4f610d3c1a8691566aca948ccde44665bee5719bdc42910"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1359,9 +1359,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio-fault"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f29b9cf63044910d84cf8c3ca10bf6cb01feb6a0765dc361179029e1bd72c7d"
+checksum = "1fc26f62e5cd68bbd224b613f8336fc3833f9217fc31eeef163c16c6d188a5f6"
 dependencies = [
  "grpc-compio",
 ]
