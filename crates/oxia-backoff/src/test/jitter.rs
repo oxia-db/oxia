@@ -14,13 +14,13 @@
 
 use std::time::Duration;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 
 #[test]
 fn test_jitter() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         assert_eq!(
             jitter(&runtime, Duration::from_nanos(1), Duration::ZERO),
             Duration::from_nanos(1)
@@ -31,5 +31,6 @@ fn test_jitter() {
             assert!(interval >= Duration::from_secs(45), "{interval:?}");
             assert!(interval < Duration::from_secs(75), "{interval:?}");
         }
-    });
+    })
+    .expect("compio starts");
 }

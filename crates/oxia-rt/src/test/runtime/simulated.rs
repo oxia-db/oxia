@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a runtime that run through [`dst::test`]: on compio, and on
-//! compio-sim in virtual time, where the times are exact.
+//! The tests of the timers and tasks of a runtime on compio.
 
 use std::cell::{Cell, RefCell};
 #[cfg(not(target_env = "msvc"))]
@@ -30,13 +29,13 @@ use std::time::Duration;
 #[cfg(not(target_env = "msvc"))]
 use crate::allocation::allocated_bytes;
 use crate::runtime::Runtime;
-use crate::{Elapsed, Instant, dst};
+use crate::{Elapsed, Instant};
 
 const TICK: Duration = Duration::from_millis(10);
 
 #[test]
 fn test_runtime_sleep_ends_in_deadline_order() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         let start = rt.now();
         let ended = Rc::new(RefCell::new(Vec::new()));
         let tasks = [3, 1, 2].map(|ticks| {
@@ -57,22 +56,24 @@ fn test_runtime_sleep_ends_in_deadline_order() {
         for (ticks, elapsed) in ended {
             assert_elapsed(elapsed, ticks * TICK);
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_runtime_sleep_until_a_past_instant_ends_at_once() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         rt.sleep(TICK).await;
         let now = rt.now();
         rt.sleep_until(Instant::default()).await;
         assert_elapsed(rt.now() - now, Duration::ZERO);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_runtime_timeout_ends_its_future_or_returns_its_output() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         let start = rt.now();
         assert_eq!(rt.timeout(TICK, rt.sleep(2 * TICK)).await, Err(Elapsed));
         let late = async {
@@ -83,14 +84,16 @@ fn test_runtime_timeout_ends_its_future_or_returns_its_output() {
         // Both timers wake the same task. A future done at the deadline wins.
         assert_eq!(rt.timeout(TICK, rt.sleep(TICK)).await, Ok(()));
         assert_elapsed(rt.now() - start, 3 * TICK);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_runtime_spawn_returns_the_output() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         assert_eq!(rt.spawn(async { 7 }).await, 7);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Reads the clocks, draws random numbers, clones the runtime and runs a timeout
@@ -98,7 +101,7 @@ fn test_runtime_spawn_returns_the_output() {
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_runtime_does_not_allocate() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         let (allocated, poll) = allocated_bytes(|| {
             black_box((
                 rt.now(),
@@ -113,12 +116,13 @@ fn test_runtime_does_not_allocate() {
                 .poll(&mut Context::from_waker(Waker::noop()))
         });
         assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_join_handle_drop_cancels_and_detach_runs() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         let ran = Rc::new(Cell::new(0));
         let task = |n| {
             let ran = ran.clone();
@@ -141,23 +145,26 @@ fn test_join_handle_drop_cancels_and_detach_runs() {
             yield_now().await;
         }
         assert_eq!(ran.get(), 10);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 #[should_panic(expected = "a task's panic")]
 fn test_join_handle_resumes_a_task_panic() {
-    dst::test(|rt| async move {
+    Runtime::block_on_compio(|rt| async move {
         rt.spawn(async { panic!("a task's panic") }).await;
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_join_handle_debug() {
-    dst::test(|rt: Runtime| async move {
+    Runtime::block_on_compio(|rt: Runtime| async move {
         let task = rt.spawn(async {});
         assert_eq!(format!("{task:?}"), "JoinHandle { .. }");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Checks that `elapsed` is `expected`: exactly in virtual time, and at least
