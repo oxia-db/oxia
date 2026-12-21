@@ -15,7 +15,7 @@
 //! The leader controller's state, and how it opens.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
@@ -157,12 +157,13 @@ pub(super) struct State {
     /// The head of the log when the shard started to lead the term, which the
     /// truncation of the followers compares theirs with.
     pub(super) leader_election_head_entry_id: EntryId,
-    /// The cursors of the followers of the term, by name.
-    pub(super) followers: HashMap<String, FollowerCursor>,
+    /// The cursors of the followers of the term, by name: the leader closes
+    /// them in this order.
+    pub(super) followers: BTreeMap<String, FollowerCursor>,
     /// The cursors of the observers of the term, such as the members of a
     /// split child, by the name of the observer and its shard, as Go's
-    /// `observers`.
-    pub(super) observers: HashMap<String, FollowerCursor>,
+    /// `observers`, closed in this order.
+    pub(super) observers: BTreeMap<String, FollowerCursor>,
     /// What leads the term, while the shard leads it.
     pub(super) leading: Option<Leading>,
     /// Whether the leader refuses the new proposals, for a split, until a
@@ -246,8 +247,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 term_options,
                 replication_factor: 0,
                 leader_election_head_entry_id: invalid_entry_id(),
-                followers: HashMap::new(),
-                observers: HashMap::new(),
+                followers: BTreeMap::new(),
+                observers: BTreeMap::new(),
                 leading: None,
                 frozen: false,
             }),

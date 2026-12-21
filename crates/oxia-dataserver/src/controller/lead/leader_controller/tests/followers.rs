@@ -24,7 +24,7 @@ use crate::controller::statemachine::tests::write_entry;
 use crate::db::tests::{get_value, put, puts};
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 
-use super::fixtures::{Lc, NAMESPACE, SHARD, simulate};
+use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, get, head, new_term,
     new_term_with_features, read_all, write,
@@ -535,6 +535,28 @@ fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     }
 }
 
+/// A new leader opens the streams of its followers in the same order on each
+/// run, as `BecomeLeader` encodes them in the order of their names: in the
+/// order of a hash map, which differs between two runs of a process, a seed of
+/// the simulation wouldn't replay.
+#[test]
+fn test_leader_controller_become_leader_opens_the_streams_in_the_same_order() {
+    let first = simulate(streams_opened);
+    assert_eq!(first.len(), FOLLOWERS.len());
+    assert_eq!(simulate(streams_opened), first);
+}
+
+/// The close of a leader ends the streams of its followers in the same order
+/// on each run, as it closes them in the order of their names: in the order of
+/// a hash map, which differs between two runs of a process, a seed of the
+/// simulation wouldn't replay.
+#[test]
+fn test_leader_controller_close_ends_the_streams_in_the_same_order() {
+    let first = simulate(streams_ended);
+    assert_eq!(first.len(), FOLLOWERS.len());
+    assert_eq!(simulate(streams_ended), first);
+}
+
 async fn add_follower_with_features(
     lc: &Lc,
     follower: &str,
@@ -577,4 +599,44 @@ fn truncate_to(rpc: &FakeReplicationRpc, term: i64, offset: i64) {
             ..TruncateResponse::default()
         })
     });
+}
+
+/// The followers of [`leader_with_followers`], in no order.
+const FOLLOWERS: [&str; 8] = ["f5", "f2", "f8", "f1", "f7", "f3", "f6", "f4"];
+
+/// A leader of term 5 whose `BecomeLeader` names the [`FOLLOWERS`].
+async fn leader_with_followers(env: &Env) -> Rc<Lc> {
+    let lc = env.open().await;
+    new_term(&lc, 5).await.unwrap();
+    let heads: Vec<_> = FOLLOWERS
+        .iter()
+        .map(|follower| (*follower, INVALID_TERM, INVALID_OFFSET))
+        .collect();
+    let replication_factor = u32::try_from(FOLLOWERS.len()).unwrap() + 1;
+    become_leader_with(&lc, &become_leader_request(5, replication_factor, &heads))
+        .await
+        .unwrap();
+    lc
+}
+
+/// The followers whose streams a new leader opens, in the order it opens them.
+async fn streams_opened(env: Env) -> Vec<String> {
+    let lc = leader_with_followers(&env).await;
+    env.eventually(|| env.rpc.open.get() == 8).await;
+    lc.close().await.unwrap();
+    let streams = env.rpc.streams.borrow();
+    streams
+        .iter()
+        .map(|opened| opened.follower.clone())
+        .collect()
+}
+
+/// The followers whose streams the close of a leader ends, in the order they
+/// end.
+async fn streams_ended(env: Env) -> Vec<String> {
+    let lc = leader_with_followers(&env).await;
+    env.eventually(|| env.rpc.open.get() == 8).await;
+    env.rpc.ended.borrow_mut().clear();
+    lc.close().await.unwrap();
+    env.rpc.ended.take()
 }
