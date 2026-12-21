@@ -43,7 +43,8 @@ fn test_grpc_server_close_before_serve_starts() {
 
 /// As Go's `TestGrpcServerCloseReleasesPort`: the port is free once a server
 /// is closed, whether the server closes before its task runs, or while an
-/// accept waits.
+/// accept waits. The test holds the port, so that no other socket takes it
+/// once it is freed.
 #[test]
 #[cfg_attr(
     compio_sim,
@@ -53,7 +54,8 @@ fn test_grpc_server_close_releases_port() {
     simulate(|runtime| async move {
         for accepting in [false, true] {
             for _ in 0..100 {
-                let server = start(&runtime, "127.0.0.1:0").await;
+                let (_held, address) = held_address();
+                let server = start(&runtime, &address).await;
                 if accepting {
                     runtime.sleep(Duration::from_millis(1)).await;
                 }
@@ -80,16 +82,10 @@ fn test_grpc_server_close_releases_port() {
 fn test_grpc_server_close_waits_for_the_calls() {
     simulate(|runtime| async move {
         let service = Echo::new(&runtime);
-        let server = GrpcServer::start(
-            &runtime,
-            "test",
-            "127.0.0.1:0",
-            Rc::clone(&service),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let (_held, address) = held_address();
+        let server = GrpcServer::start(&runtime, "test", &address, Rc::clone(&service), None, None)
+            .await
+            .unwrap();
         let port = server.port();
         let channel = client(port);
         let gated = runtime.spawn({
@@ -140,7 +136,8 @@ fn test_grpc_server_close_ends_a_connection_without_a_preface() {
 #[test]
 fn test_grpc_server_drop_leaves_the_connections_open() {
     simulate(|runtime| async move {
-        let server = start(&runtime, "127.0.0.1:0").await;
+        let (_held, address) = held_address();
+        let server = start(&runtime, &address).await;
         let port = server.port();
         let channel = client(port);
         assert!(unary(&channel, b"before").await.is_ok());
@@ -173,14 +170,9 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
 fn test_grpc_server_close_waits_for_the_calls_while_the_client_calls_again() {
     simulate(|runtime| async move {
         let service = Echo::new(&runtime);
-        let started = GrpcServer::start(
-            &runtime,
-            "test",
-            "127.0.0.1:0",
-            Rc::clone(&service),
-            None,
-            None,
-        );
+        let (_held, address) = held_address();
+        let started =
+            GrpcServer::start(&runtime, "test", &address, Rc::clone(&service), None, None);
         let server = started.await.unwrap();
         let channel = client(server.port());
         let gated = runtime.spawn({

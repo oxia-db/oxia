@@ -159,6 +159,35 @@ pub(super) async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
     started.unwrap()
 }
 
+/// An address of 127.0.0.1 for a test that binds it again once its server is
+/// closed, and the socket that holds its port until dropped. On Linux, the
+/// socket binds a port that the system picks, with `SO_REUSEADDR`, and
+/// doesn't listen: no other socket of the system takes the port, as a bind to
+/// port 0 and a connect skip a port that a socket has, while a server with
+/// `SO_REUSEADDR`, as Go's, binds it beside the socket once the one before is
+/// closed. Elsewhere, a second socket on the address needs `SO_REUSEPORT` on
+/// both, which a server doesn't set: the address is `127.0.0.1:0`, whose port
+/// another socket can take once the server is closed. A simulation has no
+/// other socket: it takes `127.0.0.1:0` too.
+pub(super) fn held_address() -> (Option<socket2::Socket>, String) {
+    #[cfg(all(target_os = "linux", not(compio_sim)))]
+    {
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket.bind(&address.into()).unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+        (Some(socket), format!("127.0.0.1:{port}"))
+    }
+    #[cfg(any(not(target_os = "linux"), compio_sim))]
+    (None, "127.0.0.1:0".to_owned())
+}
+
 /// grpc-compio's endpoint of the server on `port` of 127.0.0.1.
 pub(super) fn endpoint(port: u16) -> Endpoint {
     Endpoint::from_shared(format!("http://127.0.0.1:{port}")).unwrap()
