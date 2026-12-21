@@ -179,9 +179,10 @@ jobs:
           path: target/sim/sim-tests.tar.zst
           retention-days: 1
 
-  # The seed tiers (docs/rust/5-testing.md): a pull request runs 8 seeds per
-  # test, the first twice to check that it replays; a push to main runs 64,
-  # the first 8 twice; the nightly run, 4,096. Both in 8 shards. A failure
+  # The seed tiers (docs/rust/5-testing.md), for the tests of the `sim` profile
+  # of .config/nextest.toml: a pull request runs 8 seeds per test, the first
+  # twice to check that it replays; a push to main runs 64, the first 8 twice;
+  # the nightly run, 4,096. Both in 8 shards. A failure
   # prints its seed and `just sim-replay <seed> <test>`.
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
@@ -274,7 +275,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-nextest
       - name: Run the tests under cargo-llvm-cov
         run: just rust-coverage
       # The coverage of each file, and each line that no test runs, in the

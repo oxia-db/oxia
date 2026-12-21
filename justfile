@@ -273,16 +273,16 @@ coverage_ignore := '/crates/[^/]+/src/(.*/)?test/'
 
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
-# every test again under `--cfg compio_sim`, writing
-# target/sim/coverage.json: only they reach the failpoints, which a test
-# forces in a simulation, and the simulated cluster. The summary counts a line
-# that either runs.
+# the simulated tests (the `sim` profile of .config/nextest.toml) under
+# `--cfg compio_sim`, writing target/sim/coverage.json: only they reach the
+# failpoints, which a test forces in a simulation, and the simulated cluster.
+# The summary counts a line that either runs. Needs cargo-nextest.
 rust-coverage:
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/coverage.json -- {{ sim_only_skips }}
     {{ sim_env }} OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
-        cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
-        --json --output-path target/sim/coverage.json
+        cargo llvm-cov nextest --profile sim --workspace --locked \
+        --ignore-filename-regex "{{ coverage_ignore }}" --json --output-path target/sim/coverage.json
 
 # Fail when the lines that the two reports of rust-coverage cover are below
 # fail_under %
@@ -294,38 +294,40 @@ rust-check-coverage fail_under="99":
 # with a seeded scheduler, virtual time, and simulated machines, disks and
 # networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
 # release with the hooks compio-sim needs, so the build has a target directory
-# of its own. A test runs simulated when its body runs through
-# `oxia_rt::dst::test`. compio-dst starts no runtime outside a simulation,
-# so a test that starts real compio fails in this build: it is ignored there,
-# with its reason.
+# of its own. The simulated runs run the tests of the `sim` profile of
+# .config/nextest.toml: the scenarios of oxia-integration, and the unit tests
+# that still need the simulation, whose bodies run through `oxia_rt::dst`. The
+# other unit tests run plain only: compio-dst starts no runtime outside a
+# simulation, so they would fail in this build. The recipes need cargo-nextest.
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
 
-# The tests that need virtual time, which the normal build skips: the one
+# The unit tests that need virtual time, which the normal build skips: the one
 # that waits out keep-alive pings, and those of the router that need machines
-# of their own, which move to oxia-integration. The simulated runs run them.
+# of their own, which move to oxia-integration. The simulated runs run them
+# (the `sim` profile of .config/nextest.toml).
 sim_only := "grpc_server::listener::tests::serve::test_grpc_server_start_takes_the_pings_of_oxias_clients router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers"
 sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
 
-# The tests that the simulated build skips only get fewer: each is listed,
-# with its reason, in .github/scripts/rust/sim-ignore-allowlist.txt, and
-# `--update` drops those that run in the simulation. No build needed.
+# No test is ignored under the simulated build: the unit tests that don't need
+# it run plain only, and .github/scripts/rust/sim-ignore-allowlist.txt stays
+# empty. No build needed.
 rust-sim-ignores *args:
     .github/scripts/rust/sim-ignores.sh {{ args }}
 
-# Check the Rust workspace under compio-sim, and that it skips no new test
+# Check the Rust workspace under compio-sim, and that it ignores no test
 sim-check: rust-sim-ignores
     {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
 # pull request's CI does: 8, the first twice to check that it replays
 # (OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 checks 8, as main's, and
-# OXIA_SIM_CHECK_DETERMINISM=0 none): every test, or those that the arguments
-# filter, e.g. `just sim-test 1000 jitter`
+# OXIA_SIM_CHECK_DETERMINISM=0 none): every simulated test, or those that the
+# arguments filter, e.g. `just sim-test 1000 handshake`
 sim-test seeds="8" *args:
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS=${OXIA_SIM_CHECK_DETERMINISM_SEEDS:-1} \
-        cargo test --workspace --locked -- {{ args }}
+        cargo nextest run --profile sim --workspace --locked {{ args }}
 
 # Build the simulated tests into target/sim/sim-tests.tar.zst, which CI builds
 # once and its shards run (`sim-nextest` with `--archive-file`); needs
@@ -348,11 +350,11 @@ sim-nextest seeds="8" checked="1" *args="--workspace --locked":
 sim-shard first seeds *args:
     {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
         OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
-        cargo test --workspace --locked -- {{ args }}
+        cargo nextest run --profile sim --workspace --locked {{ args }}
 
-# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_jitter`
+# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_internal_handshake_from_two_coordinators`
 sim-replay seed *args:
-    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo test --workspace --locked -- {{ args }}
+    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo nextest run --profile sim --workspace --locked {{ args }}
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
