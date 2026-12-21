@@ -18,8 +18,9 @@
 use std::time::Duration;
 
 use crate::checkers::history::{
-    Bounds, ClientId, ClusterEvent, Comparison, Expected, Get, History, Operation, OperationId,
-    Outcome, Put, Record, Refusal, Request, Response, Scan, SessionId, ShardId, Time, Version,
+    Bounds, ClientId, ClusterEvent, Comparison, Expected, Get, History, Notification,
+    NotificationBatch, NotificationKind, Operation, OperationId, Outcome, Put, Record, Refusal,
+    Request, Response, Scan, SessionId, ShardId, Subscription, SubscriptionId, Time, Version,
 };
 
 /// A history under construction.
@@ -225,4 +226,74 @@ pub(in crate::checkers) fn done() -> Outcome {
 /// A new session.
 pub(in crate::checkers) fn session_created(session: i64) -> Outcome {
     Outcome::Acked(Response::Session(SessionId(session)))
+}
+
+impl Scenario {
+    /// Adds a subscription of client 1 to `shard`, from the first offset.
+    pub(in crate::checkers) fn subscribe(
+        &mut self,
+        id: u64,
+        shard: i64,
+        started: u64,
+        ended: Option<u64>,
+    ) -> SubscriptionId {
+        let id = SubscriptionId(id);
+        self.history.subscriptions.push(Subscription {
+            id,
+            client: ClientId(1),
+            shard: ShardId(shard),
+            start_offset: None,
+            started: Time::from_millis(started),
+            ended: ended.map(Time::from_millis),
+        });
+        id
+    }
+
+    /// Adds a batch of notifications that `subscription` delivered.
+    pub(in crate::checkers) fn batch(
+        &mut self,
+        subscription: SubscriptionId,
+        offset: i64,
+        received: u64,
+        notifications: Vec<Notification>,
+    ) {
+        self.history.notifications.push(NotificationBatch {
+            subscription,
+            offset,
+            received: Time::from_millis(received),
+            notifications,
+        });
+    }
+}
+
+/// A `KeyCreated` notification.
+pub(in crate::checkers) fn created(key: &str, version_id: i64) -> Notification {
+    notification(key, NotificationKind::Created { version_id })
+}
+
+/// A `KeyModified` notification.
+pub(in crate::checkers) fn modified(key: &str, version_id: i64) -> Notification {
+    notification(key, NotificationKind::Modified { version_id })
+}
+
+/// A `KeyDeleted` notification.
+pub(in crate::checkers) fn deleted(key: &str) -> Notification {
+    notification(key, NotificationKind::Deleted)
+}
+
+/// A `KeyRangeDeleted` notification.
+pub(in crate::checkers) fn range_deleted(min: &str, max: &str) -> Notification {
+    notification(
+        min,
+        NotificationKind::RangeDeleted {
+            end: max.to_owned(),
+        },
+    )
+}
+
+fn notification(key: &str, kind: NotificationKind) -> Notification {
+    Notification {
+        key: key.to_owned(),
+        kind,
+    }
 }
