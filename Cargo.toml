@@ -51,7 +51,7 @@ clap_complete = "4.6"
 # are its runtime and, on Linux, io_uring.
 compio = "0.19.2"
 # compio's IO, at compio's version, for its buffered stream with the traits of
-# futures' IO (`compat`), which the metrics endpoint adapts for hyper. Not
+# futures' IO (`compat`), which HTTP/1.1 reads and writes. Not
 # through compio's `io-compat`, which puts QUIC's crates in Cargo.lock.
 compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
@@ -82,12 +82,10 @@ futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
 grpc-compio = { version = "0.8.3", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
-# The HTTP/1.1 server of the endpoint that serves the metrics to Prometheus,
-# as Go's net/http does, on the transport's TCP and TLS, and the body of its
-# responses; and its client, which fetches the discovery document and the keys
-# of an OIDC issuer.
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
+# The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
+# metrics to Prometheus, as Go's net/http does, and the client that fetches
+# the discovery document and the keys of an OIDC issuer. No dependencies.
+httparse = "1.10"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
 # RustCrypto, as the crate has no ring backend, and its PEM keys, which the
@@ -172,9 +170,8 @@ signal-hook = "0.4.6"
 socket2 = { version = "0.6", features = ["all"] }
 # The `Display` and `Error` impls of the error types, derived.
 thiserror = "2"
-# The traits of the IO that hyper reads and writes, the locks of the log, and the
-# queues between the cores, with none of tokio's runtime: its default features
-# are none.
+# The locks of the log, and the queues between the cores, with none of tokio's
+# runtime: its default features are none.
 tokio = "1"
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
