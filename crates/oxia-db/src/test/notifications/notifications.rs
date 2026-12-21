@@ -483,7 +483,6 @@ fn test_notifications_tracker_read_next_notifications_fails_on_corrupted_batch()
 
 /// A reader that waits logs it at the debug level, with Go's message.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level() {
     // As in test_db_process_write_logs_operations_at_debug_level: with a
     // second subscriber, each log asks the subscriber of its thread

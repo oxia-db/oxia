@@ -258,7 +258,6 @@ fn test_grpc_server_ends_a_connection_whose_records_dont_decrypt() {
 /// `Serve` returns the error, and still closes: here on a socket that doesn't
 /// listen.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: the system's sockets, through std")]
 fn test_grpc_server_serve_stops_when_its_socket_fails() {
     let lines = logging(|logs| {
         run(async {
@@ -290,7 +289,6 @@ fn test_grpc_server_serve_stops_when_its_socket_fails() {
 /// a connection that fails, which ends alone, at the debug level: grpc-go logs
 /// it only when asked.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test's thread")]
 fn test_grpc_server_logs_as_go() {
     logging(|logs| {
         let port = run(async {

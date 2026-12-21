@@ -22,12 +22,12 @@ use std::time::Duration;
 use oxia_db::kvstore::BATCH_GET_NEW_ITER;
 use oxia_wal::{self as wal, INVALID_OFFSET, READ_NEXT};
 
-use super::fixtures::{Env, Lc, simulate};
+use super::fixtures::{Env, Lc, simulated};
 use super::requests::{capture_logs, read_value, write};
 
 #[test]
 fn test_leader_controller_retries_failed_apply_past_wal_retention() {
-    simulate(async |env| {
+    simulated(async |env| {
         let options = wal::FactoryOptions {
             base_dir: "wal".into(),
             log: wal::Options {
@@ -77,7 +77,7 @@ fn test_leader_controller_retries_failed_apply_past_wal_retention() {
 #[test]
 fn test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read() {
     let logs = capture_logs(|| {
-        simulate(async |env| {
+        simulated(async |env| {
             let lc = env.leader(1).await;
             let unreadable = Failing::enable(READ_NEXT);
             let failing = Failing::enable(BATCH_GET_NEW_ITER);

@@ -26,8 +26,6 @@ mod read_errors;
 mod snapshots;
 mod write_batch;
 
+pub use self::fixtures::put_all;
 pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric, on_disk};
 pub use self::fixtures::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
-// For the tests of the formats, which run in the normal build only
-#[cfg(not(compio_sim))]
-pub use self::fixtures::put_all;

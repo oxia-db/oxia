@@ -78,7 +78,6 @@ fn test_read_sessions_follows_key_sorting() {
 /// than fail its election. A session whose metadata doesn't parse still has
 /// its key: its ephemeral records are not orphaned.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_read_sessions_skips_malformed_sessions() {
     let shadow_of_9 = |suffix: &str| [session_of(9), suffix.as_bytes().to_vec()].concat();
     let malformed_keys = [

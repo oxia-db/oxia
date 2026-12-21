@@ -15,7 +15,7 @@
 use buffa::Message;
 use roble::sim::SimFs;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::ReadWriteSegment;
@@ -31,7 +31,7 @@ const IDX: &str = "wal/0.idxx";
 
 #[test]
 fn test_read_only_segment() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
 
@@ -47,14 +47,15 @@ fn test_read_only_segment() {
             assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
         ro.close().await.unwrap();
-    });
+    })
+    .expect("compio starts");
 }
 
 /// An empty index file is rebuilt, not trusted, as the one that the close of
 /// a segment that was then empty writes.
 #[test]
 fn test_ro_auto_recover_empty_index() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
         let mut empty = Vec::new();
@@ -68,14 +69,15 @@ fn test_ro_auto_recover_empty_index() {
         }
         // The index was written again
         assert_eq!(file_bytes(&fs, Path::new(IDX)).await.len(), 4 + 40);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A segment with no record can't be opened for reads, with an index file or
 /// without.
 #[test]
 fn test_ro_empty_segment() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 128 * 1024, 0, None)
             .await
@@ -87,12 +89,13 @@ fn test_ro_empty_segment() {
             .await
             .unwrap_err();
         assert!(matches!(err, WalError::EmptySegment { .. }), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_ro_auto_recover_broken_index() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 128 * 1024, 10).await;
         let mut index = file_bytes(&fs, Path::new(IDX)).await;
@@ -109,12 +112,13 @@ fn test_ro_auto_recover_broken_index() {
             let err = ro.read(offset, &mut buf).await.unwrap_err();
             assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
@@ -127,14 +131,15 @@ fn test_read_only_segment_new_fails_when_txn_file_is_missing() {
         };
         assert_eq!(context, &"failed to open segment txn file");
         assert!(matches!(source, roble::Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound));
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A failure to read the length of the segment's file, which [`SimFs`]
 /// doesn't fail.
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let fs = FaultFs::new(fs, TXN, Fault::Len);
@@ -152,21 +157,23 @@ fn test_read_only_segment_new_fails_when_txn_file_cannot_be_statted() {
             "{err}"
         );
         assert!(err.to_string().contains(INJECTED), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A segment's file with no byte holds no record. The Go segment fails to map
 /// it instead.
 #[test]
 fn test_read_only_segment_new_fails_when_txn_file_is_empty() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         create_file(&fs, Path::new(TXN), &[]).await;
         let err = ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
             .await
             .unwrap_err();
         assert!(matches!(err, WalError::EmptySegment { .. }), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The open fails when an operation of the filesystem fails, whichever it is,
@@ -176,7 +183,7 @@ fn test_read_only_segment_new_fails_when_txn_file_is_empty() {
 #[test]
 fn test_read_only_segment_new_fails_on_filesystem_errors() {
     for with_index in [true, false] {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             let txn = file_bytes(&fs, Path::new(TXN)).await;
@@ -213,7 +220,8 @@ fn test_read_only_segment_new_fails_on_filesystem_errors() {
                 "failed to read segment file"
             };
             assert!(contexts.contains(&index_context), "{contexts:?}");
-        });
+        })
+        .expect("compio starts");
     }
 }
 
@@ -222,7 +230,7 @@ fn test_read_only_segment_new_fails_on_filesystem_errors() {
 #[test]
 fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
     for codec in Codec::SUPPORTED {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             // A file with the extension of a format selects it
             let txn = format!("{DIR}/0{}", codec.txn_extension());
@@ -246,13 +254,14 @@ fn test_read_only_segment_new_fails_when_index_cannot_be_closed() {
                 "{codec:?}: {err}"
             );
             assert!(err.to_string().contains(INJECTED), "{err}");
-        });
+        })
+        .expect("compio starts");
     }
 }
 
 #[test]
 fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         fs.remove(Path::new(IDX)).await.unwrap();
@@ -274,14 +283,14 @@ fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
             "{err}"
         );
         assert!(err.to_string().starts_with("failed to rebuild"), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The open logs the rebuild of a missing index, as the Go segment does: its
 /// start, then its end or its failure, and a failure to write the index. Not
 /// in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_read_only_segment_open_logs_index_rebuild() {
     let line = |level: &str, message: &str| {
         format!("{level} oxia_wal::readonly_segment: {message} path={IDX}")
@@ -291,7 +300,7 @@ fn test_read_only_segment_open_logs_index_rebuild() {
         "The segment index file is missing or corrupted and the index is being rebuilt.",
     );
     let logs = capture_logs(|| {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             fs.remove(Path::new(IDX)).await.unwrap();
@@ -300,7 +309,8 @@ fn test_read_only_segment_open_logs_index_rebuild() {
             let ro = open(&fs).await;
             fs.stop_failing();
             ro.close().await.unwrap();
-        });
+        })
+        .expect("compio starts");
     });
     assert_eq!(
         logs,
@@ -316,7 +326,7 @@ fn test_read_only_segment_open_logs_index_rebuild() {
     );
 
     let logs = capture_logs(|| {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             write_segment(&fs, 1024, 3).await;
             fs.remove(Path::new(IDX)).await.unwrap();
@@ -330,7 +340,8 @@ fn test_read_only_segment_open_logs_index_rebuild() {
             ReadOnlySegment::open(fs.clone(), Path::new(DIR), 0)
                 .await
                 .unwrap_err();
-        });
+        })
+        .expect("compio starts");
     });
     assert_eq!(
         logs,
@@ -345,7 +356,7 @@ fn test_read_only_segment_open_logs_index_rebuild() {
 /// recovery does: a corrupted one fails it. Not in the Go tests.
 #[test]
 fn test_read_only_segment_new_reads_header_that_ends_the_file() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         // A record that ends a header before the end of the file, of 1,025
         // bytes
@@ -364,7 +375,8 @@ fn test_read_only_segment_new_reads_header_that_ends_the_file() {
             matches!(&err, WalError::Recovery { error, .. } if error.entry_offset == 1),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// In V1, a record that runs past the file ends the segment, as in the Go
@@ -372,7 +384,7 @@ fn test_read_only_segment_new_reads_header_that_ends_the_file() {
 /// records. Not in the Go tests.
 #[test]
 fn test_read_only_segment_new_ends_v1_segment_at_record_past_the_file() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let txn = format!("{DIR}/0{}", Codec::V1.txn_extension());
         // A file with the V1 extension selects the V1 codec
@@ -386,14 +398,15 @@ fn test_read_only_segment_new_ends_v1_segment_at_record_past_the_file() {
         let ro = open(&fs).await;
         assert_eq!(ro.last_offset(), 0);
         assert_eq!(read_text(&ro, 0).await, "entry-0");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The index rebuilt from the segment serves the reads even when it can't be
 /// written back: the next open rebuilds it again.
 #[test]
 fn test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         fs.remove(Path::new(IDX)).await.unwrap();
@@ -408,12 +421,13 @@ fn test_read_only_segment_new_serves_rebuilt_index_when_it_cannot_be_written() {
         for i in 0..3 {
             assert_eq!(read_text(&ro, i).await, format!("entry-{i}"));
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         corrupt_payload(
@@ -438,7 +452,8 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
             ),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A last record that runs past the end of the file, from a corrupted size in
@@ -448,7 +463,7 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
 /// given. Not in the Go tests.
 #[test]
 fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let position = entry_position(Codec::V2, 0, 2);
@@ -468,8 +483,9 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
             ),
             "{err}"
         );
-    });
-    dst::test(|_| async move {
+    })
+    .expect("compio starts");
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, entry_position(Codec::V2, 0, 1), 1 << 20]).await;
@@ -488,12 +504,13 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
             ),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_only_segment_read_reports_corrupted_record() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         corrupt_payload(
@@ -519,14 +536,15 @@ fn test_read_only_segment_read_reports_corrupted_record() {
             "{err}"
         );
         assert!(err.to_string().contains("entryOffset: 1"), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// An index whose entry points to the zeros after the records: the read finds
 /// a record of length zero.
 #[test]
 fn test_read_only_segment_read_reports_empty_record() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, 1000, entry_position(Codec::V2, 0, 2)]).await;
@@ -544,7 +562,8 @@ fn test_read_only_segment_read_reports_empty_record() {
             ),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// An index whose entry points past the end of the file: the read of the entry
@@ -553,7 +572,7 @@ fn test_read_only_segment_read_reports_empty_record() {
 /// mapping bounds. Not in the Go tests.
 #[test]
 fn test_read_only_segment_read_bounds_records_by_the_file() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         write_index(&fs, &[0, 1 << 20, entry_position(Codec::V2, 0, 2)]).await;
@@ -575,21 +594,23 @@ fn test_read_only_segment_read_bounds_records_by_the_file() {
             ),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Deleting a segment removes its files. Not in the Go tests.
 #[test]
 fn test_read_only_segment_delete() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         open(&fs).await.delete().await.unwrap();
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
-    });
+    })
+    .expect("compio starts");
     // The index goes first, as in Go: a failure to remove the segment's file
     // leaves a segment whose index is rebuilt, not an index without a segment
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         write_segment(&fs, 1024, 3).await;
         let ro = open(&fs).await;
@@ -598,16 +619,16 @@ fn test_read_only_segment_delete() {
         fs.stop_failing();
         assert!(fs.open(Path::new(IDX), Access::ReadOnly).await.is_err());
         assert_eq!(open(&fs).await.last_offset(), 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The Rust segments read the segments that the Go log writes, in both
 /// formats, with the chain of CRCs across segments. The logs of
 /// `TestWalGolden`. Not in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: reads Go test data through std")]
 fn test_read_only_segment_reads_go_segments() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         for (shard, (_, entries)) in GO_LOGS.into_iter().enumerate() {
             let dir = std::path::PathBuf::from(format!("shard-{shard}"));
@@ -634,7 +655,8 @@ fn test_read_only_segment_reads_go_segments() {
             }
             assert_eq!(next, entries);
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Writes a closed segment at base offset 0, of `segment_size` bytes,

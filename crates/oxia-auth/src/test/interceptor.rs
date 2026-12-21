@@ -19,26 +19,27 @@ use std::sync::{Arc, Mutex};
 
 use grpc_compio::Code;
 use http::{HeaderMap, HeaderValue};
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::Authenticated;
 
 #[test]
 fn test_grpc_authentication_delegator_debug() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let delegator =
             GrpcAuthenticationDelegator::new(runtime, Rc::new(RecordingProvider::default()));
         assert_eq!(
             format!("{delegator:?}"),
             "GrpcAuthenticationDelegator { .. }"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let provider = Rc::new(RecordingProvider::default());
         let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
         let mut request = Request::new(());
@@ -49,12 +50,13 @@ fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
         assert_eq!(status.code(), Code::Unauthenticated);
         assert_eq!(status.message(), "unauthenticated: metadata fetch failed");
         assert_eq!(*provider.token.borrow(), "");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_validate_token_with_context() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let provider = RecordingProvider::default();
         let mut metadata = bearer_headers("token");
         metadata.insert("host", HeaderValue::from_static("localhost:6648"));
@@ -74,12 +76,13 @@ fn test_validate_token_with_context() {
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
         assert!(error.is_unauthenticated(), "no metadata: {error}");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_validate_token_with_context_rejects_missing_peer() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let provider = RecordingProvider::default();
 
         let metadata = bearer("token");
@@ -88,13 +91,14 @@ fn test_validate_token_with_context_rejects_missing_peer() {
 
         assert!(error.is_unauthenticated(), "{error}");
         assert_eq!(*provider.token.borrow(), "");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A token sent without the prefix is taken whole, as Go's `TrimPrefix` does.
 #[test]
 fn test_validate_token_with_context_takes_a_token_without_prefix() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let provider = RecordingProvider::default();
         let mut metadata = HeaderMap::new();
         metadata.insert(
@@ -107,13 +111,14 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
         validated.await.unwrap();
 
         assert_eq!(*provider.token.borrow(), "token");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         // The subscriber of the thread that runs the body: a simulation runs
         // it on a thread of its own
         let logs = Logs::default();
@@ -147,7 +152,8 @@ fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
         assert!(logs.contains("127.0.0.1:1234"), "the peer: {logs}");
         assert!(logs.contains("[REDACTED]12345678"), "{logs}");
         assert!(!logs.contains("secret-token"), "{logs}");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]

@@ -49,7 +49,6 @@ fn code(result: &io::Result<()>) -> Code {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_health_cmd() {
     let server = HealthServer::start(TlsOptions::default());
     let port = format!("--port={}", server.port);
@@ -115,7 +114,6 @@ fn test_health_cmd_defaults() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_health_cmd_dials_localhost_without_host() {
     let server = HealthServer::start(TlsOptions::default());
     let result = check(&[format!("--port={}", server.port)]);
@@ -126,7 +124,6 @@ fn test_health_cmd_dials_localhost_without_host() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_health_cmd_tls() {
     let dir = TestCerts::write();
     let ca = format!("--tls-trusted-ca-file={}", dir.path("ca.crt"));
@@ -215,7 +212,6 @@ fn test_health_cmd_tls() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_health_cmd_rejects_invalid_target() {
     let result = check(&["--host".to_owned(), "%zz://invalid".to_owned()]);
     assert_eq!(code(&result), Code::InvalidArgument, "{result:?}");
@@ -257,7 +253,7 @@ impl HealthServer {
         let (started, port) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
-            oxia_rt::dst::run(|runtime| async move {
+            oxia_rt::Runtime::block_on_compio(|runtime| async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
                 let server =
@@ -267,7 +263,8 @@ impl HealthServer {
                 started.send(server.port()).unwrap();
                 let _ = stopped.await;
                 server.close().await;
-            });
+            })
+            .expect("compio starts");
         });
         HealthServer {
             port: port.recv().unwrap(),

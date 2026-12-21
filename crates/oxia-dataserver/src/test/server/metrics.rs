@@ -18,7 +18,6 @@ use super::*;
 /// The server serves its metrics on the port of its options, as Go's `New`,
 /// and not when they are disabled.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_new_serves_its_metrics() {
     let _ports = ports();
     let dir = DataDir::new("metrics");
@@ -48,7 +47,6 @@ fn test_server_new_serves_its_metrics() {
 /// of the snapshot it sends it, of the checksums, of the sessions, of the
 /// controllers and of the clients of the assignments, and the target's.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_serves_the_go_metrics() {
     // The leader's database holds the entries up to 9, and its log the
     // entries 10 and 11 alone: the follower gets a snapshot

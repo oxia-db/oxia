@@ -26,7 +26,7 @@ use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 #[test]
 fn test_follower_cursor_holds_back_the_commit_advertisement() {
     let delay = Duration::from_millis(500);
-    simulate(async |mut env| {
+    simulated(async |mut env| {
         let _hold_back = HoldBack::enable(delay);
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
@@ -48,7 +48,7 @@ fn test_follower_cursor_holds_back_the_commit_advertisement() {
 
 #[test]
 fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
-    simulate(async |mut env| {
+    simulated(async |mut env| {
         let _hold_back = HoldBack::enable(Duration::from_secs(3600));
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
@@ -77,7 +77,7 @@ fn test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry() {
 
 #[test]
 fn test_follower_cursor_ends_when_the_tracker_closes_while_holding_back() {
-    simulate(async |mut env| {
+    simulated(async |mut env| {
         let _hold_back = HoldBack::enable(Duration::from_secs(3600));
         env.append_entries(2).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));

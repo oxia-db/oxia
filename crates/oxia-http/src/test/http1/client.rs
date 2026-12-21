@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::http1::connection::tests::{End, Peer};
@@ -21,7 +21,7 @@ const MAX_BODY: usize = 8;
 
 #[test]
 fn test_get_sends_a_request_that_closes_the_connection() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok", 3);
 
         let body = get(peer.clone(), "h:1", "/a?b", "application/json", MAX_BODY).await;
@@ -34,7 +34,8 @@ fn test_get_sends_a_request_that_closes_the_connection() {
              connection: close\r\n\r\n"
         );
         assert!(peer.is_closed());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -66,13 +67,14 @@ fn test_get_reads_the_body_as_the_response_delimits_it() {
     ];
     for (response, expected) in cases {
         for step in [1, 8192] {
-            dst::test(|_| async move {
+            Runtime::block_on_compio(|_| async move {
                 let peer = Peer::new(response, step);
 
                 let body = get(peer, "h", "/", "*/*", MAX_BODY).await.unwrap();
 
                 assert_eq!(body, expected, "{}", String::from_utf8_lossy(response));
-            });
+            })
+            .expect("compio starts");
         }
     }
 }
@@ -142,7 +144,7 @@ fn test_get_fails_on_a_response_that_it_does_not_take() {
         ),
     ];
     for (response, expected) in cases {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let peer = Peer::new(response, 8192);
 
             let error = get(peer, "h", "/", "*/*", MAX_BODY).await.unwrap_err();
@@ -153,13 +155,14 @@ fn test_get_fails_on_a_response_that_it_does_not_take() {
                 "{}: {error}",
                 String::from_utf8_lossy(response)
             );
-        });
+        })
+        .expect("compio starts");
     }
 }
 
 #[test]
 fn test_get_fails_on_a_head_too_large() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let mut response = b"HTTP/1.1 200 OK\r\nx: ".to_vec();
         response.resize(MAX_HEAD_SIZE + 2, b'x');
         let peer = Peer::new(&response, 8192);
@@ -167,25 +170,28 @@ fn test_get_fails_on_a_head_too_large() {
         let error = get(peer, "h", "/", "*/*", MAX_BODY).await.unwrap_err();
 
         assert!(matches!(error, Error::HeadTooLarge), "{error}");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_get_returns_the_errors_of_the_connection() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"", 8192);
         peer.break_writes();
 
         let error = get(peer, "h", "/", "*/*", MAX_BODY).await.unwrap_err();
 
         assert!(matches!(error, Error::Io(_)), "{error}");
-    });
-    dst::test(|_| async move {
+    })
+    .expect("compio starts");
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"HTTP/1.1 200 OK\r\n\r\nab", 8192);
         peer.end_with(End::Error);
 
         let error = get(peer, "h", "/", "*/*", MAX_BODY).await.unwrap_err();
 
         assert!(matches!(error, Error::Io(_)), "{error}");
-    });
+    })
+    .expect("compio starts");
 }

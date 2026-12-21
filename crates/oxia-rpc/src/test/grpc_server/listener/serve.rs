@@ -48,7 +48,7 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
 /// its connection, which the server ends with GOAWAY `too_many_pings`.
 #[test]
 fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
-    simulate(|runtime| async move {
+    simulated(|runtime| async move {
         let server = start(&runtime, "127.0.0.1:0").await;
         let pinging = |interval| {
             endpoint(server.port())

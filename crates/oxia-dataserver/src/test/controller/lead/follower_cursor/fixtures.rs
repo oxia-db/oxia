@@ -196,48 +196,56 @@ impl CommitOffsetProvider for NoProvider {
 
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    oxia_db::tests::dst_test(|runtime| async move {
-        let fs = SimFs::new();
-        let factory = Rc::new(wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                log: wal::Options {
-                    segment_size: 128 * 1024,
-                    sync_data: true,
-                },
-                ..wal::FactoryOptions::default()
+    oxia_db::tests::logged_test(|runtime| with_env(runtime, test));
+}
+
+#[cfg(compio_sim)]
+pub(super) fn simulated(test: impl AsyncFn(Env) + Sync) {
+    let test = &test;
+    oxia_db::tests::dst_test(|runtime| with_env(runtime, test));
+}
+
+async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
+    let fs = SimFs::new();
+    let factory = Rc::new(wal::Factory::new(
+        fs.clone(),
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: "wal".into(),
+            log: wal::Options {
+                segment_size: 128 * 1024,
+                sync_data: true,
             },
-        ));
-        let kv_factory = kvstore::Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            kvstore::FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        );
-        let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
-        let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
-            .await
-            .unwrap();
-        let db = Rc::new(db);
-        let provider = Rc::new(FakeReplicationRpc::default());
-        provider.manual_acks.set(true);
-        *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        test(Env {
-            runtime: runtime.clone(),
-            fs,
-            wal_factory: Rc::clone(&factory),
-            wal: Rc::clone(&wal),
-            db: Rc::clone(&db),
-            provider,
-            appended: 0,
-        })
-        .await;
-        wal.close().await.unwrap();
-        Rc::into_inner(db).unwrap().close().await.unwrap();
-    });
+            ..wal::FactoryOptions::default()
+        },
+    ));
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(fs.clone(), runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: "data".into(),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    );
+    let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+    let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
+        .await
+        .unwrap();
+    let db = Rc::new(db);
+    let provider = Rc::new(FakeReplicationRpc::default());
+    provider.manual_acks.set(true);
+    *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+    test(Env {
+        runtime: runtime.clone(),
+        fs,
+        wal_factory: Rc::clone(&factory),
+        wal: Rc::clone(&wal),
+        db: Rc::clone(&db),
+        provider,
+        appended: 0,
+    })
+    .await;
+    wal.close().await.unwrap();
+    Rc::into_inner(db).unwrap().close().await.unwrap();
 }

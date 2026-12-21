@@ -159,7 +159,6 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
 
 /// Not in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_follower_cursor_records_its_snapshots() {
     for observer in [false, true] {
         simulate(async |mut env| {

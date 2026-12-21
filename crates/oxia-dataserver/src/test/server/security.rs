@@ -19,7 +19,6 @@ use super::*;
 /// of TLS calls the health service of both, and a client without TLS can't
 /// call.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_serves_tls() {
     let _ports = ports();
     let dir = DataDir::new("security");
@@ -80,7 +79,6 @@ fn test_server_start_serves_tls() {
 /// and serves one with a valid token; the internal port, without
 /// authentication, serves a call without one.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_authenticates_public_requests() {
     let _ports = ports();
     let dir = DataDir::new("authentication");
@@ -149,7 +147,6 @@ fn test_server_start_authenticates_public_requests() {
 /// doesn't have, or none, and OIDC parameters that are refused. What the
 /// start started has ended, and its ports are free.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_rejects_invalid_auth_options() {
     // In a process of its own: the control thread logs the failures, which a
     // process-wide subscriber collects
@@ -256,7 +253,6 @@ fn test_server_new_fails_without_the_replication_ca() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_does_not_authenticate_internal_requests_by_default() {
     let _ports = ports();
     let dir = DataDir::new("internal-auth");

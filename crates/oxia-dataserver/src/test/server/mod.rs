@@ -56,7 +56,7 @@ use oxia_proto::replication::{
     HandshakeResponse, HandshakeStatus, LogEntryView, NewTermOptions, NewTermRequest,
     NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 use oxia_tls::{TlsError, TlsOptions};
 use roble::FileFs;
 use roble::sim::SimFs;

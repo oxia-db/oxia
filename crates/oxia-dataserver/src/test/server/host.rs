@@ -17,7 +17,7 @@ use super::*;
 
 #[test]
 fn test_server_start_on_runs_on_its_host() {
-    dst::test_allowing(REAL_CALLS, |runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let disks = Disks::default();
         let leader_host = TestHost::new(&disks, &runtime);
         let follower_host = TestHost::new(&disks, &runtime);
@@ -97,17 +97,19 @@ fn test_server_start_on_runs_on_its_host() {
             TestHost::manifest_written(&disks),
             "each server wrote its MANIFEST on its disk"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_server_start_on_refuses_authentication_on_a_port() {
-    let error = dst::run_allowing(REAL_CALLS, async |runtime| {
+    let error = Runtime::block_on_compio(async |runtime| {
         let host = TestHost::new(&Disks::default(), &runtime);
         let mut options = host_options(1);
         options.server.internal.auth.provider = PROVIDER_OIDC.to_owned();
         Server::start_on(&host, options).await.unwrap_err()
-    });
+    })
+    .expect("compio starts");
     assert!(matches!(error, StartError::Unsupported(_)), "{error}");
     assert_eq!(
         error.to_string(),
@@ -117,7 +119,7 @@ fn test_server_start_on_refuses_authentication_on_a_port() {
 
 #[test]
 fn test_server_start_on_fails_as_its_host() {
-    dst::test_allowing(REAL_CALLS, |runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let disks = Disks::default();
         let host = TestHost::new(&disks, &runtime);
         let mut options = host_options(1);
@@ -165,13 +167,9 @@ fn test_server_start_on_fails_as_its_host() {
         options.replication.tls = invalid_tls;
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Tls(_)), "{error}");
-    });
+    })
+    .expect("compio starts");
 }
-
-/// The calls of the real machine that a server makes as it starts, which its
-/// simulated tests let it make: the validation of its options stats its
-/// directories, as Go's does, through std, which compio-sim doesn't simulate.
-const REAL_CALLS: &[&str] = &["stat"];
 
 fn host_options(cores: usize) -> Options {
     let mut options = Options::default();

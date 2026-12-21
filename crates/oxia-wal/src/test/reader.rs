@@ -234,7 +234,6 @@ fn test_reader_concurrent_with_appends() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_reader_on_file_fs() {
     let dir = TempDir::new("reader");
     compio::runtime::Runtime::new().unwrap().block_on(async {

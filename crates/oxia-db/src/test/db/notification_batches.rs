@@ -585,7 +585,7 @@ fn test_db_delete_range_regular_and_internal_keys() {
 /// notification of them.
 #[test]
 fn test_db_notifications_internal_keys() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let requests = [
             (
                 puts(vec![
@@ -637,7 +637,8 @@ fn test_db_notifications_internal_keys() {
                 db.close().await.unwrap();
             }
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A range deletion from a regular key can reach the internal keys. Without

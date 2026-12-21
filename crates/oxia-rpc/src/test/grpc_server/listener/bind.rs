@@ -34,10 +34,6 @@ use oxia_http::maps_ipv4;
 /// IPv6's, which takes IPv4's clients too, and a name its first IPv4 address.
 /// No other socket shares its port.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_grpc_server_start_binds_as_go() {
     run(async {
         assert!(maps_ipv4(), "the system doesn't map IPv4 into IPv6");
@@ -70,10 +66,6 @@ fn test_grpc_server_start_binds_as_go() {
 
 /// A port that is taken fails the start with the system's error, as in Go.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_grpc_server_start_returns_listen_error() {
     run(async {
         let taken = StdListener::bind("127.0.0.1:0").unwrap();
@@ -100,10 +92,6 @@ fn test_grpc_server_start_returns_listen_error() {
 
 /// An address that isn't one fails the start, with Go's reason.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_grpc_server_start_returns_address_error() {
     run(async {
         let runtime = Runtime::compio();
@@ -134,10 +122,6 @@ fn test_grpc_server_start_returns_address_error() {
 /// for the next accept, where macOS drops it.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_grpc_server_serve_retries_temporary_errors() {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -244,10 +228,6 @@ async fn retries(runtime: &Runtime, logs: &Logs, count: usize) -> Vec<String> {
 /// `somaxconn` is 4096 by default, where macOS's is 128.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_grpc_server_start_listens_with_the_largest_backlog() {
     let somaxconn = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
     let count = somaxconn.trim().parse::<usize>().unwrap().min(200);

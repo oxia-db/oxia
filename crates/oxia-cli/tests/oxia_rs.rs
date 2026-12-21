@@ -79,7 +79,6 @@ fn test_write_error() {
 /// The data server serves until SIGTERM, then closes and exits 0.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_stops_on_sigterm() {
     let dir = TempDir::new("server-flags");
     let wal = dir.path("wal");
@@ -120,7 +119,6 @@ fn test_server_stops_on_sigterm() {
 /// out those that don't parse; SIGINT stops it too.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_with_sconfig() {
     let dir = TempDir::new("server-sconfig");
     let config = |level: &str| {
@@ -213,7 +211,6 @@ fn test_server_takes_the_flags_beside_its_config_file() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_stops_on_sigterm() {
     let dir = TempDir::new("standalone-flags");
     let wal = dir.path("wal");
@@ -255,7 +252,6 @@ fn test_standalone_stops_on_sigterm() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_returns_its_errors() {
     let dir = TempDir::new("standalone-errors");
     let file = dir.path("file");
@@ -290,7 +286,6 @@ fn test_standalone_returns_its_errors() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_health_checks_the_readiness_of_a_standalone_server() {
     let dir = TempDir::new("health");
     let wal = dir.path("wal");
@@ -341,7 +336,6 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
 /// parsing.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_prints_no_banner_with_json_logs() {
     let dir = TempDir::new("server-json");
     let server = RunningServer::start(&[
@@ -368,7 +362,6 @@ fn test_server_prints_no_banner_with_json_logs() {
 /// With JSON logs, the standalone server prints no banner either.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_standalone_prints_no_banner_with_json_logs() {
     let dir = TempDir::new("standalone-json");
     let server = RunningServer::start(&[

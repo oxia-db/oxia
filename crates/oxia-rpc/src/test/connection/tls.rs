@@ -31,7 +31,6 @@ use oxia_tls::tests::{Authority, TempDir};
 /// `tls://host:port`, dials the name of its host, and checks the server's
 /// certificate for that name.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_dials_name_of_tls_target() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-target");
@@ -53,7 +52,6 @@ fn test_connection_dials_name_of_tls_target() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_calls_a_server_of_tls() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls");
@@ -73,7 +71,6 @@ fn test_connection_calls_a_server_of_tls() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_calls_a_server_of_tls_by_its_server_name() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-name");
@@ -96,7 +93,6 @@ fn test_connection_calls_a_server_of_tls_by_its_server_name() {
 /// A client without TLS fails a server of TLS, as in Go's
 /// `TestClientHandshakeFailByNoTlsConfig`.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_fails_a_server_of_tls_without_tls() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-plain");
@@ -115,7 +111,6 @@ fn test_connection_fails_a_server_of_tls_without_tls() {
 /// A target of TLS trusts the authorities of the system, which don't know a
 /// private one.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_fails_an_untrusted_server_of_tls() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-untrusted");
@@ -133,7 +128,6 @@ fn test_connection_fails_an_untrusted_server_of_tls() {
 
 /// As Go's `TestClientHandshakeWithInsecure`.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_skips_the_verification_when_insecure() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-insecure");
@@ -154,7 +148,6 @@ fn test_connection_skips_the_verification_when_insecure() {
 /// A server of TLS that doesn't choose HTTP/2 with ALPN fails, as grpc-go
 /// fails it.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_fails_a_server_of_tls_without_alpn() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-alpn");
@@ -188,7 +181,6 @@ fn test_connection_fails_a_server_of_tls_without_alpn() {
 /// without one, as in Go's `TestClientHandshakeByAuthFail`, and takes one
 /// that its authority issued.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_presents_its_certificate_to_a_server_of_mutual_tls() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-mtls");
@@ -225,7 +217,6 @@ fn test_connection_presents_its_certificate_to_a_server_of_mutual_tls() {
 /// A server name that TLS refuses fails the calls as grpc-go's handshake
 /// does.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: key pairs read from the real disk")]
 fn test_connection_fails_calls_with_a_server_name_that_tls_refuses() {
     run(|runtime| async move {
         let dir = TempDir::new("connection-tls-bad-name");

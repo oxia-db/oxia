@@ -25,7 +25,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, Client, Core, DELETE_SHARD, FREEZE_SHARD, FakeShard, GET_STATUS,
@@ -269,7 +269,7 @@ fn test_router_call_without_a_control_thread() {
 /// shard runs.
 #[test]
 fn test_router_call_finds_the_shards_that_come_and_go() {
-    dst::test(|runtime| async move {
+    oxia_rt::dst::test(|runtime| async move {
         let calls = come_and_go(runtime.clone());
         let ended = runtime.timeout(Duration::from_secs(60), calls).await;
         assert!(ended.is_ok(), "a call doesn't end");
@@ -280,7 +280,6 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
 /// wake would leave a call waiting: their clients open, ask for and delete the
 /// same shards, and none runs twice at once.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_router_call_between_threads() {
     let running: Arc<[AtomicBool; 2]> = Arc::default();
     let new_shard = move || {

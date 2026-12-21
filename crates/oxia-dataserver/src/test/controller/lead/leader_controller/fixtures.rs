@@ -18,7 +18,6 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
-use oxia_rt::dst;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::path::Path;
@@ -267,39 +266,48 @@ impl CommitOffsetProvider for NoProvider {
 
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     oxia_db::tests::logged(|| {
-        dst::run(async move |runtime| {
-            let fs = SimFs::new();
-            let kv = Factory::new(
-                StoreEnv::new(fs.clone(), runtime.clone()),
-                FactoryOptions {
-                    data_dir: "data".into(),
-                    cache_size_mb: 1,
-                    use_wal: false,
-                    sync_data: false,
-                },
-            );
-            let wal = wal::Factory::new(
-                fs.clone(),
-                runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 128 * 1024,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            );
-            test(Env {
-                kv: Rc::new(kv),
-                fs,
-                wal,
-                runtime,
-                rpc: Rc::default(),
-            })
-            .await
-        })
+        Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
+            .expect("compio starts")
     })
+}
+
+#[cfg(compio_sim)]
+pub(crate) fn simulated<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
+    oxia_db::tests::logged(|| oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await))
+}
+
+impl Env {
+    fn new(runtime: Runtime) -> Self {
+        let fs = SimFs::new();
+        let kv = Factory::new(
+            StoreEnv::new(fs.clone(), runtime.clone()),
+            FactoryOptions {
+                data_dir: "data".into(),
+                cache_size_mb: 1,
+                use_wal: false,
+                sync_data: false,
+            },
+        );
+        let wal = wal::Factory::new(
+            fs.clone(),
+            runtime.clone(),
+            wal::FactoryOptions {
+                base_dir: "wal".into(),
+                log: wal::Options {
+                    segment_size: 128 * 1024,
+                    sync_data: true,
+                },
+                ..wal::FactoryOptions::default()
+            },
+        );
+        Env {
+            kv: Rc::new(kv),
+            fs,
+            wal,
+            runtime,
+            rpc: Rc::default(),
+        }
+    }
 }
 
 impl Env {

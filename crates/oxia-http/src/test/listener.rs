@@ -24,10 +24,6 @@ use super::*;
 /// one that the system picks for port 0, on the wildcard too, where each takes
 /// IPv4's clients. The port is taken for another socket.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_bind_binds_one_port_for_each_server() {
     run(async {
         for (bind_address, only_v6) in [
@@ -58,10 +54,6 @@ fn test_bind_binds_one_port_for_each_server() {
 /// A port that a socket has fails the bind, with the system's error, as in
 /// Go: whether the socket shares its port or not.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_bind_returns_listen_error() {
     run(async {
         let taken = StdListener::bind("127.0.0.1:0").unwrap();
@@ -80,10 +72,6 @@ fn test_bind_returns_listen_error() {
 /// Once bound, the port of several servers takes another socket that shares
 /// ports, as theirs do, where the port of one server refuses it, as Go's.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_bind_shares_the_port_of_several_servers_only() {
     run(async {
         for (count, shared) in [(1, false), (2, true)] {
@@ -100,10 +88,6 @@ fn test_bind_shares_the_port_of_several_servers_only() {
 /// servers, where macOS gives them all to one.
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "sim: the system's sockets, through std and socket2"
-)]
 fn test_bind_shares_the_connections_of_the_port() {
     run(async {
         for bind_address in ["127.0.0.1:0", "[::]:0"] {

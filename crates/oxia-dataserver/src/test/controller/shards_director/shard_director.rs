@@ -741,18 +741,19 @@ impl Env {
     }
 }
 
-/// Runs `test` through [`dst::test`](oxia_rt::dst::test), on the director
+/// Runs `test` on compio, on the director
 /// of a core.
 pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
-    oxia_db::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
+    oxia_db::tests::logged_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
-/// Runs `test` once, as [`dst::run`](oxia_rt::dst::run) does, for a test
+/// Runs `test` once on compio, for a test
 /// that keeps what it finds across runs.
 pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
     oxia_db::tests::logged(|| {
-        oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await)
+        oxia_rt::Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
+            .expect("compio starts")
     });
 }
 

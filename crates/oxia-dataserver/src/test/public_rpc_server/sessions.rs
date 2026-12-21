@@ -25,7 +25,6 @@ use crate::controller::shards_director::tests::simulate;
 use crate::router::shards::Shard;
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_public_rpc_server_sessions_not_leader() {
     let logs = capture_logs(|| {
         simulate(async |env| {
@@ -70,7 +69,6 @@ fn test_public_rpc_server_sessions_not_leader() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_public_rpc_server_sessions() {
     let logs = capture_logs(|| {
         simulate(async |env| {
@@ -124,7 +122,6 @@ fn test_public_rpc_server_sessions() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_public_rpc_server_close_session_error() {
     let logs = capture_logs(|| {
         simulate(async |env| {

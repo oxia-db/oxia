@@ -47,7 +47,7 @@ use oxia_db::Db;
 use oxia_db::index_keys::*;
 use oxia_db::kvstore::{IteratorOpts, Kv};
 use oxia_db::tests::{index_key_of, session_of, shadow_of};
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use oxia_db::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, compute, feature_enable, go_batches, index, poll_now,
@@ -129,7 +129,7 @@ fn test_secondary_index_name_validation() {
 /// session manager writes, without the manager.
 #[test]
 fn test_secondary_indices_session_end() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let entry = |name, secondary_key, key: &[u8]| text(&index_key_of(key, name, secondary_key));
         let cases = [
             (
@@ -197,7 +197,8 @@ fn test_secondary_indices_session_end() {
             );
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// With FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED, a put that overwrites a
@@ -208,7 +209,7 @@ fn test_secondary_indices_session_end() {
 /// indexes.
 #[test]
 fn test_secondary_indices_overwrite_skips_unchanged_entries() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let (a, b, c) = (("idx", "a"), ("idx", "b"), ("other-idx", "a"));
         // Index names could have a '/' before
         // FEATURE_SECONDARY_INDEX_NAME_VALIDATION: these two indexes give a record
@@ -289,7 +290,8 @@ fn test_secondary_indices_overwrite_skips_unchanged_entries() {
                 }
             }
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A put over a record writes what it does to the sessions, then to the
@@ -461,7 +463,6 @@ fn test_wrapper_update_callback_on_delete_deletes_shadow_then_entries() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
-#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_wrapper_update_callback_allocations() {
     simulate(async move |stores| {
         let kv = new_kv(&stores, 1, Encoder::Natural).await;

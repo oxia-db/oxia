@@ -18,7 +18,6 @@ use super::*;
 /// The public port checks the authority of a call as the options say, and by
 /// default: before any assignments, the check refuses every call.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
     let dir = DataDir::new("authority");
@@ -42,7 +41,6 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every core without a handshake.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
     let _ports = ports();
     let dir = DataDir::new("manifest");
@@ -70,7 +68,6 @@ fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
 /// has, and frees the internal one as it returns. Go waits for it: a gRPC
 /// server stopped before it served closes its listener later.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_releases_what_it_started_on_error() {
     let _ports = ports();
     let dir = DataDir::new("release");
@@ -103,7 +100,6 @@ fn test_server_start_releases_what_it_started_on_error() {
 /// or of the metrics, which another socket has, and releases what it started: a
 /// retry opens the same directory.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_releases_what_it_started_on_startup_error() {
     let _ports = ports();
     let dir = DataDir::new("startup");
@@ -162,7 +158,6 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
 /// The start fails when the `MANIFEST` can't be opened: its directory can't be
 /// made under a file.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_fails_without_its_manifest() {
     let dir = DataDir::new("file");
     fs::create_dir_all(&dir.0).unwrap();
@@ -177,7 +172,6 @@ fn test_server_start_fails_without_its_manifest() {
 /// The start removes the snapshots that a previous run left, as Go's factory
 /// does, and fails when it can't.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_new_fails_when_snapshots_cannot_be_removed() {
     let dir = DataDir::new("snapshots");
     fs::create_dir_all(&dir.0).unwrap();
@@ -195,7 +189,6 @@ fn test_server_new_fails_when_snapshots_cannot_be_removed() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
     let dir = DataDir::new("database-under-file");
     fs::create_dir_all(&dir.0).unwrap();
@@ -212,7 +205,6 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
 /// The start fails when a core panics as it starts, once the cores that
 /// started have ended.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_fails_when_a_core_panics() {
     let _ports = ports();
     let dir = DataDir::new("panic");
@@ -229,7 +221,6 @@ fn test_server_start_fails_when_a_core_panics() {
 /// start on the control thread. It runs in a process of its own, whose limit
 /// of files it lowers.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: OS threads or a child process")]
 fn test_server_start_fails_when_compio_fails() {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {

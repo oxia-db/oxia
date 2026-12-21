@@ -85,7 +85,6 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_public_rpc_server_get_sequence_updates() {
     let logs = capture_logs(|| {
         simulate(async |env| {

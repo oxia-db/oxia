@@ -76,65 +76,38 @@ where
 /// # Panics
 ///
 /// As [`test()`].
+#[cfg(compio_sim)]
 pub fn test_allowing<F, Fut>(allowed: &'static [&'static str], body: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    #[cfg(not(compio_sim))]
-    {
-        let _ = allowed;
-        Runtime::block_on_compio(body).expect("compio starts");
-    }
-    #[cfg(compio_sim)]
     run_seeds(test_name::<F>(), &SimTest { body, allowed });
 }
 
 /// Runs `body` once and returns its output, for a test that returns what it
-/// computes, or whose body can run only once: on compio in a normal build, and
-/// under `--cfg compio_sim` in a simulation of the first seed that [`test()`]
-/// would run.
+/// computes, or whose body can run only once: in a simulation of the first
+/// seed that [`test()`] would run.
 ///
 /// # Panics
 ///
 /// With the panic of `body`, or if the simulation fails.
+#[cfg(compio_sim)]
 pub fn run<F, Fut>(body: F) -> Fut::Output
 where
     F: FnOnce(Runtime) -> Fut,
     Fut: Future,
 {
-    run_allowing(&[], body)
-}
-
-/// Runs `body` once as [`run()`] does, where compio-sim lets it make the calls
-/// `allowed` of the real machine, as [`test_allowing`] does.
-///
-/// # Panics
-///
-/// As [`run()`].
-pub fn run_allowing<F, Fut>(allowed: &'static [&'static str], body: F) -> Fut::Output
-where
-    F: FnOnce(Runtime) -> Fut,
-    Fut: Future,
-{
-    #[cfg(not(compio_sim))]
-    {
-        let _ = allowed;
-        Runtime::block_on_compio(body).expect("compio starts")
-    }
-    #[cfg(compio_sim)]
-    {
-        drop(quanta::Clock::new());
-        let mut sim = compio_sim::Builder::new()
-            .seed(first_seed())
-            .time_limit(TIME_LIMIT)
-            .wall_clock(crate::time::start_date())
-            .escapes(escapes(allowed))
-            .build()
-            .expect("the simulation starts");
-        sim.block_on(async { body(Runtime::compio()).await })
-            .expect("the simulation runs")
-    }
+    drop(quanta::Clock::new());
+    let mut sim = compio_sim::Builder::new()
+        .seed(first_seed())
+        .time_limit(TIME_LIMIT)
+        .wall_clock(crate::time::start_date())
+        .escapes(escapes(&[]))
+        .build()
+        .expect("the simulation starts");
+    sim.block_on(async { body(Runtime::compio()).await })
+        .expect("the simulation runs")
 }
 
 /// The name of the test whose body is the closure `F`: its type's path without

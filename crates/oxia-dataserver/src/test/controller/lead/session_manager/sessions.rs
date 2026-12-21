@@ -104,7 +104,6 @@ fn test_multiple_sessions_expiry() {
 /// The manager counts the sessions created, closed and expired, and those
 /// live, which the end of the term drops. Not in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_session_manager_records_the_sessions() {
     leader_simulate(async |env| {
         let namespace = "session-metrics";

@@ -285,19 +285,15 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
 - CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
   the build and every shard passed.
 
-**Until the move ends**, the simulated build still runs the unit tests: a test whose
-body runs through `oxia_rt::dst::test` runs once on compio and once per seed under
-the cfg (`dst::run` runs a body once, in the first seed; `dst::test_allowing` and
-`dst::run_allowing` allow the calls of the real machine they name, such as `stat`). A
-test that can't run there is ignored with its reason,
-`#[cfg_attr(compio_sim, ignore = "sim: ..")]`, listed in
-`.github/scripts/rust/sim-ignore-allowlist.txt` (`just rust-sim-ignores`), and a test
-that needs virtual time is skipped by the normal build (`sim_only`, `justfile`). The
-simulated cluster is already in `oxia-integration`. The rest goes in that order:
-the failpoints (§4) and the tests that need virtual time become plain; CI simulates
-`oxia-integration` alone and counts the coverage of the normal build alone (§6); then
-each crate's unit tests drop `dst`, and `dst`, the allowlist and `sim_only` are
-deleted.
+**Until the move ends**, a few unit tests still need the simulation: those that force a
+failpoint (§4), those that need virtual time, which the normal build skips (`sim_only`,
+`justfile`), and the tests of `oxia_rt::dst` and of the gRPC faults. Their bodies run
+through `oxia_rt::dst::test`, once per seed (`dst::run` runs a body once, in the first
+seed). Every other unit test runs plain only, on compio, and no test is ignored under the
+cfg (`.github/scripts/rust/sim-ignore-allowlist.txt` stays empty, `just
+rust-sim-ignores`). The simulated runs run the tests of the `sim` profile of
+`.config/nextest.toml`: `oxia-integration` and those few tests. Next, those tests move
+to `oxia-integration`, and `dst`, the allowlist and `sim_only` are deleted.
 
 **The gRPC faults** are interposed in `oxia-rpc` under the cfg (`sim_faults`):
 every channel of a `Connection` delays a call or aborts it before it opens (with

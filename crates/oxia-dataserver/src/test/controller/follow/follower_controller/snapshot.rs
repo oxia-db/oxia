@@ -220,7 +220,7 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
 
 #[test]
 fn test_follower_controller_install_snapshot_recovers_from_failures() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let mut contexts = Vec::new();
         for with_records in [false, true] {
             for n in 1.. {

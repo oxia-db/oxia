@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use super::fixtures::cold_leader;
 use crate::controller::lead::leader_controller::HOLD_APPLY;
-use crate::controller::lead::leader_controller::tests::simulate as leader_simulate;
+use crate::controller::lead::leader_controller::tests::simulated as leader_simulate;
 use oxia_db::tests::{get, get_value, put, puts};
 
 /// A leader that closes while it applies a committed write waits for the

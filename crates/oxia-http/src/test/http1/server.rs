@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::http1::connection::tests::{End, Peer};
 
 #[test]
 fn test_serve_connection_keeps_the_connection_alive() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(
             b"GET /a HTTP/1.1\r\nhost: h\r\n\r\nGET /b?q=1 HTTP/1.1\r\nhost: h\r\n\r\n",
             8192,
@@ -32,30 +32,33 @@ fn test_serve_connection_keeps_the_connection_alive() {
             format!("{}{}", ok("/a", false), ok("/b", false))
         );
         assert!(!peer.is_closed());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_serve_connection_reads_a_request_in_parts() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"GET /a HTTP/1.1\r\nhost: h\r\n\r\n", 1);
 
         serve_connection(peer.clone(), echo).await.unwrap();
 
         assert_eq!(text(&peer), ok("/a", false));
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_serve_connection_answers_head_without_the_body() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"HEAD /abc HTTP/1.1\r\n\r\n", 8192);
 
         serve_connection(peer.clone(), echo).await.unwrap();
 
         let response = ok("/abc", false);
         assert_eq!(text(&peer), response.trim_end_matches("/abc"));
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -68,20 +71,21 @@ fn test_serve_connection_closes_when_the_request_asks() {
         b"GET http://h/a HTTP/1.1\r\nconnection: close\r\n\r\n",
     ];
     for request in cases {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let peer = Peer::new(request, 8192);
 
             serve_connection(peer.clone(), echo).await.unwrap();
 
             assert_eq!(text(&peer), ok("/a", true));
             assert!(peer.is_closed());
-        });
+        })
+        .expect("compio starts");
     }
 }
 
 #[test]
 fn test_serve_connection_keeps_http_1_0_alive_when_asked() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let request = b"GET /a HTTP/1.0\r\nconnection: keep-alive\r\ncontent-length: 0\r\n\r\n";
         let peer = Peer::new(request, 8192);
 
@@ -90,7 +94,8 @@ fn test_serve_connection_keeps_http_1_0_alive_when_asked() {
         let response = ok("/a", false).replace("\r\n\r\n", "\r\nconnection: keep-alive\r\n\r\n");
         assert_eq!(text(&peer), response);
         assert!(!peer.is_closed());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
@@ -118,7 +123,7 @@ fn test_serve_connection_refuses_a_bad_request() {
         ),
     ];
     for (request, status, error) in cases {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let peer = Peer::new(request, 8192);
 
             let served = serve_connection(peer.clone(), echo).await.unwrap_err();
@@ -130,26 +135,28 @@ fn test_serve_connection_refuses_a_bad_request() {
             );
             assert_eq!(text(&peer), expected);
             assert!(peer.is_closed());
-        });
+        })
+        .expect("compio starts");
     }
 }
 
 #[test]
 fn test_serve_connection_fails_when_the_connection_ends_in_a_request() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"GET /a HTTP/1.1\r\n", 8192);
 
         let served = serve_connection(peer.clone(), echo).await.unwrap_err();
 
         assert!(matches!(served, Error::ConnectionClosed), "{served}");
         assert!(peer.written().is_empty());
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_serve_connection_returns_the_errors_of_the_connection() {
     for end in [End::Eof, End::Error] {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let peer = Peer::new(b"GET /a HTTP/1.1\r\n\r\n", 8192);
             peer.end_with(end);
             peer.break_writes();
@@ -157,8 +164,9 @@ fn test_serve_connection_returns_the_errors_of_the_connection() {
             let served = serve_connection(peer.clone(), echo).await.unwrap_err();
 
             assert!(matches!(served, Error::Io(_)), "{served}");
-        });
-        dst::test(|_| async move {
+        })
+        .expect("compio starts");
+        Runtime::block_on_compio(|_| async move {
             let peer = Peer::new(b"garbage\r\n\r\n", 8192);
             peer.end_with(end);
             peer.break_writes();
@@ -166,16 +174,18 @@ fn test_serve_connection_returns_the_errors_of_the_connection() {
             let served = serve_connection(peer.clone(), echo).await.unwrap_err();
 
             assert!(matches!(served, Error::Io(_)), "{served}");
-        });
+        })
+        .expect("compio starts");
     }
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let peer = Peer::new(b"GET /a HTTP/1.1\r\n", 8192);
         peer.end_with(End::Error);
 
         let served = serve_connection(peer.clone(), echo).await.unwrap_err();
 
         assert!(matches!(served, Error::Io(_)), "{served}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Answers with the path, as the body.

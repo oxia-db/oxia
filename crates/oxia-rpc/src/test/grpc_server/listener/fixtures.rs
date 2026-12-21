@@ -26,7 +26,7 @@ use compio_tls::rustls::ServerConfig;
 use compio_tls::rustls::pki_types::PrivateKeyDer;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::{HeaderMap, HeaderValue};
-use oxia_rt::{Runtime, dst};
+use oxia_rt::Runtime;
 use rcgen::{CertificateParams, KeyPair};
 
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
@@ -172,10 +172,9 @@ pub(super) async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
 /// `SO_REUSEADDR`, as Go's, binds it beside the socket once the one before is
 /// closed. Elsewhere, a second socket on the address needs `SO_REUSEPORT` on
 /// both, which a server doesn't set: the address is `127.0.0.1:0`, whose port
-/// another socket can take once the server is closed. A simulation has no
-/// other socket: it takes `127.0.0.1:0` too.
+/// another socket can take once the server is closed.
 pub(super) fn held_address() -> (Option<socket2::Socket>, String) {
-    #[cfg(all(target_os = "linux", not(compio_sim)))]
+    #[cfg(target_os = "linux")]
     {
         let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
         let socket = socket2::Socket::new(
@@ -189,7 +188,7 @@ pub(super) fn held_address() -> (Option<socket2::Socket>, String) {
         let port = socket.local_addr().unwrap().as_socket().unwrap().port();
         (Some(socket), format!("127.0.0.1:{port}"))
     }
-    #[cfg(any(not(target_os = "linux"), compio_sim))]
+    #[cfg(not(target_os = "linux"))]
     (None, "127.0.0.1:0".to_owned())
 }
 
@@ -242,13 +241,23 @@ pub(super) async fn unary(channel: &Channel, message: &[u8]) -> Result<Vec<Bytes
     call(channel, UNARY, HeaderMap::new(), None, message).await
 }
 
-/// Runs `test` as [`dst::test`] does, with the logs written.
+/// Runs `test` on compio, with the logs written.
 pub(super) fn simulate<F, Fut>(test: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    crate::connection::tests::logging(|| dst::test(test));
+    crate::connection::tests::logging(|| Runtime::block_on_compio(test).expect("compio starts"));
+}
+
+/// Runs `test` through [`dst::test`](oxia_rt::dst::test), once per seed on
+/// compio-sim, with the logs written: for a test that needs virtual time.
+pub(super) fn simulated<F, Fut>(test: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    crate::connection::tests::logging(|| oxia_rt::dst::test(test));
 }
 
 /// Runs `future` on a runtime of compio's, alone among the tests that bind

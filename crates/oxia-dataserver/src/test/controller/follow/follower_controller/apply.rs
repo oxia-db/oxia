@@ -325,7 +325,7 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
 
 #[test]
 fn test_follower_controller_state_applier_retries_when_the_log_fails_to_read() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let logs = capture_logs();
         for n in 1..=10 {
             let env = Env::sim(runtime.clone());
@@ -501,9 +501,8 @@ fn test_follower_reads_entries_past_appended_bound_from_wal() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_follower_applies_entries_once_synced() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let mut lagged = false;
         for round in 0..16 {
             let logs = capture_logs();

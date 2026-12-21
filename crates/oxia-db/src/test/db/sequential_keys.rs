@@ -229,7 +229,7 @@ fn test_db_sequential_keys_tail_not_of_the_sequence() {
 /// way, the waiters of the sequence get no key.
 #[test]
 fn test_db_sequence_key_validation() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let no_partition = PutRequest {
             partition_key: None,
             ..sequential("a", &[1])
@@ -288,7 +288,8 @@ fn test_db_sequence_key_validation() {
             assert_eq!(receive_now(&mut waiter), Poll::Pending, "{name}");
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// With `FEATURE_SEQUENCE_KEY_VALIDATION`, a value of the sequence without a
@@ -388,7 +389,7 @@ fn test_db_sequential_keys_notification_rejected_write() {
 /// Go tests.
 #[test]
 fn test_db_sequential_keys_notification_failed_write() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let request = puts(vec![sequential("a", &[1])]);
         let mut failures = 0;
         for n in 1.. {
@@ -418,7 +419,8 @@ fn test_db_sequential_keys_notification_failed_write() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A waiter starts from the highest key of its sequence, which takes values up

@@ -22,7 +22,7 @@ use super::*;
 /// keeps one.
 #[test]
 fn test_db_process_write_fails_when_write_fails() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let request = puts(vec![put("a", "v")]);
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         // The checksum once the write is applied, with nothing failing
@@ -62,7 +62,8 @@ fn test_db_process_write_fails_when_write_fails() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A rejected write is recorded as applied, with no effect: when its record
@@ -73,7 +74,7 @@ fn test_db_process_write_fails_when_write_fails() {
 /// of a store that keeps one.
 #[test]
 fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         // A sequential put without a partition key is rejected
         let no_partition = PutRequest {
             partition_key: None,
@@ -109,7 +110,8 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             }
         }
         assert!(failures > 0);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A range deletion that fails to read its range fails the write, which
@@ -247,7 +249,7 @@ fn test_db_process_write_reuses_response() {
 /// tests.
 #[test]
 fn test_db_process_write_failure_clears_response() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let earlier = puts(vec![put("a", "v"), put("b", "v")]);
         let cases = [
             (
@@ -288,7 +290,8 @@ fn test_db_process_write_failure_clears_response() {
             );
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Once its buffers and its response have grown, a write allocates nothing of
@@ -297,7 +300,6 @@ fn test_db_process_write_failure_clears_response() {
 /// the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
-#[cfg_attr(compio_sim, ignore = "sim: asserts what varies across seeds")]
 fn test_db_process_write_allocations() {
     // A put over a record, a sequential put, a deletion, and a range deletion
     // of a key
@@ -397,7 +399,6 @@ fn test_db_process_write_allocations() {
 /// messages: a put with the version it gives the record, a deletion, and a
 /// range deletion.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_db_process_write_logs_operations_at_debug_level() {
     // tracing caches, for each log, whether a subscriber wants it. While only
     // one subscriber is registered, a log that first runs on the thread of

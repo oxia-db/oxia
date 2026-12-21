@@ -33,7 +33,7 @@ use crate::controller::lead::tests::{
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
 use oxia_db::tests::{index_key_of, session_of, shadow_of};
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 
 use oxia_db::tests::{
     NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,
@@ -100,7 +100,7 @@ fn test_split_child_session_created_during_catch_up() {
 
 #[test]
 fn test_split_child_record_internal_keys_follow_partition_key() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let mid = u32::MAX / 2;
         let partition_key = "pk-7";
         let session_id = 1;
@@ -154,7 +154,8 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
             }
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A put without a session deletes the shadow key of the record that it
@@ -167,7 +168,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
 /// commits.
 #[test]
 fn test_session_update_operation_callback_on_put() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let other = SESSION_ID - 1;
         let record = |session_id| StorageEntry {
             value: b"value".to_vec(),
@@ -258,7 +259,8 @@ fn test_session_update_operation_callback_on_put() {
             assert_eq!(result.unwrap(), status, "{name}");
             assert_writes(&kv, &batch, &writes, name);
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A put fails when the read of its session fails.
@@ -392,7 +394,7 @@ fn test_session_update_operation_callback_on_delete_with_entry() {
 /// the indexes of the records go with them. The other sessions keep theirs.
 #[test]
 fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session() {
-    dst::test(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let other = SESSION_ID + 1;
         let index_entry = text(&index_key_of(b"/e", "idx", "e"));
         let shadow_above_slash = text(&shadow_of(SESSION_ID, b"e"));
@@ -457,7 +459,8 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
             assert_eq!(notification_keys(&batch), notified, "{context}");
             db.close().await.unwrap();
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The end of a session fails when a read of the store fails: the scan of its

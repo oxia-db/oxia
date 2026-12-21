@@ -199,7 +199,7 @@ fn test_follower_split_hash_range_ends_at_new_term() {
 
 #[test]
 fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
-    dst_test(|runtime| async move {
+    logged_test(|runtime| async move {
         let mut failed = false;
         for n in 1..=200 {
             let result = {
