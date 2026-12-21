@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::WalError;
@@ -32,7 +32,7 @@ use crate::segment_config::tests::{
 fn test_read_write_segment_truncate_resets_last_crc() {
     for codec in [Codec::V2, Codec::V1] {
         for flushed in [false, true] {
-            dst::test(|_| async move {
+            Runtime::block_on_compio(|_| async move {
                 let fs = SimFs::new();
                 let context = format!("{codec:?}, flushed {flushed}");
                 let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
@@ -65,7 +65,8 @@ fn test_read_write_segment_truncate_resets_last_crc() {
                 assert_eq!(record.payload, b"new-entry-3", "{context}");
                 assert_eq!(record.previous_crc, crc2, "{context}");
                 rw.close().await.unwrap();
-            });
+            })
+            .expect("compio starts");
         }
     }
 }
@@ -74,7 +75,7 @@ fn test_read_write_segment_truncate_resets_last_crc() {
 /// has, and drops the rest of the tail. Not in the Go tests.
 #[test]
 fn test_read_write_segment_truncate_within_tail() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..3);
@@ -89,14 +90,15 @@ fn test_read_write_segment_truncate_within_tail() {
         assert_eq!(rw.last_offset(), 5);
         assert_eq!(read_text(&rw, 4).await, "entry-4");
         assert_eq!(read_text(&rw, 5).await, "new-entry-5");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A truncation zeroes the records that a flush wrote, but didn't sync. Not
 /// in the Go tests.
 #[test]
 fn test_read_write_segment_truncate_zeroes_unsynced_records() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..3);
@@ -110,14 +112,15 @@ fn test_read_write_segment_truncate_zeroes_unsynced_records() {
         let bytes = file_bytes(&fs, Path::new(TXN)).await;
         let end = entry_position(Codec::V2, 0, 2) as usize;
         assert!(bytes[end..].iter().all(|&b| b == 0));
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A truncation whose zeroing, or its sync, fails drops the entries all the
 /// same, and the next flush zeroes their records again.
 #[test]
 fn test_read_write_segment_truncate_zeroes_again_after_failure() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         for (n, expected) in [
             (2, "failed to zero segment file"),
             (3, "failed to sync segment file"),
@@ -144,12 +147,13 @@ fn test_read_write_segment_truncate_zeroes_again_after_failure() {
             let end = entry_position(Codec::V2, 0, 1) as usize;
             assert!(bytes[end..].iter().all(|&b| b == 0));
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_truncate_rejects_offset_outside_segment() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 10, 1024, None).await;
         rw.append(10, b"entry-10").unwrap();
@@ -158,12 +162,13 @@ fn test_read_write_segment_truncate_rejects_offset_outside_segment() {
             assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
         }
         assert_eq!(rw.last_offset(), 10);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_truncate_fails_on_corrupted_record() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..2);
@@ -182,5 +187,6 @@ fn test_read_write_segment_truncate_fails_on_corrupted_record() {
             "{err}"
         );
         assert_eq!(rw.last_offset(), 1);
-    });
+    })
+    .expect("compio starts");
 }

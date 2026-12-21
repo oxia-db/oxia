@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use roble::Fs;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::WalError;
@@ -29,7 +29,7 @@ use crate::segment_config::tests::{Crash, DIR, append_entries, crash, create_fil
 #[test]
 fn test_read_write_segment_close_zeroes_after_failed_truncate() {
     for n in [2, 3] {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             let rw = open(&fs, 0, 1024, None).await;
             rw.sync_file_if_needed().await.unwrap();
@@ -42,7 +42,8 @@ fn test_read_write_segment_close_zeroes_after_failed_truncate() {
 
             let rw = open(&fs, 0, 1024, None).await;
             assert_eq!(rw.last_offset(), 0);
-        });
+        })
+        .expect("compio starts");
     }
 }
 
@@ -51,7 +52,7 @@ fn test_read_write_segment_close_zeroes_after_failed_truncate() {
 fn test_read_write_segment_close_reports_index_write_failure() {
     for codec in Codec::SUPPORTED {
         for n in 1..=3 {
-            dst::test(|_| async move {
+            Runtime::block_on_compio(|_| async move {
                 let fs = SimFs::new();
                 let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
                 create_file(&fs, &txn, &[0; 1024]).await;
@@ -62,7 +63,8 @@ fn test_read_write_segment_close_reports_index_write_failure() {
                 fs.fail_at(n);
                 let err = rw.close().await.unwrap_err();
                 assert!(matches!(err, WalError::Io { .. }), "{codec:?}: {err}");
-            });
+            })
+            .expect("compio starts");
         }
     }
 }
@@ -70,7 +72,7 @@ fn test_read_write_segment_close_reports_index_write_failure() {
 /// Deleting a segment removes its files. Not in the Go tests.
 #[test]
 fn test_read_write_segment_delete() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::PowerLoss, |fs, _| async move {
             let rw = open(&fs, 0, 1024, None).await;
@@ -80,5 +82,6 @@ fn test_read_write_segment_delete() {
         })
         .await;
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
-    });
+    })
+    .expect("compio starts");
 }

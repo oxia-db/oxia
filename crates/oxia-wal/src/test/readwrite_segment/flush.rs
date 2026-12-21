@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::WalError;
@@ -33,7 +33,7 @@ use crate::segment_config::tests::{
 /// simulation rather than goroutines.
 #[test]
 fn test_read_write_segment_concurrent_append_read_flush() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 10 * 1024 * 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -64,14 +64,15 @@ fn test_read_write_segment_concurrent_append_read_flush() {
 
         let rw = open(&fs, 0, 10 * 1024 * 1024, None).await;
         assert_eq!(rw.last_offset(), next - 1);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A flush that starts while one runs waits for it, then writes what was
 /// appended since. Not in the Go tests, whose msyncs run side by side.
 #[test]
 fn test_read_write_segment_flush_waits_for_running_flush() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::PowerLoss, |fs, _| async move {
             let rw = open(&fs, 0, 1024, None).await;
@@ -100,7 +101,8 @@ fn test_read_write_segment_flush_waits_for_running_flush() {
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 1);
         assert_eq!(read_text(&rw, 1).await, "entry-1");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// What a flush synced survives a power loss, and what was appended after it
@@ -108,7 +110,7 @@ fn test_read_write_segment_flush_waits_for_running_flush() {
 /// synced it, and its directory (D22). Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_is_durable() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::PowerLoss, |fs, _| async move {
             open(&fs, 0, 1024, None).await
@@ -139,7 +141,8 @@ fn test_read_write_segment_flush_is_durable() {
         assert_eq!(fs.ops(), ops + 2);
         rw.sync_file_if_needed().await.unwrap();
         assert_eq!(fs.ops(), ops + 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A flush syncs the file's data, as the Go segment's msync does, and
@@ -148,7 +151,7 @@ fn test_read_write_segment_flush_is_durable() {
 /// and not the sync of the new file. Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_syncs_data() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = FaultFs::new(SimFs::new(), TXN, Fault::SyncData);
         let rw = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
             .await
@@ -168,14 +171,15 @@ fn test_read_write_segment_flush_syncs_data() {
             "{err}"
         );
         assert!(err.to_string().contains(INJECTED), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A flush with nothing new to write or sync does nothing. Not in the Go
 /// tests, whose flush always syncs the mapping.
 #[test]
 fn test_read_write_segment_flush_without_new_records() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let ops = fs.ops();
@@ -187,14 +191,15 @@ fn test_read_write_segment_flush_without_new_records() {
         assert_eq!(fs.ops(), ops + 2);
         rw.flush().await.unwrap();
         assert_eq!(fs.ops(), ops + 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A flush whose write or sync fails leaves its records to the next one, which
 /// writes them again before it syncs. Not in the Go tests.
 #[test]
 fn test_read_write_segment_flush_failure_is_retried() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let expected = [
             "failed to write segment file",
             "failed to sync segment file",
@@ -220,12 +225,13 @@ fn test_read_write_segment_flush_failure_is_retried() {
             let rw = open(&fs, 0, 1024, None).await;
             assert_eq!(rw.last_offset(), 2);
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_write_leaves_sync_to_flush() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::PowerLoss, |fs, _| async move {
             let rw = open(&fs, 0, 1024, None).await;
@@ -246,14 +252,15 @@ fn test_read_write_segment_write_leaves_sync_to_flush() {
         .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// What a write left unsynced survives the crash of the process, and not a
 /// power loss.
 #[test]
 fn test_read_write_segment_write_is_lost_without_flush() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::Process, |fs, _| async move {
             let rw = open(&fs, 0, 1024, None).await;
@@ -271,12 +278,13 @@ fn test_read_write_segment_write_is_lost_without_flush() {
         .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), -1);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_write_failure_is_retried() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         crash(&fs, Crash::PowerLoss, |fs, _| async move {
             let rw = open(&fs, 0, 1024, None).await;
@@ -299,14 +307,15 @@ fn test_read_write_segment_write_failure_is_retried() {
         .await;
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A sync of a new file that fails is done again by the next call: the sync
 /// of the file, or of its directory.
 #[test]
 fn test_read_write_segment_sync_file_if_needed_reports_sync_failure() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         for n in [1, 2] {
             let fs = SimFs::new();
             crash(&fs, Crash::PowerLoss, move |fs, _| async move {
@@ -322,5 +331,6 @@ fn test_read_write_segment_sync_file_if_needed_reports_sync_failure() {
             .await;
             assert_eq!(fs.durable(Path::new(TXN)).map(|b| b.len()), Some(1025));
         }
-    });
+    })
+    .expect("compio starts");
 }

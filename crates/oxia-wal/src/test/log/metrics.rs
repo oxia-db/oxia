@@ -15,7 +15,6 @@
 use super::fixtures::*;
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_wal_records_its_metrics() {
     simulate(async |fs, runtime| {
         let labels = labels_for_shard("wal-metrics", 1);
@@ -75,7 +74,6 @@ fn test_wal_records_its_metrics() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: process metrics read procfs")]
 fn test_wal_recovery_failure_unregisters_gauge() {
     simulate(async |fs, runtime| {
         let wal = open(&fs, &runtime, SMALL).await;

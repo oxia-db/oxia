@@ -103,7 +103,6 @@ fn test_factory_new_wal_trims_until_closed() {
 }
 
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: real disk, roble FileFs")]
 fn test_factory_on_file_fs() {
     let dir = TempDir::new("factory");
     compio::runtime::Runtime::new().unwrap().block_on(async {

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Fs};
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::ReadOnlySegment;
@@ -39,7 +39,7 @@ use crate::segment_config::tests::{
 fn test_read_write_segment_broken_data() {
     for (field, expected) in [(0, "Overflow"), (4, "Corrupted")] {
         for commit_offset in [1, 2] {
-            dst::test(|_| async move {
+            Runtime::block_on_compio(|_| async move {
                 let fs = SimFs::new();
                 let context = format!("field at {field}, commit offset {commit_offset}");
                 let rw = open(&fs, 0, 1024, Some(commit_offset)).await;
@@ -77,7 +77,8 @@ fn test_read_write_segment_broken_data() {
                 rw.append(2, b"entry-2").unwrap();
                 assert_eq!(read_text(&rw, 2).await, "entry-2", "{context}");
                 rw.close().await.unwrap();
-            });
+            })
+            .expect("compio starts");
         }
     }
 }
@@ -95,7 +96,7 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
         ("corrupted size", Codec::V2, true),
         ("v1 corrupted size", Codec::V1, true),
     ] {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             let txn = PathBuf::from(format!("wal/0{}", codec.txn_extension()));
             if codec == Codec::V1 {
@@ -132,7 +133,8 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
             assert_eq!(rw.last_offset(), 3, "{name}");
             assert_eq!(read_text(&rw, 3).await, "new-entry-3", "{name}");
             rw.close().await.unwrap();
-        });
+        })
+        .expect("compio starts");
     }
 }
 
@@ -140,11 +142,10 @@ fn test_read_write_segment_discarded_data_not_resurrected() {
 /// the zeroing of the data past the last entry it recovers, as the Go segment
 /// does. Not in the Go tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: logs captured on the test thread")]
 fn test_read_write_segment_open_logs_discarded_data() {
     let position = entry_position(Codec::V2, 0, 3);
     let logs = capture_logs(|| {
-        dst::test(|_| async move {
+        Runtime::block_on_compio(|_| async move {
             let fs = SimFs::new();
             let rw = open(&fs, 0, 1024, Some(2)).await;
             append_entries(&rw, 0..6);
@@ -152,7 +153,8 @@ fn test_read_write_segment_open_logs_discarded_data() {
             corrupt_payload(&fs, Path::new(TXN), Codec::V2, position).await;
 
             open(&fs, 0, 1024, Some(2)).await.close().await.unwrap();
-        });
+        })
+        .expect("compio starts");
     });
     let prefix = "WARN oxia_wal::readwrite_segment::recovery:";
     assert_eq!(logs.len(), 2, "{logs:?}");
@@ -177,7 +179,7 @@ fn test_read_write_segment_open_logs_discarded_data() {
 /// the sync only.
 #[test]
 fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, Some(1)).await;
         append_entries(&rw, 0..4);
@@ -220,7 +222,8 @@ fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
         let bytes = file_bytes(&fs, Path::new(TXN)).await;
         let end = entry_position(Codec::V2, 0, 2) as usize;
         assert!(bytes[end..].iter().all(|&b| b == 0));
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The zeroes of a discarded tail reach every chunk of the segment that holds
@@ -228,7 +231,7 @@ fn test_read_write_segment_open_fails_when_discarded_tail_cannot_be_zeroed() {
 /// segment.
 #[test]
 fn test_read_write_segment_zeroes_discarded_tail_across_chunks() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let size = 3 * SCAN_CHUNK as u32;
         let rw = open(&fs, 0, size, Some(0)).await;
@@ -249,7 +252,8 @@ fn test_read_write_segment_zeroes_discarded_tail_across_chunks() {
         let bytes = file_bytes(&fs, Path::new(TXN)).await;
         let end = entry_position(Codec::V2, 0, 1) as usize;
         assert!(bytes[end..].iter().all(|&b| b == 0));
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Reopening a segment for writes removes the index file left by its previous
@@ -257,7 +261,7 @@ fn test_read_write_segment_zeroes_discarded_tail_across_chunks() {
 /// before the close that rewrites it would leave it next to newer records.
 #[test]
 fn test_read_write_segment_reopen_removes_stale_index() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 128 * 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -275,14 +279,15 @@ fn test_read_write_segment_reopen_removes_stale_index() {
             .unwrap();
         assert_eq!(ro.last_offset(), 1);
         ro.close().await.unwrap();
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A failure to read the length of the segment's file, which [`SimFs`]
 /// doesn't fail.
 #[test]
 fn test_read_write_segment_open_fails_when_segment_file_cannot_be_statted() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = FaultFs::new(SimFs::new(), TXN, Fault::Len);
         let err = ReadWriteSegment::open(fs, Path::new(DIR), 0, 1024, 0, None)
             .await
@@ -298,5 +303,6 @@ fn test_read_write_segment_open_fails_when_segment_file_cannot_be_statted() {
             "{err}"
         );
         assert!(err.to_string().contains(INJECTED), "{err}");
-    });
+    })
+    .expect("compio starts");
 }

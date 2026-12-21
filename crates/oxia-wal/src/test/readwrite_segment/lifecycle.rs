@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::WalError;
@@ -21,7 +21,7 @@ use crate::segment_config::tests::read_text;
 
 #[test]
 fn test_read_write_segment() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 128 * 1024, None).await;
         assert_eq!(rw.base_offset(), 0);
@@ -46,12 +46,13 @@ fn test_read_write_segment() {
         assert_eq!(read_text(&rw, 0).await, "entry-0");
         assert_eq!(read_text(&rw, 1).await, "entry-1");
         rw.close().await.unwrap();
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_non_zero() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 5, 128 * 1024, None).await;
         assert_eq!(rw.base_offset(), 5);
@@ -78,5 +79,6 @@ fn test_read_write_segment_non_zero() {
         assert_eq!(rw.base_offset(), 5);
         assert_eq!(rw.last_offset(), 6);
         assert_eq!(read_text(&rw, 6).await, "entry-1");
-    });
+    })
+    .expect("compio starts");
 }

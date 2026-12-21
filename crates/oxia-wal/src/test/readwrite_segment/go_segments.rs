@@ -17,7 +17,7 @@ use std::path::Path;
 use buffa::Message;
 use roble::Fs;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::codec::Codec;
@@ -32,9 +32,8 @@ use crate::segment_config::tests::{DIR, copy_go_log, file_bytes};
 /// segments. The logs of `TestWalGolden`, in the latest format. Not in the Go
 /// tests.
 #[test]
-#[cfg_attr(compio_sim, ignore = "sim: reads Go test data through std")]
 fn test_read_write_segment_writes_go_segments() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let (formats, entries) = GO_LOGS[0];
         assert!(formats.iter().all(|&codec| codec == Codec::LATEST));
@@ -88,5 +87,6 @@ fn test_read_write_segment_writes_go_segments() {
                 name.display()
             );
         }
-    });
+    })
+    .expect("compio starts");
 }

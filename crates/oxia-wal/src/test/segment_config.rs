@@ -14,8 +14,7 @@
 
 use std::{fs, io};
 
-use oxia_rt::{Runtime, dst};
-#[cfg(not(compio_sim))]
+use oxia_rt::Runtime;
 use roble::FileFs;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
@@ -23,7 +22,6 @@ use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
 use super::*;
 use crate::ReadWriteSegment;
 use crate::codec::tests::{GO_LOGS_DIR, file_names};
-#[cfg(not(compio_sim))]
 use crate::readonly_segments::tests::TempDir;
 use oxia_db::tests::Logs;
 
@@ -34,7 +32,7 @@ pub const DIR: &str = "wal";
 /// one for a segment that has no file.
 #[test]
 fn test_segment_config_new_picks_codec_of_file() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let config = SegmentConfig::try_new(&fs, Path::new(DIR), 7)
             .await
@@ -61,12 +59,13 @@ fn test_segment_config_new_picks_codec_of_file() {
                 Path::new(DIR).join(format!("7{}", codec.idx_extension()))
             );
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_segment_config_new_fails_when_file_cannot_be_looked_for() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         fs.fail_at(1);
         let err = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
@@ -77,7 +76,8 @@ fn test_segment_config_new_fails_when_file_cannot_be_looked_for() {
                 .starts_with("failed to look for segment file wal:"),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The recovery reads the segment a chunk at a time, and finds the records
@@ -85,7 +85,7 @@ fn test_segment_config_new_fails_when_file_cannot_be_looked_for() {
 /// too. Not in the Go tests, which map the segment.
 #[test]
 fn test_segment_config_recover_index_across_chunks() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let sizes = [SCAN_CHUNK - 100, 300, 2 * SCAN_CHUNK, 5, SCAN_CHUNK];
         let segment_size = u32::try_from(5 * SCAN_CHUNK).unwrap();
@@ -119,14 +119,15 @@ fn test_segment_config_recover_index_across_chunks() {
             position += header + size;
         }
         assert_eq!(recovery.end as usize, position);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A record whose length runs past the end of the file is cut short: above
 /// the commit offset, the recovery discards it; at or below, it fails.
 #[test]
 fn test_segment_config_recover_index_record_past_file_end() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 1024, 0, None)
             .await
@@ -165,13 +166,14 @@ fn test_segment_config_recover_index_record_past_file_end() {
             matches!(err, WalError::Recovery { ref error, .. } if error.entry_offset == 2),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A read of the segment that fails fails the recovery.
 #[test]
 fn test_segment_config_recover_index_fails_when_file_cannot_be_read() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 1024, 0, None)
             .await
@@ -192,14 +194,15 @@ fn test_segment_config_recover_index_fails_when_file_cannot_be_read() {
                 .starts_with("failed to read segment file wal/0.txnx"),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The index file can't be read: the open of the segment fails, where a
 /// missing or corrupted one is rebuilt.
 #[test]
 fn test_segment_config_read_index_fails_on_filesystem_errors() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = ReadWriteSegment::open(fs.clone(), Path::new(DIR), 0, 1024, 0, None)
             .await
@@ -221,14 +224,15 @@ fn test_segment_config_read_index_fails_on_filesystem_errors() {
                 "{err}"
             );
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Removing a segment's files fails when the filesystem does, whichever
 /// operation it is, but a file that isn't there.
 #[test]
 fn test_segment_config_remove_files_fails_on_filesystem_errors() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
             .await
@@ -241,12 +245,13 @@ fn test_segment_config_remove_files_fails_on_filesystem_errors() {
             fs.stop_failing();
             assert!(result.is_err(), "operation {n}");
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_remove_file_if_exists() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         fs.mkdir_all(Path::new(DIR)).await.unwrap();
         let config = SegmentConfig::try_new(&fs, Path::new(DIR), 0)
@@ -259,10 +264,10 @@ fn test_remove_file_if_exists() {
         assert_eq!(fs.list(Path::new(DIR)).await.unwrap().len(), 2);
         config.remove_files(&fs).await.unwrap();
         assert!(fs.list(Path::new(DIR)).await.unwrap().is_empty());
-    });
+    })
+    .expect("compio starts");
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_get_or_create_returns_stat_error() {
     let dir = TempDir::new("stat-error");
@@ -277,19 +282,16 @@ fn test_get_or_create_returns_stat_error() {
     });
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_v1_write_index_fails_when_directory_is_missing() {
     check_write_index_fails_when_directory_is_missing(Codec::V1);
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_v2_write_index_fails_when_directory_is_missing() {
     check_write_index_fails_when_directory_is_missing(Codec::V2);
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_v1_read_index_fails_when_file_is_missing() {
     let dir = TempDir::new("missing-index");
@@ -299,19 +301,16 @@ fn test_v1_read_index_fails_when_file_is_missing() {
     });
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_v1_read_index_fails_when_path_is_directory() {
     check_read_index_fails_when_path_is_directory(Codec::V1);
 }
 
-#[cfg(not(compio_sim))]
 #[test]
 fn test_v2_read_index_fails_when_path_is_directory() {
     check_read_index_fails_when_path_is_directory(Codec::V2);
 }
 
-#[cfg(not(compio_sim))]
 fn check_write_index_fails_when_directory_is_missing(codec: Codec) {
     let dir = TempDir::new(&format!("write-index-{codec:?}"));
     compio::runtime::Runtime::new().unwrap().block_on(async {
@@ -324,7 +323,6 @@ fn check_write_index_fails_when_directory_is_missing(codec: Codec) {
     });
 }
 
-#[cfg(not(compio_sim))]
 fn check_read_index_fails_when_path_is_directory(codec: Codec) {
     let dir = TempDir::new(&format!("read-index-{codec:?}"));
     compio::runtime::Runtime::new().unwrap().block_on(async {
@@ -343,70 +341,25 @@ fn check_read_index_fails_when_path_is_directory(codec: Codec) {
 /// How [`crash`] ends the code that it runs.
 #[derive(Clone, Copy, Debug)]
 pub enum Crash {
-    /// The process dies (`process::kill`): its disk keeps what it wrote,
-    /// synced or not.
+    /// The process dies: its disk keeps what it wrote, synced or not.
     Process,
-    /// Its machine loses power (`machine::kill`): its disk keeps only what
-    /// was synced.
+    /// Its machine loses power: its disk keeps only what was synced.
     PowerLoss,
 }
 
-/// Runs `body` on `fs` until it returns, in a process of its own on
-/// compio-sim, then crashes it as `crash` says. What `body` returns lives
-/// until the crash, which drops it with every task of the process.
-///
-/// Outside compio-sim, `body` runs on the current core, and the crash drops
-/// what it returned, after the power loss of [`Crash::PowerLoss`].
+/// Runs `body` on `fs` on the current core until it returns, then crashes it
+/// as `crash` says: the crash drops what `body` returned, after the power
+/// loss of [`Crash::PowerLoss`].
 pub async fn crash<F, Fut>(fs: &SimFs, crash: Crash, body: F)
 where
     F: FnOnce(SimFs, Runtime) -> Fut + 'static,
     Fut: Future + 'static,
 {
-    #[cfg(not(compio_sim))]
-    {
-        let held = body(fs.clone(), Runtime::compio()).await;
-        if let Crash::PowerLoss = crash {
-            fs.crash();
-        }
-        drop(held);
+    let held = body(fs.clone(), Runtime::compio()).await;
+    if let Crash::PowerLoss = crash {
+        fs.crash();
     }
-    #[cfg(compio_sim)]
-    {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        use compio_sim::lifecycle::{self, LifecycleEvent};
-        use compio_sim::{machine, process};
-
-        let (returned, has_returned) = tokio::sync::oneshot::channel();
-        let start = Rc::new(RefCell::new(Some((body, returned))));
-        let process = process::spawn("wal", {
-            let fs = fs.clone();
-            move || {
-                let start = start.take();
-                let fs = fs.clone();
-                async move {
-                    let (body, returned) = start.expect("the process boots once");
-                    let _held = body(fs, Runtime::compio()).await;
-                    let _ = returned.send(());
-                    std::future::pending::<()>().await;
-                }
-            }
-        });
-        has_returned.await.expect("the body returns");
-        match crash {
-            Crash::Process => process::kill(process),
-            Crash::PowerLoss => {
-                let (machine, fs) = (process.machine(), fs.clone());
-                lifecycle::on_event(move |event| {
-                    if matches!(event, LifecycleEvent::PowerLoss(m) if *m == machine) {
-                        fs.crash();
-                    }
-                });
-                machine::kill(machine);
-            }
-        }
-    }
+    drop(held);
 }
 
 /// Appends the entries `entry-<i>`, for `i` in `offsets`.

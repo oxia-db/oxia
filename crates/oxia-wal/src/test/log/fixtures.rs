@@ -26,7 +26,7 @@ pub(in crate::log) use roble::{Access, Disk, FileFs, WriteBuf};
 pub(in crate::log) use buffa::Message;
 pub(in crate::log) use oxia_metrics as metric;
 pub(in crate::log) use oxia_proto::replication::LogEntry;
-pub(in crate::log) use oxia_rt::{Runtime, dst};
+pub(in crate::log) use oxia_rt::Runtime;
 pub(in crate::log) use roble::Fs;
 
 pub(in crate::log) use crate::codec::Codec;
@@ -61,7 +61,7 @@ pub const SMALL: Options = Options {
 pub const PAYLOAD: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 
 pub fn simulate<T>(test: impl AsyncFnOnce(SimFs, Runtime) -> T) -> T {
-    dst::run(|runtime| test(SimFs::new(), runtime))
+    Runtime::block_on_compio(|runtime| test(SimFs::new(), runtime)).expect("compio starts")
 }
 
 pub async fn open(fs: &SimFs, runtime: &Runtime, options: Options) -> Wal<SimFs> {

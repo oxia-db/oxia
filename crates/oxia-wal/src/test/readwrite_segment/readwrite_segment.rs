@@ -18,7 +18,7 @@ use std::task::Poll;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
-use oxia_rt::dst;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::INVALID_OFFSET;
@@ -30,7 +30,7 @@ use crate::segment_config::tests::{DIR, append_entries, corrupt_payload, poke, r
 
 #[test]
 fn test_read_write_segment_has_space() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let header_size = Codec::V2.header_size() as usize;
@@ -45,18 +45,20 @@ fn test_read_write_segment_has_space() {
         assert!(!rw.has_space(1020));
         assert!(!rw.has_space(1020 - 100));
         assert!(rw.has_space(1024 - 100 - header_size * 2));
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_segment_append_should_not_panic() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         append_entries(&rw, 0..51);
         let err = rw.append(51, b"entry-51").unwrap_err();
         assert!(matches!(err, WalError::SegmentFull { size: 8 }), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A read from the file goes on while appends do. From
@@ -64,7 +66,7 @@ fn test_segment_append_should_not_panic() {
 /// which takes the segment, and can't run beside a read.
 #[test]
 fn test_read_write_segment_read_concurrent_with_append() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -77,7 +79,8 @@ fn test_read_write_segment_read_concurrent_with_append() {
         assert_eq!(waits, 1);
         assert_eq!(read.unwrap().payload, b"entry-0");
         assert_eq!(read_text(&rw, 1).await, "entry-1");
-    });
+    })
+    .expect("compio starts");
 }
 
 /// The open fails, and leaves nothing open, when an operation of the
@@ -87,7 +90,7 @@ fn test_read_write_segment_read_concurrent_with_append() {
 /// filesystem fails rather than its permissions.
 #[test]
 fn test_read_write_segment_open_fails_on_filesystem_errors() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let mut contexts = Vec::new();
         for n in 1.. {
@@ -137,12 +140,13 @@ fn test_read_write_segment_open_fails_on_filesystem_errors() {
         assert!(failures >= 4, "{failures}");
         let rw = open(&fs, 0, 1024, None).await;
         assert_eq!(rw.last_offset(), 2);
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_read_reports_corrupted_record() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -163,12 +167,13 @@ fn test_read_write_segment_read_reports_corrupted_record() {
             "{err}"
         );
         assert!(err.to_string().contains("entryOffset: 0"), "{err}");
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_read_reports_empty_record() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -187,13 +192,14 @@ fn test_read_write_segment_read_reports_empty_record() {
             ),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A read of an entry that the segment doesn't hold fails.
 #[test]
 fn test_read_write_segment_read_rejects_offset_outside_segment() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 10, 1024, None).await;
         rw.append(10, b"entry-10").unwrap();
@@ -212,13 +218,14 @@ fn test_read_write_segment_read_rejects_offset_outside_segment() {
                 "{err}"
             );
         }
-    });
+    })
+    .expect("compio starts");
 }
 
 /// A read from the file fails when the file can't be read.
 #[test]
 fn test_read_write_segment_read_fails_when_file_cannot_be_read() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         rw.append(0, b"entry-0").unwrap();
@@ -230,18 +237,20 @@ fn test_read_write_segment_read_fails_when_file_cannot_be_read() {
             err.to_string().starts_with("failed to read segment file"),
             "{err}"
         );
-    });
+    })
+    .expect("compio starts");
 }
 
 #[test]
 fn test_read_write_segment_append_rejects_empty_payload() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024, None).await;
         let err = rw.append(0, b"").unwrap_err();
         assert!(matches!(err, WalError::EmptyPayload), "{err}");
         assert_eq!(rw.last_offset(), INVALID_OFFSET);
-    });
+    })
+    .expect("compio starts");
 }
 
 /// Once warm, an append, a read from the tail and a read from the file
@@ -250,7 +259,7 @@ fn test_read_write_segment_append_rejects_empty_payload() {
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_read_write_segment_does_not_allocate() {
-    dst::test(|_| async move {
+    Runtime::block_on_compio(|_| async move {
         let fs = SimFs::new();
         let rw = open(&fs, 0, 1024 * 1024, None).await;
         let payload = [7; 100];
@@ -278,5 +287,6 @@ fn test_read_write_segment_does_not_allocate() {
             panic!("the read didn't finish");
         };
         assert_eq!(record.payload, payload);
-    });
+    })
+    .expect("compio starts");
 }
