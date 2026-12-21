@@ -82,7 +82,7 @@ pub mod notifications;
 // pub mod ranges;
 // pub mod secondary_index;
 // pub mod sequences;
-// pub mod sessions;
+pub mod sessions;
 pub mod timeline;
 // pub mod versioning;
 mod violation;
