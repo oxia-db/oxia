@@ -47,7 +47,5 @@ package(oxia-integration)
   ))
 | (package(oxia-rt) & (
     test(/^dst::tests::/)
-    | test(=time::tests::test_instant_from_std_in_a_simulation_counts_from_its_start)
-    | test(=time::tests::test_runtime_outside_a_simulation_reads_the_system_clocks)
   ))
 """
