@@ -90,32 +90,44 @@ fn test_internal_call_cancelled_after_its_request() {
 }
 
 /// A request that isn't a message of the method ends the call, as grpc-go
-/// answers one that it can't decode.
+/// answers one that it can't decode, whatever the method.
 #[test]
 fn test_internal_call_with_a_request_that_does_not_decode() {
     simulate(async |env| {
         let director = env.shard(1);
-        let head = Open {
-            method: find(Port::Internal, NEW_TERM).unwrap(),
-            shard: 1,
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let (caller, end) = env
-            .streams
-            .open_here(head, Some(Bytes::from_static(b"\xff")));
-        serve(&director, end).await;
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a response")
-        };
-        assert_eq!(status.code(), Code::Internal);
-        assert!(
-            status
-                .message()
-                .starts_with("error decoding the request message"),
-            "{status}"
-        );
+        let methods = [
+            NEW_TERM,
+            BECOME_LEADER,
+            TRUNCATE,
+            DELETE_SHARD,
+            ADD_FOLLOWER,
+            REMOVE_OBSERVER,
+            FREEZE_SHARD,
+            GET_STATUS,
+        ];
+        for path in methods {
+            let head = Open {
+                method: find(Port::Internal, path).unwrap(),
+                shard: 1,
+                term: None,
+                metadata: HeaderMap::new(),
+                deadline: None,
+            };
+            let (caller, end) = env
+                .streams
+                .open_here(head, Some(Bytes::from_static(b"\xff")));
+            serve(&director, end).await;
+            let ToCaller::Close(status) = caller.next().await else {
+                panic!("{path}: the call got a response")
+            };
+            assert_eq!(status.code(), Code::Internal, "{path}");
+            assert!(
+                status
+                    .message()
+                    .starts_with("error decoding the request message"),
+                "{path}: {status}"
+            );
+        }
         Shard::close(director).await;
     });
 }

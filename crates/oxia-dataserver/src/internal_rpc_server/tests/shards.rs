@@ -89,3 +89,23 @@ fn test_internal_delete_shard() {
         Shard::close(director).await;
     });
 }
+
+#[test]
+fn test_internal_delete_shard_invalid_term() {
+    simulate(async |env| {
+        let director = env.leader(1, 1).await;
+        let request = DeleteShardRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 0,
+            ..DeleteShardRequest::default()
+        };
+        let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
+        assert!(response.is_none());
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::InvalidTerm)
+        );
+        Shard::close(director).await;
+    });
+}

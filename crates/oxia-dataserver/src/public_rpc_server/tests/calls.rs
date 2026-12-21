@@ -143,17 +143,31 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new();
-        let request = Some(Bytes::from_static(b"\xff"));
-        let (caller, served) = calls.stream(&led, "Write", request);
-        let (_, status) = finish(&caller).await;
-        served.await;
-        assert_eq!(status.code(), Code::Internal);
-        assert!(
-            status
-                .message()
-                .starts_with("error decoding the request message"),
-            "{status}"
-        );
+        let methods = [
+            "Write",
+            "WriteStream",
+            "Read",
+            "List",
+            "RangeScan",
+            "GetNotifications",
+            "GetSequenceUpdates",
+            "CreateSession",
+            "KeepAlive",
+            "CloseSession",
+        ];
+        for method in methods {
+            let request = Some(Bytes::from_static(b"\xff"));
+            let (caller, served) = calls.stream(&led, method, request);
+            let (_, status) = finish(&caller).await;
+            served.await;
+            assert_eq!(status.code(), Code::Internal, "{method}");
+            assert!(
+                status
+                    .message()
+                    .starts_with("error decoding the request message"),
+                "{method}: {status}"
+            );
+        }
         Shard::close(led).await;
     });
 }
