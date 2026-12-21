@@ -27,7 +27,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_common::rpc::grpc::Status;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::grpc_provider::grpc_provider::{NEW_TERM, READ, REPLICATE, WRITE};
@@ -76,7 +76,7 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_runtime::dst::run(|runtime| async move {
+    oxia_rt::dst::run(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
         let server = GrpcServer::start(
             &runtime,

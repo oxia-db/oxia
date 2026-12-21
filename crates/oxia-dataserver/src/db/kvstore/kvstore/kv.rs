@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use oxia_common::compare::Encoder;
 use oxia_common::metric::{Counter, Histogram, LatencyHistogram};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::{Db, FileFs, Fs, Scan};
 
 use super::factory::database_replaced;

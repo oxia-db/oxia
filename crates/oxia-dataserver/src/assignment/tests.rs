@@ -21,7 +21,7 @@ use oxia_common::metric::gather;
 use oxia_common::rpc::authority::Problem;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::db::tests::{WakeCounter, poll_now};

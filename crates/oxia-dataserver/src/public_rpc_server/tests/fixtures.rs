@@ -172,7 +172,7 @@ impl Calls {
         director: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
-    ) -> (CallerEnd, oxia_runtime::JoinHandle<()>) {
+    ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
         let (caller, end) = self.open(director, method, request);
         let director = Rc::clone(director);
         let runtime = director.runtime().clone();

@@ -22,7 +22,7 @@ use oxia_common::compare::Encoder;
 use oxia_common::constant::ProtocolError;
 use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 

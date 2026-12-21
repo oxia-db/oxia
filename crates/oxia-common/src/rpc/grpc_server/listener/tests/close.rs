@@ -24,7 +24,7 @@ use compio_tls::rustls::ClientConnection;
 use compio_tls::rustls::pki_types::ServerName;
 use grpc_compio::ConnectivityState;
 use http::HeaderMap;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::fixtures::*;
 use crate::rpc::grpc::Code;

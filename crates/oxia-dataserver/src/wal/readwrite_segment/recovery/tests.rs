@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Fs};
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use crate::wal::ReadOnlySegment;

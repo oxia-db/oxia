@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::{io, mem};
 
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::Serialize;
 
 use crate::maelstrom::assignments::default_namespace_leader;

@@ -23,7 +23,7 @@ use oxia_common::rpc::grpc::{Code, MAX_SEND_MESSAGE_LEN, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::fixtures::{
     Core, FakeShard, Log, READ, WRITE, WRITE_STREAM, answer, connect, drop_call, echoing, expected,

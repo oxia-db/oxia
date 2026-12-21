@@ -36,7 +36,7 @@ use oxia_proto::io::oxia::proto::v1::{
     SecondaryIndex, SessionHeartbeat, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::FileFs;
 
 use super::*;

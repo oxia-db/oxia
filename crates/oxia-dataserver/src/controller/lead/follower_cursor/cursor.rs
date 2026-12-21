@@ -28,7 +28,7 @@ use compio_sim_buggify::buggify;
 use oxia_common::rpc::grpc::Code;
 use oxia_common::time::backoff::new_back_off;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::follower_cursor::{

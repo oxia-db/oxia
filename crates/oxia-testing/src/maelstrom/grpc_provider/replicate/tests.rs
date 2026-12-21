@@ -161,7 +161,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
-    oxia_runtime::dst::run(|_| async {
+    oxia_rt::dst::run(|_| async {
         let mut manifest = Manifest::open(FileFs, &db).await.unwrap();
         manifest.set_instance_id("maelstrom").await.unwrap();
     });
@@ -175,7 +175,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let server = Server::try_new(options).unwrap();
     let (internal, public) = (server.internal_port(), server.public_port());
 
-    oxia_runtime::dst::run(|runtime| async move {
+    oxia_rt::dst::run(|runtime| async move {
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));
         let internal = format!("127.0.0.1:{internal}");

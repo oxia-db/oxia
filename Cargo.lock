@@ -1865,7 +1865,7 @@ dependencies = [
  "oxia-common",
  "oxia-dataserver",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rt",
  "rcgen",
  "roble",
  "rustix",
@@ -1907,7 +1907,7 @@ dependencies = [
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rt",
  "pem 3.0.6",
  "prometheus",
  "rcgen",
@@ -1949,7 +1949,7 @@ dependencies = [
  "opentelemetry_sdk",
  "oxia-common",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rt",
  "protox",
  "rcgen",
  "roble",
@@ -1970,12 +1970,12 @@ dependencies = [
  "buffa",
  "buffa-build",
  "buffa-types",
- "oxia-runtime",
+ "oxia-rt",
  "protox",
 ]
 
 [[package]]
-name = "oxia-runtime"
+name = "oxia-rt"
 version = "0.0.0-dev"
 dependencies = [
  "compio",
@@ -2002,7 +2002,7 @@ dependencies = [
  "oxia-common",
  "oxia-dataserver",
  "oxia-proto",
- "oxia-runtime",
+ "oxia-rt",
  "protox",
  "roble",
  "serde",

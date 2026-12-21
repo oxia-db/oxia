@@ -34,7 +34,7 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest, W
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::{LogEntry, LogEntryView};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::files::{FileType, parse_filename};
 use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
@@ -47,7 +47,7 @@ use crate::db::Db;
 use crate::db::index_keys::*;
 use crate::db::kvstore::{IteratorOpts, Kv};
 use crate::db::tests::{index_key_of, session_of, shadow_of};
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use crate::db::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, compute, feature_enable, go_batches, index, poll_now,

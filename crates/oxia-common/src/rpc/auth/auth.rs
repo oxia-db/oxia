@@ -15,7 +15,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::Deserialize;
 
 use crate::codec::null_as_default;

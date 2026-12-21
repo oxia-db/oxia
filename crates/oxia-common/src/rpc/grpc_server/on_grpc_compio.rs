@@ -21,7 +21,7 @@ use std::time::Duration;
 use grpc_compio::server::Call as CompioCall;
 use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
 use http::Request;
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 
 use super::{Call, Requests, Responses, Service};
 use crate::constant::MAX_GRPC_FRAME_SIZE;

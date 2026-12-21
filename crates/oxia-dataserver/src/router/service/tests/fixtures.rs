@@ -32,7 +32,7 @@ use oxia_common::rpc::grpc::Status;
 use oxia_common::rpc::grpc_server::{GrpcServer, Service};
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::replication::KeySortingType;
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 use roble::sim::SimFs;
 use tokio::sync::Barrier;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};

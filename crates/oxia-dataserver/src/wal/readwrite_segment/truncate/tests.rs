@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use crate::wal::WalError;

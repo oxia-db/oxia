@@ -290,7 +290,7 @@ rust-check-coverage fail_under="99":
 # networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
 # release with the hooks compio-sim needs, so the build has a target directory
 # of its own. A test runs simulated when its body runs through
-# `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
+# `oxia_rt::dst::test`. compio-dst starts no runtime outside a simulation,
 # so a test that starts real compio fails in this build: it is ignored there,
 # with its reason.
 sim_flags := "--cfg compio_sim"

@@ -18,7 +18,7 @@
 
 use compio::io::{AsyncReadExt, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 
 use super::fixtures::*;
 use crate::rpc::grpc::Code;

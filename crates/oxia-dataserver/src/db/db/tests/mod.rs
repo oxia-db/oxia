@@ -55,8 +55,8 @@ use oxia_proto::replication::{
     Feature, KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView,
 };
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::allocation::allocated_bytes;
+use oxia_rt::{Runtime, dst};
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;

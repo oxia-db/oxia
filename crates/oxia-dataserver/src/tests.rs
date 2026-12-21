@@ -19,7 +19,7 @@ use std::future::Future;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 use tracing::subscriber::DefaultGuard;
 
 use crate::db::tests::Logs;

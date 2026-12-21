@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::DecodeOptions;
 use oxia_proto::io::oxia::proto::v1::NotificationBatchView;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, Notify};
 

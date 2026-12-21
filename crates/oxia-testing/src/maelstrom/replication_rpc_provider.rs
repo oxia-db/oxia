@@ -29,7 +29,7 @@ use oxia_dataserver::rpc::rpc_provider::{
     ReplicateClient, ReplicateStreamProvider, ReplicationRpc,
 };
 use oxia_proto::replication as pb;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 

@@ -16,9 +16,9 @@ use std::path::Path;
 use std::task::Poll;
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use crate::wal::INVALID_OFFSET;

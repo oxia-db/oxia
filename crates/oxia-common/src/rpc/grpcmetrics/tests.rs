@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::gather;

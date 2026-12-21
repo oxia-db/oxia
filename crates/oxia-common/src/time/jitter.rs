@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 /// A duration drawn uniformly from `[interval - max_deviation, interval +
 /// max_deviation)` with the random numbers of `runtime`, as Go's `Jitter`:

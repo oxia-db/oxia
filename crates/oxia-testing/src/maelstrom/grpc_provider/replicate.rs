@@ -27,7 +27,7 @@ use oxia_common::constant::{
 };
 use oxia_common::rpc::connection::GenericClientStream;
 use oxia_common::rpc::grpcmetrics::RpcType;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
 use super::grpc_provider::{GrpcProvider, REPLICATE, first, status_text};

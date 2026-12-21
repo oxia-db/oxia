@@ -13,4 +13,4 @@
 // limitations under the License.
 
 #[global_allocator]
-static ALLOCATOR: oxia_runtime::allocation::Jemalloc = oxia_runtime::allocation::Jemalloc;
+static ALLOCATOR: oxia_rt::allocation::Jemalloc = oxia_rt::allocation::Jemalloc;

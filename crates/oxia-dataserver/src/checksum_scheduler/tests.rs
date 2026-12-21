@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
     NewTermRequestView,
 };
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 use std::future::pending;
 

@@ -19,7 +19,7 @@ use std::hint::black_box;
 use std::ptr;
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 

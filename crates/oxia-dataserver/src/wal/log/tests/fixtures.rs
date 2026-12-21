@@ -26,7 +26,7 @@ pub(in crate::wal::log) use roble::{Access, Disk, FileFs, WriteBuf};
 pub(in crate::wal::log) use buffa::Message;
 pub(in crate::wal::log) use oxia_common::metric;
 pub(in crate::wal::log) use oxia_proto::replication::LogEntry;
-pub(in crate::wal::log) use oxia_runtime::{Runtime, dst};
+pub(in crate::wal::log) use oxia_rt::{Runtime, dst};
 pub(in crate::wal::log) use roble::Fs;
 
 pub(in crate::wal::log) use crate::wal::codec::Codec;

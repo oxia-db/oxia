@@ -21,7 +21,7 @@ use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 use crate::metric::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
@@ -477,11 +477,7 @@ const PROCFS: &[&str] = &["open", "stat", "mkdir", "read", "write", "unlink", "r
 async fn serve_on_listener(
     runtime: &Runtime,
     tls: Option<TlsAcceptor>,
-) -> (
-    u16,
-    oneshot::Sender<Infallible>,
-    oxia_runtime::JoinHandle<()>,
-) {
+) -> (u16, oneshot::Sender<Infallible>, oxia_rt::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, stopped) = oneshot::channel();

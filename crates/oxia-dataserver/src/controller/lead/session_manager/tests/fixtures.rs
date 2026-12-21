@@ -24,7 +24,7 @@ use oxia_common::feature::Features;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 use std::rc::Rc;
 use std::time::Duration;
 

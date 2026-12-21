@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use oxia_common::metric::labels_for_shard;
 use oxia_common::validation::validate_namespace;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::{CommitOffsetProvider, Options, Trimmer, TrimmerOptions, Wal, WalError};

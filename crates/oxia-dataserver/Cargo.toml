@@ -33,7 +33,7 @@ num_cpus.workspace = true
 opentelemetry.workspace = true
 oxia-common.workspace = true
 oxia-proto.workspace = true
-oxia-runtime.workspace = true
+oxia-rt.workspace = true
 roble.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 serde.workspace = true
@@ -50,7 +50,7 @@ jsonwebtoken.workspace = true
 nanometer.workspace = true
 opentelemetry_sdk.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
-oxia-runtime = { workspace = true, features = ["test-util"] }
+oxia-rt = { workspace = true, features = ["test-util"] }
 protox.workspace = true
 rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }

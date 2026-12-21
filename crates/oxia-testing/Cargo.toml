@@ -36,7 +36,7 @@ http.workspace = true
 oxia-common.workspace = true
 oxia-dataserver.workspace = true
 oxia-proto.workspace = true
-oxia-runtime.workspace = true
+oxia-rt.workspace = true
 roble = { workspace = true, features = ["sim"] }
 serde.workspace = true
 serde_json.workspace = true

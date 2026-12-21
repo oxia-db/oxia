@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_runtime::{Instant, Runtime};
+use oxia_rt::{Instant, Runtime};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;

@@ -16,7 +16,7 @@ use std::task::Poll;
 
 use oxia_common::compare::Encoder;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use roble::Fs;
 use roble::sim::SimFs;
 

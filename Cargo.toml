@@ -19,7 +19,7 @@ members = [
     "crates/oxia-common",
     "crates/oxia-dataserver",
     "crates/oxia-proto",
-    "crates/oxia-runtime",
+    "crates/oxia-rt",
     "crates/oxia-testing",
 ]
 resolver = "3"
@@ -125,7 +125,7 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 oxia-common = { path = "crates/oxia-common" }
 oxia-dataserver = { path = "crates/oxia-dataserver" }
 oxia-proto = { path = "crates/oxia-proto" }
-oxia-runtime = { path = "crates/oxia-runtime" }
+oxia-rt = { path = "crates/oxia-rt" }
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.
 prometheus = { version = "0.14", default-features = false }

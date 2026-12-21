@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, PutRequest, WriteRequest,
 };
 use oxia_proto::proto::SessionMetadata;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Notify;
 

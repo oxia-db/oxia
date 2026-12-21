@@ -24,7 +24,7 @@ use http::HeaderMap;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::GetRequest;
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 
 use crate::constant::ProtocolError;
 use crate::rpc::connection::Connection;

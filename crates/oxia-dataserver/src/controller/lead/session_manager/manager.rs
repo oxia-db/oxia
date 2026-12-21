@@ -23,7 +23,7 @@ use oxia_common::metric::{
     Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter,
 };
 use oxia_common::rpc::grpc;
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 
 use super::read::StoredSessions;
 use crate::controller::lead::session::Session;

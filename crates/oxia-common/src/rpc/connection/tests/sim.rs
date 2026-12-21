@@ -23,7 +23,7 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::net::{self, Group};
 use compio_sim::process::{self, Process};
 use http::HeaderMap;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::fixtures::*;
 use crate::rpc::grpc::Code;

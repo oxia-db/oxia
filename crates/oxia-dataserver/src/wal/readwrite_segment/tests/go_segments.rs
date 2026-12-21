@@ -17,7 +17,7 @@ use std::path::Path;
 use buffa::Message;
 use roble::Fs;
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use crate::wal::codec::Codec;

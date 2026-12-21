@@ -14,7 +14,7 @@
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 use crate::rpc::connection::tests::{Fake, Health, UNARY, run, start, until};

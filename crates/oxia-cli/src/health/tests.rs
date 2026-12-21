@@ -257,7 +257,7 @@ impl HealthServer {
         let (started, port) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let thread = thread::spawn(move || {
-            oxia_runtime::dst::run(|runtime| async move {
+            oxia_rt::dst::run(|runtime| async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
                 let server =

@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 use roble::sim::SimFs;
 
 use super::*;

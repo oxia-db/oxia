@@ -20,9 +20,9 @@ use std::task::Poll;
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
 use oxia_common::compare::Encoder;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 use roble::{FileFs, Wal};
 

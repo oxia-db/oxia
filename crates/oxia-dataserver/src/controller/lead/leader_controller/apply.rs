@@ -28,7 +28,7 @@ use buffa::Message;
 use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::{Instant, Runtime};
+use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, oneshot};
 

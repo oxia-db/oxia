@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{GetStatusRequest, NewTermRequest};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::router::method::{Port, find};

@@ -33,8 +33,8 @@ use opentelemetry_sdk::metrics::reader::MetricReader;
 use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Temporality};
 use oxia_common::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_runtime::Runtime;
-use oxia_runtime::dst;
+use oxia_rt::Runtime;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 

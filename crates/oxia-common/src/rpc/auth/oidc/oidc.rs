@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use jsonwebtoken::DecodingKey;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::Deserialize;
 use serde_json::Value;
 

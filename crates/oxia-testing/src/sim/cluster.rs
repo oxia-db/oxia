@@ -23,7 +23,7 @@ use compio_sim::process::{self, Process};
 use oxia_common::rpc::sim_faults::GrpcFaults;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
@@ -35,13 +35,13 @@ const PUBLIC_PORT: u16 = 6648;
 const INTERNAL_PORT: u16 = 6649;
 
 /// The calls of the real machine that a server makes as it starts, which a
-/// simulated test of a cluster lets it make ([`oxia_runtime::dst::test_allowing`]):
+/// simulated test of a cluster lets it make ([`oxia_rt::dst::test_allowing`]):
 /// the validation of its options stats its directories, as Go's does, through
 /// std, which compio-sim doesn't simulate.
 pub const REAL_CALLS: &[&str] = &["stat"];
 
 /// Runs the simulated test `body` of a cluster, as
-/// [`oxia_runtime::dst::test_allowing`] with [`REAL_CALLS`], once the state
+/// [`oxia_rt::dst::test_allowing`] with [`REAL_CALLS`], once the state
 /// that the process keeps for all its runs has started: the meter of Oxia's
 /// metrics, which the first run of a seed would otherwise start, and which the
 /// check of its replay would not (compio-sim#19).
@@ -51,13 +51,13 @@ where
     Fut: Future<Output = ()>,
 {
     let _ = oxia_common::metric::meter();
-    oxia_runtime::dst::test_allowing(REAL_CALLS, body);
+    oxia_rt::dst::test_allowing(REAL_CALLS, body);
 }
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
 /// network, and what the servers draw. It is made, and used, in the body of a
-/// simulated test ([`oxia_runtime::dst::test`]).
+/// simulated test ([`oxia_rt::dst::test`]).
 ///
 /// Server `i` runs as a process of compio-sim on a machine of its own, with a
 /// disk of its own, which keeps what the server wrote across its crashes: a

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::*;
 use crate::rpc::connection::Connection;
@@ -175,7 +175,7 @@ where
     Fut: Future<Output = ()>,
 {
     logging(|| {
-        oxia_runtime::dst::test(|runtime| async {
+        oxia_rt::dst::test(|runtime| async {
             let server = start_service(&runtime, Rc::new(Echo)).await;
             let target = format!("127.0.0.1:{}", server.port());
             let connection = Connection::new(&runtime, &target, None, None, Rc::new(|_| {}));

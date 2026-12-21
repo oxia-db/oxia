@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 use crate::db::tests::poll_now;

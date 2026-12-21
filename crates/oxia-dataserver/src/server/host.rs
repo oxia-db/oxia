@@ -18,7 +18,7 @@ use std::net::TcpListener;
 use std::rc::Rc;
 
 use oxia_common::rpc::grpc_server;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 

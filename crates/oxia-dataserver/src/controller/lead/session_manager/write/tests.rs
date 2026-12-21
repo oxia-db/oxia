@@ -33,7 +33,7 @@ use crate::controller::lead::tests::{
 use crate::controller::statemachine::apply_log_entry_with_split_filter;
 use crate::controller::statemachine::tests::write_entry;
 use crate::db::tests::{index_key_of, session_of, shadow_of};
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use crate::db::tests::{
     NAMESPACE, Stores, compute, get, get_value, index, notification_batch, notification_keys, put,

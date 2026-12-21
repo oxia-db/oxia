@@ -22,7 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::net::TcpListener;
 use compio_tls::TlsAcceptor;
 use futures_io::{AsyncRead, AsyncWrite};
-use oxia_runtime::JoinHandle;
+use oxia_rt::JoinHandle;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
@@ -302,11 +302,11 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
     let _ = connection.close().await;
 }
 
-/// Runs `test` once, as [`oxia_runtime::dst::run`] does: on compio, or in a
+/// Runs `test` once, as [`oxia_rt::dst::run`] does: on compio, or in a
 /// simulation that lets it use the real filesystem, where its key files and
 /// certificates are, as the providers read them through std.
 pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    oxia_runtime::dst::run_allowing(REAL_FILES, test);
+    oxia_rt::dst::run_allowing(REAL_FILES, test);
 }
 
 /// The calls of the real filesystem that compio-sim lets a test make.

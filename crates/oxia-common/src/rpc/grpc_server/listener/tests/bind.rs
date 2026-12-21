@@ -23,7 +23,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use compio::net::TcpStream;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use socket2::{Domain, SockRef, Socket, Type};
 
 use super::fixtures::*;

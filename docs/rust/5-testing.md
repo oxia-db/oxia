@@ -207,7 +207,7 @@ other. The simulated build has its own target directory, `target/sim`, and compi
 Linux only.
 
 `compio_sim` appears in the code of the other crates only where it puts the real server
-on the simulation: the runtime's clock and random numbers (`oxia-runtime`), the choice
+on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
 of compio or compio-dst in their dependencies, the gRPC faults of the connections and
 the servers, and the failpoints (§4). It appears in no test of theirs.
 
@@ -282,7 +282,7 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
   the build and every shard passed.
 
 **Until the move ends**, the simulated build still runs the unit tests: a test whose
-body runs through `oxia_runtime::dst::test` runs once on compio and once per seed under
+body runs through `oxia_rt::dst::test` runs once on compio and once per seed under
 the cfg (`dst::run` runs a body once, in the first seed; `dst::test_allowing` and
 `dst::run_allowing` allow the calls of the real machine they name, such as `stat`). A
 test that can't run there is ignored with its reason,

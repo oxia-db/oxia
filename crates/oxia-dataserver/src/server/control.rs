@@ -26,7 +26,7 @@ use oxia_common::rpc::auth::{
     AuthOptions, ProviderError, SendProvider, new_authentication_provider,
 };
 use oxia_common::rpc::grpc_server;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 

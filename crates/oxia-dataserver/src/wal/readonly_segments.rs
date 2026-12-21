@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_runtime::{Instant, Runtime};
+use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 
 use super::WalError;

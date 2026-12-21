@@ -31,7 +31,7 @@ use oxia_common::metric::{
 use oxia_common::rpc::grpc::Status;
 use oxia_common::time::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;
 

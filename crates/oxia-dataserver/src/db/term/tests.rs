@@ -16,7 +16,7 @@ use buffa::{Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::NewTermOptions;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 use crate::db::INVALID_OFFSET;

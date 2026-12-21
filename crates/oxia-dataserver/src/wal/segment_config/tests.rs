@@ -14,7 +14,7 @@
 
 use std::{fs, io};
 
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 #[cfg(not(compio_sim))]
 use roble::FileFs;
 use roble::sim::{SimDisk, SimFs};

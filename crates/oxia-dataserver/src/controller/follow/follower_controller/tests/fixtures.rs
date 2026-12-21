@@ -25,7 +25,7 @@ use oxia_proto::replication::{
     Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
     NewTermRequest, SnapshotChunk, TruncateRequest,
 };
-use oxia_runtime::JoinHandle;
+use oxia_rt::JoinHandle;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf};
 
@@ -39,7 +39,7 @@ use oxia_proto::replication::{
     KeySortingType, NewTermRequestView, NewTermResponse, SnapshotResponse, TruncateRequestView,
     TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::super::error::FollowerError;

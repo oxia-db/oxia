@@ -17,7 +17,7 @@ use oxia_common::rpc::grpc;
 
 use oxia_common::metric::labels_for_shard;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::session_manager::tests::*;

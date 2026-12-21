@@ -30,7 +30,7 @@ use oxia_common::metric::{
     new_latency_histogram,
 };
 use oxia_common::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Options, Wal};
 
 use super::kv::Kv;

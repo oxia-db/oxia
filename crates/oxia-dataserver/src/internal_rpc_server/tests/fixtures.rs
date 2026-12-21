@@ -26,7 +26,7 @@ use oxia_common::rpc::grpc::Status;
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
 };
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 use roble::sim::SimFs;
 
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -271,7 +271,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     }
 }
 
-/// Runs `test` through [`dst::test`](oxia_runtime::dst::test) on the shards
+/// Runs `test` through [`dst::test`](oxia_rt::dst::test) on the shards
 /// of a core whose followers are reached over TCP.
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;

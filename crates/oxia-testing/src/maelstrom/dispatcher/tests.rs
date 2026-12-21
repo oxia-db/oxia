@@ -483,7 +483,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     node: &str,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_runtime::dst::run(|runtime| async move {
+    oxia_rt::dst::run(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
         let server = GrpcServer::start(
             &runtime,

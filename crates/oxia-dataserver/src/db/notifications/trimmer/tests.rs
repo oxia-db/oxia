@@ -17,7 +17,7 @@ use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 
 use super::*;

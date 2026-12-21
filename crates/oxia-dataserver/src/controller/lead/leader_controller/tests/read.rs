@@ -19,7 +19,7 @@
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetResponse, GetSequenceUpdatesRequestView, ReadRequest};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ use crate::db::kvstore::GetBuf;
 use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
-use oxia_runtime::JoinHandle;
+use oxia_rt::JoinHandle;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;

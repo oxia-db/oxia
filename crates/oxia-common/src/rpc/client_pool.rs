@@ -26,7 +26,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use crate::rpc::connection::{Connection, ConnectionFailureCallback};
 use crate::rpc::grpc::Status;

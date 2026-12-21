@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
     ReadRequestView,
 };
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message};
 use crate::controller::shards_director::tests::{Sd, simulate};

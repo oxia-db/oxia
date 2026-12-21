@@ -741,19 +741,17 @@ impl Env {
     }
 }
 
-/// Runs `test` through [`dst::test`](oxia_runtime::dst::test), on the director
+/// Runs `test` through [`dst::test`](oxia_rt::dst::test), on the director
 /// of a core.
 pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     crate::tests::dst_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
-/// Runs `test` once, as [`dst::run`](oxia_runtime::dst::run) does, for a test
+/// Runs `test` once, as [`dst::run`](oxia_rt::dst::run) does, for a test
 /// that keeps what it finds across runs.
 pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
-    crate::tests::logged(|| {
-        oxia_runtime::dst::run(async move |runtime| test(Env::new(runtime)).await)
-    });
+    crate::tests::logged(|| oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await));
 }
 
 impl Env {

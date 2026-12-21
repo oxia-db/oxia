@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
 use oxia_common::metric::{Unit, UpDownCounter, new_up_down_counter};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 

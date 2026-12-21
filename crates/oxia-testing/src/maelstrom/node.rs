@@ -26,7 +26,7 @@ use std::thread;
 use oxia_dataserver::manifest::{Manifest, ManifestError};
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Server, StartError, ThreadError};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::FileFs;
 use tokio::sync::mpsc;
 

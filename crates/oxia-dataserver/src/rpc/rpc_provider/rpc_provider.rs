@@ -29,7 +29,7 @@ use oxia_common::security::ClientTlsConfig;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);

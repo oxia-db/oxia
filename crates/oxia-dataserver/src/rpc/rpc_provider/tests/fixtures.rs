@@ -28,7 +28,7 @@ use oxia_proto::replication::{
     Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
     TruncateResponse,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
 use crate::rpc::rpc_provider::rpc_provider::*;
@@ -167,7 +167,7 @@ pub(super) fn append(offset: i64) -> Append {
 
 /// Runs `test` on a runtime of compio's.
 pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    oxia_runtime::dst::run(test);
+    oxia_rt::dst::run(test);
 }
 
 type OpenHook = Box<dyn FnMut(&str) -> Result<(), Status>>;

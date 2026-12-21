@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 

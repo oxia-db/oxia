@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use http::HeaderValue;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 use crate::rpc::auth::Authenticated;

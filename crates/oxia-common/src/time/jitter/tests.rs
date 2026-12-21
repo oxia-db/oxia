@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 

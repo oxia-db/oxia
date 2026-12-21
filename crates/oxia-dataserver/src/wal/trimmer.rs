@@ -17,7 +17,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use buffa::Message;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::Notify;
 

@@ -20,7 +20,7 @@ use bytes::Bytes;
 use http::header::HOST;
 use http::uri::PathAndQuery;
 use http::{HeaderMap, request};
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 
 use crate::rpc::grpc::Status;
 use crate::rpc::grpcmetrics::RpcType;

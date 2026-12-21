@@ -29,7 +29,7 @@ use buffa::{Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;

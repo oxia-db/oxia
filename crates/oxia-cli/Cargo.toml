@@ -38,7 +38,7 @@ oxia-common.workspace = true
 oxia-dataserver.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
-oxia-runtime.workspace = true
+oxia-rt.workspace = true
 # The MANIFEST of the data server, whose instance id the banner shows
 roble.workspace = true
 serde.workspace = true

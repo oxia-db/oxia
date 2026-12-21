@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 
 use http::HeaderMap;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::{AuthError, AuthenticationProvider};
 use crate::rpc::grpc::{Code, Status};

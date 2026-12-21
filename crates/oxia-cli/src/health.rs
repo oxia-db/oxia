@@ -24,7 +24,7 @@ use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::security::TlsOptions;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use crate::common::tls_version::parse_tls_version;
 

@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardAssignmentsRequest,
 };
 use oxia_proto::replication::HandshakeRequest;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tracing::Level;
 

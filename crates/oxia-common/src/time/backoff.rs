@@ -19,7 +19,7 @@
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 /// The first interval of [`new_back_off`], as Go's `DefaultInitialInterval`.
 pub const DEFAULT_INITIAL_INTERVAL: Duration = Duration::from_millis(100);

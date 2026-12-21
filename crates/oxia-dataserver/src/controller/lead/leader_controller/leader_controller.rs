@@ -27,7 +27,7 @@ use oxia_common::metric::{
     new_sync_gauge,
 };
 use oxia_proto::replication::{EntryId, Feature, ServingStatus};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 

@@ -23,7 +23,7 @@ use compio_tls::TlsConnector;
 use compio_tls::rustls::ClientConfig;
 use futures_io::{AsyncRead, AsyncWrite};
 use http::Uri;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::de::DeserializeOwned;
 
 use crate::rpc::http1;

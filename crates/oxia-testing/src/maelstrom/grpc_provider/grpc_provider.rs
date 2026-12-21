@@ -24,7 +24,7 @@ use std::task::Poll;
 use buffa_types::google::protobuf::Int64Value;
 use oxia_common::rpc::client_pool::ClientPool;
 use oxia_common::rpc::grpc::Status;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use serde::Serialize;
 
 use super::replicate::ReplicateServerStream;

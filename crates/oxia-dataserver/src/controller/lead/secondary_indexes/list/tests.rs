@@ -27,7 +27,7 @@ use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::secondary_indexes::write::*;
 use crate::controller::lead::tests::{new_kv, put_records};
 use crate::db::tests::session_of;
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use crate::db::tests::{
     Stores, index, list, put, put_statuses, puts, range_scan, simulate, text, write_with,

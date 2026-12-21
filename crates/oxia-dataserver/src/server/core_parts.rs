@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxia_common::metric;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::assignment::ShardAssignmentsDispatcher;

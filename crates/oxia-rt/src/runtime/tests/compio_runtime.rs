@@ -197,7 +197,7 @@ fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
     deny_io_uring_setup(libc::EPERM);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let path = std::env::temp_dir().join(format!("oxia-runtime-polls-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("oxia-rt-polls-{}", std::process::id()));
     let ran = Runtime::block_on_compio(|_| async move {
         let listener = compio::net::TcpListener::from_std(listener).unwrap();
         let client = TcpStream::connect(address).unwrap();

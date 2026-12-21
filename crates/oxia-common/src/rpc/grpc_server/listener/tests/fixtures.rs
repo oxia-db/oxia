@@ -27,7 +27,7 @@ use compio_tls::rustls::ServerConfig;
 use compio_tls::rustls::pki_types::PrivateKeyDer;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
-use oxia_runtime::{Runtime, dst};
+use oxia_rt::{Runtime, dst};
 use rcgen::{CertificateParams, KeyPair};
 
 use crate::constant::MAX_GRPC_FRAME_SIZE;

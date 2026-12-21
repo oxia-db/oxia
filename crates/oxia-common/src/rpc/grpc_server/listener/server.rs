@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 
 use super::accept::Authenticated;
 use super::bind::bind;

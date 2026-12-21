@@ -40,7 +40,7 @@ opentelemetry.workspace = true
 opentelemetry-prometheus.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-proto.workspace = true
-oxia-runtime.workspace = true
+oxia-rt.workspace = true
 pem.workspace = true
 prometheus.workspace = true
 rustix = { workspace = true, features = ["param"] }
@@ -74,7 +74,7 @@ grpc-compio-fault.workspace = true
 
 [dev-dependencies]
 # The counter of the bytes that the tests of the data path allocate (D39)
-oxia-runtime = { workspace = true, features = ["test-util"] }
+oxia-rt = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 ring.workspace = true
 

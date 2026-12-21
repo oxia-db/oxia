@@ -20,7 +20,7 @@ use std::rc::Rc;
 use oxia_common::metric::{
     self, Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 

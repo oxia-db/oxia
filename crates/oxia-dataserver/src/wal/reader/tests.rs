@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_proto::replication::LogEntry;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::FileFs;
 
 use super::*;

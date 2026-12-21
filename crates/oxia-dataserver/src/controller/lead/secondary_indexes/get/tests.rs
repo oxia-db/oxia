@@ -26,7 +26,7 @@ use buffa::{EnumValue, Message, MessageView};
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, PutRequest, WriteRequest};
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;

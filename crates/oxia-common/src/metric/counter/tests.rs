@@ -17,7 +17,7 @@
 use std::hint::black_box;
 
 #[cfg(not(target_env = "msvc"))]
-use oxia_runtime::allocation::allocated_bytes;
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::metric::{gather, labels_for_shard};

@@ -25,7 +25,7 @@ use http::HeaderMap;
 use http::uri::Authority;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 
 use super::client_stream::{ClientStream, decode};
 use crate::constant::MAX_GRPC_FRAME_SIZE;

@@ -195,7 +195,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
 async fn wait_for_split_filter_quorum<F: Fs + 'static, R: ReplicationRpc + 'static>(
     lc: &std::rc::Weak<LeaderController<F, R>>,
-    runtime: &oxia_runtime::Runtime,
+    runtime: &oxia_rt::Runtime,
     term: i64,
     offset: i64,
 ) -> Option<Rc<LeaderController<F, R>>> {

@@ -18,7 +18,7 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
-use oxia_runtime::dst;
+use oxia_rt::dst;
 use roble::sim::SimFs;
 use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::path::Path;
@@ -44,7 +44,7 @@ use buffa::MessageView;
 use oxia_common::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntry, LogEntryView};
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use std::cell::RefCell;
 use std::rc::Rc;

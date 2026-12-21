@@ -18,7 +18,7 @@ use oxia_common::metric::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
 };
-use oxia_runtime::{Instant, Runtime};
+use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 
 use super::db::{COMMIT_OFFSET_KEY, Db, INVALID_OFFSET};

@@ -18,7 +18,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 
 use super::fixtures::*;
 use crate::rpc::connection::Connection;

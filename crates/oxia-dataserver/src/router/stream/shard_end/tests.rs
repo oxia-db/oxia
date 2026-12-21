@@ -18,7 +18,7 @@ use std::task::Poll;
 
 use http::HeaderValue;
 use oxia_common::rpc::grpc::{Code, Status};
-use oxia_runtime::Instant;
+use oxia_rt::Instant;
 
 use crate::router::stream::tests::fixtures::{
     READ, REPLICATE, counting_waker, head, message, on_one_core_and_two, poll, poll_now, taking,

@@ -28,7 +28,7 @@ use http::StatusCode;
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
 

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use futures_io::{AsyncRead, AsyncWrite};
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::*;
 

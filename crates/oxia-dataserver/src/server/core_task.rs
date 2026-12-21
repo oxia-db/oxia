@@ -26,7 +26,7 @@ use std::{io, iter, mem, thread};
 use oxia_common::rpc::auth::{AuthenticationProvider, SendProvider};
 use oxia_common::rpc::grpc_server::GrpcServer;
 use oxia_common::security::rustls::ServerConfig;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;

@@ -28,7 +28,7 @@ use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, Feature, GetStatusRequestView, GetStatusResponse,
     NewTermOptionsView, ServingStatus,
 };
-use oxia_runtime::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
 

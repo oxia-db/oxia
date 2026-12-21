@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest, WriteRequestView,
     WriteResponse,
 };
-use oxia_runtime::dst;
+use oxia_rt::dst;
 
 use super::super::split_deferred_filter::*;
 use super::fixtures::*;
