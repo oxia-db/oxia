@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::rc::Rc;
-use std::time::Duration;
+use std::task::Poll;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -152,16 +154,12 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         };
         let request = Bytes::from(request.encode_to_vec());
         let (caller, end) = env.streams.open_here(head, Some(request));
-        let served = env.runtime.spawn({
+        let mut served = env.runtime.spawn({
             let director = Rc::clone(&director);
             async move { serve(&director, end).await }
         });
-        let mut served = served;
-        let waited = env
-            .runtime
-            .timeout(Duration::from_secs(1), &mut served)
-            .await;
-        assert!(waited.is_err());
+        fake.append("f1", 0).await;
+        assert!(poll_fn(|cx| Poll::Ready(Pin::new(&mut served).poll(cx).is_pending())).await);
         assert_eq!(fake.open.get(), 1);
 
         drop(caller);
