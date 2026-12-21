@@ -2078,6 +2078,8 @@ dependencies = [
  "oxia-rt",
  "roble",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

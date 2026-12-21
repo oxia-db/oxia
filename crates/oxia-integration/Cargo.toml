@@ -40,6 +40,9 @@ oxia-rpc.workspace = true
 oxia-rt.workspace = true
 roble = { workspace = true, features = ["sim"] }
 tokio = { workspace = true, features = ["sync"] }
+# the log events of the servers, which a cluster collects
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]
 workspace = true

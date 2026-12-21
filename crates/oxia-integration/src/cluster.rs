@@ -27,6 +27,9 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
+use crate::logs::{LogEvent, Sink};
+use crate::stall::{Match, Stall, StallFs};
+
 #[cfg(test)]
 #[path = "test/cluster.rs"]
 mod tests;
@@ -54,13 +57,14 @@ pub struct Cluster {
     /// Whether [`set_grpc_faults`](Self::set_grpc_faults) set the faults of
     /// the simulation, which the cluster turns off when it drops
     grpc_faults: Cell<bool>,
+    logs: Rc<Sink>,
 }
 
 /// A server of the cluster: its machine, its disk, and its process while it
 /// runs.
 struct Slot {
     machine: Machine,
-    fs: SimFs,
+    fs: StallFs<SimFs>,
     running: RefCell<Option<Running>>,
 }
 
@@ -80,18 +84,20 @@ impl Cluster {
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
         let datacenter = machine::add_datacenter();
-        let servers = (0..servers)
+        let servers: Vec<Slot> = (0..servers)
             .map(|i| Slot {
                 machine: machine::add(format!("server-{i}"), datacenter),
-                fs: SimFs::new(),
+                fs: StallFs::new(SimFs::new()),
                 running: RefCell::default(),
             })
             .collect();
+        let logs = Sink::new(servers.iter().map(|slot| slot.machine).collect());
         Cluster {
             runtime: Runtime::compio(),
             cores,
             servers,
             grpc_faults: Cell::new(false),
+            logs,
         }
     }
 
@@ -142,7 +148,26 @@ impl Cluster {
     /// The disk of server `i`, which a test can make fail.
     #[must_use]
     pub fn fs(&self, i: usize) -> SimFs {
-        self.servers[i].fs.clone()
+        self.servers[i].fs.inner().clone()
+    }
+
+    /// Holds the next operation of server `i`'s disk that `matcher` selects,
+    /// and that no earlier stall holds, until [`Stall::release`]: a slow disk
+    /// at a chosen place, which lets the test act while the server waits
+    /// there. [`Stall::stalled`] tells when an operation reached it. The
+    /// stall outlives a crash or a restart of the server, until an operation
+    /// reaches it.
+    #[must_use]
+    pub fn stall(&self, i: usize, matcher: Match) -> Stall {
+        self.servers[i].fs.stall(matcher)
+    }
+
+    /// What the servers logged since the cluster was made, in the order they
+    /// logged it: the events of Oxia's crates, of every level, with their
+    /// fields and the index of the server.
+    #[must_use]
+    pub fn logs(&self) -> Vec<LogEvent> {
+        self.logs.events()
     }
 
     /// Whether server `i` runs.
@@ -229,7 +254,7 @@ impl Cluster {
         if let Some(running) = slot.running.borrow_mut().take() {
             process::kill(running.process);
         }
-        slot.fs.crash();
+        slot.fs.inner().crash();
     }
 
     fn options(&self) -> Options {
@@ -262,16 +287,16 @@ impl std::fmt::Debug for Cluster {
     }
 }
 
-/// What a server of the cluster runs on, in its process: its disk and the
-/// runtime of the process. Its sockets are those of [`Server::try_new`], which
-/// compio-sim simulates.
+/// What a server of the cluster runs on, in its process: its disk, which
+/// stalls where the test asks, and the runtime of the process. Its sockets are
+/// those of [`Server::try_new`], which compio-sim simulates.
 struct SimHost {
-    fs: SimFs,
+    fs: StallFs<SimFs>,
 }
 
 impl Host for SimHost {
-    type Fs = SimFs;
-    fn fs(&self) -> SimFs {
+    type Fs = StallFs<SimFs>;
+    fn fs(&self) -> StallFs<SimFs> {
         self.fs.clone()
     }
 

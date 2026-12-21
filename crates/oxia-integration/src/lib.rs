@@ -32,7 +32,11 @@ mod coordinator;
 #[cfg(compio_sim)]
 mod history;
 #[cfg(compio_sim)]
+mod logs;
+#[cfg(compio_sim)]
 mod runner;
+#[cfg(compio_sim)]
+mod stall;
 
 #[cfg(compio_sim)]
 pub use checks::{check_history, wait_caught_up};
@@ -45,4 +49,8 @@ pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
 pub use history::History;
 #[cfg(compio_sim)]
+pub use logs::LogEvent;
+#[cfg(compio_sim)]
 pub use runner::{REAL_CALLS, scenario, test};
+#[cfg(compio_sim)]
+pub use stall::{Match, Operation, Stall, StallDisk, StallFs};
