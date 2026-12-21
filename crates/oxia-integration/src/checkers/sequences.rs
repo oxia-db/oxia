@@ -55,10 +55,13 @@ use super::history::{
 };
 use super::violation::{Checker, Violation};
 
+/// The puts of each sequence, by prefix and partition key.
+type Sequences<'a> = BTreeMap<(&'a str, Option<&'a str>), Vec<(&'a Operation, &'a Put)>>;
+
 /// Checks the sequences.
 #[must_use]
 pub fn check(history: &History) -> Vec<Violation> {
-    let mut sequences: BTreeMap<(&str, Option<&str>), Vec<(&Operation, &Put)>> = BTreeMap::new();
+    let mut sequences: Sequences<'_> = BTreeMap::new();
     for operation in &history.operations {
         if let Request::Put(put) = &operation.request
             && !put.sequence_deltas.is_empty()
@@ -295,11 +298,7 @@ impl<'a> Sequence<'a, '_> {
     }
 }
 
-fn check_reads(
-    history: &History,
-    sequences: &BTreeMap<(&str, Option<&str>), Vec<(&Operation, &Put)>>,
-    violations: &mut Vec<Violation>,
-) {
+fn check_reads(history: &History, sequences: &Sequences<'_>, violations: &mut Vec<Violation>) {
     let mut seen: BTreeMap<(&str, &[u8]), (&str, OperationId)> = BTreeMap::new();
     for operation in &history.operations {
         let records: &[Record] = match &operation.outcome {

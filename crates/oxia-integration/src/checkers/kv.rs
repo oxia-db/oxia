@@ -125,7 +125,7 @@ fn check_operation(
                 violations.push(violation(&get.key, message));
             }
         }
-        (Request::Delete { key, .. }, outcome) => {
+        (Request::Delete { key, .. }, outcome) if !timelines.is_sequence_key(key) => {
             let timeline = timelines.timeline(key);
             let message = match outcome {
                 Outcome::Acked(_)

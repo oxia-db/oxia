@@ -21,12 +21,15 @@
 //! the delete-ranges that cover it, and, for an ephemeral record, the end of
 //! its session, which can come at any time after the put.
 //!
-//! From the windows alone, a write is *possibly current* at a read if some
-//! order of the effects makes it the last before the read's point, and
-//! *definitely current* if every order does. The checkers only flag what no
-//! order explains, so they never report a history that Oxia could produce;
-//! they also miss what only a full search of the orders across keys would
-//! find (a linearizability search), which the per-key rules leave out.
+//! From the windows alone, a write is *possibly current* at a read if it was
+//! sent before the read completed and no acknowledged write certainly took
+//! effect after it and before the read was sent: some order of the effects
+//! makes it the last one before the read's point. The key is *definitely
+//! present* if every possibly current write is a put, and *definitely
+//! absent* if none is. The checkers only flag what no order explains, so
+//! they never report a history that Oxia could produce; they also miss what
+//! only a full search of the orders across keys and reads would find (a
+//! linearizability search), which the per-key, per-read rules leave out.
 
 use std::collections::BTreeMap;
 
@@ -187,20 +190,6 @@ impl<'a> Timeline<'a> {
         (0..self.writes.len()).filter(move |&index| self.is_possibly_current(index, window))
     }
 
-    /// The write that is the last one at every point of `window`, if one is.
-    pub(in crate::checkers) fn definitely_current(&self, window: Window) -> Option<usize> {
-        self.included(window)
-            .map(|(index, _)| index)
-            .find(|&index| {
-                let write = &self.writes[index];
-                write.status == Status::Acked
-                    && (write.is_initial() || write.end < window.from)
-                    && !self.included(window).any(|(other, later)| {
-                        other != index && later.may_follow(write) && later.start < window.to
-                    })
-            })
-    }
-
     /// Whether the key holds a record at every point of `window`: every
     /// write that can be current there is a put.
     pub(in crate::checkers) fn is_definitely_present(&self, window: Window) -> bool {
@@ -330,6 +319,17 @@ impl<'a> Timelines<'a> {
             keys,
             sequence_prefixes,
         };
+        // A sequence's keys have puts that the timelines can't place: leave them
+        // to the sequences checker rather than call them absent
+        let sequence_keys: Vec<&'a str> = timelines
+            .keys
+            .keys()
+            .copied()
+            .filter(|key| timelines.is_sequence_key(key))
+            .collect();
+        for key in sequence_keys {
+            timelines.keys.remove(key);
+        }
         timelines.observe(history);
         timelines
     }

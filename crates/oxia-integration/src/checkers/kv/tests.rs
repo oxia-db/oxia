@@ -372,3 +372,19 @@ fn test_check_fails_two_puts_of_one_value() {
     scenario.op(30, 40, put("a", "1"), put_acked("a", 2, 1));
     assert_fails(&scenario, "can't tell them apart");
 }
+
+#[test]
+fn test_check_passes_a_delete_of_a_key_a_sequence_assigned() {
+    let mut scenario = Scenario::new();
+    let mut sequence = put_request("/seq", "1");
+    sequence.sequence_deltas = vec![1];
+    scenario.op(10, 20, Request::Put(sequence), Outcome::Unknown);
+    scenario.op(
+        30,
+        40,
+        delete("/seq-00000000000000000001"),
+        crate::checkers::tests::fixtures::done(),
+    );
+    scenario.op(50, 60, get("/seq-00000000000000000001"), not_found());
+    assert_passes(&scenario);
+}

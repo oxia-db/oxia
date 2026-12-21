@@ -48,7 +48,6 @@ fn test_timeline_starts_absent() {
     assert_eq!(current(timeline, 1, 5), ["initial"]);
     assert!(timeline.is_definitely_absent(window(1, 5)));
     assert_eq!(current(timeline, 15, 16), ["initial", "1"]);
-    assert_eq!(timeline.definitely_current(window(15, 16)), None);
     assert!(!timeline.is_definitely_present(window(15, 16)));
     assert!(!timeline.is_definitely_absent(window(15, 16)));
     assert_eq!(current(timeline, 25, 30), ["1"]);
@@ -68,7 +67,6 @@ fn test_timeline_keeps_an_unknown_write_possible_until_quiesced() {
     // The unknown put may land after the acknowledged one that follows it
     assert_eq!(current(timeline, 70, 80), ["2", "3"]);
     assert!(timeline.is_definitely_present(window(70, 80)));
-    assert_eq!(timeline.definitely_current(window(70, 80)), None);
     assert!(!timeline.is_definitely_absent(window(70, 80)));
 }
 
@@ -205,4 +203,15 @@ fn test_timelines_learn_the_versions_that_reads_show() {
         timeline.version(index).map(|version| version.version_id),
         Some(7)
     );
+}
+
+#[test]
+fn test_timelines_leave_out_the_keys_of_sequences() {
+    let mut scenario = Scenario::new();
+    let mut sequence = put_request("/seq", "1");
+    sequence.sequence_deltas = vec![1];
+    scenario.op(10, 20, Request::Put(sequence), Outcome::Unknown);
+    scenario.op(30, 40, delete("/seq-00000000000000000001"), done());
+    let timelines = Timelines::new(scenario.history(), SessionEnds::Anytime);
+    assert!(timelines.timeline("/seq-00000000000000000001").is_none());
 }
