@@ -1072,6 +1072,7 @@ TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_dat
 TestReadCheckpointFailsWithoutDatabase = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_fails_without_database" }
 TestReadCheckpointFailsOnCorruptState = { ported = "oxia_dataserver::db::checkpoint::tests::test_read_checkpoint_fails_on_corrupt_state" }
 TestDB_Notifications = { ported = "oxia_dataserver::db::db::tests::notification_batches::test_db_notifications" }
+TestDB_NotificationsTypeOfTheNotifiedVersion = { ported = "oxia_dataserver::db::db::tests::notification_batches::test_db_notifications_type_of_the_notified_version" }
 TestDB_NotificationsCancelWait = { ported = "oxia_dataserver::db::db::tests::notification_batches::test_db_notifications_cancel_wait" }
 TestDB_NotificationsCommitBeforeWaiterParks = { ported = "oxia_dataserver::db::db::tests::notification_batches::test_db_notifications_commit_before_waiter_parks" }
 TestDB_NotificationsCloseBeforeWaiterParks = { ported = "oxia_dataserver::db::db::tests::notification_batches::test_db_notifications_close_before_waiter_parks" }
