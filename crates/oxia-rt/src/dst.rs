@@ -76,17 +76,12 @@ where
 /// # Panics
 ///
 /// As [`test()`].
+#[cfg(compio_sim)]
 pub fn test_allowing<F, Fut>(allowed: &'static [&'static str], body: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    #[cfg(not(compio_sim))]
-    {
-        let _ = allowed;
-        Runtime::block_on_compio(body).expect("compio starts");
-    }
-    #[cfg(compio_sim)]
     run_seeds(test_name::<F>(), &SimTest { body, allowed });
 }
 
@@ -103,23 +98,8 @@ where
     F: FnOnce(Runtime) -> Fut,
     Fut: Future,
 {
-    run_allowing(&[], body)
-}
-
-/// Runs `body` once as [`run()`] does, where compio-sim lets it make the calls
-/// `allowed` of the real machine, as [`test_allowing`] does.
-///
-/// # Panics
-///
-/// As [`run()`].
-pub fn run_allowing<F, Fut>(allowed: &'static [&'static str], body: F) -> Fut::Output
-where
-    F: FnOnce(Runtime) -> Fut,
-    Fut: Future,
-{
     #[cfg(not(compio_sim))]
     {
-        let _ = allowed;
         Runtime::block_on_compio(body).expect("compio starts")
     }
     #[cfg(compio_sim)]
@@ -129,7 +109,7 @@ where
             .seed(first_seed())
             .time_limit(TIME_LIMIT)
             .wall_clock(crate::time::start_date())
-            .escapes(escapes(allowed))
+            .escapes(escapes(&[]))
             .build()
             .expect("the simulation starts");
         sim.block_on(async { body(Runtime::compio()).await })
