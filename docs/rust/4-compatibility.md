@@ -345,7 +345,7 @@ operations:
 | Opening an empty directory | A segment `0.txnx`. |
 | Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
-| Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
+| Clearing | The segments are deleted, from the last to the first, so that a killed process leaves no gap in the log. Then the directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
 | Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
 
 **Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it

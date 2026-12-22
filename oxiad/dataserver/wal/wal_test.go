@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2252,14 +2253,41 @@ func TestWalClearFailsWhenSegmentCannotBeReopened(t *testing.T) {
 }
 
 func TestWalClearFailsWhenWalDirectoryCannotBeListed(t *testing.T) {
+	// The clear lists it to remove the segments, then to open the new log
+	for n := int32(1); n <= 2; n++ {
+		fs := newFaultFS()
+		w := newFaultWal(t, fs, false)
+		appendEntries(t, w, 1, 0, 2, "v")
+		fs.failNth(opReadDir, w.walPath, n)
+
+		assert.ErrorIs(t, w.Clear(), errInjected)
+
+		assert.NoError(t, w.Close())
+	}
+}
+
+func TestWalClearStopsAtSegmentThatCannotBeRemoved(t *testing.T) {
 	fs := newFaultFS()
 	w := newFaultWal(t, fs, false)
-	appendEntries(t, w, 1, 0, 2, "v")
-	fs.failNth(opReadDir, w.walPath, 1)
+	appendEntries(t, w, 1, 0, 19, "v")
+	segments, err := listAllSegments(fs, w.walPath)
+	require.NoError(t, err)
+	require.Greater(t, len(segments), 2)
+	fs.failNth(opRemove, txnPath(w.walPath, segments[1]), 1)
 
 	assert.ErrorIs(t, w.Clear(), errInjected)
+	left, err := listAllSegments(fs, w.walPath)
+	require.NoError(t, err)
+	assert.Equal(t, segments[:2], left)
 
+	// The next clear removes the others
+	assert.NoError(t, w.Clear())
+	assert.EqualValues(t, InvalidOffset, w.LastOffset())
 	assert.NoError(t, w.Close())
+}
+
+func TestWalClearLeavesNoGapWhenKilled(t *testing.T) {
+	assertNoGapWhenKilled(t, (*wal).Clear)
 }
 
 func TestWalDeleteFailsWhenSegmentCannotBeClosed(t *testing.T) {
@@ -2270,6 +2298,10 @@ func TestWalDeleteFailsWhenSegmentCannotBeClosed(t *testing.T) {
 
 	assert.ErrorIs(t, w.Delete(), errInjected)
 	assert.DirExists(t, w.walPath)
+}
+
+func TestWalDeleteLeavesNoGapWhenKilled(t *testing.T) {
+	assertNoGapWhenKilled(t, (*wal).Delete)
 }
 
 func TestWalTruncateLogFailsWhenRolledSegmentCannotBeSynced(t *testing.T) {
@@ -2589,7 +2621,18 @@ func (fs *faultFS) Remove(name string) error {
 	return fs.OSFS.Remove(name)
 }
 
+// RemoveAll removes the files of a directory one by one, as os.RemoveAll does:
+// the hook can stop it at each of them.
 func (fs *faultFS) RemoveAll(path string) error {
+	files, err := filepath.Glob(filepath.Join(path, "*"))
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := fs.Remove(file); err != nil {
+			return err
+		}
+	}
 	if err := fs.check(opRemoveAll, path); err != nil {
 		return err
 	}
@@ -2689,6 +2732,54 @@ func newFaultWal(t *testing.T, fs *faultFS, syncData bool) *wal {
 	w, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
 	require.NoError(t, err)
 	return w.(*wal)
+}
+
+// assertNoGapWhenKilled kills the process at each filesystem operation of
+// remove, which removes the entries of the wal: the operation fails, and so
+// does every later one. The wal must open again with its first entries, without
+// a gap, and take the next one.
+func assertNoGapWhenKilled(t *testing.T, remove func(w *wal) error) {
+	t.Helper()
+	var heads []int64
+	for n, killed := int32(1), true; killed; n++ {
+		fs := newFaultFS()
+		w := newFaultWal(t, fs, false)
+		appendEntries(t, w, 1, 0, 29, "v")
+		var ops atomic.Int32
+		fs.setHook(func(fsOp, string) error {
+			if ops.Add(1) >= n {
+				return errInjected
+			}
+			return nil
+		})
+		err := remove(w)
+		killed = err != nil
+		// Releases the files, as the end of the process does
+		_ = w.Close()
+
+		options := &FactoryOptions{BaseWalDir: filepath.Dir(filepath.Dir(w.walPath)), SegmentSize: 128}
+		reopened, err := newWal(constant.DefaultNamespace, shard, options, nil, time2.SystemClock, time.Hour)
+		require.NoError(t, err)
+		head := reopened.LastOffset()
+		heads = append(heads, head)
+		appendEntries(t, reopened, 1, head+1, head+1, "v")
+		require.EqualValues(t, 0, reopened.FirstOffset(), "killed at operation %d", n)
+		var entries []string
+		for offset := int64(0); offset <= head+1; offset++ {
+			entries = append(entries, fmt.Sprintf("v-%d", offset))
+		}
+		r, err := reopened.NewReader(InvalidOffset)
+		require.NoError(t, err)
+		assertReaderReads(t, r, entries)
+		assert.NoError(t, r.Close())
+		assert.NoError(t, reopened.Close())
+	}
+
+	heads = slices.Compact(heads)
+	assert.IsDecreasing(t, heads)
+	assert.Greater(t, len(heads), 3)
+	assert.EqualValues(t, 29, heads[0])
+	assert.Equal(t, InvalidOffset, heads[len(heads)-1])
 }
 
 // appendAsyncUntilRolledOver appends entries to the wal without syncing them,
