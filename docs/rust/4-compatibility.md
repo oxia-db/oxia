@@ -47,8 +47,8 @@ since clients act on the codes (D46). The head of a request is checked in grpc-g
 order, with its HTTP statuses: more than one `host`, the content type, a malformed
 header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
 whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
-ended is followed by a reset with `NO_ERROR`, as grpc-go does. Where it differs, because
-of `h2`:
+ended is followed by a reset with `NO_ERROR`, as grpc-go does. The server is
+grpc-compio's, on `h2`; where it differs, it is because of `h2` or of gRPC C++:
 
 - `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
   any check. grpc-go does so only for `connection`, and lets `te` other than
@@ -56,6 +56,9 @@ of `h2`:
   through. Clients of gRPC send none of them.
 - The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
   so that a message and its prefix fit in one send of `h2`'s.
+- A request whose head is refused with an HTTP status other than 200, such as a
+  wrong content type or method, is answered after a random pause of 100 ms to 1 s,
+  as gRPC C++ does, where grpc-go answers at once. Clients of gRPC send none of them.
 
 **Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
 such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
@@ -121,20 +124,21 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1 without following redirects, and at most
-  1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each, without following
+  redirects, and at most 1 MiB of each is read.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 
 **The gRPC client.** The connections that a server dials, such as to replicate, are
-gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
+grpc-compio's `Channel`, as the server side is grpc-compio's, and do what grpc-go's
 `ClientConn` does with Oxia's options: a target is dialed when a call first needs it,
 and again after its connection broke; `tls://host:port` is dialed with TLS, with the
 system's authorities unless options are given; a dial gives up after 20 s; and the
-connection pings the server once it has read nothing for 10 s, and fails when nothing
-comes within 3 s. Calls fail with grpc-go's codes at the points where grpc-go fails
-them: `UNAVAILABLE` for a connection that can't be dialed or that broke,
-`DEADLINE_EXCEEDED` for a deadline that passed, which resets the call with `CANCEL`,
+connection pings the server once it has read nothing for 10 s, also with no call open
+and for as long as it stays idle, and fails when nothing comes within 3 s. Calls fail
+with grpc-go's codes at the points where grpc-go fails them: `UNAVAILABLE` for a
+connection that can't be dialed or that broke, `DEADLINE_EXCEEDED`
+for a deadline that passed, which resets the call with `CANCEL`,
 and the code of its HTTP status for a response that isn't gRPC's. The texts of the
 statuses are the Rust server's own (D46). A connection makes unary calls and opens
 client, server and bidirectional streams; a message that doesn't decode ends its call
@@ -147,6 +151,18 @@ Rust ones send no token. The replication's calls carry the `namespace`, `shard-i
 `term` and `instance-id` headers, and the split headers that the caller gives; a
 `Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
 (§1, errors), where Go converts them with `FromGrpcError`.
+
+Three malformed or abnormal responses fail with gRPC C++'s codes, as grpc-compio gives
+them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
+
+- A `grpc-status` that isn't a code of 32 bits, such as `abc`, an empty one, `-1` or
+  `2147483647` and more, fails the call with `INTERNAL`, where grpc-go gives
+  `UNKNOWN` (grpc-compio#141).
+- A stream reset with `FLOW_CONTROL_ERROR` fails with `INTERNAL`, as the HTTP/2 spec's
+  table maps it, where grpc-go gives `RESOURCE_EXHAUSTED` (grpc-compio#142).
+- A response with an HTTP status other than 200 and no `grpc-status` fails with the
+  code of its HTTP status, even with gRPC's content type, where grpc-go reads it as
+  gRPC's and gives `UNKNOWN` (grpc-compio#143).
 
 **Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
@@ -327,7 +343,7 @@ operations:
 | Operation | On disk |
 |---|---|
 | Opening an empty directory | A segment `0.txnx`. |
-| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. A last segment with no entry is deleted, and recovery goes on from the one before. |
+| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
 | Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
 | Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
@@ -347,6 +363,19 @@ directory before the first entries it acknowledges after each open of the segmen
 only after the open that creates it: an earlier open may have created it and closed it
 before any sync, as a shard's controllers do when a new term makes a server a
 follower.
+
+**A crash between a roll-over and the next sync** can leave the segment before the
+last one short: its last entry isn't the one just before the last one's first. The Rust
+log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
+The Go log writes them into its mapping, which only a crash of the machine loses. The
+Go recovery then opens the last segment, and counts the missing entries as the log's. The
+Rust recovery deletes the last segment, as when the one before it has no entry, and
+goes on from that one (D22): the syncs close the segments rolled over in order before
+they acknowledge, so none of the deleted entries was acknowledged. When the index file
+of that segment says it is short, the recovery rebuilds the index from the records
+before it deletes anything: an index file older than the records, as a Go server before
+0.17 leaves beside a segment it reopens for writes, would make a whole segment look
+short.
 
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
@@ -468,7 +497,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | A record's value | A `StorageEntry` as the Go generated code encodes it: fields in ascending number, zero scalars and an empty value left out, an optional field written whenever it is set, even to zero, and the unknown fields of the entry it replaces written again after the known ones. |
 | An internal value | A number in decimal ASCII, or JSON, wrapped in a `StorageEntry` with a version id of -1. |
 | Keys | The encodings of §2.1. Index keys and the shadow keys of ephemeral records escape the record's key with Go's `url.PathEscape`. Sequence keys append `-%020d`. Notification keys are `%016x` of the offset. |
-| Notifications | One batch per write, sorted by key, the last operation of each key kept. |
+| Notifications | One batch per write, sorted by key, the last operation of each key kept. A put is notified with the type of the version that it wrote, not of the change across the write: `KEY_CREATED` when the record's modifications count is 0, `KEY_MODIFIED` otherwise. So two puts of a new key in one write notify `KEY_MODIFIED` at the second version, and a delete then a put of a key notify `KEY_CREATED`. A range delete is notified under its start key, so it supersedes the operations on that key before it, or is superseded by the ones after it. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
 | Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
@@ -554,10 +583,12 @@ What the ported tests define (D5). The parts that no file or message shows:
   `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
   serves them, with a 404 for any other path, and an accept that fails for a while is
   retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
-  hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers HTTP/2 over TLS
-  too; it doesn't compress, where promhttp compresses for a scraper that asks for it;
-  and it gives a request's head no deadline, where Go gives it 1 s. These change, with
-  the first release:
+  a small HTTP/1.1 server of Oxia's own: it speaks HTTP/1.1 alone, where Go's offers
+  HTTP/2 over TLS too; it doesn't compress, where promhttp compresses for a scraper
+  that asks for it; it sends no `Date` header, reads no request body (a request with
+  one is answered, then its connection closed), and refuses a head over 64 KiB, where
+  Go takes 1 MiB; and it gives a request's head no deadline, where Go gives it 1 s.
+  These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
@@ -576,9 +607,9 @@ What the ported tests define (D5). The parts that no file or message shows:
     exports one once it is first recorded: nanometer makes the series of a counter or
     a histogram with its handle. A gauge that is set still waits for its first value,
     and its series goes once its last handle is dropped.
-  - **The SDK's limit of 2000 series per metric stays**, where Go turns it off: the
-    Rust SDK sizes each instrument's table to its limit up front. Past it, the series
-    of a metric fold into one, `otel.metric.overflow`.
+  - **A metric has at most 65,536 series**, where Go has no limit: the Rust SDK can't
+    turn its limit off, and sizes each instrument's table to it up front. Past it, the
+    series of a metric fold into one, `otel.metric.overflow`.
   - **A unary call that authentication refuses counts no message received**, where Go
     counts one: Go decodes the request before its interceptors run, and the Rust
     server checks the token before it reads the message.

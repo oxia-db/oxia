@@ -42,9 +42,8 @@ jobs:
   # The jobs below skip a pull request that changes only the Rust workspace. A
   # job skipped by its condition satisfies a required check. If this job fails,
   # its outputs are empty and they run; on a push to main, it doesn't run, and
-  # neither do its outputs skip them. The rust and mixed legs of Chaos Mesh run
-  # for the Rust workspace, the image and the chaos test themselves; the mixed
-  # leg runs for the Go code too.
+  # neither do its outputs skip them. Maelstrom (rust) runs for the Go code and
+  # for the Rust data server. Chaos Mesh runs nightly, in chaos-mesh.yaml.
   changes:
     name: Changes
     if: github.event_name == 'pull_request'
@@ -73,7 +72,7 @@ jobs:
           if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|Dockerfile$|deploy/chaos-mesh/|\.github/workflows/go\.yaml$)' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
-            echo "The Rust data server didn't change: skipping its chaos test"
+            echo "The Rust data server didn't change"
             echo "rust=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -195,96 +194,6 @@ jobs:
       - name: Check coverage
         run: just check-coverage
 
-  # The data servers of the go leg are Go's, those of the rust leg oxia-rs,
-  # under the Go coordinator. The mixed leg runs both: Go's in the pods of even
-  # ordinal, oxia-rs in the others, so that leaders and followers of each kind
-  # replicate to the other. The rust and mixed legs aren't required checks.
-  chaos-mesh:
-    name: Chaos Mesh (${{ matrix.impl }})
-    needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.outputs.go != 'false' || needs.changes.outputs.rust != 'false') }}
-    runs-on: cncf-ubuntu-16-64-x86
-    strategy:
-      fail-fast: false
-      matrix:
-        impl: [go, rust, mixed]
-        exclude:
-          - impl: ${{ needs.changes.outputs.go == 'false' && 'go' || 'none' }}
-          - impl: ${{ needs.changes.outputs.rust == 'false' && 'rust' || 'none' }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      # With Docker's own builder, which puts the image in Docker for kind to
-      # load. A layer cache in GitHub's cache didn't pay: COPY . . changes with
-      # every commit, so it saved only the apk layers, and writing it took
-      # longer than they do. trivy.yaml scans the image of main.
-      - name: Build docker
-        env:
-          DOCKER_BUILDKIT: "1"
-        run: docker build -t oxia:latest .
-      - name: Build docker of the Rust data server
-        if: matrix.impl != 'go'
-        env:
-          DOCKER_BUILDKIT: "1"
-        run: docker build -t oxia:latest --build-arg DATA_SERVERS=${{ matrix.impl }} deploy/chaos-mesh/rust
-
-      - uses: helm/kind-action@v1.14.0
-        with:
-          cluster_name: kind
-          kubectl_version: v1.25.5
-      - name: Clone oxia helm charts
-        run: |
-          git clone https://github.com/oxia-db/helm-charts.git
-      - name: Deploy oxia
-        run: |
-          kubectl create namespace oxia
-          kind load docker-image oxia:latest
-          helm -n oxia install oxia \
-            -f deploy/chaos-mesh/oxia-cluster.yaml \
-            ./helm-charts/charts/oxia-cluster
-          sleep 30
-          kubectl -n oxia run perf \
-            --image=oxia:latest --image-pull-policy=Never \
-            --command -- oxia perf -a oxia:6648
-      - name: Check which data servers are oxia-rs
-        if: matrix.impl != 'go'
-        run: |
-          kubectl -n oxia wait pod -l app.kubernetes.io/component=server --for=condition=Ready --timeout=5m
-          rust=0
-          go=0
-          for pod in $(kubectl -n oxia get pods -l app.kubernetes.io/component=server -o name); do
-            logs=$(kubectl -n oxia logs "$pod" -c server)
-            if [ "${{ matrix.impl }}" = rust ] || [ $(( ${pod##*-} % 2 )) -eq 1 ]; then
-              grep "oxia_rs::server: Started the data server" <<< "$logs"
-              rust=$((rust + 1))
-            else
-              grep "Chaos test: the data server is go's" <<< "$logs"
-              if grep "oxia_rs" <<< "$logs"; then exit 1; fi
-              go=$((go + 1))
-            fi
-          done
-          echo "$rust data servers are oxia-rs, $go Go's"
-          if [ "${{ matrix.impl }}" = mixed ] && { [ $rust -eq 0 ] || [ $go -eq 0 ]; }; then
-            echo "The mixed leg needs data servers of both kinds"
-            exit 1
-          fi
-      - name: Encode chaos-mesh config
-        run: echo "CFG_BASE64=$(base64 -w0 deploy/chaos-mesh/chaos-mesh.yaml)" >> $GITHUB_ENV
-      - name: Run chaos-mesh
-        uses: chaos-mesh/chaos-mesh-action@master # v0.5 is broken
-        env:
-          CHAOS_MESH_VERSION: v2.5.1
-          # CFG_BASE64: set by previous step
-      - name: Wait for workflow completion
-        run: sleep 120
-      - name: Print pods
-        run: kubectl -n oxia get pods
-      - name: Print coordinator logs
-        run: kubectl -n oxia logs -l app.kubernetes.io/component=coordinator
-      - name: Print perf logs
-        run: kubectl -n oxia logs perf
-
   maelstrom:
     name: Maelstrom
     needs: changes
@@ -337,7 +246,7 @@ jobs:
           path: maelstrom/store
 
   # The workload and the faults of Maelstrom, with the data servers of the
-  # Rust node (crates/oxia-testing): its n1 runs Go's node, the coordinator,
+  # Rust node (crates/oxia-test/oxia-maelstrom): its n1 runs Go's node, the coordinator,
   # which it finds beside its binary. Not a required check.
   maelstrom-rust:
     name: Maelstrom (rust)

@@ -5,13 +5,3 @@
 # the list once it fits: `just rust-source-files --update` lowers the numbers.
 # Never add a file: split it.
 #
-# The HTTP/2 transport stays until the move onto compio-sim removes it:
-# rpc/connection.rs, rpc/connection/tests.rs, rpc/grpc_server/grpc_server.rs,
-# rpc/grpc_server/grpc_server/tests.rs and rpc/grpc_server/listener/tests.rs
-# in oxia-common.
-
-crates/oxia-common/src/rpc/connection.rs 1595
-crates/oxia-common/src/rpc/connection/tests.rs 2002
-crates/oxia-common/src/rpc/grpc_server/grpc_server.rs 674
-crates/oxia-common/src/rpc/grpc_server/grpc_server/tests.rs 1098
-crates/oxia-common/src/rpc/grpc_server/listener/tests.rs 1289
