@@ -52,7 +52,7 @@ one way in rather than the only one ([architecture](2-architecture.md) §6).
 | The write-ahead log maps its segment files in memory. | The same segment files ([compatibility](4-compatibility.md) §2), read and written through the disk seam. |
 | OpenTelemetry's Go SDK. | [nanometer](https://docs.rs/nanometer) over OpenTelemetry, as in roble. Oxia's own metrics keep their names, but for the latencies, in seconds (D47), and the store's are roble's (D21). `/metrics` is written by OpenTelemetry's Prometheus exporter, `opentelemetry-prometheus` ([compatibility](4-compatibility.md) §4). |
 | One block cache shared by every shard of the process. | roble's caches belong to a thread, so there is one per core. The configured size is split evenly among them at first, and from phase 4 is a budget that moves between the cores ([architecture](2-architecture.md) §5). |
-| Failpoints compiled in by a build tag. | The same failpoint names, compiled in for tests ([testing](5-testing.md) §4). |
+| Failpoints compiled in by a build tag. | No failpoints: the simulation reaches their paths through its disk, network, scheduler and crashes ([testing](5-testing.md) §4). |
 
 What does not change: the protocol, the formats, the clients, the configuration files
 and their flags, the names of Oxia's own metrics but the latencies' (D47), and what the

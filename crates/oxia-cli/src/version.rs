@@ -52,4 +52,5 @@ impl Cmd {
 }
 
 #[cfg(test)]
+#[path = "test/version.rs"]
 mod tests;

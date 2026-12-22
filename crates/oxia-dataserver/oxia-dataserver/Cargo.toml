@@ -1,0 +1,80 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-dataserver"
+description = "The Oxia data server, as oxiad/dataserver is in Go: the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+buffa.workspace = true
+bytes.workspace = true
+http.workspace = true
+num_cpus.workspace = true
+oxia-auth.workspace = true
+oxia-config.workspace = true
+oxia-db.workspace = true
+oxia-dscp.workspace = true
+oxia-dsdp.workspace = true
+oxia-error.workspace = true
+oxia-http.workspace = true
+oxia-logging.workspace = true
+oxia-metrics.workspace = true
+oxia-proto.workspace = true
+oxia-rpc.workspace = true
+oxia-rt.workspace = true
+oxia-stream.workspace = true
+oxia-tls.workspace = true
+oxia-wal.workspace = true
+oxia-yaml.workspace = true
+roble.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+oxia-dsdp = { workspace = true, features = ["test-util"] }
+oxia-key.workspace = true
+serde_json.workspace = true
+oxia-wal = { workspace = true, features = ["test-util"] }
+oxia-db = { workspace = true, features = ["test-util"] }
+# The client of the tests that call the routers through their gRPC servers
+grpc-compio.workspace = true
+jsonwebtoken.workspace = true
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
+protox.workspace = true
+rcgen.workspace = true
+roble = { workspace = true, features = ["sim"] }
+rustix.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+# compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
+# (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["net"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["net"] }
+compio-sim.workspace = true
