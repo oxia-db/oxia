@@ -39,8 +39,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///
     /// The log is cleared at the first chunk, and the database replaced once
     /// the last one is on disk. If the install fails, the follower goes on with
-    /// the database that is on disk: its own until then, whole, which Go's has
-    /// removed.
+    /// the database that is on disk: its own until then, whole.
     ///
     /// # Errors
     ///

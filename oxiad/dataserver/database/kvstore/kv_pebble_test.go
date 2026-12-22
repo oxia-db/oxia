@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -1042,7 +1043,7 @@ func TestPebbleDatabaseGenerationCountsReplacementsAndDeletions(t *testing.T) {
 	loader, err := factory.NewSnapshotLoader(constant.DefaultNamespace, 1)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, factory.DatabaseGeneration(constant.DefaultNamespace, 1),
-		"a snapshot loader replaces the database from its creation")
+		"a snapshot loader counts from its creation")
 	assert.EqualValues(t, 0, factory.DatabaseGeneration(constant.DefaultNamespace, 2), "other shards are not affected")
 	require.NoError(t, loader.Close())
 
@@ -1218,6 +1219,189 @@ func TestPebbleSnapshotLoader_SurvivesMachineCrash(t *testing.T) {
 			assert.Equal(t, compare.EncoderNatural.Name(), string(encoding))
 		})
 	}
+}
+
+// An install that stops, at any of its operations on the filesystem, leaves the
+// database that the shard had or the one of the snapshot, whole: the next open
+// of the shard finds it, in its own key encoding.
+func TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops(t *testing.T) {
+	const (
+		failure      = "failure"
+		processKill  = "process-kill"
+		machineCrash = "machine-crash"
+
+		oldDb = "natural [old/a old/a/1 old/b]"
+		newDb = "hierarchical [new/a new/b new/a/1]"
+	)
+	chunks := snapshotChunks(t, proto.KeySortingType_HIERARCHICAL, "new/a", "new/a/1", "new/b")
+	pf := &PebbleFactory{dataDir: "/data"}
+
+	// openShard returns the encoding and the keys of the database that a server
+	// finds when it starts on the files of fs
+	opened := map[string]string{}
+	openShard := func(t *testing.T, fs *vfs.MemFS) string {
+		t.Helper()
+		// The start of a server removes them
+		require.NoError(t, fs.RemoveAll(filepath.Join(pf.dataDir, validation.KeywordNamespaceSnapshots)))
+		tree := fs.String()
+		if _, ok := opened[tree]; !ok {
+			options := NewFactoryOptionsForTest(t)
+			_, err := vfs.Clone(fs, vfs.Default, pf.dataDir, options.DataDir)
+			require.NoError(t, err)
+			opened[tree] = openDescribed(t, options)
+		}
+		return opened[tree]
+	}
+
+	for _, test := range []struct {
+		name string
+		// Changes what the install finds: the closed database at dbPath
+		prepare func(t *testing.T, dbPath string)
+		found   string
+	}{
+		{"database", func(*testing.T, string) {}, oldDb},
+		{"database-and-stale-backup", addStaleBackup, oldDb},
+		{"backup-only", func(t *testing.T, dbPath string) {
+			t.Helper()
+			require.NoError(t, os.Rename(dbPath, makeDbBackupPath(dbPath)))
+		}, oldDb},
+		{"nothing", func(t *testing.T, dbPath string) {
+			t.Helper()
+			require.NoError(t, os.RemoveAll(filepath.Dir(dbPath)))
+		}, "hierarchical []"},
+	} {
+		options := newClosedDb(t, proto.KeySortingType_NATURAL, "old/a", "old/a/1", "old/b")
+		test.prepare(t, filepath.Join(options.DataDir, constant.DefaultNamespace, "shard-1"))
+		before := vfs.NewCrashableMem()
+		_, err := vfs.Clone(vfs.Default, before, options.DataDir, pf.dataDir, vfs.CloneSync)
+		require.NoError(t, err)
+		require.NoError(t, syncDir(before, filepath.Dir(pf.dataDir)))
+
+		for _, stop := range []string{failure, processKill, machineCrash} {
+			t.Run(test.name+"/"+stop, func(t *testing.T) {
+				expected := test.found
+				for stopAt, completed := 1, false; !completed; stopAt++ {
+					fs := before.CrashClone(vfs.CrashCloneCfg{})
+					ops := 0
+					err := installSnapshot(pf, fileByFileFS{mem: fs, FS: errorfs.Wrap(fs,
+						errorfs.InjectorFunc(func(errorfs.Op) error {
+							ops++
+							// Nothing changes on the disk after the last two stops
+							if ops == stopAt || (ops > stopAt && stop != failure) {
+								return errorfs.ErrInjected
+							}
+							return nil
+						}))}, chunks)
+					completed = ops < stopAt
+					require.Equal(t, completed, err == nil, "at operation %d: %v", stopAt, err)
+					if stop == machineCrash {
+						fs = fs.CrashClone(vfs.CrashCloneCfg{})
+					}
+
+					db := openShard(t, fs)
+					if db == newDb {
+						// From one of the operations on
+						expected = newDb
+					}
+					require.Equal(t, expected, db, "at operation %d", stopAt)
+				}
+				require.Equal(t, newDb, expected)
+			})
+		}
+	}
+}
+
+// Each step is durable before the next one relies on it. The database moves to
+// its backup, and nothing is removed from it before the snapshot has its place.
+func TestPebbleSnapshotLoaderCompleteSyncsEachStep(t *testing.T) {
+	options := newClosedDb(t, proto.KeySortingType_NATURAL, "old")
+	addStaleBackup(t, filepath.Join(options.DataDir, constant.DefaultNamespace, "shard-1"))
+	chunks := snapshotChunks(t, proto.KeySortingType_HIERARCHICAL, "new")
+
+	var steps []string
+	names := map[errorfs.OpKind]string{
+		errorfs.OpFileSync:  "sync",
+		errorfs.OpRename:    "rename",
+		errorfs.OpRemoveAll: "remove",
+	}
+	factory := newFactoryWithFaults(t, options.DataDir, func(op errorfs.Op) bool {
+		if name, ok := names[op.Kind]; ok {
+			path, err := filepath.Rel(options.DataDir, op.Path)
+			assert.NoError(t, err)
+			steps = append(steps, name+" "+path)
+		}
+		return false
+	})
+	loader, err := factory.NewSnapshotLoader(constant.DefaultNamespace, 1)
+	require.NoError(t, err)
+	for _, chunk := range chunks {
+		require.NoError(t, loader.AddChunk(chunk.Name(), chunk.Index(), chunk.TotalCount(), chunk.Content()))
+	}
+
+	steps = nil
+	require.NoError(t, loader.Complete())
+	assert.Equal(t, []string{
+		"sync snapshots/shard-1/install",
+		// The stale backup
+		"sync default",
+		"remove default/shard-1-backup",
+		"rename default/shard-1",
+		"sync default",
+		"rename snapshots/shard-1/install",
+		"sync snapshots/shard-1",
+		"sync default",
+		"remove default/shard-1-backup",
+	}, steps)
+	assert.NoError(t, loader.Close())
+	assert.Equal(t, "hierarchical [new]", openDescribed(t, options))
+}
+
+// The sender ends the stream within a file: the snapshot is not whole, and the
+// shard keeps its database.
+func TestPebbleSnapshotLoaderCompleteRejectsUnfinishedFile(t *testing.T) {
+	options := newClosedDb(t, proto.KeySortingType_NATURAL, "old")
+	factory, err := NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, factory.Close()) })
+	loader, err := factory.NewSnapshotLoader(constant.DefaultNamespace, 1)
+	require.NoError(t, err)
+
+	require.NoError(t, loader.AddChunk("a", 0, 2, []byte("first")))
+	assert.ErrorContains(t, loader.Complete(), "last file not finished")
+	assert.NoError(t, loader.Close())
+	assert.NoDirExists(t, filepath.Join(options.DataDir, validation.KeywordNamespaceSnapshots, "shard-1", "install"))
+	assert.Equal(t, "natural [old]", openDescribed(t, options))
+}
+
+// The files that another install left are not part of the snapshot. A checkpoint
+// of the shard, which is next to them, can still be in use.
+func TestPebbleSnapshotLoaderStartsFromNoFile(t *testing.T) {
+	options := newClosedDb(t, proto.KeySortingType_NATURAL, "old")
+	factory, err := NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, factory.Close()) })
+	kv, err := factory.NewKV(constant.DefaultNamespace, 1, proto.KeySortingType_NATURAL)
+	require.NoError(t, err)
+	checkpoint, err := kv.Snapshot()
+	require.NoError(t, err)
+	require.NoError(t, kv.Close())
+	unclosed, err := factory.NewSnapshotLoader(constant.DefaultNamespace, 1)
+	require.NoError(t, err)
+	require.NoError(t, unclosed.AddChunk("stray", 0, 1, []byte("content")))
+
+	chunks := snapshotChunks(t, proto.KeySortingType_HIERARCHICAL, "new")
+	require.NoError(t, installSnapshot(factory.(*PebbleFactory), vfs.Default, chunks))
+	files, err := os.ReadDir(factory.DatabaseDir(constant.DefaultNamespace, 1))
+	require.NoError(t, err)
+	assert.Len(t, files, len(chunks))
+	for i, file := range files {
+		assert.Equal(t, chunks[i].Name(), file.Name())
+	}
+	for ; checkpoint.Valid(); checkpoint.Next() {
+		_, err = checkpoint.Chunk()
+		assert.NoError(t, err)
+	}
+	assert.NoError(t, checkpoint.Close())
 }
 
 func TestPebbleSnapshotLoader_RejectsPathTraversal(t *testing.T) {
@@ -2372,6 +2556,7 @@ func TestPebbleSnapshotLoaderAddChunkRejectsUnfinishedFile(t *testing.T) {
 func TestPebbleSnapshotLoaderFailsOnFilesystemErrors(t *testing.T) {
 	pf := &PebbleFactory{dataDir: "/data"}
 	dbPath := pf.getKVPath(constant.DefaultNamespace, 1)
+	stagedPath := filepath.Join(pf.getSnapshotsPath(1), "install")
 	addChunk := func(loader SnapshotLoader) error { return loader.AddChunk("a", 0, 1, []byte("content")) }
 	for _, test := range []struct {
 		name   string
@@ -2379,14 +2564,17 @@ func TestPebbleSnapshotLoaderFailsOnFilesystemErrors(t *testing.T) {
 		// The step that fails, after the loader got created
 		step func(loader SnapshotLoader) error
 	}{
-		{"remove-existing-db", opIs(errorfs.OpRemoveAll, ""), nil},
-		{"create-db-dir", opIs(errorfs.OpMkdirAll, ""), nil},
+		{"remove-previous-files", opIs(errorfs.OpRemoveAll, stagedPath), nil},
+		{"create-snapshot-dir", opIs(errorfs.OpMkdirAll, stagedPath), nil},
+		{"create-namespace-dir", opIs(errorfs.OpMkdirAll, filepath.Dir(dbPath)), nil},
+		{"open-data-dir", opIs(errorfs.OpOpenDir, pf.dataDir), nil},
 		{"create-file", opIs(errorfs.OpCreate, ""), addChunk},
 		{"write-file", opIs(errorfs.OpFileWrite, ""), addChunk},
 		{"sync-file", func(op errorfs.Op) bool {
-			return op.Kind == errorfs.OpFileSync || op.Kind == errorfs.OpFileSyncData || op.Kind == errorfs.OpFileSyncTo
+			return op.Path == filepath.Join(stagedPath, "a") &&
+				(op.Kind == errorfs.OpFileSync || op.Kind == errorfs.OpFileSyncData || op.Kind == errorfs.OpFileSyncTo)
 		}, addChunk},
-		{"open-db-dir", opIs(errorfs.OpOpenDir, dbPath), SnapshotLoader.Complete},
+		{"open-snapshot-dir", opIs(errorfs.OpOpenDir, stagedPath), SnapshotLoader.Complete},
 		{"open-parent-dir", opIs(errorfs.OpOpenDir, filepath.Dir(dbPath)), SnapshotLoader.Complete},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2713,6 +2901,110 @@ func (f closeFaultFile) Close() error {
 		return err
 	}
 	return f.File.Close()
+}
+
+// newClosedDb creates the database of the shard 1, with each key in its own
+// sstable, and closes it. It returns the options of a factory that opens it.
+func newClosedDb(t *testing.T, keySorting proto.KeySortingType, keys ...string) *FactoryOptions {
+	t.Helper()
+	options := NewFactoryOptionsForTest(t)
+	factory, err := NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	kv, err := factory.NewKV(constant.DefaultNamespace, 1, keySorting)
+	require.NoError(t, err)
+	for _, key := range keys {
+		putAll(t, kv, key)
+		require.NoError(t, kv.Flush())
+	}
+	require.NoError(t, kv.Close())
+	require.NoError(t, factory.Close())
+	return options
+}
+
+// openDescribed opens the database of the shard 1, and returns its key encoding
+// and its keys, in their order, or the error that the open fails with.
+func openDescribed(t *testing.T, options *FactoryOptions) string {
+	t.Helper()
+	factory, err := NewPebbleKVFactory(options)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, factory.Close()) }()
+	kv, err := factory.NewKV(constant.DefaultNamespace, 1, proto.KeySortingType_UNKNOWN)
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { assert.NoError(t, kv.Close()) }()
+	assert.NoDirExists(t, makeDbBackupPath(kv.(*Pebble).dbPath))
+	return fmt.Sprint(kv.(*Pebble).keyEncoder.Name(), " ", scanAllKeys(t, kv, NoInternalKeys))
+}
+
+// addStaleBackup adds the backup that an earlier replacement of the database
+// left, removed in part.
+func addStaleBackup(t *testing.T, dbPath string) {
+	t.Helper()
+	backupPath := makeDbBackupPath(dbPath)
+	require.NoError(t, os.Mkdir(backupPath, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(backupPath, "MANIFEST-000001"), []byte("stale"), 0o644))
+}
+
+// snapshotChunks returns the chunks of a snapshot of a database with the given
+// keys.
+func snapshotChunks(t *testing.T, keySorting proto.KeySortingType, keys ...string) []SnapshotChunk {
+	t.Helper()
+	factory, err := NewPebbleKVFactory(newClosedDb(t, keySorting, keys...))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, factory.Close()) }()
+	kv, err := factory.NewKV(constant.DefaultNamespace, 1, keySorting)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, kv.Close()) }()
+	snapshot, err := kv.Snapshot()
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, snapshot.Close()) }()
+
+	var chunks []SnapshotChunk
+	for ; snapshot.Valid(); snapshot.Next() {
+		chunk, err := snapshot.Chunk()
+		require.NoError(t, err)
+		chunks = append(chunks, chunk)
+	}
+	return chunks
+}
+
+// installSnapshot installs a snapshot as the database of the shard 1, as a
+// follower does. It keeps the chunks as they are: vfs.File.Write can change the
+// content that it gets, as vfs.MemFS does in a race build.
+func installSnapshot(pf *PebbleFactory, fs vfs.FS, chunks []SnapshotChunk) error {
+	loader, err := newPebbleSnapshotLoader(pf, fs, constant.DefaultNamespace, 1)
+	if err != nil {
+		return err
+	}
+	defer loader.Close()
+	for _, chunk := range chunks {
+		content := slices.Clone(chunk.Content())
+		if err = loader.AddChunk(chunk.Name(), chunk.Index(), chunk.TotalCount(), content); err != nil {
+			return err
+		}
+	}
+	return loader.Complete()
+}
+
+// fileByFileFS removes the files of a directory one by one, as a disk does, and
+// each for good, where vfs.MemFS removes them at once, and has them back after
+// a crash. A rename still needs the sync of its directory: a crash can keep the
+// removals and lose the rename before them.
+type fileByFileFS struct {
+	vfs.FS
+	mem *vfs.MemFS
+}
+
+func (fs fileByFileFS) RemoveAll(dir string) error {
+	names, err := fs.List(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	for _, name := range names {
+		err = errors.Join(err, fs.Remove(filepath.Join(dir, name)), syncDir(fs.mem, dir))
+	}
+	return errors.Join(err, fs.Remove(dir))
 }
 
 var errFailpoint = errors.New("failpoint")

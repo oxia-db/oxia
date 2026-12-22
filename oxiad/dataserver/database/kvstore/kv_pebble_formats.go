@@ -42,6 +42,16 @@ func makeDbBackupPath(path string) string {
 	return path + "-backup"
 }
 
+// removeBackup removes the backup of the database at dbPath. It first syncs the
+// rename that put the database in its place: a machine crash could otherwise
+// undo the rename and keep the removal, and lose both databases.
+func removeBackup(fs vfs.FS, dbPath string) error {
+	if err := syncDir(fs, filepath.Dir(dbPath)); err != nil {
+		return err
+	}
+	return fs.RemoveAll(makeDbBackupPath(dbPath))
+}
+
 func makeSwapTmpDbPath(path string, encoder compare.Encoder) string {
 	return path + "-tmp-" + encoder.Name()
 }
@@ -106,14 +116,15 @@ func (p *pebbleDbConversion) configForNewerFormat() *pebble.Options {
 }
 
 // restoreBackup puts the backup of the database back in its place when the
-// database is missing, which is how a crash in the middle of convertDb leaves
-// it. It runs before getKeyEncoder, which reads the marker of the database.
+// database is missing, which is how a crash in the middle of convertDb, or of
+// pebbleSnapshotLoader.Complete, leaves it. It runs before getKeyEncoder, which
+// reads the marker of the database.
 func (p *pebbleDbConversion) restoreBackup() error {
 	dbBackPath := makeDbBackupPath(p.dbPath)
 	if pathExists(p.dbPath) || !pathExists(dbBackPath) {
 		return nil
 	}
-	p.log.Info("Database backup found without primary database, indicating crash during conversion")
+	p.log.Info("Database backup found without primary database, indicating crash while it was replaced")
 	return os.Rename(dbBackPath, p.dbPath)
 }
 
@@ -128,8 +139,8 @@ func (p *pebbleDbConversion) checkConvertDB(desiredEncoding compare.Encoder) err
 	// DB already exists
 	// Check if we need to clean up the backup, as previous backup cleanup may have failed.
 	if pathExists(dbBackPath) {
-		p.log.Info("Database backup found alongside primary database, indicating incomplete cleanup after conversion")
-		if err := os.RemoveAll(dbBackPath); err != nil {
+		p.log.Info("Database backup found alongside primary database, indicating incomplete cleanup after it was replaced")
+		if err := removeBackup(p.fs, p.dbPath); err != nil {
 			return err
 		}
 	}

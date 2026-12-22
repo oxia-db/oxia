@@ -127,8 +127,8 @@ enum Found {
 
 /// An installation that stops, at any of its operations of the filesystem,
 /// leaves the store that it replaces or the new one, whole: the next open finds
-/// it, in its own encoding, and a crash after that open changes nothing. Go's
-/// loader removes the old store first, and leaves neither.
+/// it, in its own encoding, and a crash after that open changes nothing. As
+/// Go's `TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops`.
 #[test]
 fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
     for found in [Found::Store, Found::StoreAndBackup, Found::BackupOnly] {
@@ -318,8 +318,8 @@ fn test_snapshot_loader_starts_from_no_file() {
     });
 }
 
-/// A snapshot whose last file isn't finished isn't installed. Go's loader
-/// takes it as it is.
+/// As Go's `TestPebbleSnapshotLoaderCompleteRejectsUnfinishedFile`: a snapshot
+/// whose last file isn't finished isn't installed.
 #[test]
 fn test_snapshot_loader_complete_rejects_unfinished_file() {
     simulate_on(DirFs::default(), async |factory, fs| {

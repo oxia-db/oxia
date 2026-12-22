@@ -479,6 +479,25 @@ func TestPebbleDbConversionFailsWhenLeftoverBackupCannotBeRemoved(t *testing.T) 
 	assert.ErrorIs(t, err, os.ErrPermission)
 }
 
+// A machine crash can undo the rename of the database until its directory is
+// synced: the backup stays until then.
+func TestPebbleDbConversionKeepsLeftoverBackupUntilDatabaseIsSynced(t *testing.T) {
+	kvFactory, dbPath := newNaturalDb(t)
+	require.NoError(t, os.Mkdir(makeDbBackupPath(dbPath), 0o755))
+	faultyFactory := newFactoryWithFaults(t, kvFactory.(*PebbleFactory).dataDir,
+		opIs(errorfs.OpFileSync, filepath.Dir(dbPath)))
+
+	_, err := faultyFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_NATURAL)
+	assert.ErrorIs(t, err, errorfs.ErrInjected)
+	assert.DirExists(t, makeDbBackupPath(dbPath))
+
+	kv, err := kvFactory.NewKV(constant.DefaultNamespace, 0, proto.KeySortingType_NATURAL)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/key/a"}, scanAllKeys(t, kv, NoInternalKeys))
+	assert.NoError(t, kv.Close())
+	assert.NoDirExists(t, makeDbBackupPath(dbPath))
+}
+
 // A conversion that fails holding the old database releases it: the retry
 // opens it.
 func TestPebbleDbConversionFailsWhenOldDbIsLocked(t *testing.T) {
