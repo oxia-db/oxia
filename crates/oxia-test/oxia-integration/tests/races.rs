@@ -266,7 +266,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             let leader = coordinator.elect_and_add_followers().await;
             let follower = (leader + 1) % cluster.len();
             put_small(&client, leader, APPLIED as usize, &mut history).await;
-            cluster.crash(follower);
+            cluster.kill(follower);
 
             let disk = cluster.disk(follower);
             let reads = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Read]);

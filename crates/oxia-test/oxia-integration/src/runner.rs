@@ -44,6 +44,10 @@ const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 /// fails prints the command that replays it, `just sim-replay <seed> <name>`,
 /// so `name` is the name of the test function.
 ///
+/// The logs of a seed are written to nowhere, at the trace level, so that the
+/// fields of every log of the servers are evaluated, as in a server that logs
+/// them. A test that sets a subscriber of its own in its body gets its logs.
+///
 /// The state that the process keeps for all its runs starts first, outside any
 /// seed, as the check of a seed's replay would not start it again
 /// (compio-sim#19): the meter of Oxia's metrics, and the clock of quanta,
@@ -159,6 +163,15 @@ where
     }
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {
-        sim.block_on(async { (self.0)(Runtime::compio()).await })
+        sim.block_on(async {
+            let _logs = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .without_time()
+                    .with_max_level(tracing::Level::TRACE)
+                    .with_writer(std::io::sink)
+                    .finish(),
+            );
+            (self.0)(Runtime::compio()).await;
+        })
     }
 }

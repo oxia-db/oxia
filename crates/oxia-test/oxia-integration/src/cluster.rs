@@ -262,10 +262,17 @@ impl Cluster {
     /// sockets close, and its disk loses power: what it didn't sync is lost,
     /// kept or torn, as the seed decides.
     pub fn crash(&self, i: usize) {
+        self.kill(i);
+        self.disk(i).power_loss();
+    }
+
+    /// Kills the process of server `i`, as `kill -9` would: its tasks end where
+    /// they are and its sockets close, and its disk keeps everything that it
+    /// wrote, synced or not, as the page cache of a machine that stays up does.
+    pub fn kill(&self, i: usize) {
         if let Some(running) = self.servers[i].running.borrow_mut().take() {
             process::kill(running.process);
         }
-        self.disk(i).power_loss();
     }
 
     fn options(&self) -> Options {
