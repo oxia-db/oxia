@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::PutRequest;
+use oxia_proto::io::oxia::proto::v1::{NotificationEntry, PutRequest};
 use oxia_proto::replication::Append;
 
 use std::rc::Rc;
 
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::Feature;
 
@@ -30,8 +31,8 @@ use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::Role;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
-use oxia_db::tests::{put, puts};
-use oxia_db::{DeferredSplitFilter, TermOptions};
+use oxia_db::tests::{batch_key, put, puts};
+use oxia_db::{Db, DeferredSplitFilter, TermOptions};
 use oxia_wal::INVALID_OFFSET;
 
 #[test]
@@ -230,6 +231,47 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
             }
         }
         assert!(failed, "the filter never failed");
+    });
+}
+
+/// A split child installs its parent's snapshot, and filters it, whatever the
+/// number of the notifications that a batch of it carries, as Go decodes it
+/// with no limit on them. Not in the Go tests.
+#[test]
+fn test_follower_split_snapshot_filters_batches_of_any_size() {
+    simulate(async |env| {
+        // More notifications, of an empty key, than buffa decodes by default,
+        // then one of "d", which the child doesn't keep
+        let notifications =
+            buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
+        let kept = [0x22, 0x00].repeat(notifications);
+        let dropped = [0x22, 0x03, 0x0a, 0x01, b'd'];
+        let key = batch_key(SPLIT_TEST_KEYS.len() as i64);
+        let sorting = Some(Encoder::Hierarchical);
+        let parent = Db::open(&env.leader_kv, NAMESPACE, SHARD, sorting)
+            .await
+            .unwrap();
+        let mut batch = parent.raw_kv().write_batch();
+        batch
+            .put(&key, &[&kept[..], &dropped[..]].concat())
+            .unwrap();
+        batch.commit().await.unwrap();
+        parent.close().await.unwrap();
+
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        fc.set_split_hash_range(split_test_hash_range(), None, 1)
+            .await;
+        env.install_split_test_snapshot(&fc, 1, &TermOptions::default())
+            .await;
+
+        let (db, mut buf) = (fc.db().unwrap(), GetBuf::new());
+        let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
+        let found = db.raw_kv().get(&key, Comparison::Equal, opts, &mut buf);
+        assert!(found.await.unwrap());
+        assert!(buf.value() == kept, "the child kept other notifications");
+        drop(db);
+        fc.close().await.unwrap();
     });
 }
 
