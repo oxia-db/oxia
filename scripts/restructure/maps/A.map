@@ -1,0 +1,15 @@
+# A: the keys of the indexes and the sessions, from the leader to the database.
+oxia_dataserver::controller::lead::secondary_indexes::keys oxia_dataserver::db::index_keys
+oxia_dataserver::controller::lead::session_manager::keys oxia_dataserver::db::session_keys
+oxia_dataserver::controller::lead::secondary_indexes::index_key oxia_dataserver::db::index_keys::index_key
+oxia_dataserver::controller::lead::secondary_indexes::parse_secondary_index_key oxia_dataserver::db::index_keys::parse_secondary_index_key
+oxia_dataserver::controller::lead::secondary_indexes::delete_entries oxia_dataserver::db::index_keys::delete_entries
+oxia_dataserver::controller::lead::secondary_indexes::write::delete_entries oxia_dataserver::db::index_keys::delete_entries
+oxia_dataserver::controller::lead::index_key oxia_dataserver::db::index_keys::index_key
+oxia_dataserver::controller::lead::parse_secondary_index_key oxia_dataserver::db::index_keys::parse_secondary_index_key
+oxia_dataserver::controller::lead::delete_entries oxia_dataserver::db::index_keys::delete_entries
+oxia_dataserver::controller::lead::session_manager::delete_shadow_key oxia_dataserver::db::session_keys::delete_shadow_key
+oxia_dataserver::controller::lead::session_manager::write::delete_shadow_key oxia_dataserver::db::session_keys::delete_shadow_key
+oxia_dataserver::controller::lead::tests::session_of oxia_dataserver::db::tests::session_of
+oxia_dataserver::controller::lead::tests::shadow_of oxia_dataserver::db::tests::shadow_of
+oxia_dataserver::controller::lead::tests::index_key_of oxia_dataserver::db::tests::index_key_of

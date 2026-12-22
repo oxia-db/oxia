@@ -304,7 +304,7 @@ but for `pebble`, which is removed (D31):
 |---|---|---|
 | `server`, `standalone`, `coordinator` | 435 | The options and flags, on the libraries above. |
 | `client` and its sub-commands, `shell` | 3,000 | The Rust client. The shell needs a line editor in place of go-prompt. |
-| `admin` | 1,567 | An admin client: twelve calls of `OxiaAdmin`, with the redirect. It lives in this repository (D33), where the Go one is, in `oxia`. Proposed: as a module of `oxia-common`, beside `rpc`, so that the commands, the tests and a host get it without the coordinator's code. |
+| `admin` | 1,567 | An admin client: twelve calls of `OxiaAdmin`, with the redirect. It lives in this repository (D33), where the Go one is, in `oxia`. Proposed: as a crate of its own, beside `oxia-rpc`, so that the commands, the tests and a host get it without the coordinator's code. |
 | `perf` | 328 | Exists beside the Rust client as `oxia-perf`, without two of the flags. |
 | `wal scan`, `truncate`, `perf` | 564 | On the data server's `wal` module. |
 | `health` | 124 | A gRPC health check, on the `rpc` module. |

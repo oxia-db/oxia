@@ -47,8 +47,8 @@ since clients act on the codes (D46). The head of a request is checked in grpc-g
 order, with its HTTP statuses: more than one `host`, the content type, a malformed
 header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
 whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
-ended is followed by a reset with `NO_ERROR`, as grpc-go does. Where it differs, because
-of `h2`:
+ended is followed by a reset with `NO_ERROR`, as grpc-go does. The server is
+grpc-compio's, on `h2`; where it differs, it is because of `h2` or of gRPC C++:
 
 - `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
   any check. grpc-go does so only for `connection`, and lets `te` other than
@@ -56,6 +56,9 @@ of `h2`:
   through. Clients of gRPC send none of them.
 - The largest message that the server sends is 5 bytes below grpc-go's, `MaxInt32`,
   so that a message and its prefix fit in one send of `h2`'s.
+- A request whose head is refused with an HTTP status other than 200, such as a
+  wrong content type or method, is answered after a random pause of 100 ms to 1 s,
+  as gRPC C++ does, where grpc-go answers at once. Clients of gRPC send none of them.
 
 **Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
 such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
@@ -121,20 +124,21 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1 without following redirects, and at most
-  1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each, without following
+  redirects, and at most 1 MiB of each is read.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 
 **The gRPC client.** The connections that a server dials, such as to replicate, are
-gRPC over HTTP/2 with `h2`, as the server side is (D44), and do what grpc-go's
+grpc-compio's `Channel`, as the server side is grpc-compio's, and do what grpc-go's
 `ClientConn` does with Oxia's options: a target is dialed when a call first needs it,
 and again after its connection broke; `tls://host:port` is dialed with TLS, with the
 system's authorities unless options are given; a dial gives up after 20 s; and the
-connection pings the server once it has read nothing for 10 s, and fails when nothing
-comes within 3 s. Calls fail with grpc-go's codes at the points where grpc-go fails
-them: `UNAVAILABLE` for a connection that can't be dialed or that broke,
-`DEADLINE_EXCEEDED` for a deadline that passed, which resets the call with `CANCEL`,
+connection pings the server once it has read nothing for 10 s, also with no call open
+and for as long as it stays idle, and fails when nothing comes within 3 s. Calls fail
+with grpc-go's codes at the points where grpc-go fails them: `UNAVAILABLE` for a
+connection that can't be dialed or that broke, `DEADLINE_EXCEEDED`
+for a deadline that passed, which resets the call with `CANCEL`,
 and the code of its HTTP status for a response that isn't gRPC's. The texts of the
 statuses are the Rust server's own (D46). A connection makes unary calls and opens
 client, server and bidirectional streams; a message that doesn't decode ends its call
@@ -147,6 +151,18 @@ Rust ones send no token. The replication's calls carry the `namespace`, `shard-i
 `term` and `instance-id` headers, and the split headers that the caller gives; a
 `Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
 (§1, errors), where Go converts them with `FromGrpcError`.
+
+Three malformed or abnormal responses fail with gRPC C++'s codes, as grpc-compio gives
+them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
+
+- A `grpc-status` that isn't a code of 32 bits, such as `abc`, an empty one, `-1` or
+  `2147483647` and more, fails the call with `INTERNAL`, where grpc-go gives
+  `UNKNOWN` (grpc-compio#141).
+- A stream reset with `FLOW_CONTROL_ERROR` fails with `INTERNAL`, as the HTTP/2 spec's
+  table maps it, where grpc-go gives `RESOURCE_EXHAUSTED` (grpc-compio#142).
+- A response with an HTTP status other than 200 and no `grpc-status` fails with the
+  code of its HTTP status, even with gRPC's content type, where grpc-go reads it as
+  gRPC's and gives `UNKNOWN` (grpc-compio#143).
 
 **Retries.** The backoff of `oxiatime.NewBackOff` is the `backon` crate's exponential
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
@@ -205,8 +221,9 @@ Everything a Go data server keeps, under its two directories:
 |---|---|---|
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
-| `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. | §2.1. |
+| `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. In the Rust server, the backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
+| `<db>/snapshots/shard-<id>/install/` | In the Rust server, a snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -327,7 +344,7 @@ operations:
 | Operation | On disk |
 |---|---|
 | Opening an empty directory | A segment `0.txnx`. |
-| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. A last segment with no entry is deleted, and recovery goes on from the one before. |
+| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
 | Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
 | Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
@@ -348,6 +365,19 @@ only after the open that creates it: an earlier open may have created it and clo
 before any sync, as a shard's controllers do when a new term makes a server a
 follower.
 
+**A crash between a roll-over and the next sync** can leave the segment before the
+last one short: its last entry isn't the one just before the last one's first. The Rust
+log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
+The Go log writes them into its mapping, which only a crash of the machine loses. The
+Go recovery then opens the last segment, and counts the missing entries as the log's. The
+Rust recovery deletes the last segment, as when the one before it has no entry, and
+goes on from that one (D22): the syncs close the segments rolled over in order before
+they acknowledge, so none of the deleted entries was acknowledged. When the index file
+of that segment says it is short, the recovery rebuilds the index from the records
+before it deletes anything: an index file older than the records, as a Go server before
+0.17 leaves beside a segment it reopens for writes, would make a whole segment look
+short.
+
 **A failed sync** is retried by writing the entries again. After a write-back error,
 Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
 the entries not on the disk. The Go log only syncs its mapping again. The Rust log keeps
@@ -367,7 +397,11 @@ them with the entries. Older entries are read from the segments, as in Go.
 
 **Clearing and deleting** remove the log's files and leave its directory, empty, where
 the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go.
+database. A clear then creates `0.txnx` in it, as in Go. It removes the last segment
+first, as a truncation does, so a process killed halfway leaves the first entries of the
+log (D22). The Go log removes them in the order of the directory, which can leave the
+last ones alone: the entries between the database and the log are then missing, and the
+follower acknowledges new entries that it never applies.
 
 ### 2.3 Snapshots
 
@@ -383,16 +417,17 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
-- **Installed** by clearing the log, closing the store, removing the shard's directory,
-  writing each file straight into it, syncing the files, the directory and its parent,
-  and opening it. The answer is the commit offset read from the installed store.
+- **Installed** by clearing the log, closing the store, writing and syncing the files of
+  the new one, and opening it in place of the old one. The answer is the commit offset
+  read from the installed store.
 
 **The installation is made safe against a crash** (D22). The Go server removes the old
-store before it writes the first file of the new one, so a crash in between leaves the
-shard with neither. The Rust server keeps one whole store on disk at every step, and
-makes each step durable before the next one relies on it:
+store before it writes the first file of the new one, straight into its directory, so a
+crash in between leaves the shard with neither. The Rust server keeps one whole store on
+disk at every step, and makes each step durable before the next one relies on it:
 
-1. It writes the new files under `snapshots`, and syncs them and their directory.
+1. It writes the new files in `snapshots/shard-<id>/install`, and syncs them and their
+   directory. It also syncs `<db>`, where the directory of the namespace may be new.
 2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
    directory.
 3. It renames the new store into place, and syncs the directories on both sides of
@@ -401,30 +436,36 @@ makes each step durable before the next one relies on it:
 
 A rename is durable only once its directory is synced. Without the syncs of steps 2
 and 3, a machine crash could keep the removal of the backup and lose the rename that
-replaced it, which leaves no store at all. The tests crash the installation after each
-of these operations, on the simulated disk
-([implementation plan](implementation-plan.md) §3), and check that the shard opens
-with the old store or the new one.
+replaced it, which leaves no store at all. The tests stop the installation at each
+operation on the disk, by a failure, the death of the process and a crash of the
+machine, on the simulated disk ([testing](5-testing.md) §2), and check that the shard
+opens with the old store or the new one. Until step 4, the shard takes the disk of both
+stores, where the Go server needs room for one.
 
-It uses no name the Go server doesn't know: either server clears `snapshots` when it
-starts, and either, when it opens a shard, puts a backup back if the store is missing
-and removes it if the store is there, which the Go server already does for an
+It leaves nothing that the Go server doesn't repair: either server clears `snapshots`
+when it starts, and either, when it opens a shard, puts a backup back if the store is
+missing and removes it if the store is there, which the Go server already does for an
 interrupted conversion (`checkConvertDB`). So after a crash at any point, whichever
 implementation starts next finds the old store or the new one, whole.
 
+**An installation that fails** before it replaces the store leaves the follower with the
+old one and an empty log. Its head is then the store's commit offset, of no term, as with
+a snapshot just installed: the leader streams the entries after it if its log still has
+the next one, and sends the snapshot again otherwise. The Go follower goes on with an
+empty store, which has lost the term too.
+
 **The backup is put back before the key encoding is read.** A shard opened without a
 key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the
-store's marker file (§2.1). The Rust server restores a backup first, so the marker it
-reads is the restored store's. The Go server does it in the other order today
-(`newKVPebble`): with the store missing it finds no marker and takes the hierarchical
-encoding, then restores the backup and converts it. In Go alone that does no harm: the
-only thing that leaves a backup there is an interrupted conversion, and a natural store
+store's marker file (§2.1). Both servers restore a backup first, so the marker they read
+is the restored store's. The Go server did it in the other order before PR #1918
+(`newKVPebble`): with the store missing it found no marker and took the hierarchical
+encoding, then restored the backup and converted it. In Go alone that did no harm: the
+only thing that left a backup there was an interrupted conversion, and a natural store
 is only ever being converted to the hierarchical encoding, which is what the fallback
-picks. The installation above is what makes it wrong: it leaves a natural store under
-the backup name with no conversion under way, and a Go server that opened it this way
-would convert a namespace sorted naturally to the hierarchical encoding. So the scheme
-depends on a fix of that order in the Go release a node downgrades to (§5), with a
-test of this crash followed by a downgrade.
+picked. The installation above is what makes it wrong: it leaves a natural store under
+the backup name with no conversion under way, and a Go server without the fix would
+convert a namespace sorted naturally to the hierarchical encoding. So the scheme depends
+on that fix in the Go release a node downgrades to: it is in none yet (§5).
 
 The files are Pebble's, moved as they are from one node to another. So a snapshot from
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
@@ -468,7 +509,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | A record's value | A `StorageEntry` as the Go generated code encodes it: fields in ascending number, zero scalars and an empty value left out, an optional field written whenever it is set, even to zero, and the unknown fields of the entry it replaces written again after the known ones. |
 | An internal value | A number in decimal ASCII, or JSON, wrapped in a `StorageEntry` with a version id of -1. |
 | Keys | The encodings of §2.1. Index keys and the shadow keys of ephemeral records escape the record's key with Go's `url.PathEscape`. Sequence keys append `-%020d`. Notification keys are `%016x` of the offset. |
-| Notifications | One batch per write, sorted by key, the last operation of each key kept. |
+| Notifications | One batch per write, sorted by key, the last operation of each key kept. A put is notified with the type of the version that it wrote, not of the change across the write: `KEY_CREATED` when the record's modifications count is 0, `KEY_MODIFIED` otherwise. So two puts of a new key in one write notify `KEY_MODIFIED` at the second version, and a delete then a put of a key notify `KEY_CREATED`. A range delete is notified under its start key, so it supersedes the operations on that key before it, or is superseded by the ones after it. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
 | Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
@@ -554,10 +595,12 @@ What the ported tests define (D5). The parts that no file or message shows:
   `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
   serves them, with a 404 for any other path, and an accept that fails for a while is
   retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
-  hyper's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers HTTP/2 over TLS
-  too; it doesn't compress, where promhttp compresses for a scraper that asks for it;
-  and it gives a request's head no deadline, where Go gives it 1 s. These change, with
-  the first release:
+  a small HTTP/1.1 server of Oxia's own: it speaks HTTP/1.1 alone, where Go's offers
+  HTTP/2 over TLS too; it doesn't compress, where promhttp compresses for a scraper
+  that asks for it; it sends no `Date` header, reads no request body (a request with
+  one is answered, then its connection closed), and refuses a head over 64 KiB, where
+  Go takes 1 MiB; and it gives a request's head no deadline, where Go gives it 1 s.
+  These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
@@ -620,7 +663,7 @@ any moment, including after a crash:
 - **An interrupted conversion or snapshot.** What one implementation left half done,
   the other finishes or discards as the first would (§2.1, §2.3). For a snapshot left
   between its two renames, that needs the Go server to put a backup back before it
-  reads the key encoding, which it doesn't do yet (§2.3).
+  reads the key encoding, which `main` does since PR #1918, and no release yet (§2.3).
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 

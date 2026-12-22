@@ -12,9 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The registry of the base images. CI pulls them from mirror.gcr.io, which
+# serves Docker Hub's official images without its rate limits. Each image is
+# pinned by the digest of its multi-platform index, the same on both
+# registries, so the image is the same from either. To update one, take the
+# digest from `docker buildx imagetools inspect <image>:<tag>`.
+ARG REGISTRY=docker.io
+
 # oxia-rs (D14), the Rust binary, beside oxia. Built for musl, which links it
 # statically, as alpine needs.
-FROM rust:1.100-alpine AS oxia-rs
+FROM ${REGISTRY}/library/rust:1.100-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS oxia-rs
 
 # git, for the version that `oxia-rs version` prints (crates/oxia-cli/build.rs),
 # and make, which builds jemalloc, the allocator of oxia-rs
@@ -29,7 +36,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked --bin oxia-rs \
     && cp target/release/oxia-rs /oxia-rs
 
-FROM golang:1.27-alpine AS build
+FROM ${REGISTRY}/library/golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 RUN apk add --no-cache just git build-base bash
 
@@ -43,7 +50,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     just build
 
-FROM alpine:3.22 AS runtime
+FROM ${REGISTRY}/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
 
 RUN apk add --no-cache bash bash-completion jq
 RUN apk upgrade --no-cache

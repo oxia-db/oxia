@@ -1,0 +1,9 @@
+# The config of the simulated builds (sim/README.md), passed with
+# `cargo --config sim/config.toml`; the other builds never load it. The paths
+# are relative to the repository's root.
+
+[patch.crates-io]
+compio = { path = "sim/compio" }
+
+[resolver]
+lockfile-path = "sim/Cargo.lock"
