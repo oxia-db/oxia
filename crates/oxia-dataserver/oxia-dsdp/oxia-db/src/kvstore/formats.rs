@@ -23,7 +23,8 @@
 //! the other left (`docs/rust/4-compatibility.md` §2.1). Unlike Go's, each
 //! rename is made durable before the next step relies on it. The next open
 //! puts a backup back when the store is missing, and removes it when the store
-//! is there.
+//! is there. The installation of a snapshot replaces the store through the
+//! same backup (§2.3).
 //!
 //! The directories are renamed as a whole, which a filesystem on disk does and
 //! roble's simulated one doesn't. roble's filesystem removes no directory: a
@@ -50,7 +51,7 @@ pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 /// The records that a conversion copies in one batch.
 const MAX_BATCH_COUNT: u32 = 1000;
 
-fn make_db_backup_path(path: &Path) -> PathBuf {
+pub(super) fn make_db_backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_owned();
     backup.push("-backup");
     PathBuf::from(backup)
@@ -98,9 +99,9 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 
     /// Puts the backup of the store back in its place when the store is
-    /// missing, which is how a conversion that stopped between its two renames
-    /// leaves it. It runs before [`key_encoder`], which reads the marker of
-    /// the store.
+    /// missing, which is how a conversion, or the installation of a snapshot,
+    /// that stopped between its two renames leaves it. It runs before
+    /// [`key_encoder`], which reads the marker of the store.
     pub(super) async fn restore_backup(&self) -> Result<(), DbError> {
         let backup = make_db_backup_path(self.db_path);
         let look = async {
@@ -117,16 +118,18 @@ impl<'a, F: Fs> DbConversion<'a, F> {
         }
         tracing::info!(
             path = %self.db_path.display(),
-            "Database backup found without primary database, indicating crash during conversion"
+            "Database backup found without primary database, indicating crash while it was \
+             replaced"
         );
-        self.rename_durably(&backup, self.db_path)
+        rename_durably(self.fs(), &backup, self.db_path)
             .await
             .map_err(self.failed("failed to restore the backup"))
     }
 
     /// Converts the store to `desired_encoding`, unless it has no files, or
     /// its marker already names it, or names no encoding. It removes the
-    /// backup of a conversion that stopped before it did.
+    /// backup of a conversion, or of the installation of a snapshot, that
+    /// stopped before it did.
     pub(super) async fn check_convert_db(&self, desired_encoding: Encoder) -> Result<(), DbError> {
         let fs = self.fs();
         if !holds_files(fs, self.db_path)
@@ -144,9 +147,9 @@ impl<'a, F: Fs> DbConversion<'a, F> {
             tracing::info!(
                 path = %self.db_path.display(),
                 "Database backup found alongside primary database, indicating incomplete cleanup \
-                 after conversion"
+                 after it was replaced"
             );
-            remove_all(fs, &backup)
+            remove_stale_backup(fs, self.db_path)
                 .await
                 .map_err(self.failed("failed to remove the backup"))?;
         }
@@ -190,10 +193,10 @@ impl<'a, F: Fs> DbConversion<'a, F> {
         let fs = self.fs();
         let new_db_path = make_swap_tmp_db_path(self.db_path, new_encoder);
         let old_db_backup_path = make_db_backup_path(self.db_path);
-        self.rename_durably(self.db_path, &old_db_backup_path)
+        rename_durably(fs, self.db_path, &old_db_backup_path)
             .await
             .map_err(self.failed("failed to backup old database"))?;
-        self.rename_durably(&new_db_path, self.db_path)
+        rename_durably(fs, &new_db_path, self.db_path)
             .await
             .map_err(self.failed("failed to rename new database"))?;
         remove_all(fs, &old_db_backup_path)
@@ -262,16 +265,28 @@ impl<'a, F: Fs> DbConversion<'a, F> {
         new_closed.map_err(self.failed("failed to close new database"))?;
         Ok(old_db_size)
     }
+}
 
-    /// Renames the directory `from` to `to`, and syncs their parent, which
-    /// makes the rename durable before the next step of a conversion relies on
-    /// it.
-    async fn rename_durably(&self, from: &Path, to: &Path) -> roble::Result<()> {
-        self.fs().rename(from, to).await?;
-        self.fs()
-            .sync_dir(self.db_path.parent().unwrap_or(Path::new("")))
-            .await
+/// Renames the directory `from` to `to`, and syncs the directories that hold
+/// them, which makes the rename durable before the next step relies on it.
+pub(super) async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
+    fs.rename(from, to).await?;
+    fs.sync_dir(parent(to)).await?;
+    if parent(from) != parent(to) {
+        fs.sync_dir(parent(from)).await?;
     }
+    Ok(())
+}
+
+/// Removes the backup that a replacement of the store `db_path` left beside it
+/// when it stopped, maybe before the rename of the store was durable.
+pub(super) async fn remove_stale_backup<F: Fs>(fs: &F, db_path: &Path) -> roble::Result<()> {
+    fs.sync_dir(parent(db_path)).await?;
+    remove_all(fs, &make_db_backup_path(db_path)).await
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new(""))
 }
 
 /// Copies the records of `from` to `to`, with their keys encoded again, in

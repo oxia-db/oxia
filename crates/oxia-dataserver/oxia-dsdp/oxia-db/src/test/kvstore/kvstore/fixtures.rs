@@ -62,9 +62,13 @@ pub const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
+    simulate_on(SimFs::new(), test)
+}
+
+/// As [`simulate`], on `fs`.
+pub fn simulate_on<F: Fs + 'static, T>(fs: F, test: impl AsyncFnOnce(Factory<F>, F) -> T) -> T {
     crate::tests::logged(|| {
         Runtime::block_on_compio(async move |runtime| {
-            let fs = SimFs::new();
             let options = FactoryOptions {
                 data_dir: PathBuf::from("data"),
                 cache_size_mb: 1,
@@ -79,12 +83,12 @@ pub fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
 }
 
 /// The store of shard 1, with `encoder`.
-pub async fn new_kv(factory: &Factory<SimFs>, encoder: Encoder) -> Kv<SimFs> {
+pub async fn new_kv<F: Fs>(factory: &Factory<F>, encoder: Encoder) -> Kv<F> {
     factory.new_kv(NAMESPACE, 1, Some(encoder)).await.unwrap()
 }
 
 /// Puts each key with the value "v-" followed by the key, in one batch.
-pub async fn put_all(kv: &Kv<SimFs>, keys: &[&[u8]]) {
+pub async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
     let mut batch = kv.write_batch();
     for key in keys {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
@@ -94,9 +98,9 @@ pub async fn put_all(kv: &Kv<SimFs>, keys: &[&[u8]]) {
 
 /// The files of a closed store of `count` keys, with the natural encoding, as
 /// the chunks of a snapshot name them.
-pub async fn snapshot_files(
-    factory: &Factory<SimFs>,
-    fs: &SimFs,
+pub async fn snapshot_files<F: Fs>(
+    factory: &Factory<F>,
+    fs: &F,
     count: usize,
 ) -> Vec<(String, Vec<u8>)> {
     let kv = factory
@@ -119,7 +123,11 @@ pub async fn snapshot_files(
             .unwrap();
         let len = disk.len().await.unwrap();
         let (read, buf) = disk
-            .read(roble::ReadBuf::with_len(len as usize), 0, ())
+            .read(
+                roble::ReadBuf::with_len(len as usize),
+                0,
+                Default::default(),
+            )
             .await;
         read.unwrap();
         disk.close().await.unwrap();
@@ -129,7 +137,7 @@ pub async fn snapshot_files(
 }
 
 /// Checks that the store holds the `count` keys of [`put_keys`].
-pub async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
+pub async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
     let mut buf = GetBuf::new();
     for i in 0..count {
         let key = format!("key-{i}");
@@ -148,14 +156,14 @@ pub async fn assert_keys(kv: &Kv<SimFs>, count: usize) {
 }
 
 /// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
-pub async fn put_keys(kv: &Kv<SimFs>, count: usize) {
+pub async fn put_keys<F: Fs>(kv: &Kv<F>, count: usize) {
     let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(kv, &keys).await;
 }
 
 /// Reads every chunk of `snapshot`, in order.
-pub async fn read_snapshot(snapshot: &mut Snapshot<SimFs>) -> Vec<SnapshotChunk> {
+pub async fn read_snapshot<F: Fs>(snapshot: &mut Snapshot<F>) -> Vec<SnapshotChunk> {
     let mut chunks = Vec::new();
     while snapshot.valid() {
         chunks.push(snapshot.chunk().await.unwrap());
@@ -247,7 +255,7 @@ pub async fn run_with_disk_waits<T>(
 }
 
 /// The keys from the iterator's key on.
-pub async fn keys_of(it: &mut KeyIter<SimFs>) -> Vec<Vec<u8>> {
+pub async fn keys_of<F: Fs>(it: &mut KeyIter<F>) -> Vec<Vec<u8>> {
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(it.key().to_vec());
@@ -276,7 +284,7 @@ pub async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
     entries
 }
 
-pub async fn scan_all_keys(kv: &Kv<SimFs>, opts: IteratorOpts) -> Vec<Vec<u8>> {
+pub async fn scan_all_keys<F: Fs>(kv: &Kv<F>, opts: IteratorOpts) -> Vec<Vec<u8>> {
     keys_of(&mut kv.range_scan(b"", b"", opts).await.unwrap()).await
 }
 
