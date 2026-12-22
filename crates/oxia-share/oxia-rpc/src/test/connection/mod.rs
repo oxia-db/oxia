@@ -24,4 +24,4 @@ mod reset;
 mod tls;
 mod wire;
 
-pub(crate) use self::fixtures::{Fake, Health, UNARY, logging, run, start, until};
+pub(crate) use self::fixtures::{Fake, Health, UNARY, logging, ports, run, start, until};

@@ -82,6 +82,7 @@ pub struct TcpIo(Pin<Box<AsyncStream<TcpStream>>>);
 
 impl TcpIo {
     /// The buffered stream of `stream`.
+    #[must_use]
     pub fn new(stream: TcpStream) -> Self {
         TcpIo(Box::pin(AsyncStream::new(stream)))
     }

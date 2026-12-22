@@ -17,7 +17,7 @@ use std::future::{Future, pending, poll_fn};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use http::{HeaderMap, HeaderValue};
 use oxia_rt::Runtime;
 use rcgen::{CertificateParams, KeyPair};
 
+pub(super) use crate::connection::tests::ports;
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
 use crate::grpc_server::{Call, GrpcServer, Service};
 use oxia_auth::{
@@ -171,8 +172,9 @@ pub(super) async fn start(runtime: &Runtime, bind_address: &str) -> GrpcServer {
 /// port 0 and a connect skip a port that a socket has, while a server with
 /// `SO_REUSEADDR`, as Go's, binds it beside the socket once the one before is
 /// closed. Elsewhere, a second socket on the address needs `SO_REUSEPORT` on
-/// both, which a server doesn't set: the address is `127.0.0.1:0`, whose port
-/// another socket can take once the server is closed.
+/// both, which a server doesn't set: the address is `127.0.0.1:0`. macOS gives
+/// out the ports in turn, so that another socket gets the server's only once it
+/// has given out all the others.
 pub(super) fn held_address() -> (Option<socket2::Socket>, String) {
     #[cfg(target_os = "linux")]
     {
@@ -254,12 +256,9 @@ where
 /// ports: in Go's order, which runs a package's tests one at a time, so that a
 /// port that a test frees stays free until it checks it.
 pub(super) fn run<F: Future>(future: F) -> F::Output {
-    let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ports = ports();
     compio::runtime::Runtime::new().unwrap().block_on(future)
 }
-
-/// Held by each test that binds ports, while it runs.
-pub(super) static PORTS: Mutex<()> = Mutex::new(());
 
 /// Waits until `done`, for 10 s at most.
 pub(super) async fn until(runtime: &Runtime, mut done: impl FnMut() -> bool) {
