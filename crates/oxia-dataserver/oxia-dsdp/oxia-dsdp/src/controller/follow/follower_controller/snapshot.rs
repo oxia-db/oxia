@@ -37,9 +37,10 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// commit offset of the snapshot, and makes the node a follower. The
     /// stream ends with its status.
     ///
-    /// The log and the database are replaced from the first chunk on, even if
-    /// the install fails: the database is then opened again from what is on
-    /// disk.
+    /// The log is cleared at the first chunk, and the database replaced once
+    /// the last one is on disk. If the install fails, the follower goes on with
+    /// the database that is on disk: its own until then, whole, which Go's has
+    /// removed.
     ///
     /// # Errors
     ///

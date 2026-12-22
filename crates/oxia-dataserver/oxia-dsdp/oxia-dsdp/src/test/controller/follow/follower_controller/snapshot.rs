@@ -16,6 +16,7 @@ use crate::controller::term::TermConfig;
 use buffa::Message;
 use bytes::Bytes;
 
+use std::path::Path;
 use std::rc::Rc;
 
 use oxia_error::Code;
@@ -24,8 +25,9 @@ use super::super::error::FollowerError;
 use super::fixtures::*;
 use crate::controller::term::Role;
 use oxia_db::INVALID_TERM;
+use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_stream::stream::ToCaller;
-use oxia_wal::INVALID_OFFSET;
+use oxia_wal::{self as wal, INVALID_OFFSET};
 
 #[test]
 fn test_follower_handle_snapshot() {
@@ -100,6 +102,9 @@ fn test_follower_new_term_after_snapshot() {
     });
 }
 
+/// As Go's `TestFollower_FailedSnapshotInstall`, but for what a failed install
+/// leaves: Go's follower has no entry, and this one keeps its database, whose
+/// next entries it takes from a leader that has them.
 #[test]
 fn test_follower_failed_snapshot_install() {
     simulate(async |env| {
@@ -128,10 +133,19 @@ fn test_follower_failed_snapshot_install() {
         assert!(matches!(err, FollowerError::Unavailable { .. }), "{err}");
 
         let status = get_status(&fc).unwrap();
-        assert_eq!(status.head_offset, INVALID_OFFSET);
-        assert_eq!(status.commit_offset, INVALID_OFFSET);
+        assert_eq!((status.head_offset, status.commit_offset), (99, 99));
         let res = new_term(&fc, 2).await.unwrap();
-        assert_eq!(head(&res), (INVALID_TERM, INVALID_OFFSET));
+        assert_eq!(head(&res), (INVALID_TERM, 99));
+        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+
+        let stream = env.append_entries(&fc, 2);
+        let mut append = add_request(2, 100, &[("a", "100")], 100);
+        append.cumulative_acks_supported = true;
+        stream.add_request(append).await;
+        assert_eq!(stream.get_response().await, 100);
+        env.eventually(|| fc.commit_offset() == 100).await;
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("100"));
+        stream.end().await.unwrap();
         fc.close().await.unwrap();
     });
 }
@@ -235,6 +249,17 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     let result = env.install_snapshot(&fc, &chunks).await;
                     env.fs.stop_failing();
                     if result.is_err() {
+                        // The database that it had, or the leader's
+                        let offset = fc.db().unwrap().read_commit_offset().await.unwrap();
+                        let kept = (offset != INVALID_OFFSET).then(|| offset.to_string());
+                        let (a, key) = match offset {
+                            99 => (None, Some("value-7")),
+                            _ => (kept.as_deref(), None),
+                        };
+                        assert_eq!(read_value(&fc, "a").await.as_deref(), a, "{n}");
+                        assert_eq!(read_value(&fc, "key-7").await.as_deref(), key, "{n}");
+                        assert!(offset >= 1 || !with_records, "{n}: {offset}");
+
                         env.install_snapshot(&fc, &chunks).await.unwrap();
                         assert_eq!(fc.role(), Role::Follower);
                         assert_eq!(fc.commit_offset(), 99);
@@ -265,6 +290,139 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
             );
         }
     });
+}
+
+/// On disk, where a store is locked while it is open, the follower opens its
+/// own database again after an install that fails at any step before the
+/// leader's is in its place.
+#[test]
+fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() {
+    on_disk("follower-failed-install", async |env| {
+        let fc = env.follower_with_records().await;
+        let chunks = env.snapshot_chunks(1).await;
+        for failing in [Op::List, Op::Mkdir, Op::Create, Op::SyncDir, Op::Rename] {
+            env.fs.fail_when(move |op, path| {
+                op == failing && path.iter().any(|dir| dir == "install")
+            });
+            env.install_snapshot(&fc, &chunks).await.unwrap_err();
+            env.fs.heal();
+            assert_eq!(fc.commit_offset(), 1, "{failing:?}");
+            let a = read_value(&fc, "a").await;
+            assert_eq!(a.as_deref(), Some("1"), "{failing:?}");
+        }
+
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(read_value(&fc, "a").await, None);
+        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A crash of the machine at any operation of an install leaves the follower
+/// with the database that it had or with the leader's, whole, and with its
+/// term. The leader can install its snapshot again.
+#[test]
+fn test_follower_controller_install_snapshot_survives_a_crash() {
+    let base_dir = Path::new("");
+    let chunks = run_on(DirFs::default(), base_dir, async |env| {
+        env.snapshot_chunks(1).await
+    });
+    let mut installed = Vec::new();
+    let mut acknowledged = false;
+    for n in 1.. {
+        let fs = DirFs::default();
+        run_on(fs.clone(), base_dir, async |env| {
+            let fc = env.follower_with_records().await;
+            let (_caller, end, _sender) = env.send_snapshot(&chunks);
+            let install = env.fs.stop_at(n, fc.install_snapshot(end)).await;
+            acknowledged = install.map(Result::unwrap).is_some();
+            env.crash(fc);
+        });
+
+        let new = run_on(fs, base_dir, async |env| {
+            let fc = env.open().await;
+            assert_eq!((fc.role(), fc.term()), (Role::Fenced, 1), "{n}");
+            let status = get_status(&fc).unwrap();
+            let new = status.commit_offset == 99;
+            let (offset, a, key) = match new {
+                true => (99, None, Some("value-7")),
+                false => (1, Some("1"), None),
+            };
+            assert_eq!((status.head_offset, status.commit_offset), (offset, offset));
+            assert_eq!(read_value(&fc, "a").await.as_deref(), a, "{n}");
+            assert_eq!(read_value(&fc, "key-7").await.as_deref(), key, "{n}");
+
+            env.install_snapshot(&fc, &chunks).await.unwrap();
+            assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+            fc.close().await.unwrap();
+            new
+        });
+        installed.push(new);
+        if acknowledged {
+            break;
+        }
+    }
+    // The database that it had until one of the operations, and the leader's
+    // from it on
+    assert!(installed.is_sorted(), "{installed:?}");
+    assert_eq!((installed[0], installed.last()), (false, Some(&true)));
+}
+
+/// A follower that is killed at any operation of an install can go on with a
+/// leader whose log has the entries after its head: none is missing between
+/// its database and its log, whose files the install removes one by one.
+#[test]
+fn test_follower_controller_install_snapshot_killed_follower_catches_up() {
+    let base_dir = Path::new("");
+    let chunks = run_on(DirFs::default(), base_dir, async |env| {
+        env.snapshot_chunks(1).await
+    });
+    // Two entries in a segment
+    let small_segments = |env: &Env| {
+        let options = wal::FactoryOptions {
+            base_dir: "wal".into(),
+            log: wal::Options {
+                segment_size: 64,
+                sync_data: true,
+            },
+            ..wal::FactoryOptions::default()
+        };
+        wal::Factory::new(env.fs.clone(), env.runtime.clone(), options)
+    };
+    let mut heads = Vec::new();
+    for n in 1.. {
+        let fs = DirFs::default();
+        let acknowledged = run_on(fs.clone(), base_dir, async |mut env| {
+            env.wal = small_segments(&env);
+            let fc = env.follower_with_records().await;
+            append(&fc, 1, 2..10).await;
+            let (_caller, end, _sender) = env.send_snapshot(&chunks);
+            let install = env.fs.stop_at(n, fc.install_snapshot(end)).await;
+            install.map(Result::unwrap).is_some()
+        });
+
+        let head = run_on(fs, base_dir, async |mut env| {
+            env.wal = small_segments(&env);
+            let fc = env.open().await;
+            let (_, head) = head(&new_term(&fc, 2).await.unwrap());
+            let stream = env.append_entries(&fc, 2);
+            for offset in head + 1..=100 {
+                let kvs = [("b", &*offset.to_string())];
+                stream.add_request(add_request(2, offset, &kvs, 100)).await;
+            }
+            env.eventually(|| fc.commit_offset() == 100).await;
+            assert_eq!(read_value(&fc, "b").await.as_deref(), Some("100"), "{n}");
+            stream.end().await.unwrap();
+            fc.close().await.unwrap();
+            head
+        });
+        heads.push(head);
+        if acknowledged {
+            break;
+        }
+    }
+    heads.dedup();
+    assert_eq!(heads, [9, 7, 5, 3, 1, 99]);
 }
 
 #[test]
