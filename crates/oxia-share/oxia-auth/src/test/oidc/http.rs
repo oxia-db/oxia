@@ -119,7 +119,10 @@ fn diag_http_client_get_json_fails_loop() {
             let client = HttpClient::system();
             let url = |path: &str| format!("{}{path}", server.url);
             let cases = [
-                ("http://127.0.0.1:1/".to_owned(), "get http://127.0.0.1:1/: "),
+                (
+                    "http://127.0.0.1:1/".to_owned(),
+                    "get http://127.0.0.1:1/: ",
+                ),
                 (url("/missing"), "unexpected status 404 Not Found"),
                 (url("/text"), "decode "),
                 (url("/large"), "length limit exceeded"),
