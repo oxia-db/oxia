@@ -1,0 +1,5 @@
+# E: the storage of oxia-dataserver, into oxia-wal and oxia-db.
+oxia_dataserver::wal oxia_wal
+oxia_dataserver::db oxia_db
+oxia_dataserver::feature oxia_db::feature
+oxia_dataserver::tests oxia_db::tests

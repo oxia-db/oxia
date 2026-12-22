@@ -1,0 +1,4 @@
+# C: oxia-testing's simulated cluster is oxia-integration (its sim module is
+# that crate's root); the rest of oxia-testing is oxia-maelstrom.
+oxia_testing::sim oxia_integration
+oxia_testing oxia_maelstrom

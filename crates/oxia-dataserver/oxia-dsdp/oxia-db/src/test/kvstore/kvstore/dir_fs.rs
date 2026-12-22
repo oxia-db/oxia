@@ -1,0 +1,263 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A simulated filesystem that renames directories, for the tests that install
+//! a snapshot.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::{Future, poll_fn};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::Poll;
+
+use oxia_rt::Runtime;
+use roble::sim::{SimDisk, SimFs, SimLock};
+use roble::{Access, DirEntry, DiskUsage, Fs};
+
+/// roble's simulated filesystem, which renames files only, with the renames of
+/// directories of a filesystem on disk. The rename of a directory is done or
+/// not, and a crash undoes it until the directory that holds its new name is
+/// synced. It replaces a directory that holds no file, for good: a crash that
+/// keeps the rename brings none of its files back.
+///
+/// The files of a renamed directory stay where they are in the simulation,
+/// which is its place, as an inode is on disk.
+#[derive(Clone, Debug, Default)]
+pub struct DirFs {
+    sim: SimFs,
+    names: Rc<RefCell<Names>>,
+}
+
+#[derive(Debug, Default)]
+struct Names {
+    /// The places of the names that a rename changed.
+    places: HashMap<PathBuf, PathBuf>,
+    /// The places made for the names that the renames left.
+    made: usize,
+    /// The renames that a crash undoes, the oldest first.
+    undurable: Vec<Rename>,
+}
+
+/// The rename of a directory, with the places of its two names before it.
+#[derive(Debug)]
+struct Rename {
+    from: (PathBuf, PathBuf),
+    to: (PathBuf, PathBuf),
+}
+
+impl Names {
+    fn place(&self, path: &Path) -> PathBuf {
+        let renamed = path.ancestors().find_map(|dir| {
+            let place = self.places.get(dir)?;
+            Some(place.join(path.strip_prefix(dir).ok()?))
+        });
+        renamed.unwrap_or_else(|| path.to_owned())
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) {
+        let (from_place, to_place) = (self.place(from), self.place(to));
+        self.made += 1;
+        let missing = PathBuf::from(format!("missing-{}", self.made));
+        self.places.insert(from.to_owned(), missing);
+        self.places.insert(to.to_owned(), from_place.clone());
+        self.undurable.push(Rename {
+            from: (from.to_owned(), from_place),
+            to: (to.to_owned(), to_place),
+        });
+    }
+}
+
+impl DirFs {
+    /// As [`SimFs::ops`]. The rename of a directory counts for three: it
+    /// lists the two directories.
+    pub fn ops(&self) -> u64 {
+        self.sim.ops()
+    }
+
+    /// As [`SimFs::fail_at`].
+    pub fn fail_at(&self, n: u64) {
+        self.sim.fail_at(n);
+    }
+
+    /// As [`SimFs::stop_failing`].
+    pub fn stop_failing(&self) {
+        self.sim.stop_failing();
+    }
+
+    /// Runs `future` up to the `n`th operation from now, and drops it there, as
+    /// when its process dies. Returns its output if it ends before.
+    pub async fn stop_at<T>(&self, n: u64, future: impl Future<Output = T>) -> Option<T> {
+        let last = self.ops() + n - 1;
+        self.sim.pause_at(n);
+        let mut future = pin!(future);
+        poll_fn(|cx| match future.as_mut().poll(cx) {
+            Poll::Ready(output) => Poll::Ready(Some(output)),
+            Poll::Pending if self.ops() >= last => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        })
+        .await
+    }
+
+    /// As [`SimFs::durable`].
+    pub fn durable(&self, path: &Path) -> Option<Vec<u8>> {
+        self.sim.durable(&self.place(path))
+    }
+
+    /// Drops everything not made durable, as [`SimFs::crash`], and the renames
+    /// of directories too.
+    pub fn crash(&self) {
+        let mut names = self.names.borrow_mut();
+        while let Some(Rename { from, to }) = names.undurable.pop() {
+            names.places.extend([from, to]);
+        }
+        self.sim.crash();
+    }
+
+    fn place(&self, path: &Path) -> PathBuf {
+        self.names.borrow().place(path)
+    }
+}
+
+impl Fs for DirFs {
+    type Disk = SimDisk;
+    type Lock = SimLock;
+
+    async fn create(&self, path: &Path) -> roble::Result<SimDisk> {
+        self.sim.create(&self.place(path)).await
+    }
+
+    async fn open(&self, path: &Path, access: Access) -> roble::Result<SimDisk> {
+        self.sim.open(&self.place(path), access).await
+    }
+
+    async fn remove(&self, path: &Path) -> roble::Result<()> {
+        self.sim.remove(&self.place(path)).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        let (from_place, to_place) = (self.place(from), self.place(to));
+        match self.sim.rename(&from_place, &to_place).await {
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            renamed => return renamed,
+        }
+        // No file has the name: a directory has it, if one holds files
+        if self.sim.list(&from_place).await?.is_empty() {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        }
+        if !self.sim.list(&to_place).await?.is_empty() {
+            return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
+        }
+        self.names.borrow_mut().rename(from, to);
+        Ok(())
+    }
+
+    async fn link(&self, from: &Path, to: &Path) -> roble::Result<()> {
+        self.sim.link(&self.place(from), &self.place(to)).await
+    }
+
+    async fn list(&self, dir: &Path) -> roble::Result<Vec<DirEntry>> {
+        self.sim.list(&self.place(dir)).await
+    }
+
+    async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
+        self.sim.mkdir_all(&self.place(dir)).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
+        self.sim.sync_dir(&self.place(dir)).await?;
+        let undurable = &mut self.names.borrow_mut().undurable;
+        undurable.retain(|rename| rename.to.0.parent() != Some(dir));
+        Ok(())
+    }
+
+    async fn disk_usage(&self, dir: &Path) -> roble::Result<DiskUsage> {
+        self.sim.disk_usage(&self.place(dir)).await
+    }
+
+    async fn lock(&self, path: &Path) -> roble::Result<SimLock> {
+        self.sim.lock(&self.place(path)).await
+    }
+}
+
+/// A crash undoes the rename of a directory until the directory of its new name
+/// is synced, and either way loses the names of its files that weren't. The
+/// file removed from the directory that the rename replaced comes back with it
+/// only.
+#[test]
+fn test_dir_fs_crash_undoes_an_unsynced_rename() {
+    let (old, new) = (Path::new("a/old"), Path::new("b/new"));
+    for (synced, kept) in [(None, false), (Some("a"), false), (Some("b"), true)] {
+        Runtime::block_on_compio(async |_| {
+            let fs = DirFs::default();
+            for name in ["synced", "unsynced"] {
+                fs.create(&old.join(name)).await.unwrap();
+                if name == "synced" {
+                    fs.sync_dir(old).await.unwrap();
+                }
+            }
+            fs.create(&new.join("replaced")).await.unwrap();
+            fs.sync_dir(new).await.unwrap();
+            fs.remove(&new.join("replaced")).await.unwrap();
+            fs.rename(old, new).await.unwrap();
+            assert_eq!(names(&fs, old).await, [""; 0]);
+            assert_eq!(names(&fs, new).await, ["synced", "unsynced"]);
+            if let Some(dir) = synced {
+                fs.sync_dir(Path::new(dir)).await.unwrap();
+            }
+            fs.crash();
+            if kept {
+                assert_eq!(names(&fs, old).await, [""; 0]);
+                assert_eq!(names(&fs, new).await, ["synced"]);
+            } else {
+                assert_eq!(names(&fs, old).await, ["synced"], "{synced:?}");
+                assert_eq!(names(&fs, new).await, ["replaced"], "{synced:?}");
+            }
+        })
+        .unwrap();
+    }
+}
+
+/// As on disk, a directory that doesn't exist can't be renamed, nor one renamed
+/// to a directory that holds files.
+#[test]
+fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
+    Runtime::block_on_compio(async |_| {
+        let fs = DirFs::default();
+        let kind =
+            async |from: &str, to: &str| match fs.rename(Path::new(from), Path::new(to)).await {
+                Err(roble::Error::Io(e)) => Some(e.kind()),
+                renamed => renamed.map(|()| None).unwrap(),
+            };
+        fs.create(Path::new("a/file")).await.unwrap();
+        fs.create(Path::new("b/file")).await.unwrap();
+        assert_eq!(kind("c", "d").await, Some(io::ErrorKind::NotFound));
+        assert_eq!(kind("a", "b").await, Some(io::ErrorKind::DirectoryNotEmpty));
+        assert_eq!(kind("b/file", "b/other").await, None);
+        fs.remove(Path::new("b/other")).await.unwrap();
+        assert_eq!(kind("a", "b").await, None);
+        assert_eq!(names(&fs, Path::new("b")).await, ["file"]);
+    })
+    .unwrap();
+}
+
+async fn names(fs: &DirFs, dir: &Path) -> Vec<String> {
+    let entries = fs.list(dir).await.unwrap();
+    entries
+        .iter()
+        .map(|entry| entry.name.to_string_lossy().into_owned())
+        .collect()
+}

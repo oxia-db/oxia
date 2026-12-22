@@ -35,7 +35,7 @@ else
   files=()
   while IFS= read -r f; do
     files+=("$f")
-  done < <(git ls-files 'crates/*/src/*lib.rs' 'crates/*/src/*mod.rs' | grep -E '/(lib|mod)\.rs$' | sort)
+  done < <(git ls-files 'crates/*/src/*lib.rs' 'crates/*/src/*mod.rs' | grep -E '/(lib|mod)\.rs$' | grep -vE '/src/test/(.*/)?lib\.rs$' | sort)
 fi
 [ "${#files[@]}" -gt 0 ] || exit 0
 
@@ -127,18 +127,95 @@ FNR == 1 { incomment = 0; instring = 0; depth = 0; nonmod = 0; paren = 0; reset_
 END { exit(bad > 0) }
 ' "${files[@]}" || status=1
 
-# A module with submodules is foo/mod.rs, not foo.rs beside foo/: a foo/
-# that holds only foo's tests, foo/tests.rs or the files under foo/tests/, is
-# the exception (foo/tests/mod.rs is a module file, checked above).
-if [ "$#" -eq 0 ]; then
+# The rest checks the layout of the whole tree, so only without arguments.
+[ "$#" -eq 0 ] || exit "$status"
+
+# A module with submodules is foo/mod.rs, not foo.rs beside foo/. Under
+# src/test/, foo.rs beside foo/ is the mirror of the modules (below).
+while IFS= read -r f; do
+  dir="${f%.rs}"
+  if [ -n "$(git ls-files "$dir/")" ]; then
+    echo "$f: a module with submodules; move it to $dir/mod.rs"
+    status=1
+  fi
+done < <(git ls-files 'crates/*/src/*.rs' | grep -v '/src/test/' | grep -vE '/(lib|main|mod)\.rs$')
+
+# The unit tests are in src/test/, the mirror of the modules (CLAUDE.md,
+# "Files and tests"): a code file src/<m>.rs, src/<m>/mod.rs, or src/lib.rs
+# and src/main.rs (<m> = lib, main) declares its tests as
+#   #[path = "<one ../ per directory below src/>test/<m>.rs"] mod tests;
+# or, split, test/<m>/mod.rs, with the files of the split beside it. The
+# tests stay a child of their module, so they keep its private items.
+# Checks that:
+# 1. the code tree has no tests.rs and no tests/ directory;
+# 2. each `mod tests;` of a code file has the #[path] of its mirror, on the
+#    line just above it, and the file exists;
+# 3. each file under src/test/ is a mirror, or a file of a split, declared by
+#    the mod.rs of its directory: rustc skips a file that nothing declares, so
+#    its tests would never run;
+# 4. no file is both: the file of a split named after a submodule that has
+#    tests of its own.
+git ls-files 'crates/*/src/*.rs' | grep -v '/src/test/' | grep -E '/tests(\.rs|/)' |
   while IFS= read -r f; do
-    dir="${f%.rs}"
-    if git ls-files "$dir/" | awk -v d="$dir/" '
-      /\.rs$/ && $0 != d "tests.rs" && index($0, d "tests/") != 1 { found = 1 }
-      END { exit !found }'; then
-      echo "$f: a module with submodules; move it to $dir/mod.rs"
-      status=1
+    echo "$f: tests outside src/test/; move them to the mirror of their module (scripts/test-layout/move.sh)"
+  done | grep . && status=1
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+: >"$work/targets"
+while IFS= read -r host; do
+  crate_src=${host%%/src/*}/src
+  rel=${host#"$crate_src"/}
+  name=$(basename "$rel" .rs)
+  reldir=$(dirname "$rel"); [ "$reldir" = . ] && reldir=
+  case $name in
+    mod) module=$reldir ;;
+    lib | main) module=$name ;;
+    *) module=${rel%.rs} ;;
+  esac
+  ups=$(printf '%s' "$reldir" | awk -F/ 'NF { for (i = 1; i <= NF; i++) printf "../" }')
+  # The #[path] just above each `mod tests;`
+  awk '
+    /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod tests;/ {
+      v = ""
+      if (match(prev, /#\[path = "[^"]*"\]/)) { v = substr(prev, RSTART + 10, RLENGTH - 12) }
+      print FNR, v
+    }
+    { prev = $0 }' "$host" | while read -r line value; do
+    one=${ups}test/$module.rs
+    split=${ups}test/$module/mod.rs
+    if [ "$value" != "$one" ] && [ "$value" != "$split" ]; then
+      echo "$host:$line: mod tests needs #[path = \"$one\"] (or \"$split\" for a split) on the line above"
+      echo bad >>"$work/bad"
+      continue
     fi
-  done < <(git ls-files 'crates/*/src/*.rs' | grep -vE '/(lib|main|mod|tests)\.rs$')
-fi
+    target=$crate_src/test/${value#"$ups"test/}
+    if ! git ls-files --error-unmatch "$target" >/dev/null 2>&1; then
+      echo "$host:$line: $target, which its #[path] names, isn't in the repository"
+      echo bad >>"$work/bad"
+    fi
+    echo "$target" >>"$work/targets"
+  done
+done < <(git ls-files 'crates/*/src/*.rs' | grep -v '/src/test/' |
+  xargs grep -lE '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod tests;' || true)
+[ ! -s "$work/bad" ] || status=1
+
+# The files of the splits: declared by a mirror test/<m>/mod.rs
+: >"$work/declared"
+{ grep '/mod\.rs$' "$work/targets" || true; } | while IFS= read -r m; do
+  dir=$(dirname "$m")
+  sed -nE 's/^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod ([a-z0-9_]+);.*/\3/p' "$m" |
+    while IFS= read -r sub; do
+      if [ -f "$dir/$sub.rs" ]; then echo "$dir/$sub.rs"; else echo "$dir/$sub/mod.rs"; fi
+    done
+done >"$work/declared"
+sort -u "$work/targets" >"$work/t"
+sort -u "$work/declared" >"$work/d"
+comm -12 "$work/t" "$work/d" | while IFS= read -r f; do
+  echo "$f: both the tests of a module and a file of the split beside it; rename the file of the split"
+done | grep . && status=1
+git ls-files 'crates/*/src/test/*.rs' | sort | comm -23 - <(sort -u "$work/t" "$work/d") |
+  while IFS= read -r f; do
+    echo "$f: under src/test/ but no #[path] or mod.rs declares it, so its tests never run"
+  done | grep . && status=1
 exit "$status"
