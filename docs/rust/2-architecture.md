@@ -23,7 +23,8 @@ it is in `main` at `a804a440`.
 
 The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
-`oxia-dataserver` knows the ports, the cores and the threads.
+`oxia-dataserver` knows the ports, the cores and the threads. The three are in
+`crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
 
 ## 2. Threads
 

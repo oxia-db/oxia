@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Checks that the tests' ledger, crates/oxia-compat/ledger.toml
+"""Checks that the tests' ledger, crates/oxia-test/oxia-compat/ledger.toml
 (docs/rust/5-testing.md §2), has the Go tests of the baseline: each test of a
 package that has a table there, at the baseline commit
 (`workspace.metadata.oxia` in Cargo.toml), has an entry in that table, or an
@@ -33,7 +33,7 @@ import re
 import subprocess
 import sys
 
-LEDGER = "crates/oxia-compat/ledger.toml"
+LEDGER = "crates/oxia-test/oxia-compat/ledger.toml"
 
 TABLE = re.compile(r'\["([^"]+)"\]')
 ENTRY = re.compile(r'(\w+) = \{ (?:ported|not_applicable) = "(?:[^"\\]|\\.)+" \}')

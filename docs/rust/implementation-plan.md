@@ -46,17 +46,18 @@ the [README](README.md) §2.
 ## 2. Workspace
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
-crates in `crates`, where no Go directory is. The crates that only one plane of the data
-server uses are in a directory of their own: `crates/dp` for the data plane (`oxia-dsdp`,
-`oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`), `crates/cp` for the control plane
-(`oxia-dscp`); the others, which both planes, the server or the binaries share, are in
-`crates`. It is where the workspace ends up once the Go code is gone:
+crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
+`crates/oxia-dataserver/`, with the data server (`oxia-dataserver`), its control plane (`oxia-dscp`)
+and the crates of its data plane in `crates/oxia-dataserver/oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`,
+`oxia-key`, `oxia-checksum`); `crates/oxia-share/` for the libraries that the others share;
+and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is
+where the workspace ends up once the Go code is gone:
 
 | Crate | Contents | Shipped |
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto`, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
 | `oxia-rt` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
-| `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/dp`. | Yes |
+| `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/oxia-dataserver/oxia-dsdp/`. | Yes |
 | `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; listening on TCP, the TCP and TLS streams, and HTTP/1.1; the metrics and `/metrics`; the authentication of the calls; gRPC over HTTP/2 on compio, both sides, with keep-alive and the frames of [routing](3-routing.md) §4. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
 | `oxia-wal` | A shard's log ([architecture](2-architecture.md) §4). | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5), with the features that the shards negotiate. | Yes |
@@ -177,7 +178,7 @@ three checkpoints are met. What is met, and what isn't:
   freezing and feature negotiation (PR #2104) are ported. The ledger is closed: the
   ledger's baseline has 1,401 Go tests in `oxiad/dataserver`, `oxiad/common` and
   `common` (top-level `func Test…`, `TestMain` left out, counted by package and name),
-  and each has an entry in `crates/oxia-compat/ledger.toml`, 1,081 `ported` and 320
+  and each has an entry in `crates/oxia-test/oxia-compat/ledger.toml`, 1,081 `ported` and 320
   `not_applicable`, with no `# Owed` comment left. Over every package, the ledger has
   1,164 `ported` entries and 359 `not_applicable`. PR #2121, PR #2122, PR #2123,
   PR #2135 and PR #2138 closed the last of it. The ported tests found bugs, each fixed
