@@ -154,3 +154,24 @@ fn test_control_router_refuses_the_calls_of_a_shard() {
         assert_eq!(answer(response).await, expected(&[], &status));
     });
 }
+
+/// The control thread refuses a call that it can't read as a core does: an
+/// unknown method, and a unary call that ends without its request.
+#[test]
+fn test_control_router_refuses_as_a_core_does() {
+    simulate(|runtime| async move {
+        let core = Core::new(&runtime, 1, drop_call);
+        let internal = connect(&runtime, core.internal(Some("cluster-a"))).await;
+        let control = connect(&runtime, core.control(Some("cluster-a"))).await;
+        let id = ("instance-id", "cluster-a");
+        let unknown = "/replication.OxiaCoordination/Unknown";
+        for (path, messages) in [(unknown, &[&b""[..]][..]), (GET_INFO, &[][..])] {
+            let (response, _send) = start(&internal, path, &[id], messages).await;
+            let from_a_core = answer(response).await;
+            let (response, _send) = start(&control, path, &[id], messages).await;
+            let from_control = answer(response).await;
+            assert_ne!(from_control.1.0, "0", "{path}");
+            assert_eq!(from_control, from_a_core, "{path}");
+        }
+    });
+}
