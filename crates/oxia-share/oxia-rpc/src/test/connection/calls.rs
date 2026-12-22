@@ -172,9 +172,13 @@ fn test_connection_new_stream_streams_both_ways_with_backpressure() {
     });
 }
 
+/// A handler that doesn't read holds its client back at the window of 65,535
+/// bytes that Oxia's servers set (routing §8), where grpc-compio's own is
+/// 1 MiB.
 #[test]
 fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() {
     run(|runtime| async move {
+        const WINDOW: usize = 65_535;
         let (server, connection) = serve(&runtime).await;
         let stream = connection
             .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
@@ -182,13 +186,18 @@ fn test_connection_new_stream_holds_back_a_sender_that_the_server_doesnt_read() 
             .unwrap();
         let mut sent = 0;
         let message = Bytes::from(vec![0; 16 * 1024]);
-        while runtime
+        while let Ok(taken) = runtime
             .timeout(Duration::from_millis(200), stream.send_msg(message.clone()))
             .await
-            .is_ok()
         {
-            sent += 1;
-            assert!(sent < 1000, "the window doesn't hold the sender back");
+            taken.unwrap();
+            sent += message.len();
+            // The client buffers what it takes past the window: less than
+            // another window
+            assert!(
+                sent < 2 * WINDOW,
+                "the window doesn't hold the sender back: it sent {sent} bytes"
+            );
         }
         drop(stream);
         let fake = Rc::clone(&server.1);
