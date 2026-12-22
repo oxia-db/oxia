@@ -303,7 +303,8 @@ rust-coverage: && sim-coverage
 # The simulated half of rust-coverage, target/sim/coverage.json. cargo-llvm-cov
 # passes no config to the cargo it runs (sim/README.md), so nextest runs the
 # simulated tests itself, in the environment of cargo-llvm-cov, with the config
-# of the simulated builds.
+# of the simulated builds. It builds those of oxia-integration alone, as
+# `sim-archive` does.
 sim-coverage:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -311,7 +312,7 @@ sim-coverage:
     source <(cargo llvm-cov show-env --sh)
     cargo llvm-cov clean --workspace
     OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
-        cargo nextest run --profile sim {{ sim_config }} --workspace --locked
+        cargo nextest run --profile sim {{ sim_config }} -p oxia-integration --locked
     cargo llvm-cov report --ignore-filename-regex "{{ coverage_ignore }}" \
         --json --output-path target/sim/coverage.json
 
