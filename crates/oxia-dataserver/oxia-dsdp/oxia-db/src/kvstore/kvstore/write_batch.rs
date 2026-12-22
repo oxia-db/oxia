@@ -12,16 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io;
 use std::ops::Bound;
 
-use compio_sim_buggify::buggify;
 use oxia_checksum::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
 use roble::{FileFs, Fs, IndexedBatch};
 
-use super::factory::BATCH_GET_NEW_ITER;
 use super::iterators::KeyIter;
 use super::kv::{IteratorOpts, Kv, bound};
 use crate::DbError;
@@ -86,14 +83,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// it has none.
     pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        let found = if buggify!(name = BATCH_GET_NEW_ITER, p = 0.0) {
-            let kind =
-                compio_sim_buggify::value(BATCH_GET_NEW_ITER).unwrap_or(io::ErrorKind::Other);
-            Err(io::Error::from(kind).into())
-        } else {
-            self.batch.get(key, Comparison::Equal).await
-        };
-        match found {
+        match self.batch.get(key, Comparison::Equal).await {
             Ok(found) => Ok(found.map(|found| found.value)),
             Err(error) => {
                 self.kv.read_errors.inc();

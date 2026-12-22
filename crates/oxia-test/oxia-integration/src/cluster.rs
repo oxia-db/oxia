@@ -23,7 +23,6 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
-use oxia_rpc::sim_faults::GrpcFaults;
 use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
@@ -37,9 +36,11 @@ const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
 
-const DATABASE_DIR: &str = "/oxia/db";
+/// The directory of the databases of a server, on the disk of its machine.
+pub const DATABASE_DIR: &str = "/oxia/db";
 
-const WAL_DIR: &str = "/oxia/wal";
+/// The directory of the WAL of a server, on the disk of its machine.
+pub const WAL_DIR: &str = "/oxia/wal";
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
@@ -56,10 +57,8 @@ const WAL_DIR: &str = "/oxia/wal";
 pub struct Cluster {
     runtime: Runtime,
     cores: NonZeroUsize,
+    configure: fn(&mut Options),
     servers: Vec<Slot>,
-    /// Whether [`set_grpc_faults`](Self::set_grpc_faults) set the faults of
-    /// the simulation, which the cluster turns off when it drops
-    grpc_faults: Cell<bool>,
 }
 
 /// A server of the cluster: its machine, whose disk holds its files, and its
@@ -84,6 +83,23 @@ impl Cluster {
     /// Outside a simulation of compio-sim's.
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
+        Cluster::with_options(servers, cores, |_| {})
+    }
+
+    /// A cluster as [`new`](Self::new) makes, whose servers start with the
+    /// options that `configure` changes from the defaults, e.g. a shorter
+    /// retention of the WAL. The cluster sets the cores, the ports and the
+    /// directories after it, as they make the server on its machine.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn with_options(
+        servers: usize,
+        cores: NonZeroUsize,
+        configure: fn(&mut Options),
+    ) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
             .map(|i| {
@@ -104,8 +120,8 @@ impl Cluster {
         Cluster {
             runtime: Runtime::compio(),
             cores,
+            configure,
             servers,
-            grpc_faults: Cell::new(false),
         }
     }
 
@@ -225,28 +241,43 @@ impl Cluster {
         }
     }
 
-    /// Sets the faults of the gRPC calls of the simulation
-    /// (`oxia_rpc::sim_faults`): those of its servers and of the
-    /// clients of the test, until set again. They are a value of the
-    /// simulation, so they end with it, and the cluster turns them off when it
-    /// drops: no other simulation sees them.
-    pub fn set_grpc_faults(&self, faults: GrpcFaults) {
-        self.grpc_faults.set(true);
-        compio_sim::buggify::force_value(GrpcFaults::SWITCH, faults);
+    /// Closes every server that runs, then starts every server again, as a
+    /// rolling restart would all at once: each comes back on what its disk
+    /// holds, with nothing cached.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first server that fails to start.
+    pub async fn restart_all(&self) -> Result<(), StartError> {
+        for i in 0..self.len() {
+            self.close(i).await;
+        }
+        for i in 0..self.len() {
+            self.start(i).await?;
+        }
+        Ok(())
     }
 
     /// Crashes the machine of server `i`: its tasks end where they are, its
     /// sockets close, and its disk loses power: what it didn't sync is lost,
     /// kept or torn, as the seed decides.
     pub fn crash(&self, i: usize) {
+        self.kill(i);
+        self.disk(i).power_loss();
+    }
+
+    /// Kills the process of server `i`, as `kill -9` would: its tasks end where
+    /// they are and its sockets close, and its disk keeps everything that it
+    /// wrote, synced or not, as the page cache of a machine that stays up does.
+    pub fn kill(&self, i: usize) {
         if let Some(running) = self.servers[i].running.borrow_mut().take() {
             process::kill(running.process);
         }
-        self.disk(i).power_loss();
     }
 
     fn options(&self) -> Options {
         let mut options = Options::default();
+        (self.configure)(&mut options);
         options.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
         // IPv6's that takes IPv4's clients too, where the system maps them
@@ -255,14 +286,6 @@ impl Cluster {
         options.storage.database.dir = PathBuf::from(DATABASE_DIR);
         options.storage.wal.dir = PathBuf::from(WAL_DIR);
         options
-    }
-}
-
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        if self.grpc_faults.get() && compio_sim::is_simulation() {
-            compio_sim::buggify::force_value(GrpcFaults::SWITCH, GrpcFaults::none());
-        }
     }
 }
 

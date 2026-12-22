@@ -85,20 +85,23 @@ const MISMATCH: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
 /// none refuses them, though each reads its inbox at times of its own.
 #[test]
 fn test_internal_handshake_binds_every_core_before_it_answers() {
-    oxia_integration::test(|runtime| async move {
-        let cluster = started().await;
-        let internal = connections(&runtime, &cluster.internal_address(0), CONNECTIONS);
-        let not_bound = Status::from(ProtocolError::NotInitialized);
-        for connection in &internal {
-            assert_eq!(get_info(connection, INSTANCE).await, Err(not_bound.clone()));
-        }
+    oxia_integration::test(
+        "test_internal_handshake_binds_every_core_before_it_answers",
+        |runtime| async move {
+            let cluster = started().await;
+            let internal = connections(&runtime, &cluster.internal_address(0), CONNECTIONS);
+            let not_bound = Status::from(ProtocolError::NotInitialized);
+            for connection in &internal {
+                assert_eq!(get_info(connection, INSTANCE).await, Err(not_bound.clone()));
+            }
 
-        assert_eq!(handshake(&internal[0], INSTANCE).await, Ok(BOUND));
+            assert_eq!(handshake(&internal[0], INSTANCE).await, Ok(BOUND));
 
-        for connection in &internal {
-            assert_eq!(get_info(connection, INSTANCE).await, Ok(()));
-        }
-    });
+            for connection in &internal {
+                assert_eq!(get_info(connection, INSTANCE).await, Ok(()));
+            }
+        },
+    );
 }
 
 /// Two handshakes at once, each on a connection of its own: one binds the
@@ -106,40 +109,43 @@ fn test_internal_handshake_binds_every_core_before_it_answers() {
 /// every core is bound to the first.
 #[test]
 fn test_internal_handshake_from_two_coordinators() {
-    oxia_integration::test(|runtime| async move {
-        for (other, found) in [(INSTANCE, ALREADY_BOUND), ("cluster-b", MISMATCH)] {
-            let cluster = started().await;
-            let target = cluster.internal_address(0);
-            let shakes: Vec<_> = [INSTANCE, other]
-                .into_iter()
-                .map(|id| {
-                    let (runtime, target) = (runtime.clone(), target.clone());
-                    runtime.clone().spawn(async move {
-                        pause(&runtime).await;
-                        let connection = connect(&runtime, &target);
-                        (id, handshake(&connection, id).await)
+    oxia_integration::test(
+        "test_internal_handshake_from_two_coordinators",
+        |runtime| async move {
+            for (other, found) in [(INSTANCE, ALREADY_BOUND), ("cluster-b", MISMATCH)] {
+                let cluster = started().await;
+                let target = cluster.internal_address(0);
+                let shakes: Vec<_> = [INSTANCE, other]
+                    .into_iter()
+                    .map(|id| {
+                        let (runtime, target) = (runtime.clone(), target.clone());
+                        runtime.clone().spawn(async move {
+                            pause(&runtime).await;
+                            let connection = connect(&runtime, &target);
+                            (id, handshake(&connection, id).await)
+                        })
                     })
-                })
-                .collect();
-            let mut answers = Vec::new();
-            for shake in shakes {
-                answers.push(shake.await);
-            }
-            let first = answers.iter().position(|(_, answer)| *answer == Ok(BOUND));
-            let (bound, _) = answers.remove(first.expect("a handshake binds the server"));
-            assert_eq!(answers[0].1, Ok(found));
-
-            for connection in connections(&runtime, &target, CONNECTIONS) {
-                assert_eq!(get_info(&connection, bound).await, Ok(()));
-                if other != INSTANCE {
-                    let refused = get_info(&connection, answers[0].0).await;
-                    let refused = refused.map_err(|status| status.code());
-                    assert_eq!(refused, Err(Code::PermissionDenied));
+                    .collect();
+                let mut answers = Vec::new();
+                for shake in shakes {
+                    answers.push(shake.await);
                 }
+                let first = answers.iter().position(|(_, answer)| *answer == Ok(BOUND));
+                let (bound, _) = answers.remove(first.expect("a handshake binds the server"));
+                assert_eq!(answers[0].1, Ok(found));
+
+                for connection in connections(&runtime, &target, CONNECTIONS) {
+                    assert_eq!(get_info(&connection, bound).await, Ok(()));
+                    if other != INSTANCE {
+                        let refused = get_info(&connection, answers[0].0).await;
+                        let refused = refused.map_err(|status| status.code());
+                        assert_eq!(refused, Err(Code::PermissionDenied));
+                    }
+                }
+                cluster.close(0).await;
             }
-            cluster.close(0).await;
-        }
-    });
+        },
+    );
 }
 
 /// Two coordinators that push at once, each on a connection of its own, as
@@ -148,45 +154,49 @@ fn test_internal_handshake_from_two_coordinators() {
 /// though each core reads its inbox at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
-    oxia_integration::test(|runtime| async move {
-        let cluster = started().await;
-        let target = cluster.internal_address(0);
-        let bound = handshake(&connect(&runtime, &target), INSTANCE).await;
-        assert_eq!(bound, Ok(BOUND));
-        let public = cluster.public_address(0);
-        let pushes: Vec<_> = ["a", "b"]
-            .into_iter()
-            .map(|name| {
-                let (runtime, target, public) = (runtime.clone(), target.clone(), public.clone());
-                runtime.clone().spawn(async move {
-                    let connection = connect(&runtime, &target);
-                    let stream = connection
-                        .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
-                        .await
-                        .expect("the push opens");
-                    for i in 0..5 {
-                        pause(&runtime).await;
-                        let leader = format!("{name}{i}");
-                        let pushed = stream.send_msg(assignments(&leader, &public)).await;
-                        pushed.expect("the push goes through");
-                    }
-                    stream.close_send();
-                    while stream.recv_msg().await.expect("the push ends").is_some() {}
+    oxia_integration::test(
+        "test_push_shard_assignments_in_one_order",
+        |runtime| async move {
+            let cluster = started().await;
+            let target = cluster.internal_address(0);
+            let bound = handshake(&connect(&runtime, &target), INSTANCE).await;
+            assert_eq!(bound, Ok(BOUND));
+            let public = cluster.public_address(0);
+            let pushes: Vec<_> = ["a", "b"]
+                .into_iter()
+                .map(|name| {
+                    let (runtime, target, public) =
+                        (runtime.clone(), target.clone(), public.clone());
+                    runtime.clone().spawn(async move {
+                        let connection = connect(&runtime, &target);
+                        let stream = connection
+                            .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                            .await
+                            .expect("the push opens");
+                        for i in 0..5 {
+                            pause(&runtime).await;
+                            let leader = format!("{name}{i}");
+                            let pushed = stream.send_msg(assignments(&leader, &public)).await;
+                            pushed.expect("the push goes through");
+                        }
+                        stream.close_send();
+                        while stream.recv_msg().await.expect("the push ends").is_some() {}
+                    })
                 })
-            })
-            .collect();
-        for push in pushes {
-            push.await;
-        }
-        settle(&runtime).await;
+                .collect();
+            for push in pushes {
+                push.await;
+            }
+            settle(&runtime).await;
 
-        let mut leaders = Vec::new();
-        for connection in connections(&runtime, &public, CONNECTIONS) {
-            leaders.push(leader_of(&connection).await);
-        }
-        assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
-        assert!(leaders.iter().all(|l| *l == leaders[0]), "{leaders:?}");
-    });
+            let mut leaders = Vec::new();
+            for connection in connections(&runtime, &public, CONNECTIONS) {
+                leaders.push(leader_of(&connection).await);
+            }
+            assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
+            assert!(leaders.iter().all(|l| *l == leaders[0]), "{leaders:?}");
+        },
+    );
 }
 
 /// Calls from many connections to a few shards, which open them (`NewTerm`),
@@ -202,57 +212,60 @@ fn test_push_shard_assignments_in_one_order() {
     ignore = "roble releases the directory lock only when compio's deferred close of the lock file runs, so an immediate reopen gets Locked; un-skip once roble releases the lock in close()"
 )]
 fn test_router_call_finds_the_shards_that_come_and_go() {
-    oxia_integration::test(|runtime| async move {
-        let cluster = started().await;
-        let internal = cluster.internal_address(0);
-        let public = cluster.public_address(0);
-        let coordinator = connect(&runtime, &internal);
-        assert_eq!(handshake(&coordinator, INSTANCE).await, Ok(BOUND));
-        let push = coordinator
-            .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
-            .await
-            .expect("the push opens");
-        let pushed = push.send_msg(assignments(&public, &public)).await;
-        pushed.expect("the push goes through");
-        settle(&runtime).await;
+    oxia_integration::test(
+        "test_router_call_finds_the_shards_that_come_and_go",
+        |runtime| async move {
+            let cluster = started().await;
+            let internal = cluster.internal_address(0);
+            let public = cluster.public_address(0);
+            let coordinator = connect(&runtime, &internal);
+            assert_eq!(handshake(&coordinator, INSTANCE).await, Ok(BOUND));
+            let push = coordinator
+                .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                .await
+                .expect("the push opens");
+            let pushed = push.send_msg(assignments(&public, &public)).await;
+            pushed.expect("the push goes through");
+            settle(&runtime).await;
 
-        let terms = Rc::new(Cell::new(0));
-        let callers: Vec<_> = (0..9)
-            .map(|_| {
-                let targets = (internal.clone(), public.clone());
-                runtime.spawn(call_any(runtime.clone(), targets, Rc::clone(&terms)))
-            })
-            .collect();
-        let calls = async {
-            for caller in callers {
-                caller.await;
-            }
-        };
-        let ended = runtime.timeout(Duration::from_secs(60), calls).await;
-        assert!(ended.is_ok(), "a call doesn't end");
-        settle(&runtime).await;
+            let terms = Rc::new(Cell::new(0));
+            let callers: Vec<_> = (0..9)
+                .map(|_| {
+                    let targets = (internal.clone(), public.clone());
+                    runtime.spawn(call_any(runtime.clone(), targets, Rc::clone(&terms)))
+                })
+                .collect();
+            let calls = async {
+                for caller in callers {
+                    caller.await;
+                }
+            };
+            let ended = runtime.timeout(Duration::from_secs(60), calls).await;
+            assert!(ended.is_ok(), "a call doesn't end");
+            settle(&runtime).await;
 
-        let everywhere = connections(&runtime, &internal, CONNECTIONS);
-        for shard in 0..SHARDS {
-            let first = status(&everywhere[0], shard).await;
-            for connection in &everywhere {
-                assert_eq!(status(connection, shard).await, first, "shard {shard}");
+            let everywhere = connections(&runtime, &internal, CONNECTIONS);
+            for shard in 0..SHARDS {
+                let first = status(&everywhere[0], shard).await;
+                for connection in &everywhere {
+                    assert_eq!(status(connection, shard).await, first, "shard {shard}");
+                }
+                let term = terms.get() + 1;
+                terms.set(term);
+                let deleted = delete_shard(&coordinator, shard, DELETE_TERMS + term).await;
+                assert_eq!(deleted, Ok(()), "shard {shard} {first:?}");
+                for connection in &everywhere {
+                    let gone = status(connection, shard).await;
+                    assert_eq!(gone, Err(Code::Aborted), "shard {shard}");
+                }
+                assert_eq!(new_term(&coordinator, shard, term).await, Ok(()));
+                for connection in &everywhere {
+                    let fenced = status(connection, shard).await;
+                    assert_eq!(fenced, Ok((term, ServingStatus::FENCED)), "shard {shard}");
+                }
             }
-            let term = terms.get() + 1;
-            terms.set(term);
-            let deleted = delete_shard(&coordinator, shard, DELETE_TERMS + term).await;
-            assert_eq!(deleted, Ok(()), "shard {shard} {first:?}");
-            for connection in &everywhere {
-                let gone = status(connection, shard).await;
-                assert_eq!(gone, Err(Code::Aborted), "shard {shard}");
-            }
-            assert_eq!(new_term(&coordinator, shard, term).await, Ok(()));
-            for connection in &everywhere {
-                let fenced = status(connection, shard).await;
-                assert_eq!(fenced, Ok((term, ServingStatus::FENCED)), "shard {shard}");
-            }
-        }
-    });
+        },
+    );
 }
 
 /// Makes a few calls, one after the other, each to any method and any shard,

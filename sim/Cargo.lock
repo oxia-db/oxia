@@ -1218,7 +1218,6 @@ dependencies = [
  "libc",
  "nix",
  "percent-encoding",
- "prost",
  "rustix",
  "rustls",
  "rustls-native-certs",
@@ -1230,15 +1229,6 @@ dependencies = [
  "tracing",
  "x509-parser",
  "xxhash-rust",
-]
-
-[[package]]
-name = "grpc-compio-fault"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c74f931a705463a946bf0fc8192d739df28755de470b32bcffe9276d31e064f"
-dependencies = [
- "grpc-compio",
 ]
 
 [[package]]
@@ -1895,7 +1885,6 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
- "compio-sim-buggify",
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -1949,7 +1938,6 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
- "compio-sim-buggify",
  "http",
  "oxia-backoff",
  "oxia-checksum",
@@ -2024,6 +2012,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "quanta",
  "roble",
  "tokio",
  "tracing",
@@ -2120,10 +2109,8 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-dst-tls",
- "compio-sim-buggify",
  "compio-tls",
  "grpc-compio",
- "grpc-compio-fault",
  "http",
  "libc",
  "oxia-auth",
@@ -2149,7 +2136,6 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "libc",
- "quanta",
  "rustix",
  "thiserror",
  "tikv-jemalloc-ctl",
@@ -2201,7 +2187,6 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
- "compio-sim-buggify",
  "oxia-checksum",
  "oxia-db",
  "oxia-key",

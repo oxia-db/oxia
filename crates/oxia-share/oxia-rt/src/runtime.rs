@@ -155,7 +155,7 @@ impl Runtime {
     ///
     /// If the task panics, its handle resumes the panic, and the thread's run
     /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or the
-    /// seed of compio-sim's that runs it ([`dst`](crate::dst)).
+    /// seed of compio-sim's that runs it.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + 'static,

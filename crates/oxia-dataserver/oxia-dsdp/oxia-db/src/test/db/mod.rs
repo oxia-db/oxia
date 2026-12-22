@@ -80,6 +80,4 @@ use crate::{
 pub use self::fixtures::*;
 pub use self::golden::decode_key;
 pub use self::golden::{GO_BATCH_FEATURES, go_batches};
-#[cfg(compio_sim)]
-pub use self::harness::dst_test;
 pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};

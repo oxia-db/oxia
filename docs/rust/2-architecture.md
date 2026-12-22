@@ -373,7 +373,7 @@ user of it (D3).
   router, with the frames the transport uses ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
 - **Several in one process.** Nothing is a process global but the metrics: not the
-  failpoints; not the log output, which goes to whatever subscriber the host
+  log output, which goes to whatever subscriber the host
   installed. Two servers in one process share nothing but the allocator and the
   metrics. nanometer, which Oxia and roble record their metrics with, keeps one
   registry for the process, and exports a metric through the first provider in the

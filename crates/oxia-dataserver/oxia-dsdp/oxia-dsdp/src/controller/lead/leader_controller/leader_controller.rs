@@ -42,13 +42,6 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use oxia_wal::{self as wal, Wal};
 
-/// The failpoint, compio-sim's `buggify!`, that holds the apply of a committed
-/// entry, for the [`Duration`] that a test forces: a test closes the leader
-/// while the apply is in flight.
-///
-/// [`Duration`]: std::time::Duration
-pub const HOLD_APPLY: &str = "leaderController.holdApply";
-
 /// The value of a log entry with no operation: a write request without any,
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
 /// one for its term, to commit the entries of the earlier terms.

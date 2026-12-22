@@ -42,9 +42,8 @@ mod snapshot;
 mod snapshot_reader;
 
 pub use self::kvstore::{
-    BATCH_GET_NEW_ITER, DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, GetBuf,
-    IteratorOpts, KeyIter, Kv, MAX_SNAPSHOT_CHUNK_SIZE, PrefixIter, SnapshotLoader, StoreEnv,
-    WriteBatch, cleanup_snapshots,
+    DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, GetBuf, IteratorOpts, KeyIter, Kv,
+    MAX_SNAPSHOT_CHUNK_SIZE, PrefixIter, SnapshotLoader, StoreEnv, WriteBatch, cleanup_snapshots,
 };
 pub use roble::Comparison;
 pub use snapshot::{Snapshot, SnapshotChunk};

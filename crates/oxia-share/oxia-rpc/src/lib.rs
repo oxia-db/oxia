@@ -30,8 +30,6 @@ pub mod grpcmetrics;
 pub mod instance_id;
 pub mod metadata;
 mod proxy;
-#[cfg(compio_sim)]
-pub mod sim_faults;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

@@ -27,7 +27,7 @@
 mod cursor;
 mod follower_cursor;
 
-pub use self::follower_cursor::{CursorError, FollowerCursor, HOLD_BACK_COMMIT_ADVERTISEMENT};
+pub use self::follower_cursor::{CursorError, FollowerCursor};
 
 #[cfg(test)]
 #[path = "../../../test/controller/lead/follower_cursor/mod.rs"]

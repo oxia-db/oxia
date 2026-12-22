@@ -183,9 +183,10 @@ Each file stays small enough to read whole, and the tests stay apart from the co
 - **Test paths**: a move that changes the path of a ported test updates `crates/oxia-test/oxia-compat/ledger.toml`.
 - **Unit tests and the simulation**: a unit test is a plain test on compio, run once, on the real clock. The
   simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of
-  `crates/oxia-test/oxia-integration` ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_rt::dst` or a
-  `cfg_attr(compio_sim, ignore)` to a unit test: both are on their way out. A unit test doesn't assert an exact time
-  or a timer race; logic that depends on time takes the time as an argument.
+  `crates/oxia-test/oxia-integration` ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add a
+  `cfg_attr(compio_sim, ignore)` to a unit test. The Rust code has no failpoints or test hooks: a fault or a race
+  that a unit test can't reach is a scenario there, through compio-sim's disk, network, scheduler and crashes. A
+  unit test doesn't assert an exact time or a timer race; logic that depends on time takes the time as an argument.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
   `crates/<crate>/testdata/<module path>/`, loaded with
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go

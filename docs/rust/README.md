@@ -27,7 +27,7 @@ Meant to be read in order:
 | 2 | [Architecture](2-architecture.md) | Crates, threads, a shard on one core and how the Go server's goroutines and locks map to it, storage under a shard, embedding. |
 | 3 | [Routing](3-routing.md) | How a gRPC request reaches the event loop that owns its shard, and how the answer gets back. |
 | 4 | [Compatibility](4-compatibility.md) | The wire, every file on disk, the bytes of a write, behaviour, upgrade and downgrade, and how the port follows `main`. |
-| 5 | [Testing](5-testing.md) | Porting every existing test, tests that hold the two implementations to each other, failpoints, simulation. |
+| 5 | [Testing](5-testing.md) | Porting every existing test, tests that hold the two implementations to each other, no failpoints, simulation. |
 | 6 | [The coordinator and the rest](6-coordinator.md) | Preliminary research: what it takes to convert the coordinator and the rest of the `oxia` binary, by the same approach. |
 | | [Implementation plan](implementation-plan.md) | Workspace, seams, phases with their checkpoints, the spikes of phase 0, risks. |
 
