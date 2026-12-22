@@ -157,12 +157,15 @@ type Snapshot interface {
 	Next() bool
 }
 
+// SnapshotLoader installs a snapshot as the database of a shard, which keeps
+// the one that it had until Complete.
 type SnapshotLoader interface {
 	io.Closer
 
 	AddChunk(fileName string, chunkIndex int32, chunkCount int32, content []byte) error
 
-	// Complete signals that the snapshot is now complete, and makes it durable
+	// Complete signals that the snapshot is now complete, and durably replaces
+	// the database with it. If it fails, the next open finds either of them.
 	Complete() error
 }
 
@@ -274,7 +277,7 @@ type Factory interface {
 	NewSnapshotLoader(namespace string, shardId int64) (SnapshotLoader, error)
 
 	// DatabaseDir returns the directory that holds the database of a shard,
-	// which NewSnapshotLoader replaces as a whole. The files kept next to the
+	// which a SnapshotLoader replaces as a whole. The files kept next to the
 	// database, e.g. the backup record of the shard, go with it.
 	DatabaseDir(namespace string, shardId int64) string
 

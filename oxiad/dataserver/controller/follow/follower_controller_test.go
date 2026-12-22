@@ -1106,10 +1106,10 @@ func (s *abortedSnapshotStream) Recv() (*proto.SnapshotChunk, error) {
 	return nil, context.Canceled
 }
 
-// The installation of a snapshot replaces the wal and the database of the
-// follower, which must stop reporting the entries that it had: while it
-// installs the snapshot, and when the installation fails, where it recovers an
-// empty database.
+// The installation of a snapshot clears the wal of the follower and closes its
+// database: the follower must stop reporting the entries that it had while it
+// installs the snapshot. When the installation fails, it has lost the ones of
+// the wal, and still has the ones of the database.
 func TestFollower_FailedSnapshotInstall(t *testing.T) {
 	var shardId int64
 	kvFactory, err := kvstore.NewPebbleKVFactory(kvstore.NewFactoryOptionsForTest(t))
@@ -1125,10 +1125,14 @@ func TestFollower_FailedSnapshotInstall(t *testing.T) {
 	stream := rpc.NewMockServerSendSnapshotStream()
 	sendSnapshot(t, stream, prepareTestDb(t, 1), 1)
 	require.NoError(t, fc.InstallSnapshot(stream))
-	status, err := fc.GetStatus(&proto.GetStatusRequest{Shard: shardId})
-	require.NoError(t, err)
-	assert.EqualValues(t, 99, status.HeadOffset)
-	assert.EqualValues(t, 99, status.CommitOffset)
+	replicateStream, closeStream := openStream(t, fc)
+	replicateStream.AddRequest(createAddRequest(t, 1, 100, map[string]string{"a": "0"}, 99))
+	replicateStream.AddRequest(createAddRequest(t, 1, 101, map[string]string{"a": "1"}, 100))
+	assert.Eventually(t, func() bool {
+		status, err := fc.GetStatus(&proto.GetStatusRequest{Shard: shardId})
+		return err == nil && status.HeadOffset == 101 && status.CommitOffset == 100
+	}, 10*time.Second, 10*time.Millisecond, "the follower appends both entries, and applies the first one")
+	closeStream()
 
 	snapshot := prepareTestDb(t, 1)
 	chunk, err := snapshot.Chunk()
@@ -1153,14 +1157,16 @@ func TestFollower_FailedSnapshotInstall(t *testing.T) {
 	close(abortedStream.abort)
 	assert.Error(t, <-installErr)
 
-	status, err = fc.GetStatus(&proto.GetStatusRequest{Shard: shardId})
+	status, err := fc.GetStatus(&proto.GetStatusRequest{Shard: shardId})
 	require.NoError(t, err)
-	assert.EqualValues(t, wal.InvalidOffset, status.HeadOffset)
-	assert.EqualValues(t, wal.InvalidOffset, status.CommitOffset)
+	assert.EqualValues(t, 100, status.HeadOffset)
+	assert.EqualValues(t, 100, status.CommitOffset)
+	assert.Equal(t, "value-99", readValue(t, fc, "key-99"))
+	assert.Equal(t, "0", readValue(t, fc, "a"))
 
 	res, err := fc.NewTerm(&proto.NewTermRequest{Term: 2})
 	require.NoError(t, err)
-	assertProtoEqual(t, constant2.InvalidEntryId, res.HeadEntryId)
+	assertProtoEqual(t, &proto.EntryId{Term: wal.InvalidTerm, Offset: 100}, res.HeadEntryId)
 
 	assert.NoError(t, snapshot.Close())
 	assert.NoError(t, fc.Close())
