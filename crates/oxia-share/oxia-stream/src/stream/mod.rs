@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The frames of a call that the router passes to the shard of the call, and
-//! back ([routing](../../../../docs/rust/3-routing.md) §4, §8): the head
+//! back ([routing](../../../../../docs/rust/3-routing.md) §4, §8): the head
 //! of the call, its request messages, the end of its request, or its cancel,
 //! to the shard; its response messages, and its status, back; and the credit
 //! that each side grants the other.

@@ -14,7 +14,7 @@
 
 //! The data server, as Go's `dataserver.Server`: the threads that serve its
 //! two ports, which it starts, and closes in Go's order
-//! ([architecture](../../../../docs/rust/2-architecture.md) §2).
+//! ([architecture](../../../../../docs/rust/2-architecture.md) §2).
 //!
 //! [`Server::start`] starts the control thread, which opens the `MANIFEST`,
 //! binds both ports with a socket for each core, and starts each core on a

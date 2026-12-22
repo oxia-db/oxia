@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The shards of a server, as one of its cores knows them
-//! ([routing](../../../../../docs/rust/3-routing.md) §6): those that it runs,
+//! ([routing](../../../../../../docs/rust/3-routing.md) §6): those that it runs,
 //! by their id, as Go's shards director keeps its leader and follower
 //! controllers, and the core that runs each of the others.
 //!

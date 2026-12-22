@@ -55,7 +55,7 @@ const STRINGS_AS_BYTES: [&str; 3] = ["client.proto", "replication.proto", "stora
 fn main() {
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let proto_dir = manifest_dir.join("../../common/proto");
+    let proto_dir = manifest_dir.join("../../../common/proto");
     let googleapis_dir = manifest_dir.join("googleapis");
     let grpc_proto_dir = manifest_dir.join("grpc-proto");
     let dirs = [&proto_dir, &googleapis_dir, &grpc_proto_dir];

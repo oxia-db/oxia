@@ -37,7 +37,7 @@ use super::threads::both;
 /// simulation of compio-sim's, which runs every core of a server as tasks of
 /// its process, on a disk of its own. Its ports are the sockets of
 /// [`Server::try_new`], which compio-sim simulates
-/// ([implementation plan](../../../../docs/rust/implementation-plan.md) §3).
+/// ([implementation plan](../../../../../docs/rust/implementation-plan.md) §3).
 ///
 /// A server started on a host with [`Server::start_on`] runs the same control
 /// and cores as one started with [`Server::try_new`], on the host's runtimes.

@@ -60,7 +60,7 @@ point a test at a server that is already running.
   case, beside the Rust code that replaces its source file.
 - **The same assertions.** What a test sets up changes with the code under it. What it
   asserts doesn't: the same inputs, the same expected values, the same error codes.
-- **A ledger.** A file, `crates/oxia-compat/ledger.toml`, lists every Go test function of
+- **A ledger.** A file, `crates/oxia-test/oxia-compat/ledger.toml`, lists every Go test function of
   the baseline commit with one of two states: ported, with the name of the Rust
   test, or not applicable, with the reason. CI fails when a Go test of the baseline
   has no entry in its package's table, nor an `# Owed` comment there
@@ -190,7 +190,7 @@ failing run replays exactly.
 compio, run once; it never runs under the simulation, and reads the real clock. The
 simulation's own tests are black-box: they start real data servers, reach them only
 through gRPC, inject faults, and check what the clients saw. They live in one crate,
-`crates/oxia-integration`, beside a few scenarios of one component that need their
+`crates/oxia-test/oxia-integration`, beside a few scenarios of one component that need their
 schedules explored. The seeds go where they find bugs: the order of a leader's streams,
 a response lost after the leader applied a write, a disk that drops what it didn't sync
 were all found by a cluster, not by a unit test run under seeds.

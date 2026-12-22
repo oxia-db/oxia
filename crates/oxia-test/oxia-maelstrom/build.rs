@@ -26,7 +26,7 @@ const FILES: [&str; 2] = ["client.proto", "replication.proto"];
 
 fn main() {
     let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
-        .join("../../common/proto");
+        .join("../../../common/proto");
     println!("cargo:rerun-if-changed={}", dir.display());
     let descriptors = protox::compile(FILES, [&dir]).expect("protox compiles the messages");
     let path =

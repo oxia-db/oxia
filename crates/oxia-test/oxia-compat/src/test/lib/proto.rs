@@ -36,7 +36,7 @@ use oxia_proto::replication::{Feature, LogEntry};
 /// code encodes them, written by `TestStoredMessagesGolden` in `proto_test.go`.
 const GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../common/proto/testdata/stored_messages.golden"
+    "/../../../common/proto/testdata/stored_messages.golden"
 ));
 
 /// A line of [`GOLDEN`]: the message's full name, the case, and its encoding.

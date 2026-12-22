@@ -14,7 +14,7 @@
 
 //! The methods that each port of a data server serves, as the Go server
 //! registers them, and where the shard of a call to each is
-//! ([routing](../../../../docs/rust/3-routing.md) §3).
+//! ([routing](../../../../../docs/rust/3-routing.md) §3).
 
 use buffa::{DecodeError, Message, MessageName};
 use oxia_error::{Code, Status};
@@ -80,7 +80,7 @@ pub enum ShardIn {
 
 /// How the Go server's handler of a method finds the shard of a call in its
 /// shards director, which decides what the call gets when the core doesn't
-/// run the shard ([routing](../../../../docs/rust/3-routing.md) §7).
+/// run the shard ([routing](../../../../../docs/rust/3-routing.md) §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
     /// None: the method is for no shard.

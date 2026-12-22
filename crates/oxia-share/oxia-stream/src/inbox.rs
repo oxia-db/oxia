@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The queue that the threads of a server send to one of them by
-//! ([routing](../../../../docs/rust/3-routing.md) §5): its inbox, with
+//! ([routing](../../../../../docs/rust/3-routing.md) §5): its inbox, with
 //! many senders, and one task that takes the letters.
 //!
 //! The queue is tokio's unbounded channel, which needs none of tokio's

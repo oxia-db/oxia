@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The table of the shards of a server, which says which core runs each one
-//! ([routing](../../../../../docs/rust/3-routing.md) §6).
+//! ([routing](../../../../../../docs/rust/3-routing.md) §6).
 //!
 //! The control thread owns it, and places each shard on a core when a call
 //! first opens it. Each core keeps a copy

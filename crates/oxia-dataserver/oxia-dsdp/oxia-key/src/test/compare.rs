@@ -377,7 +377,7 @@ fn test_get_encoder() {
 fn test_encode_golden() {
     let golden = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../common/compare/testdata/encode.golden"
+        "/../../../../common/compare/testdata/encode.golden"
     ));
     let mut lines = 0;
     for line in golden

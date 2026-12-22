@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The calls for no shard
-//! ([routing](../../../../../docs/rust/3-routing.md) §9), which the core that
+//! ([routing](../../../../../../docs/rust/3-routing.md) §9), which the core that
 //! accepts them serves with the handlers of the control plane
 //! ([`oxia_dscp::no_shard`]).
 //!

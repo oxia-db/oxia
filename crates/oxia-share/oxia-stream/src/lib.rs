@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The calls that the router of a data server passes to a shard
-//! ([routing](../../../docs/rust/3-routing.md) §3, §4): the methods that each
+//! ([routing](../../../../docs/rust/3-routing.md) §3, §4): the methods that each
 //! port serves ([`method`]), the headers that a call carries ([`metadata`]),
 //! and the stream that the router and the shard pass the call's frames by
 //! ([`stream`]), between two cores through their inboxes ([`inbox`]), or

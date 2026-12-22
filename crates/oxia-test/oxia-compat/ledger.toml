@@ -301,7 +301,7 @@ TestClientPoolGetRpcReusesConnection = { ported = "oxia_rpc::client_pool::tests:
 TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: Connection::close returns nothing, and closing it again does nothing. test_client_pool_close_closes_the_connections checks the close." }
 TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { ported = "oxia_rpc::client_pool::tests::test_client_pool_remove_connection_ignores_connection_close_error" }
 TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_rpc::client_pool::tests::test_client_pool_remove_connection_keeps_other_targets" }
-TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia-integration tests/connections.rs::test_connection_reconnects_to_new_address_of_restarted_server" }
+TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia-test/oxia-integration tests/connections.rs::test_connection_reconnects_to_new_address_of_restarted_server" }
 TestConnectionDialsNameOfTLSTarget = { ported = "oxia_rpc::connection::tests::tls::test_connection_dials_name_of_tls_target" }
 TestConnectionReturnsClientError = { not_applicable = "As TestClientPoolGetRpcReturnsConnectionError: the data server's connections have no call credentials, so none can require TLS." }
 TestConnectionCloseStopsHealthPingInFlight = { ported = "oxia_rpc::connection::tests::close::test_connection_close_stops_health_ping_in_flight" }

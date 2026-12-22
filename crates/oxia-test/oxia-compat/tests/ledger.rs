@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 #[test]
 fn test_ledger_ported_paths_name_tests() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let roots = roots(&crates);
     let ledger = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ledger.toml"))
         .expect("the ledger is beside the manifest");
@@ -64,17 +64,27 @@ fn roots(crates: &Path) -> HashMap<String, PathBuf> {
     roots
 }
 
-/// The directories of the crates: those of crates/, and those of its plane
-/// directories, which hold crates of their own (crates/dp, crates/cp).
-fn crate_dirs(crates: &Path) -> Vec<PathBuf> {
+/// The directories of the crates under `dir`, at any depth: a crate may be in a
+/// grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test, and
+/// oxia-dataserver/oxia-dsdp).
+fn crate_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    for entry in fs::read_dir(crates).expect("crates/ lists") {
-        let dir = entry.expect("an entry of crates/").path();
-        if dir.join("Cargo.toml").exists() {
-            dirs.push(dir);
-        } else if let Ok(entries) = fs::read_dir(&dir) {
-            dirs.extend(entries.flatten().map(|entry| entry.path()));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return dirs;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if !path.is_dir()
+            || ["src", "tests", "examples", "testdata", "target"]
+                .contains(&name.to_str().unwrap_or(""))
+        {
+            continue;
         }
+        if path.join("Cargo.toml").exists() {
+            dirs.push(path.clone());
+        }
+        dirs.extend(crate_dirs(&path));
     }
     dirs
 }

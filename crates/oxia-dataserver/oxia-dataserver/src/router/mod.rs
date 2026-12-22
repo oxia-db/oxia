@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The router of the calls of a data server
-//! ([routing](../../../../docs/rust/3-routing.md) §3, §7): it finds the shard
+//! ([routing](../../../../../docs/rust/3-routing.md) §3, §7): it finds the shard
 //! that a call is for, and answers on the core that accepted the call what
 //! the Go server answers before it looks the shard up, in the same order.
 //! The routers of the two ports ([`service`]) then find the core that runs

@@ -37,22 +37,22 @@ const GOLDEN: [(Codec, &[u8], &[u8]); 2] = [
         Codec::V1,
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../oxiad/dataserver/wal/codec/testdata/0.txn"
+            "/../../../../oxiad/dataserver/wal/codec/testdata/0.txn"
         )),
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../oxiad/dataserver/wal/codec/testdata/0.idx"
+            "/../../../../oxiad/dataserver/wal/codec/testdata/0.idx"
         )),
     ),
     (
         Codec::V2,
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../oxiad/dataserver/wal/codec/testdata/0.txnx"
+            "/../../../../oxiad/dataserver/wal/codec/testdata/0.txnx"
         )),
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../oxiad/dataserver/wal/codec/testdata/0.idxx"
+            "/../../../../oxiad/dataserver/wal/codec/testdata/0.idxx"
         )),
     ),
 ];
@@ -69,7 +69,7 @@ const GOLDEN_PREVIOUS_CRC: u32 = 0x0a1b_2c3d;
 /// a directory per shard.
 pub const GO_LOGS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../oxiad/dataserver/wal/testdata/default"
+    "/../../../../oxiad/dataserver/wal/testdata/default"
 );
 
 /// As the logs of `TestWalGolden`, by shard: the format of each segment, and

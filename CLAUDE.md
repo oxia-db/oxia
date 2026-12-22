@@ -110,8 +110,11 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
   the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
-The crates that only one plane of the data server uses are in `crates/dp` (data plane) or `crates/cp` (control
-plane); the others are in `crates`.
+The crates are grouped by component, and a grouping directory holds only crates or other groups:
+`crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
+and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
+`crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
+`oxia-maelstrom` and `oxia-compat`.
 
 New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
 under the crate's `test-util` feature, which only dev-dependencies turn on.
@@ -172,22 +175,23 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   these replace the rule against test files per feature in "Test Structure". `scripts/test-layout/move.sh`
   moves tests from the old layout (`bar/tests.rs`, `bar/tests/`), as `scripts/rust-migrate-branch.sh` does.
 - **Tests without code**: a test that checks Go's formats or behavior through the public API of the crates, and
-  tests no module of its own, is in `crates/oxia-compat`, under its `src/test/`.
+  tests no module of its own, is in `crates/oxia-test/oxia-compat`, under its `src/test/`.
 - **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
   `pub(crate)`, and never `pub` for a split.
-- **Test paths**: a move that changes the path of a ported test updates `crates/oxia-compat/ledger.toml`.
+- **Test paths**: a move that changes the path of a ported test updates `crates/oxia-test/oxia-compat/ledger.toml`.
 - **Unit tests and the simulation**: a unit test is a plain test on compio, run once, on the real clock. The
-  simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of `crates/oxia-integration`
-  ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_rt::dst` or a
+  simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of
+  `crates/oxia-test/oxia-integration` ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_rt::dst` or a
   `cfg_attr(compio_sim, ignore)` to a unit test: both are on their way out. A unit test doesn't assert an exact time
   or a timer race; logic that depends on time takes the time as an argument.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
   `crates/<crate>/testdata/<module path>/`, loaded with
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
   tests share byte for byte stays in the Go tree, its single source, loaded with
-  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../../...")`, one `../` per directory between the crate and the
+  root.
 - **Checked in CI**: `just rust-module-files` checks where the tests are and their `#[path]`, and that every file
   under `src/test/` is declared (rustc skips a file that nothing declares, so its tests would never run);
   `just rust-source-files` checks the size, the inline tests and the test data, and

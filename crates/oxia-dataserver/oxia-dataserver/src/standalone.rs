@@ -14,7 +14,7 @@
 
 //! The standalone server, as Go's `dataserver.Standalone`: a data server
 //! that serves the clients without a coordinator, for development and tests
-//! ([compatibility](../../../../docs/rust/4-compatibility.md) §4).
+//! ([compatibility](../../../../../docs/rust/4-compatibility.md) §4).
 //!
 //! It leads every shard of the namespace `default` itself, with a
 //! replication factor of one, and tells the clients that the authority they

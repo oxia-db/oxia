@@ -14,7 +14,7 @@
 
 //! The router of each port of a data server, as the transport's service, as
 //! Go's `publicRpcServer` and `internalRpcServer` are
-//! ([routing](../../../../../docs/rust/3-routing.md) §2, §6, §7): it finds
+//! ([routing](../../../../../../docs/rust/3-routing.md) §2, §6, §7): it finds
 //! the shard of a call, in Go's order, and the core that runs it, and passes
 //! the call to it as a stream, whose frames it relays until the shard ends
 //! the call. [`serve_inbox`] is the other side of it, on the core of the

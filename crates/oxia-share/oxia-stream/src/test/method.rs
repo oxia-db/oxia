@@ -146,7 +146,7 @@ fn test_methods_match_the_protos() {
             "replication.proto",
             "grpc/health/v1/health.proto",
         ],
-        ["../../common/proto", "../oxia-proto/grpc-proto"].map(|dir| crate_dir.join(dir)),
+        ["../../../common/proto", "../oxia-proto/grpc-proto"].map(|dir| crate_dir.join(dir)),
     )
     .unwrap()
     .file;
