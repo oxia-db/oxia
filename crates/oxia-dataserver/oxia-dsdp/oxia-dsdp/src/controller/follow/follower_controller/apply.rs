@@ -58,7 +58,8 @@ impl<F: Fs + 'static> FollowerController<F> {
                 max_inclusive.min(self.wal.last_offset()),
             )
         };
-        while self.commit_offset.get() < max_inclusive {
+        let mut progressed = true;
+        while progressed && self.commit_offset.get() < max_inclusive {
             let first_appended = self
                 .apply_appended_entries(snapshot_generation, max_inclusive, callback)
                 .await?;
@@ -69,9 +70,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             }
             self.apply_wal_entries(snapshot_generation, wal_max_inclusive, callback)
                 .await?;
-            if self.commit_offset.get() == commit_offset {
-                return Ok(());
-            }
+            progressed = self.commit_offset.get() != commit_offset;
         }
         Ok(())
     }
@@ -115,9 +114,6 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let (mut reader, mut offset) = {
             let _lock = self.rw_mutex.read().await;
-            if self.snapshot_generation.get() != snapshot_generation {
-                return Ok(());
-            }
             let commit_offset = self.commit_offset.get();
             let reader = self.wal.reader(commit_offset).map_err(|error| {
                 tracing::error!(
