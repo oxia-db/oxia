@@ -38,13 +38,11 @@ oxia-checksum.workspace = true
 oxia-backoff.workspace = true
 oxia-auth.workspace = true
 backon.workspace = true
-base64.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 compio-sim-buggify.workspace = true
 http.workspace = true
 num_cpus.workspace = true
-opentelemetry.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true
@@ -58,12 +56,9 @@ thiserror.workspace = true
 [dev-dependencies]
 oxia-wal = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
-futures-io.workspace = true
 # The client of the tests that call the routers through their gRPC servers
 grpc-compio.workspace = true
 jsonwebtoken.workspace = true
-nanometer.workspace = true
-opentelemetry_sdk.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
 protox.workspace = true
@@ -77,12 +72,10 @@ tracing-subscriber.workspace = true
 workspace = true
 
 # compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
-# (compio-dst, whose libraries are still `compio` and `compio_io`).
+# (compio-dst, whose library is still `compio`).
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["net"] }
-compio-io = { workspace = true, features = ["compat"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["net"] }
-compio-dst-io = { workspace = true, features = ["compat"] }
 compio-sim.workspace = true

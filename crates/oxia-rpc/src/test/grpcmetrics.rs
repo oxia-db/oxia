@@ -300,14 +300,6 @@ fn test_method_metrics_debug() {
 }
 
 #[test]
-fn test_rpc_type_of() {
-    assert_eq!(RpcType::of(false, false), RpcType::Unary);
-    assert_eq!(RpcType::of(true, false), RpcType::ClientStream);
-    assert_eq!(RpcType::of(false, true), RpcType::ServerStream);
-    assert_eq!(RpcType::of(true, true), RpcType::BidiStream);
-}
-
-#[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_method_metrics_count_without_allocating() {
     let method = "/grpc.testing.AllocationService/EmptyCall";

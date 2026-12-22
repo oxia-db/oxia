@@ -38,7 +38,7 @@ use oxia_http::tcp;
 use oxia_tls::ClientTlsConfig;
 
 /// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
-pub const ADDRESS_SCHEMA_TLS: &str = "tls://";
+const ADDRESS_SCHEMA_TLS: &str = "tls://";
 
 /// How long the connection waits without reading anything before it pings
 /// the server: Go's `defaultGrpcClientKeepAliveTime`.

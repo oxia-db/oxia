@@ -70,12 +70,18 @@ fn test_validate_token_with_context() {
         let metadata = MetadataMap::from_headers(metadata);
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
-        assert!(error.is_unauthenticated(), "missing header: {error}");
+        assert!(
+            matches!(error, AuthError::Unauthenticated(_)),
+            "missing header: {error}"
+        );
 
         let metadata = MetadataMap::new();
         let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
-        assert!(error.is_unauthenticated(), "no metadata: {error}");
+        assert!(
+            matches!(error, AuthError::Unauthenticated(_)),
+            "no metadata: {error}"
+        );
     })
     .expect("compio starts");
 }
@@ -89,7 +95,7 @@ fn test_validate_token_with_context_rejects_missing_peer() {
         let validated = validate_token_with_context(&runtime, &metadata, None, &provider);
         let error = validated.await.unwrap_err();
 
-        assert!(error.is_unauthenticated(), "{error}");
+        assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
         assert_eq!(*provider.token.borrow(), "");
     })
     .expect("compio starts");
@@ -136,7 +142,7 @@ fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
             validate_token_with_context(&runtime, &token, Some(peer()), &RefusingProvider);
         let error = validated.await.unwrap_err();
 
-        assert!(error.is_unauthenticated(), "{error}");
+        assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
         assert_eq!(error.to_string(), "refused: unauthenticated");
         let no_token = MetadataMap::new();
         let validated =

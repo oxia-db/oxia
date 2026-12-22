@@ -37,5 +37,5 @@ mod connection;
 pub(crate) mod tests;
 
 pub use self::client_stream::{ClientStream, GenericClientStream};
+pub use self::connection::Connection;
 pub(crate) use self::connection::ConnectionFailureCallback;
-pub use self::connection::{ADDRESS_SCHEMA_TLS, Connection};

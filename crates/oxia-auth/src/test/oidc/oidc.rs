@@ -311,7 +311,7 @@ fn test_oidc_provider_authenticate_cache() {
 
         assert_eq!(user_name, "user");
         assert_eq!(cached, "user");
-        assert!(error.is_unauthenticated(), "{error}");
+        assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
         let now = runtime.system_time();
         assert_eq!(
             provider.verified_tokens.get(&verified, now).as_deref(),
