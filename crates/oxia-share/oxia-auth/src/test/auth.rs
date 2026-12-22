@@ -221,6 +221,10 @@ impl HttpServer {
             let (runtime, routes, hits) = (runtime.clone(), Rc::clone(&routes), Rc::clone(&hits));
             runtime.clone().spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
+                    diag(format!(
+                        "server: accepted fd {}",
+                        std::os::fd::AsRawFd::as_raw_fd(&stream)
+                    ));
                     let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
                     let tls = tls.clone();
                     let serving = async move {
