@@ -15,6 +15,7 @@
 use std::convert::Infallible;
 use std::iter;
 use std::net::TcpListener;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use oxia_rt::{JoinHandle, Runtime};
@@ -27,6 +28,7 @@ use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore;
 
 use super::control::Running;
+use super::control_server::{CONTROL_ADDRESS, ControlPort};
 use super::core_parts::{Assignments, CoreParts, InstanceId, director_parts};
 use super::core_task::{Ended, TcpPorts, run_core};
 use super::error::StartError;
@@ -127,6 +129,11 @@ impl Server {
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
         let internal = oxia_http::bind("internal", &internal.bind_address, count).await?;
+        let control = oxia_http::bind("control", CONTROL_ADDRESS, NonZeroUsize::MIN).await?;
+        let control_port = control
+            .into_iter()
+            .next()
+            .map(|socket| ControlPort { socket, auth: None });
         let public = oxia_http::bind("public", &public.bind_address, count).await?;
         let port = |sockets: &[TcpListener]| {
             let address = sockets[0].local_addr();
@@ -169,15 +176,22 @@ impl Server {
             (factory, ports)
         });
         let control = host.runtime();
-        let (running, cores, services) =
-            Running::with_cores(&options, Some(manifest), None, parts, |core, stopped| {
+        let (running, cores, services) = Running::with_cores(
+            &control,
+            &options,
+            Some(manifest),
+            control_port,
+            None,
+            parts,
+            |core, stopped| {
                 let runtime = host.runtime();
                 let ended = Ended(core.events.clone());
                 runtime.clone().spawn(async move {
                     let _ended = ended;
                     run_core(runtime, core, stopped).await;
                 })
-            });
+            },
+        );
         let (close, closing) = oneshot::channel();
         let (report, reported) = oneshot::channel();
         let run = async move {

@@ -59,7 +59,12 @@ A data server runs one compio runtime per core, and one more for control. State 
   | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
   | The watch of the configuration file | The goroutine that applies a new log level. |
 
-  It reaches the cores through the queues, so nothing it does delays a request. The
+  It serves the coordinator's calls for no shard, `PushShardAssignments`, `Handshake` and
+  `GetInfo`, which cross to it from the core that accepted them through a grpc-compio
+  `Bridge` ([routing](3-routing.md) §9): each core is a slot of grpc-compio, and the
+  control thread the only slot of a group of its own, with a server on a port of the
+  loopback that no client connects to. It reaches the cores through the queues, so nothing
+  it does delays a request. The
   endpoint of the metrics runs on a thread of its own, `oxia-metrics`, with a compio
   runtime of its own, as Go serves it from a goroutine of its own: a scrape runs on
   neither a core nor the control thread
@@ -69,7 +74,8 @@ A data server runs one compio runtime per core, and one more for control. State 
   fails the start, which frees the other. The close goes in the Go server's order, a
   step at a time, each taken by every core before the next: the dispatchers, which end
   the health checks; the table, whose copies then refuse the calls; the shards, which
-  end theirs; and the public port, then the internal one. A core that stops, such as
+  end theirs; the public port, then the internal one; and last the control thread's server,
+  once no call can cross to it. A core that stops, such as
   when it panics, stops the server: the control thread stops every core, and the close
   reports why. A thread waits for the others in its main future, not in a task:
   compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of

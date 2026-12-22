@@ -26,10 +26,12 @@
 //! of its own, with `SO_REUSEPORT` (routing §2): Linux deals the connections
 //! out among the sockets, where macOS gives them all to one.
 
+mod bridge;
 mod closing;
 mod server;
 #[cfg(test)]
 #[path = "../../test/grpc_server/listener/mod.rs"]
 mod tests;
 
+pub use self::bridge::BridgeEnd;
 pub use self::server::GrpcServer;

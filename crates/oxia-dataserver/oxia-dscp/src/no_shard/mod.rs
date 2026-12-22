@@ -13,16 +13,18 @@
 // limitations under the License.
 
 //! The calls for no shard
-//! ([routing](../../../../../docs/rust/3-routing.md) §9), which the core that
-//! accepts them serves: `GetShardAssignments` from its copy of the
-//! assignments, and `GetInfo` from the features of the binary. Those of the
-//! health service are in [`health`](super::health).
+//! ([routing](../../../../../docs/rust/3-routing.md) §9). The core that
+//! accepts them serves `GetShardAssignments` from its copy of the
+//! assignments, and the health service ([`health`](super::health)).
 //!
-//! `PushShardAssignments` and `Handshake` change the whole server. The core
-//! passes what they ask to the control thread of the data server
-//! ([`CoordinatorRequest`]), which does one thing at a time and tells every
-//! core, as Go does under the locks of its dispatcher and of its manifest.
+//! The coordinator's, `PushShardAssignments`, `Handshake` and `GetInfo`, cross
+//! from the core that accepted them to the control thread of the data server,
+//! which serves them ([`serve_control`]). `PushShardAssignments` and
+//! `Handshake` change the whole server: their handlers pass what they ask to
+//! a task of the control thread ([`CoordinatorRequest`]), which does one thing
+//! at a time and tells every core, as Go does under the locks of its
+//! dispatcher and of its manifest.
 
 mod no_shard;
 
-pub use self::no_shard::{CoordinatorRequest, serve_internal, serve_public};
+pub use self::no_shard::{CoordinatorRequest, serve_control, serve_internal, serve_public};

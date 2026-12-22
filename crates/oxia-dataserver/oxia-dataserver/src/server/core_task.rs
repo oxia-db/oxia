@@ -24,13 +24,12 @@ use std::task::Poll;
 use std::{io, iter, mem, thread};
 
 use oxia_auth::{AuthenticationProvider, SendProvider};
-use oxia_rpc::grpc_server::GrpcServer;
+use oxia_rpc::grpc_server::{BridgeEnd, GrpcServer};
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 
 use crate::router::inbox::{Inbox, Sender, ToCore};
-use crate::router::no_shard::CoordinatorRequest;
 use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
@@ -51,8 +50,10 @@ pub(super) struct Core<S, N, P> {
     pub(super) inboxes: Vec<Sender<ToCore>>,
     /// To the table of the shards, on the control thread.
     pub(super) table: Sender<ToControl>,
-    /// To the control thread, for what the coordinator asks.
-    pub(super) coordinator: Sender<CoordinatorRequest>,
+    /// The end of the bridge that the internal port's calls of the
+    /// coordinator for no shard cross to the control thread, but in a
+    /// standalone server.
+    pub(super) bridge: Option<BridgeEnd>,
     /// The id of the instance that the `MANIFEST` has, if it has one.
     pub(super) instance_id: Option<String>,
     pub(super) authority_validation: bool,
@@ -71,7 +72,7 @@ pub(super) trait Ports: 'static {
         self,
         runtime: &Runtime,
         state: &Rc<CoreState<S>>,
-        coordinator: Sender<CoordinatorRequest>,
+        bridge: Option<BridgeEnd>,
         authority_validation: bool,
     ) -> Vec<GrpcServer>;
 }
@@ -91,15 +92,16 @@ impl Ports for TcpPorts {
         self,
         runtime: &Runtime,
         state: &Rc<CoreState<S>>,
-        coordinator: Sender<CoordinatorRequest>,
+        bridge: Option<BridgeEnd>,
         authority_validation: bool,
     ) -> Vec<GrpcServer> {
         // Go starts the internal server first, and closes the public one
         // first
         let internal = self.internal.map(|socket| {
-            let router = Rc::new(InternalRouter::new(Rc::clone(state), coordinator));
+            let router = Rc::new(InternalRouter::new(Rc::clone(state)));
             let auth = self.internal_auth.map(shared);
-            GrpcServer::serve(runtime, "internal", socket, router, self.internal_tls, auth)
+            let tls = self.internal_tls;
+            GrpcServer::serve_bridged(runtime, "internal", socket, router, tls, auth, bridge)
         });
         let router = Rc::new(PublicRouter::new(Rc::clone(state), authority_validation));
         let auth = self.public_auth.map(shared);
@@ -165,7 +167,7 @@ async fn serve_core<S: Shard, N: NewShards<S>, P: Ports>(runtime: Runtime, core:
         inbox,
         inboxes,
         table,
-        coordinator,
+        bridge,
         instance_id,
         authority_validation,
         standalone,
@@ -197,7 +199,7 @@ async fn serve_core<S: Shard, N: NewShards<S>, P: Ports>(runtime: Runtime, core:
         if let Err(error) = led {
             events.send(Event::Refused(Box::new(error)));
         } else {
-            served = ports.serve(&runtime, &state, coordinator, authority_validation);
+            served = ports.serve(&runtime, &state, bridge, authority_validation);
             events.send(Event::Done);
         }
         take_steps(&state, steps, served, parts.close, &events).await;
@@ -254,6 +256,6 @@ async fn take_steps<S: Shard>(
     }
 }
 
-fn shared(provider: SendProvider) -> Rc<dyn AuthenticationProvider> {
+pub(super) fn shared(provider: SendProvider) -> Rc<dyn AuthenticationProvider> {
     Rc::from(provider as Box<dyn AuthenticationProvider>)
 }

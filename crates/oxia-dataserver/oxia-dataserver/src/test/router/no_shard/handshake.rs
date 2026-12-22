@@ -35,7 +35,7 @@ fn test_internal_handshake_binds_instance_id() {
     simulate(|runtime| async move {
         let fs = SimFs::new();
         let cores = serve(&runtime, &fs, 3);
-        let client = connect(&runtime, cores[1].internal(None)).await;
+        let client = connect(&runtime, cores[1].control(None)).await;
         assert_eq!(shake(&client, "cluster-a").await, shaken(BOUND));
         assert_eq!(instance_ids(&cores), [Some("cluster-a"); 3]);
         let written = read_instance_id(&fs, Path::new("db")).await.unwrap();
@@ -47,7 +47,7 @@ fn test_internal_handshake_binds_instance_id() {
 fn test_internal_handshake_returns_mismatch_for_different_instance_id() {
     simulate(|runtime| async move {
         let cores = serve_bound(&runtime).await;
-        let client = connect(&runtime, cores[0].internal(None)).await;
+        let client = connect(&runtime, cores[0].control(None)).await;
         assert_eq!(shake(&client, "cluster-b").await, shaken(MISMATCH));
         assert_eq!(instance_ids(&cores), [Some("cluster-a"); 2]);
     });
@@ -59,7 +59,7 @@ fn test_internal_handshake_rejects_empty_instance_id() {
     simulate(|runtime| async move {
         let fs = SimFs::new();
         let cores = serve(&runtime, &fs, 2);
-        let client = connect(&runtime, cores[0].internal(None)).await;
+        let client = connect(&runtime, cores[0].control(None)).await;
         let invalid = |message| expected(&[], &Status::new(Code::InvalidArgument, message));
         for (message, error) in [
             (&b""[..], invalid("instance id must not be empty")),
@@ -80,7 +80,7 @@ fn test_internal_handshake_rejects_empty_instance_id() {
 fn test_internal_handshake_already_bound() {
     simulate(|runtime| async move {
         let cores = serve_bound(&runtime).await;
-        let client = connect(&runtime, cores[0].internal(None)).await;
+        let client = connect(&runtime, cores[0].control(None)).await;
         assert_eq!(shake(&client, "cluster-a").await, shaken(ALREADY_BOUND));
     });
 }
@@ -93,7 +93,7 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
         simulate(|runtime| async move {
             let fs = SimFs::new();
             let cores = serve(&runtime, &fs, 2);
-            let client = connect(&runtime, cores[0].internal(None)).await;
+            let client = connect(&runtime, cores[0].control(None)).await;
             settle(&runtime).await;
             fs.fail_at(3);
             let (messages, (code, message, details)) = shake(&client, "cluster-a").await;
@@ -122,7 +122,7 @@ fn test_internal_handshake_coordinator_gone() {
         let (cores, mut tasks) = server_on(SimFs::new(), 3, serving(drop_call));
         let last = tasks.remove(2);
         spawn_all(&runtime, tasks);
-        let client = connect(&runtime, cores[0].internal(None)).await;
+        let client = connect(&runtime, cores[0].control(None)).await;
         let message = handshake_request("cluster-a");
         let (_response, mut send) = start(&client, HANDSHAKE, &[], &[&message]).await;
         settle(&runtime).await;

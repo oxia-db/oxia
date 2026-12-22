@@ -100,22 +100,42 @@ async fn get_shard_assignments(
     Ok(())
 }
 
-/// Serves a call for no shard to `method`, of the internal port, whose request
-/// is `message` unless it is a stream: `coordinator` is the inbox of the
-/// control thread of the data server, which serves the [`CoordinatorRequest`]s.
+/// Serves a call for no shard to `method`, of the internal port, on the core
+/// that accepted it: those of the health service, from the core's copy of the
+/// assignments, whose request is `message`. The coordinator's calls for no
+/// shard are the control plane's ([`serve_control`]): one that reaches a
+/// core ends with `Unavailable`.
 pub async fn serve_internal(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    coordinator: &Sender<CoordinatorRequest>,
-    mut call: Call,
+    call: Call,
 ) -> Result<(), Status> {
     if method.service == health::SERVICE {
         return health::serve(method, message, assignments, call).await;
     }
+    Err(Status::new(
+        Code::Unavailable,
+        format!("oxia: {} is served by the control plane", method.name),
+    ))
+}
+
+/// Serves a call of the coordinator for no shard to `method`, of the internal
+/// port, on the control thread of the data server: `PushShardAssignments`,
+/// `Handshake` and `GetInfo`, whose request is `message` unless it is a
+/// stream. `coordinator` is the inbox of the control thread, which serves the
+/// [`CoordinatorRequest`]s, and `closed` ends once the server closes, which
+/// ends the streams of the assignments.
+pub async fn serve_control(
+    method: &Method,
+    message: &[u8],
+    coordinator: &Sender<CoordinatorRequest>,
+    closed: impl Future<Output = ()>,
+    mut call: Call,
+) -> Result<(), Status> {
     let response = match method.name {
         "PushShardAssignments" => {
-            return push_shard_assignments(assignments, coordinator, &mut call.requests).await;
+            return push_shard_assignments(coordinator, closed, &mut call.requests).await;
         }
         "Handshake" => handshake(message, coordinator).await?.encode_to_vec(),
         // `GetInfo`, the last one
@@ -132,12 +152,12 @@ pub async fn serve_internal(
 /// The coordinator keeps the stream open, and opens another whenever it ends.
 /// So the close ends it at once, whatever it waits for.
 async fn push_shard_assignments(
-    assignments: &ShardAssignmentsDispatcher,
     coordinator: &Sender<CoordinatorRequest>,
+    closed: impl Future<Output = ()>,
     requests: &mut Requests,
 ) -> Result<(), Status> {
     tracing::info!("Received shard assignment request from coordinator");
-    let mut closed = pin!(assignments.closed());
+    let mut closed = pin!(closed);
     let mut pushed = pin!(async {
         while let Some(message) = requests.next().await? {
             ask(coordinator, |answer| CoordinatorRequest::Assign {

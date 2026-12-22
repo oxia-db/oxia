@@ -26,7 +26,7 @@ mod coordinator;
 
 pub use self::coordinator::serve_coordinator;
 pub use oxia_dscp::no_shard::CoordinatorRequest;
-pub(super) use oxia_dscp::no_shard::{serve_internal, serve_public};
+pub(super) use oxia_dscp::no_shard::{serve_control, serve_internal, serve_public};
 
 #[cfg(test)]
 #[path = "../../test/router/no_shard/mod.rs"]

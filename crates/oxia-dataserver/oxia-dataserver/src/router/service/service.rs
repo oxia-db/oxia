@@ -27,9 +27,9 @@ use oxia_error::{Code, Status};
 use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};
 use oxia_rpc::grpcmetrics::{self, RpcType};
 
-use crate::router::inbox::{Inbox, Sender, ToCore};
+use crate::router::inbox::{Inbox, ToCore};
 use crate::router::method::{self, Kind, Lookup, Method, Port};
-use crate::router::no_shard::{self, CoordinatorRequest};
+use crate::router::no_shard;
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use crate::router::{Route, refusal, route_internal, route_public};
@@ -122,17 +122,16 @@ impl<S: Shard> Service for PublicRouter<S> {
 #[derive(Debug)]
 pub struct InternalRouter<S> {
     core: Rc<CoreState<S>>,
-    coordinator: Sender<CoordinatorRequest>,
 }
 
 impl<S> InternalRouter<S> {
-    /// The router of the calls that `core` accepts, with the sender to the
-    /// inbox of the control thread for what the `coordinator` asks of the
-    /// whole server.
+    /// The router of the calls that `core` accepts. Those of the coordinator
+    /// for no shard cross to the control thread before they reach it
+    /// ([`crosses_to_control`](super::crosses_to_control)).
     #[must_use]
-    pub fn new(core: Rc<CoreState<S>>, coordinator: Sender<CoordinatorRequest>) -> Self {
+    pub fn new(core: Rc<CoreState<S>>) -> Self {
         register(Port::Internal);
-        InternalRouter { core, coordinator }
+        InternalRouter { core }
     }
 }
 
@@ -161,9 +160,7 @@ impl<S: Shard> Service for InternalRouter<S> {
             }
             Ok((method, None, message)) => {
                 let message = message.unwrap_or_default();
-                let (assignments, coordinator) = (&core.assignments, &self.coordinator);
-                let served =
-                    no_shard::serve_internal(method, &message, assignments, coordinator, call);
+                let served = no_shard::serve_internal(method, &message, &core.assignments, call);
                 status_of(served.await)
             }
             Err(status) => status,
@@ -173,7 +170,7 @@ impl<S: Shard> Service for InternalRouter<S> {
 
 /// How the messages of `method` stream, if `port` serves it, for the metrics
 /// of its calls.
-fn rpc_type(port: Port, method: &str) -> Option<RpcType> {
+pub(super) fn rpc_type(port: Port, method: &str) -> Option<RpcType> {
     method::find(port, method)
         .ok()
         .map(|method| rpc_type_of(method.kind))
@@ -190,7 +187,7 @@ fn rpc_type_of(kind: Kind) -> RpcType {
 
 /// Makes the series of the methods of `port` on the core, as Go's `Register`
 /// does for each gRPC server.
-fn register(port: Port) {
+pub(super) fn register(port: Port) {
     let methods: Vec<(RpcType, String)> = method::all(port)
         .map(|method| {
             let name = format!("/{}/{}", method.service, method.name);
@@ -205,7 +202,7 @@ fn register(port: Port) {
 }
 
 /// The status that ends a call that the core served itself.
-fn status_of(served: Result<(), Status>) -> Status {
+pub(super) fn status_of(served: Result<(), Status>) -> Status {
     match served {
         Ok(()) => Status::new(Code::Ok, ""),
         Err(status) => status,
@@ -260,7 +257,7 @@ impl Target {
 /// The message of the request of a call to `method`, if the method takes one
 /// message: the router reads it to find the shard, as grpc-go reads it before
 /// the handler.
-async fn request_message(
+pub(super) async fn request_message(
     method: &Method,
     requests: &mut Requests,
 ) -> Result<Option<Bytes>, Status> {

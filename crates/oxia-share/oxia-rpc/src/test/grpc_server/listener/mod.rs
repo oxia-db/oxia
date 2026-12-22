@@ -17,6 +17,7 @@
 //! which are the system's.
 
 mod bind;
+mod bridged;
 mod close;
 mod fixtures;
 mod serve;

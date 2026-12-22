@@ -15,6 +15,8 @@
 //! What the coordinator asks of the whole server, on the control thread: it
 //! tells every core what changes.
 
+use std::cell::OnceCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use buffa::Message;
@@ -30,16 +32,18 @@ use crate::router::inbox::{Inbox, Sender, ToCore};
 use crate::router::method::decode_status;
 
 /// Serves the `requests` of the coordinator, on the control thread, which owns
-/// the `manifest`, until no core can send one. It tells the `cores` of the
-/// server, all of them, what changes.
+/// the `manifest`, until nothing can send one. It tells the `cores` of the
+/// server, all of them, what changes, and keeps `instance_id`, the control
+/// thread's copy of the id that the server is bound to, which it sets before
+/// it tells the cores.
 ///
 /// It takes one request at a time. So the cores get the assignments in one
-/// order, and end up with the same, when two coordinators push them at once,
-/// each to a core of its own.
+/// order, and end up with the same, when two coordinators push them at once.
 pub async fn serve_coordinator<F: Fs>(
     mut requests: Inbox<CoordinatorRequest>,
     mut manifest: Manifest<F>,
     cores: Vec<Sender<ToCore>>,
+    instance_id: Rc<OnceCell<String>>,
 ) {
     // A call that has ended meanwhile doesn't wait for its answer
     while let Some(request) = requests.next().await {
@@ -48,10 +52,11 @@ pub async fn serve_coordinator<F: Fs>(
                 let _ = answer.send(assign(&message, &cores));
             }
             CoordinatorRequest::Bind {
-                instance_id,
+                instance_id: bound_id,
                 answer,
             } => {
-                let _ = answer.send(bind(&mut manifest, &instance_id, &cores).await);
+                let bound = bind(&mut manifest, &bound_id, &cores, &instance_id).await;
+                let _ = answer.send(bound);
             }
         }
     }
@@ -81,9 +86,12 @@ async fn bind<F: Fs>(
     manifest: &mut Manifest<F>,
     instance_id: &str,
     cores: &[Sender<ToCore>],
+    copy: &OnceCell<String>,
 ) -> Result<bool, ManifestError> {
     let bound = manifest.set_instance_id(instance_id).await?;
     if bound {
+        copy.set(instance_id.to_owned())
+            .expect("a server is bound once");
         for core in cores {
             let (done, told) = oneshot::channel();
             core.send(ToCore::Bound {

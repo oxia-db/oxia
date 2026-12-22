@@ -22,6 +22,7 @@ use compio_tls::rustls::ServerConfig;
 use grpc_compio::service::Intercept;
 use oxia_rt::{JoinHandle, Runtime};
 
+use super::bridge::BridgeEnd;
 use super::closing::Closing;
 use crate::grpc::MAX_HEADER_LIST_SIZE;
 use crate::grpc_server::{HANDSHAKE_TIMEOUT, Service};
@@ -102,6 +103,21 @@ impl GrpcServer {
         tls: Option<Arc<ServerConfig>>,
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> GrpcServer {
+        GrpcServer::serve_bridged(runtime, name, socket, service, tls, authentication, None)
+    }
+
+    /// Starts a server as [`serve`](Self::serve) does, joined to a bridge when
+    /// `bridge` is one of its ends: the calls that cross it run on the server
+    /// at its other end, with that server's authentication and metrics.
+    pub fn serve_bridged<S: Service>(
+        runtime: &Runtime,
+        name: &str,
+        socket: std::net::TcpListener,
+        service: Rc<S>,
+        tls: Option<Arc<ServerConfig>>,
+        authentication: Option<Rc<dyn AuthenticationProvider>>,
+        bridge: Option<BridgeEnd>,
+    ) -> GrpcServer {
         let address = socket.local_addr().expect("a bound socket has an address");
         let listener =
             grpc_compio::server::Listener::from_std(socket).expect("a socket that listens");
@@ -118,6 +134,10 @@ impl GrpcServer {
             // shards of the call may be half-updated
             .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
             .observer(crate::grpc_server::on_grpc_compio::GoMetrics);
+        let server = match bridge {
+            Some(bridge) => bridge.join(server),
+            None => server,
+        };
         // The check of the token of each call, as Go's interceptors
         let server = match authentication {
             Some(provider) => {

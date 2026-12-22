@@ -12,17 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::OnceCell;
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::marker::PhantomData;
 use std::net::TcpListener;
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::task::Poll;
 use std::{io, iter, thread};
 
+use grpc_compio::routing::Slot;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, ProviderError, SendProvider, new_authentication_provider};
+use oxia_rpc::grpc_server::BridgeEnd;
 use oxia_rt::Runtime;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
@@ -31,11 +36,13 @@ use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::serve_coordinator;
+use crate::router::service::crosses_to_control;
 use crate::router::shards::Shard;
 use crate::router::stream::CoreId;
 use crate::router::table::{ShardTable, ToControl};
 use oxia_db::kvstore;
 
+use super::control_server::{CONTROL_ADDRESS, ControlPort, ControlServer, control_server};
 use super::core_parts::{Factory, NewShards};
 use super::core_task::{Core, Ports, TcpPorts, spawn_core};
 use super::error::StartError;
@@ -103,6 +110,9 @@ pub(super) struct Running {
     /// To the table of the shards, which closes on a letter, and ends once
     /// no core has one either.
     table: Sender<ToControl>,
+    /// The server of the calls that cross to the control thread, but in a
+    /// standalone server.
+    control: Option<ControlServer>,
 }
 
 /// What the control thread has of a core.
@@ -144,6 +154,7 @@ impl Running {
             public, internal, ..
         } = &options.server;
         let count = options.server.cores();
+        let mut control_port = None;
         let (internal_tls, internal_auth, internal) = match standalone {
             Some(_) => (
                 None,
@@ -152,8 +163,14 @@ impl Running {
             ),
             None => {
                 let tls = internal.tls.try_into_server_tls_conf()?;
-                let auth = providers(runtime, &internal.auth, count.get()).await?;
+                let mut auth = providers(runtime, &internal.auth, count.get() + 1).await?;
                 let sockets = oxia_http::bind("internal", &internal.bind_address, count).await?;
+                let control =
+                    oxia_http::bind("control", CONTROL_ADDRESS, NonZeroUsize::MIN).await?;
+                control_port = control.into_iter().next().map(|socket| ControlPort {
+                    socket,
+                    auth: auth.pop().flatten(),
+                });
                 (tls, auth, sockets.into_iter().map(Some).collect::<Vec<_>>())
             }
         };
@@ -178,8 +195,15 @@ impl Running {
             },
         );
         let parts = iter::zip(factories, ports);
-        let (running, threads, services) =
-            Running::with_cores(&options, manifest, standalone, parts, spawn_core);
+        let (running, threads, services) = Running::with_cores(
+            runtime,
+            &options,
+            manifest,
+            control_port,
+            standalone,
+            parts,
+            spawn_core,
+        );
         let cores = Cores {
             public_port,
             internal_port,
@@ -189,8 +213,10 @@ impl Running {
     }
 
     pub(super) fn with_cores<S, F, N, P, H>(
+        runtime: &Runtime,
         options: &Options,
         manifest: Option<Manifest<F>>,
+        control_port: Option<ControlPort>,
         standalone: Option<StandaloneShards>,
         parts: impl ExactSizeIterator<Item = (N, P)>,
         mut spawn: impl FnMut(Core<S, N, P>, oneshot::Receiver<Infallible>) -> H,
@@ -210,15 +236,30 @@ impl Running {
             .as_ref()
             .and_then(|manifest| manifest.instance_id().map(str::to_owned));
         let placed = standalone.map_or(0, |standalone| standalone.count);
+        let control_instance_id = Rc::new(
+            instance_id
+                .clone()
+                .map_or_else(OnceCell::new, OnceCell::from),
+        );
+        let (bridge, control) = match control_port {
+            Some(port) => {
+                let (bridge, control) =
+                    control_server(runtime, port, coordinator, &control_instance_id);
+                (Some(bridge), Some(control))
+            }
+            None => (None, None),
+        };
         let inboxes_of_cores = senders.clone();
         let services = Box::pin(both(
             serve_table(senders.clone(), questions, placed),
             async move {
                 if let Some(manifest) = manifest {
-                    serve_coordinator(requests, manifest, inboxes_of_cores).await;
+                    serve_coordinator(requests, manifest, inboxes_of_cores, control_instance_id)
+                        .await;
                 }
             },
         ));
+        let mut slots = Slot::group(u32::try_from(count).expect("checked: the cores fit a u32"));
         let mut controls = Vec::with_capacity(count);
         let mut handles = Vec::with_capacity(count);
         for (id, (own, (new_shards, ports))) in iter::zip(0.., iter::zip(inboxes, parts)) {
@@ -229,7 +270,10 @@ impl Running {
                 inbox: own,
                 inboxes: senders.clone(),
                 table: table.clone(),
-                coordinator: coordinator.clone(),
+                bridge: bridge.as_ref().map(|bridge| {
+                    let slot = slots.next().expect("checked: a slot for each core");
+                    BridgeEnd::crossing(slot, bridge.clone(), crosses_to_control)
+                }),
                 instance_id: instance_id.clone(),
                 authority_validation: options.feature_flags.is_authority_validation_enabled(),
                 standalone,
@@ -246,6 +290,7 @@ impl Running {
             cores: controls,
             events,
             table,
+            control,
         };
         (running, handles, services)
     }
@@ -316,10 +361,18 @@ impl Running {
     ///
     /// Once a core stops in the middle of it.
     async fn close(&mut self) -> Result<(), Stopped> {
+        if let Some(control) = &mut self.control {
+            control.closing = None;
+        }
         self.step(Step::Dispatcher).await?;
         self.close_table().await?;
         self.step(Step::Shards).await?;
-        self.step(Step::Ports).await
+        self.step(Step::Ports).await?;
+        // Once the internal port of every core has closed: no call crosses
+        if let Some(control) = self.control.take() {
+            control.server.close().await;
+        }
+        Ok(())
     }
 
     /// Waits for `closing` to end, unless a core stops first.

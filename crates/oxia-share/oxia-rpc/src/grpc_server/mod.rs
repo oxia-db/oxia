@@ -31,7 +31,7 @@ mod listener;
 mod on_grpc_compio;
 
 pub use self::grpc_server::{Call, Requests, Responses, Service};
-pub use listener::GrpcServer;
+pub use listener::{BridgeEnd, GrpcServer};
 
 // What the submodules use of the code of `grpc_server`, which was in this file
 use self::grpc_server::HANDSHAKE_TIMEOUT;

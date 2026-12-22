@@ -33,13 +33,13 @@ use oxia_proto::replication::KeySortingType;
 use oxia_rpc::grpc_server::{GrpcServer, Service};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
-use tokio::sync::Barrier;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{Barrier, watch};
 
 use crate::manifest::Manifest;
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
-use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
+use crate::router::service::{ControlRouter, CoreState, InternalRouter, PublicRouter, serve_inbox};
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, Streams, ToShard};
 use crate::router::table::{ShardTable, ToControl};
@@ -111,6 +111,9 @@ pub(in crate::router) struct Core {
     pub(in crate::router) state: Rc<CoreState<FakeShard>>,
     /// To the control thread, for what the coordinator asks.
     coordinator: Sender<CoordinatorRequest>,
+    /// Ends the streams of the assignments of the control router once dropped.
+    closing: RefCell<Option<watch::Sender<()>>>,
+    closed: watch::Receiver<()>,
     /// How many cores the server has.
     cores: usize,
 }
@@ -152,9 +155,12 @@ impl Core {
             instance_id: Rc::default(),
         });
         let task = serve_inbox(inbox, Rc::clone(&state));
+        let (closing, closed) = watch::channel(());
         let core = Core {
             state,
             coordinator,
+            closing: RefCell::new(Some(closing)),
+            closed,
             cores,
         };
         (core, Box::pin(task))
@@ -202,7 +208,30 @@ impl Core {
             self.state.instance_id.get_or_init(|| id.to_owned());
         }
         let state = Rc::clone(&self.state);
-        Rc::new(InternalRouter::new(state, self.coordinator.clone()))
+        Rc::new(InternalRouter::new(state))
+    }
+
+    /// The router of the calls that cross to the control thread, as this core
+    /// would pass them, which started bound to `instance_id`, if it has one:
+    /// it takes the core's copy of the id, which the control thread sets as
+    /// it binds the server.
+    pub(in crate::router) fn control(&self, instance_id: Option<&str>) -> Rc<ControlRouter> {
+        if let Some(id) = instance_id {
+            self.state.instance_id.get_or_init(|| id.to_owned());
+        }
+        let instance_id = Rc::clone(&self.state.instance_id);
+        let coordinator = self.coordinator.clone();
+        Rc::new(ControlRouter::new(
+            coordinator,
+            instance_id,
+            self.closed.clone(),
+        ))
+    }
+
+    /// Closes the server for the control router: it ends the streams of the
+    /// assignments.
+    pub(in crate::router) fn close_control(&self) {
+        self.closing.borrow_mut().take();
     }
 }
 
@@ -261,7 +290,7 @@ async fn coordinator_task(
     requests: Inbox<CoordinatorRequest>,
 ) {
     let manifest = Manifest::open(fs, Path::new("db")).await.unwrap();
-    serve_coordinator(requests, manifest, senders).await;
+    serve_coordinator(requests, manifest, senders, Rc::default()).await;
 }
 
 /// Runs `calls` on each of two cores, until both are done. The cores and their

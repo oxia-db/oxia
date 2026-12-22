@@ -344,11 +344,11 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The stream stays on the core that accepted it. Each update goes to the control thread, which decodes it and sends it to every core: they share the one version. |
+| `PushShardAssignments` | The control thread: the stream crosses to it from the core that accepted it (below). It decodes each update and sends it to every core: they share the one version. |
 | `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The same copy. |
-| `Handshake` | The control thread, which owns the server's `MANIFEST`. |
-| `GetInfo` | The accepting core: the features are the binary's. |
+| `Handshake` | The control thread, which owns the server's `MANIFEST`: the call crosses to it. |
+| `GetInfo` | The control thread, as the coordinator's other calls for no shard: the call crosses to it. The features are the binary's. |
 | `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
@@ -369,12 +369,22 @@ them, and one without the id would refuse them. So the control thread writes the
 `MANIFEST`, then tells each core and waits for it. That happens once in the life of a
 server.
 
-**These requests have an inbox of their own** on the control thread, and a task apart from
-that of the table (§6), so the write of the `MANIFEST` holds back no question about a
-shard. Their answers go straight to the call that waits, not through the inbox of its
-core. A server gets few of them, so the wakes don't matter. Nor does the order of the
-inbox: the answer to an update says nothing of the copies, and the one to a handshake
-comes once every core has said that it has the id.
+**The coordinator's calls cross to the control thread.** The internal port serves the
+coordinator and the leaders of other servers alike, for Go's compatibility, so every core
+accepts them. Each core is a slot of grpc-compio, and the control thread the only slot of
+a group of its own. The internal port's server on each core is one end of a grpc-compio
+`Bridge`, and a server on the control thread, on a port of the loopback that no client
+connects to, the other: as a call to `PushShardAssignments`, `Handshake` or `GetInfo` opens,
+the core's router sends it across, unread, and the control thread's server checks it as a core
+does (the instance id, the authentication, its metrics) and serves it. Every other call of
+the internal port, the health service's too, runs on the core that accepted it. grpc-compio
+routes on the headers alone, so the calls for a shard keep the hop of §4 to §6.
+
+**These requests have a task of their own** on the control thread, apart from that of the
+table (§6), so the write of the `MANIFEST` holds back no question about a shard. It takes
+one request at a time, and its answers go straight to the call that waits. A handshake
+that the coordinator gives up on still binds every core. The control thread keeps a copy
+of the id too, which it sets before it tells the cores, for the calls that cross to it.
 
 **The close of the server ends the streams** of the clients, and that of the coordinator,
 which never ends it: with `OK`, as in the Go server.

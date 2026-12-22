@@ -81,7 +81,7 @@ pub(in crate::router) struct Push {
 impl Push {
     /// Opens the stream on `core`, which is bound to the instance.
     pub(in crate::router) async fn start(runtime: &Runtime, core: &Core) -> Self {
-        let client = connect(runtime, core.internal(Some("cluster-a"))).await;
+        let client = connect(runtime, core.control(Some("cluster-a"))).await;
         let (response, send) = start_open(&client, PUSH, &[ID]).await;
         Push {
             runtime: runtime.clone(),

@@ -20,8 +20,10 @@
 //! the call. [`serve_inbox`] is the other side of it, on the core of the
 //! shard. The calls for no shard stay on the core ([`no_shard`](super::no_shard)).
 
+mod control;
 mod service;
 
+pub use self::control::{ControlRouter, crosses_to_control};
 pub use self::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
 
 #[cfg(test)]

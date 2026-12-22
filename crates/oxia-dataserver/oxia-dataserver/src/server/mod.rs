@@ -38,6 +38,7 @@
 //! that fails to lead closes the server, in the same steps.
 
 mod control;
+mod control_server;
 mod core_parts;
 mod core_task;
 mod error;

@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::OnceCell;
 use std::path::Path;
+use std::rc::Rc;
 
 use buffa::Message;
 use oxia_error::ProtocolError;
@@ -38,7 +40,7 @@ use crate::router::service::tests::{
 fn test_internal_get_info_accepts_matching_instance_id() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 1);
-        let client = connect(&runtime, cores[0].internal(Some("cluster-a"))).await;
+        let client = connect(&runtime, cores[0].control(Some("cluster-a"))).await;
         let response = [&b"\x0a\x0d"[..], &FEATURES].concat();
         for (message, answered) in [
             (&b""[..], expected(&[&response], &ok())),
@@ -58,7 +60,7 @@ fn test_serve_internal_without_a_control_thread() {
         let (cores, coordinator) = serve_without_the_coordinator(&runtime, 1);
         drop(coordinator);
         let gone = expected(&[], &ProtocolError::ResourceUnavailable.into());
-        let client = connect(&runtime, cores[0].internal(None)).await;
+        let client = connect(&runtime, cores[0].control(None)).await;
         assert_eq!(shake(&client, "cluster-a").await, gone);
         let mut push = Push::start(&runtime, &cores[0]).await;
         push.send(&leading("server1")).await;
@@ -66,7 +68,8 @@ fn test_serve_internal_without_a_control_thread() {
     });
 }
 
-/// The answer of a handshake waits for the last core to have the id. A core
+/// The answer of a handshake waits for the last core to have the id, which the
+/// control thread has before any core. A core
 /// that has stopped gets no more calls, and isn't waited for.
 #[test]
 fn test_serve_coordinator_binds_the_cores_in_turn() {
@@ -76,7 +79,8 @@ fn test_serve_coordinator_binds_the_cores_in_turn() {
         let (coordinator, requests) = inbox();
         let manifest = Manifest::open(SimFs::new(), Path::new("db")).await;
         let cores = vec![first, stopped, last];
-        let serving = serve_coordinator(requests, manifest.unwrap(), cores);
+        let copy = Rc::new(OnceCell::new());
+        let serving = serve_coordinator(requests, manifest.unwrap(), cores, Rc::clone(&copy));
         runtime.spawn(serving).detach();
         let (answer, mut answered) = oneshot::channel();
         coordinator.send(CoordinatorRequest::Bind {
@@ -86,6 +90,8 @@ fn test_serve_coordinator_binds_the_cores_in_turn() {
         for to_core in [&mut to_first, &mut to_last] {
             settle(&runtime).await;
             assert!(answered.try_recv().is_err());
+            // The control thread's copy, which its router checks, comes first
+            assert_eq!(copy.get().map(String::as_str), Some("cluster-a"));
             let letter = to_core.next().await;
             let Some(ToCore::Bound { instance_id, done }) = letter else {
                 unreachable!("{letter:?}")
@@ -111,7 +117,7 @@ fn test_calls_log() {
         capture_logs(level, || {
             simulate(|runtime| async move {
                 let cores = serve(&runtime, &SimFs::new(), 1);
-                let client = connect(&runtime, cores[0].internal(None)).await;
+                let client = connect(&runtime, cores[0].control(None)).await;
                 shake(&client, "cluster-a").await;
                 let (response, _send) = start(&client, GET_INFO, &[ID], &[b""]).await;
                 answer(response).await;
@@ -151,7 +157,7 @@ fn test_calls_between_threads() {
     const VERSIONS: usize = 200;
     let new_shard = || serving(drop_call);
     on_two_threads(new_shard, |runtime, core| async move {
-        let client = connect(&runtime, core.internal(None)).await;
+        let client = connect(&runtime, core.control(None)).await;
         let answered = shake(&client, "cluster-a").await;
         assert!([shaken(BOUND), shaken(ALREADY_BOUND)].contains(&answered));
         let versions = (0..VERSIONS).map(|i| leading(&i.to_string()).encode_to_vec());

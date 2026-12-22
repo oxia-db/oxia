@@ -30,7 +30,7 @@ use crate::router::service::tests::{
 fn test_internal_push_shard_assignments_accepts_matching_instance_id() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 3);
-        let client = connect(&runtime, cores[1].internal(Some("cluster-a"))).await;
+        let client = connect(&runtime, cores[1].control(Some("cluster-a"))).await;
         let [first, last] = ["server1", "server2"].map(|leader| leading(leader).encode_to_vec());
         let (response, _send) = start(&client, PUSH, &[ID], &[&first, &last]).await;
         assert_eq!(answer(response).await, expected(&[], &ok()));
@@ -87,7 +87,7 @@ fn test_push_shard_assignments_reaches_every_core() {
 fn test_internal_push_shard_assignments_error() {
     simulate(|runtime| async move {
         let cores = serve(&runtime, &SimFs::new(), 2);
-        let client = connect(&runtime, cores[0].internal(Some("cluster-a"))).await;
+        let client = connect(&runtime, cores[0].control(Some("cluster-a"))).await;
         let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
         let before = framed(&[&leading("server1").encode_to_vec()]);
         let after = framed(&[&leading("server3").encode_to_vec()]);
@@ -117,7 +117,7 @@ fn test_push_shard_assignments_ends_when_the_server_closes() {
         let idle = Push::start(&runtime, &cores[0]).await;
         let mut waiting = Push::start(&runtime, &cores[0]).await;
         waiting.send(&leading("server1")).await;
-        cores[0].state.assignments.close();
+        cores[0].close_control();
         let mut later = Push::start(&runtime, &cores[0]).await;
         later.send(&leading("server2")).await;
         for push in [idle, waiting, later] {

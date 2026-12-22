@@ -25,6 +25,7 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 bytes.workspace = true
+grpc-compio.workspace = true
 http.workspace = true
 num_cpus.workspace = true
 oxia-auth.workspace = true
@@ -55,8 +56,6 @@ oxia-key.workspace = true
 serde_json.workspace = true
 oxia-wal = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
-# The client of the tests that call the routers through their gRPC servers
-grpc-compio.workspace = true
 jsonwebtoken.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }

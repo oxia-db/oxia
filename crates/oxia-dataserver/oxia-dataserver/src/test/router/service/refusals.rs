@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_error::ProtocolError;
-use oxia_error::Status;
+use oxia_error::{Code, ProtocolError, Status};
 
 use super::fixtures::{
-    Core, FREEZE_SHARD, GET_INFO, REPLICATE, answer, connect, drop_call, expected, simulate, start,
-    start_open,
+    Core, FREEZE_SHARD, GET_INFO, GET_STATUS, NEW_TERM, REPLICATE, WRITE, answer, connect,
+    drop_call, expected, simulate, start, start_open,
 };
+use crate::router::service::crosses_to_control;
 
 #[test]
 fn test_internal_get_info_rejected_while_uninitialized() {
     simulate(|runtime| async move {
         let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(None)).await;
+        let client = connect(&runtime, core.control(None)).await;
         let (response, _send) = start(&client, GET_INFO, &[], &[b""]).await;
         let (_, (code, _, _)) = answer(response).await;
         assert_eq!(code, "14");
@@ -35,7 +35,7 @@ fn test_internal_get_info_rejected_while_uninitialized() {
 fn test_internal_protected_rpc_rejected_while_uninitialized() {
     simulate(|runtime| async move {
         let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(None)).await;
+        let client = connect(&runtime, core.control(None)).await;
         let path = "/replication.OxiaCoordination/PushShardAssignments";
         let (response, _send) = start(&client, path, &[], &[]).await;
         let (_, (code, _, _)) = answer(response).await;
@@ -98,5 +98,59 @@ fn test_public_rpc_server_sessions_not_leader() {
             let (response, _send) = start(&client, &path, &[], &[message]).await;
             assert_eq!(answer(response).await, expected(&[], &status), "{name}");
         }
+    });
+}
+
+/// The calls of the coordinator for no shard cross to the control thread; the
+/// others, the health service's and the calls for a shard, stay on the core
+/// that accepted them.
+#[test]
+fn test_crosses_to_control() {
+    let crossing = [
+        "/replication.OxiaCoordination/Handshake",
+        "/replication.OxiaCoordination/PushShardAssignments",
+        GET_INFO,
+    ];
+    let staying = [
+        NEW_TERM,
+        GET_STATUS,
+        REPLICATE,
+        "/grpc.health.v1.Health/Check",
+        WRITE,
+        "/replication.OxiaCoordination/Unknown",
+        "",
+    ];
+    assert!(crossing.into_iter().all(crosses_to_control));
+    assert!(!staying.into_iter().any(crosses_to_control));
+}
+
+/// A call of the control plane that reaches a core, which no server routes
+/// there, ends with `Unavailable`.
+#[test]
+fn test_internal_router_refuses_the_calls_of_the_control_plane() {
+    simulate(|runtime| async move {
+        let core = Core::new(&runtime, 1, drop_call);
+        let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
+        let id = ("instance-id", "cluster-a");
+        let (response, _send) = start(&client, GET_INFO, &[id], &[b""]).await;
+        let message = "oxia: GetInfo is served by the control plane";
+        let status = Status::new(Code::Unavailable, message);
+        assert_eq!(answer(response).await, expected(&[], &status));
+    });
+}
+
+/// A call for a shard that reaches the control thread, which no server routes
+/// there, ends with `Unavailable`.
+#[test]
+fn test_control_router_refuses_the_calls_of_a_shard() {
+    simulate(|runtime| async move {
+        let core = Core::new(&runtime, 1, drop_call);
+        let client = connect(&runtime, core.control(Some("cluster-a"))).await;
+        let id = ("instance-id", "cluster-a");
+        // GetStatusRequest{Shard: 1}
+        let (response, _send) = start(&client, GET_STATUS, &[id], &[b"\x08\x01"]).await;
+        let message = "oxia: GetStatus is served by the data plane";
+        let status = Status::new(Code::Unavailable, message);
+        assert_eq!(answer(response).await, expected(&[], &status));
     });
 }
