@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use buffa::{Message, MessageField};
+use buffa::{EnumValue, Message, MessageField};
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
@@ -29,8 +29,9 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, GetStatusRequest, GetStatusResponse,
-    HandshakeRequest, NewTermRequest, NewTermResponse, ServingStatus,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusRequest,
+    GetStatusResponse, HandshakeRequest, HandshakeResponse, NewTermOptions, NewTermRequest,
+    NewTermResponse, ServingStatus,
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::grpc::METADATA_INSTANCE_ID;
@@ -67,6 +68,8 @@ pub struct Coordinator<'c> {
     term: Cell<i64>,
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
+    features: RefCell<HashMap<usize, Vec<EnumValue<Feature>>>>,
+    term_features: RefCell<Vec<EnumValue<Feature>>>,
 }
 
 impl<'c> Coordinator<'c> {
@@ -82,6 +85,8 @@ impl<'c> Coordinator<'c> {
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
+            features: RefCell::default(),
+            term_features: RefCell::default(),
         }
     }
 
@@ -100,11 +105,12 @@ impl<'c> Coordinator<'c> {
         self.elected.borrow().clone()
     }
 
-    /// Elects a leader in a new term, as Go's `election.Start`: fences every
-    /// server with `NewTerm`, and once a majority is fenced, makes the one
-    /// with the highest head entry the leader, with the others fenced as its
-    /// followers, and tells every server that runs, until each has the
-    /// assignments.
+    /// Elects a leader in a new term, as Go's `election.Start`: pins to the
+    /// term the features that every server supports, as their last handshakes
+    /// tell, fences every server with `NewTerm`, and once a majority is
+    /// fenced, makes the one with the highest head entry the leader, with the
+    /// others fenced as its followers, and tells every server that runs, until
+    /// each has the assignments.
     ///
     /// # Errors
     ///
@@ -114,6 +120,8 @@ impl<'c> Coordinator<'c> {
         self.leader.set(None);
         let term = self.term.get() + 1;
         self.term.set(term);
+        let features = self.negotiate_features().await;
+        *self.term_features.borrow_mut() = features.clone();
         let heads = self.fence_quorum(term).await;
         if heads.len() < self.cluster.len() / 2 + 1 {
             let message = format!(
@@ -151,6 +159,7 @@ impl<'c> Coordinator<'c> {
                     Some((self.cluster.internal_address(*i), response.commit_offset?))
                 })
                 .collect(),
+            features_supported: features,
             ..BecomeLeaderRequest::default()
         };
         self.call(leader, "BecomeLeader", &request).await?;
@@ -190,6 +199,10 @@ impl<'c> Coordinator<'c> {
             follower_name: self.cluster.internal_address(i).into(),
             follower_head_entry_id: MessageField::some(entry(&response)),
             follower_commit_offset: response.commit_offset,
+            follower_features: MessageField::some(FollowerFeatures {
+                supported: self.features.borrow().get(&i).cloned().unwrap_or_default(),
+                ..FollowerFeatures::default()
+            }),
             ..AddFollowerRequest::default()
         };
         self.call(leader, "AddFollower", &request).await?;
@@ -289,12 +302,7 @@ impl<'c> Coordinator<'c> {
     ///
     /// The status that the call failed with.
     pub async fn check_status(&self, i: usize) -> Result<GetStatusResponse, Status> {
-        let request = GetStatusRequest {
-            shard: SHARD,
-            ..GetStatusRequest::default()
-        };
-        let response = self.call(i, "GetStatus", &request).await?;
-        decode(&response)
+        self.status(i).await
     }
 
     async fn fence_quorum(&self, term: i64) -> Vec<(usize, NewTermResponse)> {
@@ -335,6 +343,10 @@ impl<'c> Coordinator<'c> {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: SHARD,
             term,
+            options: MessageField::some(NewTermOptions {
+                features: self.term_features.borrow().clone(),
+                ..NewTermOptions::default()
+            }),
             ..NewTermRequest::default()
         };
         decode(&self.call(i, "NewTerm", &request).await?)
@@ -347,7 +359,36 @@ impl<'c> Coordinator<'c> {
             instance_id: INSTANCE.into(),
             ..HandshakeRequest::default()
         };
-        self.call(i, "Handshake", &handshake).await.map(drop)
+        let response: HandshakeResponse = decode(&self.call(i, "Handshake", &handshake).await?)?;
+        self.features
+            .borrow_mut()
+            .insert(i, response.features_supported);
+        Ok(())
+    }
+
+    async fn negotiate_features(&self) -> Vec<EnumValue<Feature>> {
+        for i in 0..self.cluster.len() {
+            if !self.features.borrow().contains_key(&i) {
+                let _ = self.handshake(i).await;
+            }
+        }
+        let features = self.features.borrow();
+        let Some(all) = (0..self.cluster.len())
+            .map(|i| features.get(&i))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Vec::new();
+        };
+        let mut negotiated: Vec<_> = all
+            .first()
+            .into_iter()
+            .flat_map(|supported| supported.iter())
+            .filter(|feature| all.iter().all(|supported| supported.contains(feature)))
+            .copied()
+            .collect();
+        negotiated.sort_by_key(EnumValue::to_i32);
+        negotiated.dedup();
+        negotiated
     }
 
     /// Pushes the assignments of `leader` to server `i` until one push goes

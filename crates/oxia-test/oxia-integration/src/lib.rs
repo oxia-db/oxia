@@ -34,6 +34,10 @@ mod fs;
 #[cfg(compio_sim)]
 mod history;
 #[cfg(compio_sim)]
+mod join;
+#[cfg(compio_sim)]
+mod metrics;
+#[cfg(compio_sim)]
 mod runner;
 
 #[cfg(compio_sim)]
@@ -41,10 +45,14 @@ pub use checks::{check_history, wait_caught_up};
 #[cfg(compio_sim)]
 pub use client::Client;
 #[cfg(compio_sim)]
-pub use cluster::Cluster;
+pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
 pub use history::History;
+#[cfg(compio_sim)]
+pub use join::{join, join_all};
+#[cfg(compio_sim)]
+pub use metrics::counter;
 #[cfg(compio_sim)]
 pub use runner::{ENV_PREFIX, REAL_CALLS, scenario, test};

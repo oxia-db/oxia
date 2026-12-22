@@ -36,9 +36,11 @@ const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
 
-const DATABASE_DIR: &str = "/oxia/db";
+/// The directory of the databases of a server, on the disk of its machine.
+pub const DATABASE_DIR: &str = "/oxia/db";
 
-const WAL_DIR: &str = "/oxia/wal";
+/// The directory of the WAL of a server, on the disk of its machine.
+pub const WAL_DIR: &str = "/oxia/wal";
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
@@ -55,6 +57,7 @@ const WAL_DIR: &str = "/oxia/wal";
 pub struct Cluster {
     runtime: Runtime,
     cores: NonZeroUsize,
+    configure: fn(&mut Options),
     servers: Vec<Slot>,
 }
 
@@ -80,6 +83,23 @@ impl Cluster {
     /// Outside a simulation of compio-sim's.
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
+        Cluster::with_options(servers, cores, |_| {})
+    }
+
+    /// A cluster as [`new`](Self::new) makes, whose servers start with the
+    /// options that `configure` changes from the defaults, e.g. a shorter
+    /// retention of the WAL. The cluster sets the cores, the ports and the
+    /// directories after it, as they make the server on its machine.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn with_options(
+        servers: usize,
+        cores: NonZeroUsize,
+        configure: fn(&mut Options),
+    ) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
             .map(|i| {
@@ -100,6 +120,7 @@ impl Cluster {
         Cluster {
             runtime: Runtime::compio(),
             cores,
+            configure,
             servers,
         }
     }
@@ -220,6 +241,23 @@ impl Cluster {
         }
     }
 
+    /// Closes every server that runs, then starts every server again, as a
+    /// rolling restart would all at once: each comes back on what its disk
+    /// holds, with nothing cached.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first server that fails to start.
+    pub async fn restart_all(&self) -> Result<(), StartError> {
+        for i in 0..self.len() {
+            self.close(i).await;
+        }
+        for i in 0..self.len() {
+            self.start(i).await?;
+        }
+        Ok(())
+    }
+
     /// Crashes the machine of server `i`: its tasks end where they are, its
     /// sockets close, and its disk loses power: what it didn't sync is lost,
     /// kept or torn, as the seed decides.
@@ -232,6 +270,7 @@ impl Cluster {
 
     fn options(&self) -> Options {
         let mut options = Options::default();
+        (self.configure)(&mut options);
         options.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
         // IPv6's that takes IPv4's clients too, where the system maps them
