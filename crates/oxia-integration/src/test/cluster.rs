@@ -17,11 +17,13 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
+use compio_sim::fs::OpFilter;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::sim_faults::MethodClass;
 
 use super::*;
 
@@ -58,7 +60,7 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
         let status = health(&cluster, &cluster.internal_address(0)).await;
         assert_eq!(status.unwrap_err().code(), Code::Unavailable);
         let manifest = PathBuf::from("/oxia/db/MANIFEST");
-        assert!(cluster.fs(0).durable(&manifest).is_some());
+        assert!(cluster.disk(0).snapshot().read(&manifest).is_some());
 
         cluster.start(0).await.unwrap();
         assert_eq!(health(&cluster, &cluster.internal_address(0)).await, Ok(()));
@@ -73,7 +75,7 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
 fn test_cluster_start_fails_as_the_server() {
     crate::test(|_| async {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
-        cluster.fs(0).fail_at(1);
+        cluster.disk(0).fail_at(1, libc::EIO, OpFilter::any());
         let error = cluster.start(0).await.unwrap_err();
         assert!(matches!(error, StartError::Snapshots(_)), "{error}");
         assert!(!cluster.is_running(0));
@@ -123,3 +125,18 @@ async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
 }
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+
+#[test]
+fn test_cluster_set_grpc_faults_lasts_as_long_as_the_cluster() {
+    crate::test(|_| async {
+        let faults = GrpcFaults::none().with_rate(MethodClass::Write, 10);
+        {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.set_grpc_faults(faults);
+            let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
+            assert_eq!(forced, Some(faults));
+        }
+        let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
+        assert_eq!(forced, Some(GrpcFaults::none()));
+    });
+}

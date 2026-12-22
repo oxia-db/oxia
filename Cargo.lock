@@ -716,9 +716,9 @@ dependencies = [
 
 [[package]]
 name = "compio-sim"
-version = "0.4.3"
+version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cc7dad836978525b7ba2496fb95a6cd72ea91b63f16e533d9cadae97ef3225a"
+checksum = "d53da361afa67f04cdca24905c458e647bb48e34a2c3c5b7162874c868becf84"
 dependencies = [
  "compio-dst",
  "compio-sim-buggify",
@@ -729,9 +729,9 @@ dependencies = [
 
 [[package]]
 name = "compio-sim-buggify"
-version = "0.4.3"
+version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91a7917e818f7733f837d045f86d460e8ad59bfb7e4edfc4a9cc7619ed6e543a"
+checksum = "cfce7f0b8b7b4b556d085ac9edf4f76fcf970a79a7e8c0233726db5d04547ee5"
 
 [[package]]
 name = "compio-tls"
@@ -2090,9 +2090,11 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio-dst",
  "compio-sim",
  "grpc-compio",
  "http",
+ "libc",
  "oxia-backoff",
  "oxia-config",
  "oxia-dataserver",

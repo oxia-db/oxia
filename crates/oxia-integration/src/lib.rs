@@ -16,7 +16,7 @@
 //!
 //! The simulated cluster is built with `RUSTFLAGS="--cfg compio_sim"` only. It
 //! runs each data server as a process of compio-sim on a machine of its own,
-//! with its files on a simulated disk of its own and the sockets of a server
+//! with its files on a simulated disk of its own, through roble's real filesystem and the sockets of a server
 //! of its own, which compio-sim simulates; the servers and their clients reach
 //! each other over compio-sim's network, which a test can partition, clog and
 //! slow down (`compio_sim::net`).
@@ -29,6 +29,8 @@ mod client;
 mod cluster;
 #[cfg(compio_sim)]
 mod coordinator;
+#[cfg(compio_sim)]
+mod fs;
 #[cfg(compio_sim)]
 mod history;
 #[cfg(compio_sim)]

@@ -18,14 +18,16 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Host, Server, StartError};
 use oxia_rpc::sim_faults::GrpcFaults;
 use oxia_rt::Runtime;
-use roble::sim::SimFs;
 use tokio::sync::oneshot;
+
+use crate::fs::SimFileFs;
 
 #[cfg(test)]
 #[path = "test/cluster.rs"]
@@ -34,6 +36,10 @@ mod tests;
 const PUBLIC_PORT: u16 = 6648;
 
 const INTERNAL_PORT: u16 = 6649;
+
+const DATABASE_DIR: &str = "/oxia/db";
+
+const WAL_DIR: &str = "/oxia/wal";
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
@@ -56,11 +62,10 @@ pub struct Cluster {
     grpc_faults: Cell<bool>,
 }
 
-/// A server of the cluster: its machine, its disk, and its process while it
-/// runs.
+/// A server of the cluster: its machine, whose disk holds its files, and its
+/// process while it runs.
 struct Slot {
     machine: Machine,
-    fs: SimFs,
     running: RefCell<Option<Running>>,
 }
 
@@ -81,10 +86,19 @@ impl Cluster {
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
-            .map(|i| Slot {
-                machine: machine::add(format!("server-{i}"), datacenter),
-                fs: SimFs::new(),
-                running: RefCell::default(),
+            .map(|i| {
+                let machine = machine::add(format!("server-{i}"), datacenter);
+                // The server's directories, there before it starts, as volumes
+                // that a node mounts
+                let disk = Disk::from_machine(machine);
+                for dir in [DATABASE_DIR, WAL_DIR] {
+                    disk.create_dir_all(dir)
+                        .expect("a new disk makes a directory");
+                }
+                Slot {
+                    machine,
+                    running: RefCell::default(),
+                }
             })
             .collect();
         Cluster {
@@ -139,10 +153,11 @@ impl Cluster {
         SocketAddr::new(self.ip(i), INTERNAL_PORT).to_string()
     }
 
-    /// The disk of server `i`, which a test can make fail.
+    /// The disk of the machine of server `i`, which holds the server's files
+    /// and which a test can make fail, crash or slow down.
     #[must_use]
-    pub fn fs(&self, i: usize) -> SimFs {
-        self.servers[i].fs.clone()
+    pub fn disk(&self, i: usize) -> Disk {
+        Disk::from_machine(self.machine(i))
     }
 
     /// Whether server `i` runs.
@@ -167,9 +182,7 @@ impl Cluster {
         let (started, starting) = oneshot::channel();
         let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
         let main = Rc::new(Cell::new(Some((started, closing))));
-        let host = Rc::new(SimHost {
-            fs: slot.fs.clone(),
-        });
+        let host = Rc::new(SimHost);
         let options = self.options();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
@@ -223,13 +236,13 @@ impl Cluster {
     }
 
     /// Crashes the machine of server `i`: its tasks end where they are, its
-    /// sockets close, and its disk keeps only what it synced.
+    /// sockets close, and its disk loses power: what it didn't sync is lost,
+    /// kept or torn, as the seed decides.
     pub fn crash(&self, i: usize) {
-        let slot = &self.servers[i];
-        if let Some(running) = slot.running.borrow_mut().take() {
+        if let Some(running) = self.servers[i].running.borrow_mut().take() {
             process::kill(running.process);
         }
-        slot.fs.crash();
+        self.disk(i).power_loss();
     }
 
     fn options(&self) -> Options {
@@ -239,8 +252,8 @@ impl Cluster {
         // IPv6's that takes IPv4's clients too, where the system maps them
         options.server.public.bind_address = format!(":{PUBLIC_PORT}");
         options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
-        options.storage.database.dir = PathBuf::from("/oxia/db");
-        options.storage.wal.dir = PathBuf::from("/oxia/wal");
+        options.storage.database.dir = PathBuf::from(DATABASE_DIR);
+        options.storage.wal.dir = PathBuf::from(WAL_DIR);
         options
     }
 }
@@ -262,17 +275,15 @@ impl std::fmt::Debug for Cluster {
     }
 }
 
-/// What a server of the cluster runs on, in its process: its disk and the
-/// runtime of the process. Its sockets are those of [`Server::try_new`], which
-/// compio-sim simulates.
-struct SimHost {
-    fs: SimFs,
-}
+/// What a server of the cluster runs on, in its process: roble's filesystem on
+/// its machine's disk, and the runtime of the process. Its sockets are those
+/// of [`Server::try_new`], which compio-sim simulates.
+struct SimHost;
 
 impl Host for SimHost {
-    type Fs = SimFs;
-    fn fs(&self) -> SimFs {
-        self.fs.clone()
+    type Fs = SimFileFs;
+    fn fs(&self) -> SimFileFs {
+        SimFileFs
     }
 
     fn runtime(&self) -> Runtime {
