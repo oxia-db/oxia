@@ -168,7 +168,7 @@ func TestWriteRejectsKeyThatIsNotValidUTF8(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	client := proto.NewOxiaClientClient(conn)
+	client := compat.NewOxiaClientClient(conn)
 	ctx := metadata.NewOutgoingContext(context.Background(), metadata.New(map[string]string{
 		"shard-id":  "0",
 		"namespace": "default",
@@ -750,7 +750,7 @@ func TestPublicRpcServerWrite(t *testing.T) {
 			return &proto.WriteResponse{Puts: []*proto.PutResponse{{Status: proto.Status_OK}}}, nil
 		},
 	}
-	server := newTestPublicRpcServer(logs, lc)
+	server := compatPublicRpcServer{impl: newTestPublicRpcServer(logs, lc)}
 
 	res, err := server.Write(context.Background(), &proto.WriteRequest{
 		Shard: pb.Int64(0),
@@ -1159,6 +1159,23 @@ func TestPublicRpcServerGetSequenceUpdatesError(t *testing.T) {
 	err = server.GetSequenceUpdates(&proto.GetSequenceUpdatesRequest{Key: "a"},
 		&testStream[any, proto.GetSequenceUpdatesResponse]{ctx: context.Background()})
 	assertOxiaError(t, err, constant.ErrNodeIsNotLeader)
+}
+
+// The unary Write is left only to the former name of the service: under the
+// current one, grpc-go answers it as a method that the service doesn't have.
+func TestPublicRpcServerWriteIsUnimplemented(t *testing.T) {
+	standaloneServer, err := NewStandalone(NewTestConfig(t.TempDir()))
+	require.NoError(t, err)
+	defer standaloneServer.Close()
+
+	conn, err := grpc.NewClient(standaloneServer.ServiceAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+
+	request := &proto.WriteRequest{Shard: pb.Int64(0), Puts: []*proto.PutRequest{{Key: "a", Value: []byte("a")}}}
+	err = conn.Invoke(t.Context(), "/io.oxia.proto.v1.OxiaClient/Write", request, &proto.WriteResponse{})
+	assert.Equal(t, codes.Unimplemented, grpcstatus.Code(err))
+	assert.Equal(t, "unknown method Write for service io.oxia.proto.v1.OxiaClient", grpcstatus.Convert(err).Message())
 }
 
 // The clients that predate the rename of the service call it by its former name.

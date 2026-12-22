@@ -19,8 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::{EnumValue, Message, MessageView};
 use bytes::Bytes;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
@@ -33,6 +34,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
 use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
+use oxia_rpc::grpcmetrics::RpcType;
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -44,7 +47,7 @@ use oxia_db::{Db, NoOpCallback, TermOptions};
 use oxia_wal::codec::Codec;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
-const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 const READINESS: &str = "oxia-readiness";
 
@@ -319,7 +322,7 @@ fn test_new_standalone_authenticates_public_requests() {
     }
     .encode_to_vec();
 
-    let status = call(port, WRITE, &request, HeaderMap::new()).unwrap_err();
+    let status = write_call(port, 0, &request, HeaderMap::new()).unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
 
     let expiry = SystemTime::now() + Duration::from_secs(3600);
@@ -331,7 +334,7 @@ fn test_new_standalone_authenticates_public_requests() {
     let mut metadata = HeaderMap::new();
     let value = format!("{TOKEN_PREFIX}{token}").parse().unwrap();
     metadata.insert(METADATA_AUTHORIZATION_KEY, value);
-    let response = call(port, WRITE, &request, metadata).unwrap();
+    let response = write_call(port, 0, &request, metadata).unwrap();
     let response = WriteResponse::decode_from_slice(&response).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
     standalone.close().unwrap();
@@ -495,6 +498,32 @@ fn test_compat_public_rpc_server() {
     compat("CloseSession", &request.encode_to_vec());
     standalone.close().unwrap();
 }
+
+/// The unary `Write` is left only to the former name of `OxiaClient`: under
+/// the current one, a call gets `Unimplemented`, as grpc-go answers a method
+/// that the service doesn't have.
+#[test]
+fn test_public_rpc_server_write_is_unimplemented() {
+    let dir = TestDir::new("unary-write");
+    let standalone = Standalone::try_new(dir.config()).unwrap();
+    let request = WriteRequest {
+        shard: Some(0),
+        puts: vec![put("a")],
+        ..WriteRequest::default()
+    }
+    .encode_to_vec();
+
+    let path = "/io.oxia.proto.v1.OxiaClient/Write";
+    let status = call(standalone.public_port(), path, &request, HeaderMap::new()).unwrap_err();
+    assert_eq!(
+        status,
+        Status::new(
+            Code::Unimplemented,
+            "unknown method Write for service io.oxia.proto.v1.OxiaClient"
+        )
+    );
+    standalone.close().unwrap();
+}
 #[test]
 fn test_standalone_config_default() {
     let config = StandaloneConfig::default();
@@ -530,8 +559,41 @@ fn write(port: u16, shard: i64, puts: Vec<PutRequest>) -> Result<WriteResponse, 
         ..WriteRequest::default()
     }
     .encode_to_vec();
-    let response = call(port, WRITE, &request, HeaderMap::new())?;
+    let response = write_call(port, shard, &request, HeaderMap::new())?;
     Ok(WriteResponse::decode_from_slice(&response).unwrap())
+}
+
+/// Sends `request` on a write stream of `shard`, as a client writes, and
+/// returns its response.
+fn write_call(
+    port: u16,
+    shard: i64,
+    request: &[u8],
+    mut metadata: HeaderMap,
+) -> Result<Bytes, Status> {
+    metadata.insert(METADATA_SHARD_ID, HeaderValue::from(shard));
+    metadata.insert(
+        METADATA_NAMESPACE,
+        HeaderValue::from_static(DEFAULT_NAMESPACE),
+    );
+    let request = Bytes::copy_from_slice(request);
+    Runtime::block_on_compio(|runtime| async move {
+        let pool = ClientPool::new(&runtime, None, None);
+        let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+        let timeout = Some(Duration::from_secs(10));
+        let response = async {
+            let stream = connection
+                .new_stream(WRITE_STREAM, RpcType::BidiStream, metadata, timeout)
+                .await?;
+            stream.send_msg(request).await?;
+            let response = stream.recv_msg().await?;
+            Ok(response.expect("a response"))
+        }
+        .await;
+        pool.close();
+        response
+    })
+    .unwrap()
 }
 
 fn call(port: u16, method: &str, request: &[u8], metadata: HeaderMap) -> Result<Bytes, Status> {

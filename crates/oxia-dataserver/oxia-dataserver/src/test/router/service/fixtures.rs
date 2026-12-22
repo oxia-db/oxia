@@ -45,7 +45,7 @@ use crate::router::stream::{Cancelled, CoreId, ShardEnd, Streams, ToShard};
 use crate::router::table::{ShardTable, ToControl};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 
-pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(super) const WRITE: &str = "/io.streamnative.oxia.proto.OxiaClient/Write";
 pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";

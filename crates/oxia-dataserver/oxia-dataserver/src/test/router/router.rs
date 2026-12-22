@@ -632,13 +632,14 @@ fn test_shard_field_as_the_decode() {
     }
 }
 
-/// The method `name` of the public port.
+/// The method `name` of `OxiaClient` on the public port: the unary `Write`,
+/// which only the former name of the service has, under that name.
 fn public(name: &str) -> &'static Method {
-    find(
-        Port::Public,
-        &format!("/io.oxia.proto.v1.OxiaClient/{name}"),
-    )
-    .unwrap()
+    let service = match name {
+        "Write" => "io.streamnative.oxia.proto.OxiaClient",
+        _ => "io.oxia.proto.v1.OxiaClient",
+    };
+    find(Port::Public, &format!("/{service}/{name}")).unwrap()
 }
 
 /// The method `name` of the internal port.

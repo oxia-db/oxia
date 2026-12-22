@@ -23,7 +23,7 @@ pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
 pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
-pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(super) const WRITE: &str = "/io.streamnative.oxia.proto.OxiaClient/Write";
 pub(super) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";

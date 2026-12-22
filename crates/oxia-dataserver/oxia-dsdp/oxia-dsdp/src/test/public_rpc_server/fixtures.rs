@@ -129,7 +129,9 @@ impl Calls {
         }
     }
 
-    /// Opens a call of `method` of `OxiaClient` to the shard of `director`.
+    /// Opens a call of `method` of `OxiaClient` to the shard of `director`:
+    /// the unary `Write`, which only the former name of the service has,
+    /// under that name.
     pub(super) fn open(
         &self,
         director: &Rc<Sd>,
@@ -137,11 +139,7 @@ impl Calls {
         request: Option<Bytes>,
     ) -> (CallerEnd, ShardEnd) {
         let head = Open {
-            method: find(
-                Port::Public,
-                &format!("/io.oxia.proto.v1.OxiaClient/{method}"),
-            )
-            .unwrap(),
+            method: find(Port::Public, &format!("/{}/{method}", service(method))).unwrap(),
             shard: director.shard(),
             term: None,
             metadata: HeaderMap::new(),
@@ -203,4 +201,12 @@ pub(in crate::public_rpc_server) fn capture_logs(run: impl FnOnce()) -> Vec<Stri
         .filter(|line| line.contains(" oxia_dsdp::public_rpc_server::"))
         .map(str::to_owned)
         .collect()
+}
+
+/// The name of the service of `OxiaClient` that has `method`.
+fn service(method: &str) -> &'static str {
+    match method {
+        "Write" => "io.streamnative.oxia.proto.OxiaClient",
+        _ => "io.oxia.proto.v1.OxiaClient",
+    }
 }

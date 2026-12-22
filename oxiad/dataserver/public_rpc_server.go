@@ -141,33 +141,6 @@ func (s *publicRpcServer) GetShardAssignments(req *proto.ShardAssignmentsRequest
 	return nil
 }
 
-func (s *publicRpcServer) Write(ctx context.Context, write *proto.WriteRequest) (*proto.WriteResponse, error) {
-	if s.log.Enabled(ctx, slog.LevelDebug) {
-		s.log.Debug(
-			"Write request",
-			slog.String("peer", rpc.GetPeer(ctx)),
-			slog.Any("req", write),
-		)
-	}
-
-	lc, err := s.resolveLeader(ctx, write.Shard)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := write.ValidateKeys(); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "oxia: %v", err)
-	}
-
-	wr, err := lc.WriteBlock(ctx, write)
-	if err != nil {
-		s.complain("Failed to perform write operation", err)
-		return nil, constant.IntoGrpcStatusError(err)
-	}
-
-	return wr, err
-}
-
 func processWriteStream(streamCtx context.Context, finished chan<- error, stream proto.OxiaClient_WriteStreamServer,
 	lc lead.LeaderController, pendingWrites chan<- struct{}, responses chan<- *entity.TWithError[*proto.WriteResponse]) {
 	for {
@@ -612,8 +585,34 @@ func (c compatPublicRpcServer) GetShardAssignments(request *proto.ShardAssignmen
 	return c.impl.GetShardAssignments(request, server)
 }
 
-func (c compatPublicRpcServer) Write(ctx context.Context, request *proto.WriteRequest) (*proto.WriteResponse, error) {
-	return c.impl.Write(ctx, request)
+// Write serves the unary write of the clients that predate WriteStream, which
+// only the former name of the service still has.
+func (c compatPublicRpcServer) Write(ctx context.Context, write *proto.WriteRequest) (*proto.WriteResponse, error) {
+	s := c.impl
+	if s.log.Enabled(ctx, slog.LevelDebug) {
+		s.log.Debug(
+			"Write request",
+			slog.String("peer", rpc.GetPeer(ctx)),
+			slog.Any("req", write),
+		)
+	}
+
+	lc, err := s.resolveLeader(ctx, write.Shard)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := write.ValidateKeys(); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "oxia: %v", err)
+	}
+
+	wr, err := lc.WriteBlock(ctx, write)
+	if err != nil {
+		s.complain("Failed to perform write operation", err)
+		return nil, constant.IntoGrpcStatusError(err)
+	}
+
+	return wr, err
 }
 
 func (c compatPublicRpcServer) WriteStream(server compat.OxiaClient_WriteStreamServer) error {

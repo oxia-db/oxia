@@ -72,7 +72,7 @@ The shard is found without decoding the request. Where it is, in `main` today:
 | Service | RPC | Kind | The shard is in | Opens the shard if absent |
 |---|---|---|---|---|
 | `OxiaClient` | `GetShardAssignments` | server stream | none (§9) | |
-| | `Write` | unary | field 1 of the request, optional | |
+| | `Write`, only under the older name | unary | field 1 of the request, optional | |
 | | `WriteStream` | bidirectional | the `shard-id` header | |
 | | `Read`, `List`, `RangeScan` | server stream | field 1, optional | |
 | | `GetNotifications`, `GetSequenceUpdates` | server stream | field 1 | |
@@ -96,7 +96,9 @@ The shard is found without decoding the request. Where it is, in `main` today:
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
 the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers: the table of
-methods has both. An unknown method, or a request message larger than the limit
+methods has both. The older name also keeps the unary `Write` of the clients that predate
+`WriteStream`, which the current name no longer has: a call to it there is an unknown
+method. An unknown method, or a request message larger than the limit
 (256 MiB, `MaxGrpcFrameSize`), is answered on the accepting core, as gRPC-go would.
 gRPC-go decodes the request message before the handler: the router decodes the message
 of a call that it refuses, and answers one that doesn't decode with `Internal` instead.

@@ -21,7 +21,7 @@ depends on it ([testing](5-testing.md) §3).
 
 | Port | Services |
 |---|---|
-| Public, 6648 | `io.oxia.proto.v1.OxiaClient`; the same handlers under the older name `io.streamnative.oxia.proto.OxiaClient`; `grpc.health.v1.Health`. |
+| Public, 6648 | `io.oxia.proto.v1.OxiaClient`; the same handlers under the older name `io.streamnative.oxia.proto.OxiaClient`, which also keeps the unary `Write` of the clients that predate `WriteStream`; `grpc.health.v1.Health`. |
 | Internal, 6649 | `replication.OxiaCoordination`, `replication.OxiaLogReplication`, `grpc.health.v1.Health`. |
 
 There is no reflection service.

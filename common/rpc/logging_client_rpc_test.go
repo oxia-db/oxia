@@ -27,23 +27,6 @@ import (
 
 var errTestClientRpc = errors.New("rpc failed")
 
-func TestLoggingClientRpcWrite(t *testing.T) {
-	response := &proto.WriteResponse{}
-	client := &loggingClientRpc{client: &fakeOxiaClientClient{
-		write: func(*proto.WriteRequest) (*proto.WriteResponse, error) { return response, nil },
-	}}
-	res, err := client.Write(context.Background(), &proto.WriteRequest{})
-	assert.NoError(t, err)
-	assert.Same(t, response, res)
-
-	client = &loggingClientRpc{client: &fakeOxiaClientClient{
-		write: func(*proto.WriteRequest) (*proto.WriteResponse, error) { return response, errTestClientRpc },
-	}}
-	res, err = client.Write(context.Background(), &proto.WriteRequest{})
-	assert.ErrorIs(t, err, errTestClientRpc)
-	assert.Nil(t, res)
-}
-
 func TestLoggingClientRpcGetNotifications(t *testing.T) {
 	stream := &fakeStream[proto.NotificationBatch]{}
 	client := &loggingClientRpc{client: &fakeOxiaClientClient{
@@ -127,15 +110,8 @@ func TestLoggingClientRpcForwardsEachCall(t *testing.T) {
 // calls panic on the nil embedded client.
 type fakeOxiaClientClient struct {
 	proto.OxiaClientClient
-	write              func(*proto.WriteRequest) (*proto.WriteResponse, error)
 	getNotifications   func(*proto.NotificationsRequest) (proto.OxiaClient_GetNotificationsClient, error)
 	getSequenceUpdates func(*proto.GetSequenceUpdatesRequest) (proto.OxiaClient_GetSequenceUpdatesClient, error)
-}
-
-func (f *fakeOxiaClientClient) Write(
-	_ context.Context, in *proto.WriteRequest, _ ...grpc.CallOption,
-) (*proto.WriteResponse, error) {
-	return f.write(in)
 }
 
 func (f *fakeOxiaClientClient) GetNotifications(

@@ -585,6 +585,7 @@ TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a ni
 TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
 TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
+TestPublicRpcServerWriteIsUnimplemented = { ported = "oxia_dataserver::standalone::tests::test_public_rpc_server_write_is_unimplemented" }
 TestCompatPublicRpcServer = { ported = "oxia_dataserver::standalone::tests::test_compat_public_rpc_server" }
 TestNewInternalRpcServerDefaultAuth = { ported = "oxia_dataserver::server::tests::security::test_server_start_does_not_authenticate_internal_requests_by_default" }
 TestNewInternalRpcServerBindError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_startup_error" }

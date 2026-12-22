@@ -25,10 +25,11 @@ fn test_find() {
     let cases = [
         (
             Port::Public,
-            "/io.oxia.proto.v1.OxiaClient/Write",
-            ("io.oxia.proto.v1.OxiaClient", "Write"),
+            "/io.oxia.proto.v1.OxiaClient/WriteStream",
+            ("io.oxia.proto.v1.OxiaClient", "WriteStream"),
         ),
-        // The same handlers, under the former name of the service
+        // The same handlers, under the former name of the service, which
+        // also has the unary Write of the clients that predate WriteStream
         (
             Port::Public,
             "/io.streamnative.oxia.proto.OxiaClient/Write",
@@ -60,6 +61,12 @@ fn test_find() {
 #[test]
 fn test_find_unknown_methods() {
     let cases = [
+        // The unary Write is gone from the current name of the service
+        (
+            Port::Public,
+            "/io.oxia.proto.v1.OxiaClient/Write",
+            "unknown method Write for service io.oxia.proto.v1.OxiaClient",
+        ),
         (Port::Public, "", r#"malformed method name: """#),
         (Port::Public, "/Write", r#"malformed method name: "/Write""#),
         // grpc-go needs the leading slash
@@ -121,8 +128,7 @@ fn test_find_allocations() {
 /// service is another.
 #[test]
 fn test_method_eq() {
-    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
-    let methods: Vec<_> = methods.chain(&HEALTH).collect();
+    let methods: Vec<_> = all(Port::Public).chain(&INTERNAL).collect();
     for (i, method) in methods.iter().enumerate() {
         for (j, other) in methods.iter().enumerate() {
             assert_eq!(method == other, i == j, "{method:?}, {other:?}");
@@ -160,20 +166,17 @@ fn test_methods_match_the_protos() {
         .collect();
     let tables = [
         (
-            PUBLIC.as_flattened(),
-            &[
-                "io.oxia.proto.v1.OxiaClient",
-                "io.streamnative.oxia.proto.OxiaClient",
-            ][..],
+            CLIENT.iter().chain(&FORMER_CLIENT).collect::<Vec<_>>(),
+            &[CLIENT_SERVICE, FORMER_CLIENT_SERVICE][..],
         ),
         (
-            &INTERNAL,
+            INTERNAL.iter().collect(),
             &[
                 "replication.OxiaCoordination",
                 "replication.OxiaLogReplication",
             ],
         ),
-        (&HEALTH, &["grpc.health.v1.Health"]),
+        (HEALTH.iter().collect(), &[HEALTH_SERVICE]),
     ];
     for (table, services) in tables {
         let mut declared = Vec::new();
@@ -258,17 +261,18 @@ fn test_client() {
             })
             .collect()
     };
-    for table in &PUBLIC {
-        assert_eq!(methods(&client(table[0].service)), methods(table));
-    }
+    assert_eq!(methods(&client(CLIENT_SERVICE)), methods(&CLIENT));
+    assert_eq!(
+        methods(&former_client(FORMER_CLIENT_SERVICE)),
+        methods(&FORMER_CLIENT)
+    );
 }
 
 /// A method looks up the shard of a call only if it has one: the services'
 /// tests check what each answers when the core doesn't run it.
 #[test]
 fn test_methods_look_up_a_shard_only_if_they_have_one() {
-    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
-    for method in methods.chain(&HEALTH) {
+    for method in all(Port::Public).chain(&INTERNAL) {
         assert_eq!(
             method.shard == ShardIn::None,
             method.lookup == Lookup::None,
@@ -279,7 +283,7 @@ fn test_methods_look_up_a_shard_only_if_they_have_one() {
 
 #[test]
 fn test_method_decode() {
-    let write = find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Write").unwrap();
+    let write = find(Port::Public, "/io.oxia.proto.v1.OxiaClient/WriteStream").unwrap();
     let request = WriteRequest {
         shard: Some(3),
         ..Default::default()

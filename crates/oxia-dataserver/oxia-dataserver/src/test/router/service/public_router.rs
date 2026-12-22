@@ -31,6 +31,7 @@ use super::fixtures::{
     Core, FakeShard, Log, READ, WRITE, WRITE_STREAM, answer, connect, drop_call, echoing, expected,
     on_one_core_and_two, start, start_open,
 };
+use crate::router::method::{self, Port, ShardIn};
 use crate::router::stream::{Cancelled, ShardEnd, ToShard};
 
 /// A call to a shard reaches it with its head, and the shard's answer comes
@@ -267,38 +268,23 @@ fn test_public_router_call_refuses_a_shard_not_run_here() {
             leader: "leader:6648",
         };
         let status = ProtocolError::NodeIsNotLeader.status("oxia: node is not leader", Some(hint));
-        for service in [
-            "io.oxia.proto.v1.OxiaClient",
-            "io.streamnative.oxia.proto.OxiaClient",
-        ] {
-            for name in PUBLIC_ROUTED {
-                let path = format!("/{service}/{name}");
-                let (fields, messages): (&[_], &[&[u8]]) = if name == "WriteStream" {
-                    (&[("shard-id", "5"), ("namespace", "default")], &[])
-                } else {
-                    (&[], &[b"\x08\x05"])
-                };
-                let (response, _send) = start(&client, &path, fields, messages).await;
-                assert_eq!(answer(response).await, expected(&[], &status), "{path}");
-            }
+        let routed = method::all(Port::Public).filter(|method| method.shard != ShardIn::None);
+        let mut paths = Vec::new();
+        for method in routed {
+            let path = format!("/{}/{}", method.service, method.name);
+            let (fields, messages): (&[_], &[&[u8]]) = if method.shard == ShardIn::Header {
+                (&[("shard-id", "5"), ("namespace", "default")], &[])
+            } else {
+                (&[], &[b"\x08\x05"])
+            };
+            let (response, _send) = start(&client, &path, fields, messages).await;
+            assert_eq!(answer(response).await, expected(&[], &status), "{path}");
+            paths.push(path);
         }
+        assert_eq!(paths.len(), 19, "{paths:?}");
         assert!(core.state.shards.get(5).is_none());
     });
 }
-
-/// The methods of the public port that are for a shard.
-const PUBLIC_ROUTED: [&str; 10] = [
-    "Write",
-    "WriteStream",
-    "Read",
-    "List",
-    "RangeScan",
-    "GetSequenceUpdates",
-    "GetNotifications",
-    "CreateSession",
-    "KeepAlive",
-    "CloseSession",
-];
 
 /// A hook that serves each call with [`hang`].
 fn hanging(runtime: &Runtime, log: &Log) -> impl Fn(Rc<FakeShard>, ShardEnd) + 'static {

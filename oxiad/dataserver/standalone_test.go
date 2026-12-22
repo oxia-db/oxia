@@ -15,7 +15,11 @@
 package dataserver
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net"
 	"os"
@@ -62,7 +66,7 @@ func TestStandaloneSecondaryIndexNameValidation(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	response, err := proto.NewOxiaClientClient(conn).Write(t.Context(), &proto.WriteRequest{
+	response, err := writeOnStream(t.Context(), proto.NewOxiaClientClient(conn), &proto.WriteRequest{
 		Shard: pb.Int64(0),
 		Puts: []*proto.PutRequest{{
 			Key:   "key",
@@ -94,7 +98,7 @@ func TestStandaloneSequenceKeyValidation(t *testing.T) {
 	defer conn.Close()
 	client := proto.NewOxiaClientClient(conn)
 
-	_, err = client.Write(t.Context(), &proto.WriteRequest{
+	_, err = writeOnStream(t.Context(), client, &proto.WriteRequest{
 		Shard: pb.Int64(0),
 		Puts:  []*proto.PutRequest{{Key: "a", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{1, 1}}},
 	})
@@ -102,7 +106,7 @@ func TestStandaloneSequenceKeyValidation(t *testing.T) {
 
 	// The sequence has two parts: the missing delta of the second one is 0. A
 	// sequential put without a partition key is invalid.
-	response, err := client.Write(t.Context(), &proto.WriteRequest{
+	response, err := writeOnStream(t.Context(), client, &proto.WriteRequest{
 		Shard: pb.Int64(0),
 		Puts: []*proto.PutRequest{
 			{Key: "a", PartitionKey: pb.String("x"), SequenceKeyDelta: []uint64{1}},
@@ -301,7 +305,7 @@ func TestNewStandaloneAuthenticatesPublicRequests(t *testing.T) {
 	client := proto.NewOxiaClientClient(conn)
 	request := &proto.WriteRequest{Shard: pb.Int64(0), Puts: []*proto.PutRequest{{Key: "a", Value: []byte("a")}}}
 
-	_, err = client.Write(t.Context(), request)
+	_, err = writeOnStream(t.Context(), client, request)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 
 	token, err := mockOIDC.Keypair.SignJWT(&jwt.RegisteredClaims{
@@ -312,7 +316,7 @@ func TestNewStandaloneAuthenticatesPublicRequests(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ctx := metadata.AppendToOutgoingContext(t.Context(), auth.MetadataAuthorizationKey, auth.TokenPrefix+token)
-	response, err := client.Write(ctx, request)
+	response, err := writeOnStream(ctx, client, request)
 	require.NoError(t, err)
 	require.Len(t, response.GetPuts(), 1)
 	assert.Equal(t, proto.Status_OK, response.GetPuts()[0].GetStatus())
@@ -350,4 +354,23 @@ func TestNoOpReplicationRpcProvider(t *testing.T) {
 	})
 	assert.Panics(t, func() { _, _ = provider.Truncate("follower", &proto.TruncateRequest{}) })
 	assert.NoError(t, provider.Close())
+}
+
+// writeOnStream applies request on a write stream of its shard, as a client
+// writes, and returns its response.
+func writeOnStream(ctx context.Context, client proto.OxiaClientClient, request *proto.WriteRequest) (
+	*proto.WriteResponse, error) {
+	ctx = metadata.AppendToOutgoingContext(ctx, constant.MetadataShardId, fmt.Sprintf("%d", request.GetShard()),
+		constant.MetadataNamespace, constant.DefaultNamespace)
+	stream, err := client.WriteStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stream.CloseSend() }()
+	// A stream that the server refused fails the send with io.EOF, and the
+	// receive with its status
+	if err := stream.Send(request); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return stream.Recv()
 }

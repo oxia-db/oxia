@@ -62,7 +62,7 @@ fn test_shard_director_open_routes_each_port_to_its_server() {
         assert_eq!(status.code(), oxia_error::Code::Ok, "{status}");
 
         let caller = call(
-            "/io.oxia.proto.v1.OxiaClient/Write",
+            "/io.streamnative.oxia.proto.OxiaClient/Write",
             Port::Public,
             Vec::new(),
         );

@@ -102,7 +102,7 @@ pub enum Lookup {
 pub struct Method {
     /// The full name of its service, as `io.oxia.proto.v1.OxiaClient`.
     pub service: &'static str,
-    /// Its name, as `Write`.
+    /// Its name, as `WriteStream`.
     pub name: &'static str,
     /// How its messages stream.
     pub kind: Kind,
@@ -168,19 +168,13 @@ fn decode<M: Message>(mut message: &[u8]) -> Result<(), DecodeError> {
 /// leading slash, the path is the full name of the service and the name of
 /// the method, split at the last slash.
 pub fn find(port: Port, path: &str) -> Result<&'static Method, Status> {
-    let methods = match port {
-        Port::Public => PUBLIC.as_flattened(),
-        Port::Internal => &INTERNAL,
-    };
     let Some((service, name)) = path
         .strip_prefix('/')
         .and_then(|full_name| full_name.rsplit_once('/'))
     else {
         return Err(unimplemented(format!("malformed method name: {path:?}")));
     };
-    let mut methods = methods
-        .iter()
-        .chain(&HEALTH)
+    let mut methods = all(port)
         .filter(|method| method.service == service)
         .peekable();
     if methods.peek().is_none() {
@@ -193,33 +187,40 @@ pub fn find(port: Port, path: &str) -> Result<&'static Method, Status> {
 
 /// The methods that `port` serves, with the health service's.
 pub fn all(port: Port) -> impl Iterator<Item = &'static Method> {
-    let methods = match port {
-        Port::Public => PUBLIC.as_flattened(),
-        Port::Internal => &INTERNAL,
+    let tables: [&'static [Method]; 3] = match port {
+        Port::Public => [&CLIENT, &FORMER_CLIENT, &HEALTH],
+        Port::Internal => [&INTERNAL, &[], &HEALTH],
     };
-    methods.iter().chain(&HEALTH)
+    tables.into_iter().flatten()
 }
 
 fn unimplemented(message: String) -> Status {
     Status::new(Code::Unimplemented, message)
 }
 
-/// The methods of the public port: those of `OxiaClient`, which the Go server
-/// serves under its current name and under its former one, with the same
-/// handlers.
-static PUBLIC: [[Method; 11]; 2] = [
-    client("io.oxia.proto.v1.OxiaClient"),
-    client("io.streamnative.oxia.proto.OxiaClient"),
-];
+/// The full name of `OxiaClient`.
+const CLIENT_SERVICE: &str = "io.oxia.proto.v1.OxiaClient";
+
+/// The former full name of `OxiaClient`, which the Go server still serves,
+/// with the same handlers, for the clients that predate the current one.
+const FORMER_CLIENT_SERVICE: &str = "io.streamnative.oxia.proto.OxiaClient";
+
+/// The methods of `OxiaClient`, which the public port serves.
+static CLIENT: [Method; 10] = client(CLIENT_SERVICE);
+
+/// The methods of `OxiaClient` under its former name, which the public port
+/// serves too.
+static FORMER_CLIENT: [Method; 11] = former_client(FORMER_CLIENT_SERVICE);
+
+const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {
+    number: 1,
+    optional: true,
+};
 
 /// The methods of `OxiaClient`, under the name `service`.
-const fn client(service: &'static str) -> [Method; 11] {
+const fn client(service: &'static str) -> [Method; 10] {
     use Kind::*;
     use Lookup::Leader;
-    const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {
-        number: 1,
-        optional: true,
-    };
     const FIELD_1: ShardIn = ShardIn::Field {
         number: 1,
         optional: false,
@@ -232,7 +233,6 @@ const fn client(service: &'static str) -> [Method; 11] {
             ShardIn::None,
             Lookup::None,
         ),
-        Method::new::<WriteRequest>(service, "Write", Unary, OPTIONAL_FIELD_1, Leader),
         Method::new::<WriteRequest>(
             service,
             "WriteStream",
@@ -266,6 +266,43 @@ const fn client(service: &'static str) -> [Method; 11] {
         Method::new::<CreateSessionRequest>(service, "CreateSession", Unary, FIELD_1, Leader),
         Method::new::<SessionHeartbeat>(service, "KeepAlive", Unary, FIELD_1, Leader),
         Method::new::<CloseSessionRequest>(service, "CloseSession", Unary, FIELD_1, Leader),
+    ]
+}
+
+/// The methods of `OxiaClient` under the former name `service`: those of
+/// [`client`], and the unary `Write` of the clients that predate
+/// `WriteStream`, which only this name still has.
+const fn former_client(service: &'static str) -> [Method; 11] {
+    let [
+        get_shard_assignments,
+        write_stream,
+        read,
+        list,
+        range_scan,
+        get_sequence_updates,
+        get_notifications,
+        create_session,
+        keep_alive,
+        close_session,
+    ] = client(service);
+    [
+        get_shard_assignments,
+        Method::new::<WriteRequest>(
+            service,
+            "Write",
+            Kind::Unary,
+            OPTIONAL_FIELD_1,
+            Lookup::Leader,
+        ),
+        write_stream,
+        read,
+        list,
+        range_scan,
+        get_sequence_updates,
+        get_notifications,
+        create_session,
+        keep_alive,
+        close_session,
     ]
 }
 

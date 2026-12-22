@@ -43,15 +43,6 @@ func (l *loggingClientRpc) WriteStream(ctx context.Context, opts ...grpc.CallOpt
 	return res, err
 }
 
-func (l *loggingClientRpc) Write(ctx context.Context, in *proto.WriteRequest, opts ...grpc.CallOption) (
-	res *proto.WriteResponse, err error) {
-	if res, err = l.client.Write(ctx, in, opts...); err != nil {
-		return nil, err
-	}
-
-	return res, err
-}
-
 func (l *loggingClientRpc) Read(ctx context.Context, in *proto.ReadRequest, opts ...grpc.CallOption) (
 	res proto.OxiaClient_ReadClient, err error) {
 	if res, err = l.client.Read(ctx, in, opts...); err != nil {
