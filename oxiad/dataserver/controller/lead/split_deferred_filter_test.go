@@ -38,7 +38,6 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/common/rpc"
 	time2 "github.com/oxia-db/oxia/common/time"
-	commonoption "github.com/oxia-db/oxia/oxiad/common/option"
 	constant2 "github.com/oxia-db/oxia/oxiad/dataserver/constant"
 	"github.com/oxia-db/oxia/oxiad/dataserver/controller/statemachine"
 	"github.com/oxia-db/oxia/oxiad/dataserver/database"
@@ -92,11 +91,7 @@ func TestLeaderController_SplitChildCopiesParent(t *testing.T) {
 	walFactory := newTestWalFactory(t)
 	rpcClient := rpc.NewMockRpcClient()
 
-	// The test ends by comparing the notifications, which the parent must keep
-	// until then
-	storageOptions := &option.StorageOptions{}
-	storageOptions.Notification.Retention = commonoption.Duration(time.Hour)
-	lc, err := NewLeaderController(storageOptions, constant.DefaultNamespace, shard, rpcClient,
+	lc, err := NewLeaderController(&option.StorageOptions{}, constant.DefaultNamespace, shard, rpcClient,
 		walFactory, kvFactory, nil)
 	require.NoError(t, err)
 	_, err = lc.NewTerm(&proto.NewTermRequest{Shard: shard, Term: 1})
