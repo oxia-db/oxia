@@ -134,10 +134,20 @@ jobs:
           just-version: ${{ env.JUST_VERSION }}
       - if: env.RUST == 'true'
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - if: env.RUST == 'true'
         uses: Swatinem/rust-cache@v2
       - if: env.RUST == 'true'
         run: just rust-test
+      # Format & Lint sees the code as Linux builds it, so it misses what only a
+      # build on macOS shows, such as an import that only Linux's tests use.
+      # --no-deps leaves out the other checks of rust-lint, which don't depend
+      # on the platform. After the tests, so that a finding doesn't hide their
+      # result.
+      - name: Clippy on macOS
+        if: env.RUST == 'true' && runner.os == 'macOS'
+        run: just --no-deps rust-lint
 
   # The workspace under compio-sim (`--cfg compio_sim`, docs/rust/5-testing.md):
   # clippy here, the tests built once by sim-build and run in shards by sim.
