@@ -192,9 +192,13 @@ jobs:
 
   # The seed tiers (docs/rust/5-testing.md), for the tests of the `sim` profile
   # of .config/nextest.toml: a pull request runs 8 seeds per test, the first
-  # twice to check that it replays; a push to main runs 64, the first 8 twice;
-  # the nightly run, 4,096. Both in 8 shards. A failure
-  # prints its seed and `just sim-replay <seed> <test>`.
+  # twice to check that it replays; a push to main runs 64, 8 of them twice;
+  # the nightly run, 4,096. All in 8 shards. A failure prints its seed and
+  # `just sim-replay <seed> <test>`.
+  #
+  # The shards of a pull request split the tests. Those of main split the seeds,
+  # 8 to each, as the nightly run's do: a test runs its seeds one after the
+  # other, so with all 64 in one shard, the slowest would hold back the run.
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: sim-build
@@ -206,9 +210,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      SEEDS: ${{ github.event_name == 'push' && 64 || 8 }}
-      CHECKED: ${{ github.event_name == 'push' && 8 || 1 }}
     steps:
       # The tests read the files of the checkout, at the paths they were built
       # with
@@ -228,10 +229,17 @@ jobs:
       # at the path it was built at (`env!("CARGO_BIN_EXE_..")`), in
       # target/sim, where nextest's own extraction doesn't put it
       - run: tar --zstd -xf target/sim/sim-tests.tar.zst -C target/sim --strip-components=1
-      - run: >
-          just sim-nextest "$SEEDS" "$CHECKED"
-          --archive-file target/sim/sim-tests.tar.zst --workspace-remap .
-          --partition "count:${{ matrix.shard }}/${{ strategy.job-total }}"
+      - env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          partition=count:$SHARD/$SHARDS
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            export OXIA_SIM_FIRST_SEED=$(((SHARD - 1) * 8))
+            partition=count:1/1
+          fi
+          just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst --workspace-remap . \
+            --partition "$partition"
 
   # The one check of the simulation to require: the shards are named by the
   # matrix, so their names change with the number of shards. It fails unless

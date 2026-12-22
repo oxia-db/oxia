@@ -283,8 +283,10 @@ of compio or compio-dst in their dependencies. It appears in no test of theirs.
   the simulated build.
 - **Seed tiers.** The seeds grow with the distance from a change: a pull request runs a
   few per scenario (the first checked to replay), a push to main more, and the nightly
-  run thousands, in 8 shards each (`rust.yaml`, `sim-nightly.yaml`). A scenario that
-  costs more runs fewer, so that a shard of a pull request stays within minutes.
+  run thousands, in 8 shards each (`rust.yaml`, `sim-nightly.yaml`). A pull request's
+  shards split the scenarios, and the others' the seeds: each runs every scenario, on a
+  range of seeds. A scenario that costs more runs fewer, so that a shard of a pull
+  request stays within minutes.
 - CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
   the build and every shard passed.
 
